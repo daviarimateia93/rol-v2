@@ -62,6 +62,9 @@ a loading screen, connected to the world through portals.
 | `bytemuck` (with `derive`) to send structs to the GPU | turns `&[Vertex]` into bytes without copying and without `unsafe`; already came with wgpu |
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
+| `profiling` (facade, already used inside wgpu) with **Tracy** as an optional backend: `rol-client` feature `profile-with-tracy`, off by default; `tracy-client 0.19.1` + `tracy-client-sys = "=0.31.0"`, matching the Tracy 0.15.0 viewer (decided for milestone 3) | measuring before optimizing from the start; one timeline for our code and wgpu's; normal builds and CI stay free of the C++ client and its network port |
+| `font8x8` for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
+| **wgpu upgrades follow the ecosystem**: move to a new wgpu major only when the crates we depend on support it | at wgpu 31, `egui-wgpu`, `glyphon` and `wgpu-profiler` still target 30; that is why debug text is our own and Tracy has no GPU zones yet |
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
 | Work with several agents: one task per branch and pull request, parallel agents in separate git worktrees, the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
 | No paid GitHub plan, so no server-side branch protection on the private repository; the rule is enforced on the agent side by a `PreToolUse` hook (`guard-git.sh`) | a guardrail against agent mistakes at no cost; the owner keeps full control from their own terminal |
@@ -312,8 +315,9 @@ and gets networking in phase 3.
 
 - [x] **1. Window and triangle** (winit, wgpu, WGSL shader, pipeline, render pass)
 - [x] **2. Mesh with camera, depth and simple lighting** (buffers, uniforms, bind groups, matrices; 15 GPU-less tests)
-- [ ] 3. **Groundwork tools**: debug drawing (lines, boxes, axes), frame time on screen (CPU and GPU) and a
-      profiler (to be discussed), anti-aliasing (MSAA), reversed-Z and camera-relative rendering
+- [ ] 3. **Groundwork tools** (spec approved: `docs/milestones/03-groundwork-tools.md`): debug drawing (lines,
+      boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), the Tracy profiler as an
+      optional feature, 4× MSAA, reversed-Z and camera-relative rendering
 - [ ] 4. **Textures and materials**: image loading, sampler, mipmaps, sRGB, material as data
 - [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
       crate with `height(x, z)`; a ray from the mouse to the ground
@@ -375,7 +379,7 @@ and gets networking in phase 3.
 
 | Question | When to decide | Current leaning |
 |---|---|---|
-| CPU and GPU profiler | milestone 3 | Tracy (more complete, includes GPU) or puffin (pure Rust, simpler), to be discussed |
+| GPU zones in Tracy | when `wgpu-profiler` supports our wgpu | add `wgpu-profiler`; until then GPU time comes from our own timestamp queries |
 | Crate for reading images (textures) | milestone 4 | `image` or `png`, to be discussed |
 | Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
 | Source of the first heightmap | milestone 5 | procedural generation (no dependency) or exported from an external tool |
@@ -392,7 +396,7 @@ and gets networking in phase 3.
 | Renderer tests in CI, without a GPU | when there are golden images | Lavapipe (software Vulkan) on Linux |
 | ECS for the client's scene (the server is decided: no ECS) | when the scene grows (milestones 9, 10 or 15) | only if it measurably helps; standalone `bevy_ecs` or `hecs` |
 | Layers between the modules of `rol-server` (the graph, like the reference's) | milestone 12 | start from the reference's graph, without the cycles (the `Space` orchestrates) |
-| Game interface technology | before milestone 14 | `egui` for the game too at first (draggable windows are its strength), reassess later |
+| Game interface technology | before milestone 14 | `egui` for the game too at first (draggable windows are its strength), once `egui-wgpu` supports our wgpu; reassess later |
 | Server database | milestone 21 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
 | Repository license | when the repository is opened or gets collaborators | open (no license = all rights reserved) |
 | `cargo-deny` (dependency licenses, banned crates, security advisories) | when assets and the server arrive | an external tool, to be discussed |
