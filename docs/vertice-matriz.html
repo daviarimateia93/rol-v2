@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Vértice × Matriz</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: lab bench — top-down world view on the left (sticky), the matrix math on the right. */
+:root {
+  --bg: #f2f4f7;
+  --surface: #ffffff;
+  --sunken: #e8ecf1;
+  --fg: #16202b;
+  --muted: #5a6778;
+  --line: #d2d9e2;
+  --grid: #e2e7ed;
+  --accent: #d2701c;
+  --accent-weak: #f7dfc8;
+  --x: #cf4438;
+  --y: #3a964c;
+  --z: #2e6bcd;
+  --rot: #e3eafa;
+  --trans: #fbe6d2;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1319; --surface: #161d25; --sunken: #1c252f; --fg: #e5eaf0; --muted: #94a1b1;
+    --line: #2b3643; --grid: #1f2832; --accent: #f0944a; --accent-weak: #45291a;
+    --x: #f0665c; --y: #62c073; --z: #6a9cf0; --rot: #1c2a42; --trans: #3b2817;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1319; --surface: #161d25; --sunken: #1c252f; --fg: #e5eaf0; --muted: #94a1b1;
+  --line: #2b3643; --grid: #1f2832; --accent: #f0944a; --accent-weak: #45291a;
+  --x: #f0665c; --y: #62c073; --z: #6a9cf0; --rot: #1c2a42; --trans: #3b2817;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 48px;
+}
+.page { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+
+header { display: flex; flex-direction: column; gap: 6px; max-width: 70ch; }
+.eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+h1 { font-size: clamp(26px, 4vw, 34px); line-height: 1.15; margin: 0; font-weight: 600; text-wrap: balance; }
+h2 { font-size: 15px; margin: 0; font-weight: 600; }
+p { margin: 0; }
+.lede { color: var(--muted); }
+code, .mono { font-family: var(--font-mono); font-size: .92em; }
+
+.lab { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 22px; align-items: start; }
+@media (max-width: 900px) { .lab { grid-template-columns: minmax(0, 1fr); } }
+
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.view { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 12px); }
+@media (max-width: 900px) { .view { position: static; } }
+
+.canvas-wrap { width: 100%; aspect-ratio: 1 / 1; max-width: 100%; position: relative; }
+canvas { width: 100%; height: 100%; display: block; border-radius: 6px; background: var(--surface); cursor: crosshair; touch-action: manipulation; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+.sw.ghost { border: 1.5px dashed var(--muted); }
+.sw.mid { border: 1.5px dashed var(--accent); }
+.sw.final { background: var(--accent-weak); border: 1.5px solid var(--accent); }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.dot.from { border: 2px solid var(--fg); }
+.dot.to { background: var(--accent); }
+.hint { font-size: 13px; color: var(--muted); }
+
+.side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+/* controls */
+.controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.slider { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr) 6.5rem; align-items: center; gap: 10px; }
+.slider label { font-size: 14px; }
+.slider output { font-family: var(--font-mono); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+@media (max-width: 460px) { .slider { grid-template-columns: 5.6rem minmax(0, 1fr) 5.4rem; gap: 8px; } }
+
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.row > .label { font-size: 14px; min-width: 7.5rem; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { font: inherit; font-size: 13px; font-family: var(--font-mono); border: 0; background: var(--surface); color: var(--fg); padding: 5px 10px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.btn { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--sunken); color: var(--fg); border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--z); outline-offset: 2px; }
+
+.codeline { background: var(--sunken); border-radius: 7px; padding: 10px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; white-space: pre; }
+.codeline .k { color: var(--muted); }
+
+/* the multiplication */
+.mathwrap { overflow-x: auto; }
+.math { display: flex; align-items: center; gap: 10px; width: max-content; padding: 4px 2px; }
+.bracket { display: grid; gap: 2px; padding: 4px 6px; border-left: 2px solid var(--fg); border-right: 2px solid var(--fg); border-radius: 6px; }
+.bracket.m { grid-template-columns: repeat(4, auto); }
+.cell { font-family: var(--font-mono); font-size: 14px; font-variant-numeric: tabular-nums; text-align: right; padding: 3px 7px; border-radius: 4px; min-width: 4.6em; transition: background-color .12s; }
+.cell.rot { background: var(--rot); }
+.cell.tr { background: var(--trans); }
+.cell.fixed { color: var(--muted); }
+.cell.hl { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cell.off { opacity: .35; text-decoration: line-through; }
+.op { font-family: var(--font-mono); font-size: 20px; color: var(--muted); }
+.ax-x { color: var(--x); } .ax-y { color: var(--y); } .ax-z { color: var(--z); } .ax-w { color: var(--accent); }
+.cell.res { font-weight: 600; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); }
+.tags span { display: inline-flex; align-items: center; gap: 6px; }
+.tags i { width: 14px; height: 12px; border-radius: 3px; display: inline-block; }
+
+.calc { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
+.calc div { font-family: var(--font-mono); font-size: 13.5px; white-space: nowrap; padding: 4px 8px; border-radius: 6px; cursor: default; font-variant-numeric: tabular-nums; }
+.calc div.hl { background: var(--accent-weak); }
+.calc .t-rot { background: var(--rot); border-radius: 3px; padding: 0 2px; }
+.calc .t-tr { background: var(--trans); border-radius: 3px; padding: 0 2px; }
+.calc .t-off { opacity: .4; }
+
+.steps { margin: 0; padding-left: 1.3em; display: flex; flex-direction: column; gap: 6px; }
+.steps li { padding-left: 2px; }
+.steps .mono { white-space: nowrap; }
+
+details { border-top: 1px solid var(--line); padding-top: 10px; }
+summary { cursor: pointer; font-weight: 500; }
+.factors { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.factors .cell { min-width: 3.8em; font-size: 12.5px; padding: 2px 5px; }
+.factors .cap { font-size: 12px; color: var(--muted); text-align: center; margin-top: 2px; }
+.factor { display: flex; flex-direction: column; gap: 2px; }
+
+.try { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.try .panel { gap: 6px; }
+.try p { font-size: 14px; color: var(--muted); }
+.try h2 { font-size: 14.5px; }
+
+@media (prefers-reduced-motion: reduce) { .cell { transition: none; } }
+</style>
+
+<div class="page">
+  <header>
+    <div class="eyebrow">rol-v2 · marco 2 · matriz model</div>
+    <h1>Vértice × Matriz</h1>
+    <p class="lede">Um vértice é uma lista de números. A matriz é uma tabela de números. Multiplicar os dois dá a nova posição do vértice no mundo. Mexa nos controles e veja os números e o desenho mudarem juntos. Os valores iniciais são os do bloco laranja em <code>app.rs</code>.</p>
+  </header>
+
+  <div class="lab">
+    <section class="panel view" aria-label="Vista de cima do mundo">
+      <div class="row" style="justify-content: space-between;">
+        <h2>Mundo visto de cima</h2>
+        <span class="hint">clique numa quina para escolher o vértice</span>
+      </div>
+      <div class="canvas-wrap"><canvas id="world" aria-label="Vista de cima: eixo x para a direita, eixo z para baixo, cubo de fábrica na origem e cubo transformado"></canvas></div>
+      <div class="legend">
+        <span><i class="sw ghost"></i>cubo de fábrica (na origem)</span>
+        <span><i class="sw mid"></i>depois do passo 1</span>
+        <span><i class="sw final"></i>cubo no mundo</span>
+        <span><i class="dot from"></i>vértice antes</span>
+        <span><i class="dot to"></i>vértice depois</span>
+      </div>
+      <p class="hint">Você olha o mundo do alto, de +y para baixo. A altura (y) não aparece no desenho, só nos números ao lado. Uma quina aqui são duas quinas do cubo, a de cima e a de baixo.</p>
+    </section>
+
+    <div class="side">
+      <section class="panel" aria-label="Controles">
+        <h2>Controles</h2>
+        <div class="controls">
+          <div class="slider">
+            <label for="theta">Rotação em y</label>
+            <input type="range" id="theta" min="-3.14" max="3.14" step="0.01" value="0.5">
+            <output id="theta-out" for="theta"></output>
+          </div>
+          <div class="slider">
+            <label for="tx">Mover em <span class="ax-x">x</span></label>
+            <input type="range" id="tx" min="-5" max="5" step="0.1" value="3.5">
+            <output id="tx-out" for="tx"></output>
+          </div>
+          <div class="slider">
+            <label for="ty">Mover em <span class="ax-y">y</span></label>
+            <input type="range" id="ty" min="-2" max="3" step="0.1" value="0.4">
+            <output id="ty-out" for="ty"></output>
+          </div>
+          <div class="slider">
+            <label for="tz">Mover em <span class="ax-z">z</span></label>
+            <input type="range" id="tz" min="-5" max="5" step="0.1" value="-1.5">
+            <output id="tz-out" for="tz"></output>
+          </div>
+          <div class="row">
+            <span class="label">Vértice</span>
+            <span class="seg" role="group" aria-label="x do vértice"><button id="vx-n" type="button">x −1</button><button id="vx-p" type="button">x +1</button></span>
+            <span class="seg" role="group" aria-label="y do vértice"><button id="vy-n" type="button">y −1</button><button id="vy-p" type="button">y +1</button></span>
+            <span class="seg" role="group" aria-label="z do vértice"><button id="vz-n" type="button">z −1</button><button id="vz-p" type="button">z +1</button></span>
+          </div>
+          <div class="row">
+            <span class="label">Ordem</span>
+            <span class="seg" role="group" aria-label="Ordem da multiplicação"><button id="ord-tr" type="button">T × R (o código)</button><button id="ord-rt" type="button">R × T (trocada)</button></span>
+          </div>
+          <div class="row">
+            <span class="label">4º número (w)</span>
+            <span class="seg" role="group" aria-label="Valor de w"><button id="w-1" type="button">w = 1 (ponto)</button><button id="w-0" type="button">w = 0 (direção)</button></span>
+          </div>
+          <div class="row">
+            <button class="btn primary" id="play" type="button">Animar passo a passo</button>
+            <button class="btn" id="reset" type="button">Voltar ao bloco laranja</button>
+          </div>
+        </div>
+        <div class="codeline" id="code" aria-label="Código Rust equivalente"></div>
+      </section>
+
+      <section class="panel" aria-label="A multiplicação">
+        <h2>A conta que o shader faz: <code>model * vec4(position, w)</code></h2>
+        <div class="mathwrap">
+          <div class="math">
+            <div class="bracket m" id="M"></div>
+            <span class="op">×</span>
+            <div class="bracket" id="V"></div>
+            <span class="op">=</span>
+            <div class="bracket" id="R"></div>
+          </div>
+        </div>
+        <div class="tags">
+          <span><i style="background: var(--rot)"></i>rotação (cos e sen do ângulo)</span>
+          <span><i style="background: var(--trans)"></i>translação (o quanto mover)</span>
+        </div>
+        <p class="hint">Cada número do resultado = uma linha da matriz multiplicada termo a termo pelo vértice e somada. Passe o mouse numa linha.</p>
+        <div class="calc" id="calc"></div>
+      </section>
+
+      <section class="panel" aria-label="Os dois passos">
+        <h2>Os dois passos, na ordem em que acontecem</h2>
+        <ol class="steps" id="steps"></ol>
+        <details>
+          <summary>Ver as duas matrizes separadas</summary>
+          <div class="factors" id="factors"></div>
+        </details>
+      </section>
+    </div>
+  </div>
+
+  <div class="try">
+    <section class="panel"><h2>1. Zere a rotação</h2><p>Com rotação 0 o bloco azul vira 1 e 0. A conta fica <code>novo x = x + mover_x</code>: a matriz só soma a translação.</p></section>
+    <section class="panel"><h2>2. Troque para R × T e anime</h2><p>Agora o cubo anda primeiro e gira depois. Como a rotação é sempre em torno da origem do mundo, ele faz um arco grande e para em outro lugar.</p></section>
+    <section class="panel"><h2>3. Mude w para 0</h2><p>A coluna laranja passa a ser multiplicada por 0 e some. É assim que a normal (uma direção) gira junto com o cubo, mas não é deslocada.</p></section>
+    <section class="panel"><h2>4. Troque de vértice</h2><p>A matriz é a mesma para todos os vértices do cubo. Só o vértice muda, e cada um cai no seu lugar.</p></section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const DEFAULTS = { theta: 0.5, tx: 3.5, ty: 0.4, tz: -1.5, order: "TR", v: [1, 1, 1], w: 1 };
+  const state = { ...DEFAULTS, v: [...DEFAULTS.v], t: 2 }; // t: 0..2 animation progress (2 = finished)
+  let animId = null;
+
+  // ---------- math (rows, as in the explanation) ----------
+  const rotY = (a) => { const c = Math.cos(a), s = Math.sin(a); return [[c, 0, s, 0], [0, 1, 0, 0], [-s, 0, c, 0], [0, 0, 0, 1]]; };
+  const trans = (x, y, z) => [[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z], [0, 0, 0, 1]];
+  const mul = (A, B) => A.map((row) => [0, 1, 2, 3].map((c) => row.reduce((sum, a, k) => sum + a * B[k][c], 0)));
+  const apply = (M, v) => M.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3] * v[3]);
+  const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+
+  function matsAt(t) {
+    const p1 = clamp(t, 0, 1), p2 = clamp(t - 1, 0, 1);
+    if (state.order === "TR") {
+      const R = rotY(state.theta * p1), T = trans(state.tx * p2, state.ty * p2, state.tz * p2);
+      return { R, T, M: mul(T, R) };
+    }
+    const T = trans(state.tx * p1, state.ty * p1, state.tz * p1), R = rotY(state.theta * p2);
+    return { R, T, M: mul(R, T) };
+  }
+
+  const fmt = (n, d = 3) => {
+    const v = Math.abs(n) < 0.0005 ? 0 : n;
+    const s = v.toFixed(d);
+    return s.startsWith("-") ? "−" + s.slice(1) : s;
+  };
+  const fmtCode = (n, d = 2) => { const v = Math.abs(n) < 0.005 ? 0 : n; return v.toFixed(d); };
+  const vec = (v) => `(${fmt(v[0])}, ${fmt(v[1])}, ${fmt(v[2])})`;
+
+  // ---------- rendering of the numbers ----------
+  const AX = ["x", "y", "z", "w"];
+  let hoverRow = -1;
+
+  function renderMath() {
+    const { M } = matsAt(state.t);
+    const v4 = [...state.v, state.w];
+    const r = apply(M, v4);
+
+    $("M").innerHTML = M.map((row, i) => row.map((val, j) => {
+      let cls = "cell";
+      if (i < 3 && j < 3) cls += " rot";
+      else if (i < 3 && j === 3) cls += " tr" + (state.w === 0 ? " off" : "");
+      else cls += " fixed";
+      if (i === hoverRow) cls += " hl";
+      return `<div class="${cls}" data-row="${i}">${fmt(val)}</div>`;
+    }).join("")).join("");
+
+    $("V").innerHTML = v4.map((val, i) =>
+      `<div class="cell ax-${AX[i]}">${fmt(val, 0)}</div>`).join("");
+    $("R").innerHTML = r.map((val, i) =>
+      `<div class="cell res ax-${AX[i]}${i === hoverRow ? " hl" : ""}" data-row="${i}">${fmt(val)}</div>`).join("");
+
+    $("calc").innerHTML = M.map((row, i) => {
+      const terms = row.map((m, j) => {
+        let cls = i < 3 && j < 3 ? "t-rot" : i < 3 && j === 3 ? "t-tr" : "";
+        if (j === 3 && state.w === 0 && i < 3) cls += " t-off";
+        return `<span class="${cls}">${fmt(m)}·<span class="ax-${AX[j]}">${fmt(v4[j], 0)}</span></span>`;
+      });
+      return `<div data-row="${i}" class="${i === hoverRow ? "hl" : ""}">novo <span class="ax-${AX[i]}">${AX[i]}</span> = ${terms.join(" + ")} = <b>${fmt(r[i])}</b></div>`;
+    }).join("");
+
+    // code line
+    const T = `Mat4::from_translation(Vec3::new(${fmtCode(state.tx)}, ${fmtCode(state.ty)}, ${fmtCode(state.tz)}))`;
+    const R = `Mat4::from_rotation_y(${fmtCode(state.theta)})`;
+    const prod = state.order === "TR" ? `${T}\n    * ${R}` : `${R}\n    * ${T}`;
+    $("code").innerHTML = `<span class="k">// matriz model (3º parâmetro de add_cube)</span>\n${prod}\n<span class="k">// vértice: position = [${state.v.map((x) => x.toFixed(1)).join(", ")}], w = ${state.w}</span>`;
+
+    // steps
+    const v1 = [...state.v, state.w];
+    const mid = apply(matsAt(1).M, v1);
+    const fin = apply(matsAt(2).M, v1);
+    const deg = (state.theta * 180 / Math.PI).toFixed(1);
+    const rotTxt = `<b>Girar</b> ${fmt(state.theta, 2)} rad (${deg}°) em torno do eixo y, <b>passando pela origem do mundo</b>`;
+    const movTxt = `<b>Mover</b> (${fmt(state.tx, 1)}, ${fmt(state.ty, 1)}, ${fmt(state.tz, 1)})`;
+    const [s1, s2] = state.order === "TR" ? [rotTxt, movTxt] : [movTxt, rotTxt];
+    const wNote = state.w === 0 ? ` <span class="hint">(com w = 0, mover não muda nada)</span>` : "";
+    $("steps").innerHTML =
+      `<li>${s1}${state.order === "RT" ? wNote : ""}: <span class="mono">${vec(state.v)} → ${vec(mid)}</span></li>` +
+      `<li>${s2}${state.order === "TR" ? wNote : ""}: <span class="mono">→ ${vec(fin)}</span></li>`;
+
+    // separate factors
+    const full = matsAt(2);
+    const small = (Mx, kind) => `<div class="bracket m">${Mx.map((row, i) => row.map((val, j) => {
+      let cls = "cell";
+      if (i < 3 && j < 3 && kind === "R" && !(i === 1 || j === 1)) cls += " rot";
+      if (i < 3 && j === 3 && kind === "T") cls += " tr";
+      if (kind === "M") cls += i < 3 && j < 3 ? " rot" : i < 3 && j === 3 ? " tr" : "";
+      return `<div class="${cls}">${fmt(val)}</div>`;
+    }).join("")).join("")}</div>`;
+    const first = state.order === "TR" ? ["T", full.T, "translação"] : ["R", full.R, "rotação"];
+    const second = state.order === "TR" ? ["R", full.R, "rotação"] : ["T", full.T, "translação"];
+    $("factors").innerHTML =
+      `<div class="factor">${small(first[1], first[0])}<div class="cap">${first[0]}: ${first[2]}</div></div><span class="op">×</span>` +
+      `<div class="factor">${small(second[1], second[0])}<div class="cap">${second[0]}: ${second[2]}</div></div><span class="op">=</span>` +
+      `<div class="factor">${small(full.M, "M")}<div class="cap">model: as duas ações numa tabela só</div></div>`;
+  }
+
+  // hover a row in the matrix, the result or the calc lines
+  function onHover(e) {
+    const el = e.target.closest("[data-row]");
+    const row = el ? Number(el.dataset.row) : -1;
+    if (row !== hoverRow) { hoverRow = row; renderMath(); }
+  }
+  ["M", "R", "calc"].forEach((id) => {
+    $(id).addEventListener("pointerover", onHover);
+    $(id).addEventListener("pointerleave", () => { hoverRow = -1; renderMath(); });
+  });
+
+  // ---------- canvas ----------
+  const canvas = $("world");
+  const ctx = canvas.getContext("2d");
+  const RANGE = 7.5; // meters from the center to each edge
+  let view = { cx: 0, cy: 0, scale: 1 };
+
+  const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const toScreen = (x, z) => [view.cx + x * view.scale, view.cy + z * view.scale];
+  const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]]; // (x, z)
+
+  function square(M) { return CORNERS.map(([x, z]) => { const p = apply(M, [x, 1, z, 1]); return [p[0], p[2]]; }); }
+
+  function polyPath(pts) {
+    ctx.beginPath();
+    pts.forEach(([x, z], i) => { const [sx, sy] = toScreen(x, z); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); });
+    ctx.closePath();
+  }
+
+  function arrow(from, to, col, width = 2) {
+    const [x1, y1] = toScreen(from[0], from[1]), [x2, y2] = toScreen(to[0], to[1]);
+    const a = Math.atan2(y2 - y1, x2 - x1), h = 9;
+    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = width; ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - h * Math.cos(a - 0.4), y2 - h * Math.sin(a - 0.4));
+    ctx.lineTo(x2 - h * Math.cos(a + 0.4), y2 - h * Math.sin(a + 0.4));
+    ctx.closePath(); ctx.fill();
+  }
+
+  function label(text, x, z, col, dx = 10, dy = -10) {
+    const [sx, sy] = toScreen(x, z);
+    ctx.font = `500 12px ${color("--font-mono") || "monospace"}`;
+    const w = ctx.measureText(text).width;
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    let lx = sx + dx, ly = sy + dy;
+    if (lx + w > W - 4) lx = sx - w - 10;
+    lx = Math.max(4, lx); ly = clamp(ly, 14, H - 6);
+    ctx.fillStyle = color("--surface"); ctx.globalAlpha = 0.85;
+    ctx.fillRect(lx - 3, ly - 12, w + 6, 16); ctx.globalAlpha = 1;
+    ctx.fillStyle = col; ctx.fillText(text, lx, ly);
+  }
+
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    if (!W || !H) return;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    view = { cx: W / 2, cy: H / 2, scale: Math.min(W, H) / (2 * RANGE) };
+
+    const c = {
+      surface: color("--surface"), fg: color("--fg"), muted: color("--muted"), grid: color("--grid"),
+      line: color("--line"), accent: color("--accent"), weak: color("--accent-weak"), x: color("--x"), z: color("--z"),
+    };
+    ctx.fillStyle = c.surface; ctx.fillRect(0, 0, W, H);
+
+    // grid, 1 m per square
+    ctx.lineWidth = 1; ctx.strokeStyle = c.grid; ctx.setLineDash([]);
+    for (let i = -Math.floor(RANGE); i <= Math.floor(RANGE); i++) {
+      const [gx] = toScreen(i, 0), [, gy] = toScreen(0, i);
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+    }
+    // axes
+    arrow([-RANGE + 0.2, 0], [RANGE - 0.2, 0], c.x, 1.5);
+    arrow([0, -RANGE + 0.2], [0, RANGE - 0.2], c.z, 1.5);
+    ctx.font = `600 13px ${"IBM Plex Mono, monospace"}`;
+    ctx.fillStyle = c.x; { const [sx, sy] = toScreen(RANGE - 0.4, 0); ctx.fillText("+x", sx - 18, sy - 8); }
+    ctx.fillStyle = c.z; { const [sx, sy] = toScreen(0, RANGE - 0.4); ctx.fillText("+z", sx + 8, sy); }
+    ctx.font = `400 11px ${"IBM Plex Mono, monospace"}`; ctx.fillStyle = c.muted;
+    for (let i = -6; i <= 6; i += 2) {
+      if (i === 0) continue;
+      const [sx, sy] = toScreen(i, 0); ctx.fillText(String(i), sx - 4, sy + 14);
+      const [tx, ty] = toScreen(0, i); ctx.fillText(String(i), tx + 5, ty + 4);
+    }
+    { const [ox, oy] = toScreen(0, 0); ctx.fillText("origem", ox + 5, oy + 14); }
+
+    const v4 = [...state.v, state.w];
+    const isPoint = state.w === 1;
+    const now = matsAt(state.t).M, mid = matsAt(1).M;
+
+    // paths of the cube center and of the vertex, through both steps
+    const N = 80;
+    const pathOf = (p) => Array.from({ length: N + 1 }, (_, k) => { const q = apply(matsAt((2 * k) / N).M, p); return [q[0], q[2]]; });
+    const strokePath = (pts, col, dash, width) => {
+      ctx.strokeStyle = col; ctx.lineWidth = width; ctx.setLineDash(dash);
+      ctx.beginPath(); pts.forEach(([x, z], i) => { const [sx, sy] = toScreen(x, z); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.stroke();
+      ctx.setLineDash([]);
+    };
+    strokePath(pathOf([0, 0, 0, 1]), c.muted, [2, 4], 1.2);
+    if (isPoint) strokePath(pathOf([state.v[0], state.v[1], state.v[2], 1]), c.accent, [6, 4], 1.6);
+
+    // factory cube (dashed), cube after step 1, cube now
+    ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]); ctx.strokeStyle = c.muted; polyPath(square(trans(0, 0, 0))); ctx.stroke();
+    if (state.t >= 2) { ctx.strokeStyle = c.accent; ctx.globalAlpha = 0.6; polyPath(square(mid)); ctx.stroke(); ctx.globalAlpha = 1; }
+    ctx.setLineDash([]);
+    polyPath(square(now)); ctx.fillStyle = c.weak; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.strokeStyle = c.accent; ctx.lineWidth = 2; ctx.stroke();
+
+    // the cube's own x axis, to make the rotation visible
+    { const a = apply(now, [0, 1, 0, 1]), b = apply(now, [1.6, 1, 0, 1]); arrow([a[0], a[2]], [b[0], b[2]], c.x, 1.5); }
+
+    // vertex before and after
+    const before = [state.v[0], state.v[2]];
+    const afterP = apply(now, v4); const after = [afterP[0], afterP[2]];
+    if (isPoint) {
+      const [bx, by] = toScreen(...before);
+      ctx.strokeStyle = c.fg; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(bx, by, 6, 0, Math.PI * 2); ctx.stroke();
+      if (state.t >= 2) { const m = apply(mid, v4); const [mx, my] = toScreen(m[0], m[2]); ctx.fillStyle = c.accent; ctx.globalAlpha = 0.6; ctx.beginPath(); ctx.arc(mx, my, 4, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; }
+      const [ax, ay] = toScreen(...after);
+      ctx.fillStyle = c.accent; ctx.beginPath(); ctx.arc(ax, ay, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = c.surface; ctx.lineWidth = 2; ctx.stroke();
+      label(`(${fmt(state.v[0], 0)}, ${fmt(state.v[1], 0)}, ${fmt(state.v[2], 0)})`, before[0], before[1], c.fg, 10, 18);
+      label(vec(afterP), after[0], after[1], c.accent);
+    } else {
+      arrow([0, 0], before, c.fg, 2);
+      arrow([0, 0], after, c.accent, 2.5);
+      label("direção antes", before[0], before[1], c.fg, 10, 18);
+      label(`direção depois ${vec(afterP)}`, after[0], after[1], c.accent);
+    }
+  }
+
+  // pick a corner by clicking
+  canvas.addEventListener("pointerdown", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const wx = (e.clientX - rect.left - view.cx) / view.scale, wz = (e.clientY - rect.top - view.cy) / view.scale;
+    const now = matsAt(state.t).M;
+    let best = null, bestD = 0.6;
+    CORNERS.forEach(([x, z]) => {
+      const p = apply(now, [x, state.v[1], z, 1]);
+      for (const [px, pz] of [[x, z], [p[0], p[2]]]) {
+        const d = Math.hypot(px - wx, pz - wz);
+        if (d < bestD) { bestD = d; best = [x, z]; }
+      }
+    });
+    if (best) { state.v[0] = best[0]; state.v[2] = best[1]; update(); }
+  });
+
+  // ---------- controls ----------
+  const sliders = ["theta", "tx", "ty", "tz"];
+  function syncControls() {
+    sliders.forEach((id) => { $(id).value = state[id]; });
+    $("theta-out").textContent = `${fmt(state.theta, 2)} rad · ${(state.theta * 180 / Math.PI).toFixed(0)}°`;
+    $("tx-out").textContent = `${fmt(state.tx, 1)} m`;
+    $("ty-out").textContent = `${fmt(state.ty, 1)} m`;
+    $("tz-out").textContent = `${fmt(state.tz, 1)} m`;
+    const press = (id, on) => $(id).setAttribute("aria-pressed", String(on));
+    press("vx-n", state.v[0] < 0); press("vx-p", state.v[0] > 0);
+    press("vy-n", state.v[1] < 0); press("vy-p", state.v[1] > 0);
+    press("vz-n", state.v[2] < 0); press("vz-p", state.v[2] > 0);
+    press("ord-tr", state.order === "TR"); press("ord-rt", state.order === "RT");
+    press("w-1", state.w === 1); press("w-0", state.w === 0);
+  }
+
+  function stopAnim() { if (animId) cancelAnimationFrame(animId); animId = null; state.t = 2; $("play").textContent = "Animar passo a passo"; }
+  function update() { syncControls(); renderMath(); draw(); }
+
+  sliders.forEach((id) => $(id).addEventListener("input", (e) => { stopAnim(); state[id] = parseFloat(e.target.value); update(); }));
+  [["vx-n", 0, -1], ["vx-p", 0, 1], ["vy-n", 1, -1], ["vy-p", 1, 1], ["vz-n", 2, -1], ["vz-p", 2, 1]].forEach(([id, i, s]) =>
+    $(id).addEventListener("click", () => { state.v[i] = s; update(); }));
+  $("ord-tr").addEventListener("click", () => { stopAnim(); state.order = "TR"; update(); });
+  $("ord-rt").addEventListener("click", () => { stopAnim(); state.order = "RT"; update(); });
+  $("w-1").addEventListener("click", () => { state.w = 1; update(); });
+  $("w-0").addEventListener("click", () => { state.w = 0; update(); });
+  $("reset").addEventListener("click", () => { stopAnim(); Object.assign(state, { ...DEFAULTS, v: [...DEFAULTS.v], t: 2 }); update(); });
+
+  $("play").addEventListener("click", () => {
+    if (animId) { stopAnim(); update(); return; }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { state.t = 2; update(); return; }
+    const start = performance.now(), PER_STEP = 1600, PAUSE = 500;
+    $("play").textContent = "Parar";
+    const tick = (now) => {
+      const ms = now - start;
+      // step 1, short pause, step 2
+      const t = ms < PER_STEP ? ms / PER_STEP : ms < PER_STEP + PAUSE ? 1 : 1 + (ms - PER_STEP - PAUSE) / PER_STEP;
+      state.t = Math.min(2, t);
+      renderMath(); draw();
+      if (state.t < 2) animId = requestAnimationFrame(tick); else stopAnim(), update();
+    };
+    state.t = 0;
+    animId = requestAnimationFrame(tick);
+  });
+
+  // redraw on resize and theme change
+  new ResizeObserver(draw).observe(canvas);
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+
+  update();
+})();
+</script>

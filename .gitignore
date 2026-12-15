@@ -1,0 +1,14 @@
+# build output (Cargo.lock IS versioned: this workspace ships binaries)
+/target
+*.profraw
+
+# macOS
+.DS_Store
+
+# editors
+.idea/
+.vscode/
+*.swp
+
+# Claude Code: personal settings stay local; the shared .claude/settings.json is versioned
+.claude/settings.local.json
