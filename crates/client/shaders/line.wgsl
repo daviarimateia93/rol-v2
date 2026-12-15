@@ -2,7 +2,7 @@
 //
 // Uses the same per-frame `Globals` as mesh.wgsl (same buffer, same bind group);
 // only `view_proj` is read here. The struct must stay identical to the one in
-// mesh.wgsl and to its Rust twin in renderer.rs: a test checks the layout.
+// mesh.wgsl and to its Rust twin in src/render/renderer.rs: a test checks the layout.
 
 struct Globals {
     // camera-relative position -> clip space (camera rotation, then reversed-Z projection)

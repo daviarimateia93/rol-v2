@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Reviews a branch or pull request of rol-v2 against docs/CONVENTIONS.md, checking what cargo xtask check cannot (rich-model DDD, denials, domain events, determinism, glossary names, scope of the milestone spec, test coverage, the PR's "New concepts" section). Use before opening or merging a pull request.
+description: Reviews a branch or pull request of rol-v2 against docs/CONVENTIONS.md, checking what cargo xtask check cannot (rich-model DDD, denials, domain events, determinism, the client's layers and render data, glossary names, scope of the milestone spec, test coverage, the PR's "New concepts" section). Use before opening or merging a pull request.
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -28,7 +28,12 @@ Check, in this order:
 3. **Determinism** (section 6) in `rol-sim` and `rol-server`: no system clock, unseeded randomness, IO or
    order-dependent `HashMap` iteration.
 4. **Client and renderer** (section 7): the client decides no rules; wgpu code matches the pinned version;
-   every new shader and GPU struct has its validation and layout tests; no single-platform code.
+   every new shader and GPU struct has its validation and layout tests; no single-platform code. The client's
+   **module layers** (section 7.1): `cargo xtask arch` checks the imports, so look at what it cannot see. A new
+   module sits in the layer its role belongs to, not just any layer that compiles. The renderer receives only
+   plain data in its `RenderFrame` (no game types, callbacks or trait objects that reach back into the game).
+   Camera behavior lives in controllers that produce a `Viewpoint`. The frame phases keep their order (input,
+   update, extract, prepare, record and submit, present). Types are named by role.
 5. **Data, errors, security** (sections 8 and 10): versioned formats, `Result` instead of `panic` for external
    data, no secrets, the economy rules.
 6. **Tests** (section 11): accepted, denied, lifecycle and cancellation paths; exact events; no sleeping on

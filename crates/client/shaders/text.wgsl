@@ -1,7 +1,7 @@
 // Debug text: one instanced quad per character, glyph bits read from a storage buffer.
 //
-// `Screen` has a Rust twin in debug_text.rs; a test checks that their byte
-// layouts match. The glyph packing is described in debug_text.rs (`glyph_words`).
+// `Screen` has a Rust twin in src/render/text.rs; a test checks that their byte
+// layouts match. The glyph packing is described there (`glyph_words`).
 
 struct Screen {
     // image size in pixels

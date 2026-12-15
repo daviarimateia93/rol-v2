@@ -10,15 +10,15 @@
 
 use glam::{Vec2, Vec3};
 
-use crate::debug_lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
-use crate::debug_text::LINE_HEIGHT;
-use crate::offscreen::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, render_frames};
-use crate::renderer::CLEAR_COLOR;
+use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, render_frames};
+use crate::app::session::TEXT_COLOR;
+use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
+use crate::render::CLEAR_COLOR;
+use crate::render::text::LINE_HEIGHT;
 use crate::scene::{
     AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, FAR_CUBE, FAR_CUBE_COLOR, GROUND_COLOR,
     ViewMode, cube_bounds, cube_corners,
 };
-use crate::session::TEXT_COLOR;
 
 /// One second in, at the fixed step of 1/60 s.
 const FRAMES: u32 = 61;
@@ -51,8 +51,9 @@ impl Capture {
     /// or off screen (with a margin, so neighbors can be read).
     fn project(&self, world: Vec3) -> Option<Vec2> {
         let (width, height) = (self.image.width as f32, self.image.height as f32);
-        let relative = world - self.camera.eye();
-        let clip = self.camera.view_proj_relative(width / height) * relative.extend(1.0);
+        let viewpoint = self.camera.viewpoint();
+        let relative = world - viewpoint.eye;
+        let clip = viewpoint.view_proj_relative(width / height) * relative.extend(1.0);
         if clip.w <= 0.0 {
             return None;
         }

@@ -2,16 +2,24 @@
 //! renderer, driven frame by frame. The window and the offscreen renderer
 //! (verification mode, acceptance tests) both use it, so they draw exactly the
 //! same thing; they only differ in where the image goes and where time comes from.
+//!
+//! The phases of a frame (docs/CONVENTIONS.md, section 7), in order:
+//! 1. **input**: applied to the cameras by the caller (the window);
+//! 2. **update**: [`Session::update`] advances the world to a time;
+//! 3. **extract**: [`Session::render`] builds the frame's plain render data (a
+//!    `RenderFrame`) from the scene, the cameras and the debug tools;
+//! 4. **prepare**: the renderer uploads it to the GPU;
+//! 5. **record**: the renderer records the main pass; the caller submits it
+//!    and presents (or reads the image back).
 
 use std::time::Duration;
 
 use glam::{Vec2, Vec3};
 
-use crate::debug_lines::DebugLines;
-use crate::debug_text::{DebugText, GLYPH_SIZE};
-use crate::frame_stats::{FrameReport, FrameTimes, write_overlay};
-use crate::gpu::GpuContext;
-use crate::renderer::{FrameInputs, Lighting, Renderer};
+use crate::debug::stats::{FrameReport, FrameTimes, write_overlay};
+use crate::debug::{DebugLines, DebugText};
+use crate::render::text::GLYPH_SIZE;
+use crate::render::{GpuContext, Lighting, RenderFrame, Renderer};
 use crate::scene::{Cameras, Scene};
 
 /// Debug text color, linear RGB.
@@ -116,7 +124,7 @@ impl Session {
         self.report.average = self.frame_times.average();
         self.report.worst = self.frame_times.worst();
         self.report.gpu = self.renderer.gpu_time(device);
-        write_overlay(&mut self.overlay, &self.report, self.cameras.view);
+        write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
         self.lines.clear();
         self.scene.draw_debug(&mut self.lines);
@@ -128,15 +136,16 @@ impl Session {
             &self.overlay,
         );
 
+        // extract: plain data only, the renderer sees nothing else of the game
         self.renderer.prepare(
             device,
             queue,
-            &FrameInputs {
-                camera: self.cameras.active(),
+            &RenderFrame {
+                viewpoint: self.cameras.active().viewpoint(),
                 lighting: &self.lighting,
-                objects: &self.scene.objects,
-                lines: &self.lines,
-                text: &self.text,
+                meshes: &self.scene.objects,
+                lines: self.lines.vertices(),
+                glyphs: self.text.instances(),
             },
         );
 

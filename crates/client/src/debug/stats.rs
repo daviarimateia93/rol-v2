@@ -5,14 +5,12 @@
 //!   worst of the last second: the average says how fast, the worst says whether
 //!   it stutters.
 //! - **CPU time**: how long our code took to prepare and submit the frame.
-//! - **GPU time**: how long the GPU took to run the main pass (see `gpu_timer`).
+//! - **GPU time**: how long the GPU took to run the main pass (see `render::gpu_timer`).
 //! - **Draw calls and triangles**: how much work was sent to the GPU.
 
 use std::collections::VecDeque;
 use std::fmt::Write;
 use std::time::Duration;
-
-use crate::scene::ViewMode;
 
 /// How far back the average and the worst frame time look.
 pub const WINDOW: Duration = Duration::from_secs(1);
@@ -80,7 +78,9 @@ fn milliseconds(duration: Duration) -> f64 {
 }
 
 /// Writes the overlay text into `out` (cleared first and reused between frames).
-pub fn write_overlay(out: &mut String, report: &FrameReport, view: ViewMode) {
+/// `context` is a line from the caller about what is on screen (the debug tools
+/// know nothing about the scene).
+pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
     out.clear();
     let fps = if report.average.is_zero() {
         0.0
@@ -109,18 +109,7 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, view: ViewMode) {
         "{} draw calls, {} triangles",
         report.draw_calls, report.triangles
     );
-    let _ = writeln!(
-        out,
-        "{} (F: {})",
-        match view {
-            ViewMode::Main => "main scene",
-            ViewMode::Far => "far view, 8 km from the origin",
-        },
-        match view {
-            ViewMode::Main => "far view",
-            ViewMode::Far => "main scene",
-        },
-    );
+    let _ = writeln!(out, "{context}");
     let _ = write!(out, "Café naïve: Latin-1 accents");
 }
 
@@ -165,7 +154,7 @@ mod tests {
             reproducible: false,
         };
         let mut out = String::new();
-        write_overlay(&mut out, &report, ViewMode::Main);
+        write_overlay(&mut out, &report, "main scene");
         assert!(
             out.contains("frame 20.00 ms avg, 25.00 ms worst (50 fps)"),
             "{out}"
@@ -184,7 +173,7 @@ mod tests {
             ..FrameReport::default()
         };
         let mut out = String::new();
-        write_overlay(&mut out, &report, ViewMode::Main);
+        write_overlay(&mut out, &report, "main scene");
         assert!(!out.contains("3.00") && !out.contains("4.00"), "{out}");
         assert!(out.contains("not shown in captures"), "{out}");
     }
@@ -192,7 +181,7 @@ mod tests {
     #[test]
     fn overlay_shows_na_without_gpu_time() {
         let mut out = String::new();
-        write_overlay(&mut out, &FrameReport::default(), ViewMode::Far);
+        write_overlay(&mut out, &FrameReport::default(), "far view");
         assert!(out.contains("gpu n/a"), "{out}");
         assert!(out.contains("far view"), "{out}");
     }

@@ -43,7 +43,7 @@ statistics in the top-left corner.
 | Path | Role |
 |---|---|
 | `crates/protocol` | Client/server messages. No network, no rendering, no rules. |
-| `crates/client` | Window (`winit`), renderer (`wgpu`), camera, input, debug drawing and text, offscreen capture. WGSL shaders in `crates/client/shaders`. |
+| `crates/client` | The game client, in layers: `render` (the GPU, `wgpu`), `debug` (debug lines, text, statistics), `scene` (what is shown, cameras), `app` (window with `winit`, frame loop, verification mode). WGSL shaders in `crates/client/shaders`. |
 | `crates/xtask` | Automation: `cargo xtask check`, `cargo xtask accept` and the architecture rules between crates. |
 | `docs/PLAN.md` | Vision, decisions, architecture, roadmap and open questions. The project's source of truth. |
 | `docs/CONVENTIONS.md` | Rules for how to build: architecture, server DDD, determinism, tests, glossary. |

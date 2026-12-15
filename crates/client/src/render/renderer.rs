@@ -1,5 +1,10 @@
-//! Draws the frame: lit meshes, then debug lines, then debug text, all in one
-//! render pass ("the main pass").
+//! Draws the frame: lit meshes, then lines, then text, all in one render pass
+//! ("the main pass").
+//!
+//! The renderer draws a [`RenderFrame`]: plain data built fresh every frame by the
+//! layers above (a viewpoint, mesh instances, line vertices, glyphs). It never
+//! reads game state and the game never touches wgpu (docs/CONVENTIONS.md,
+//! section 7).
 //!
 //! How the data reaches the shader:
 //! - a *uniform buffer* is a small block of GPU memory with values that are the
@@ -22,14 +27,13 @@ use std::time::Duration;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
-use crate::camera::{OrbitCamera, relative_to_eye};
-use crate::debug_lines::{DebugLines, LineRenderer};
-use crate::debug_text::{DebugText, TextRenderer};
-use crate::gpu_timer::GpuTimer;
-use crate::mesh::{GpuMesh, MeshData, Vertex};
-use crate::scene::SceneObject;
+use super::gpu_timer::GpuTimer;
+use super::lines::{LineRenderer, LineVertex};
+use super::mesh::{GpuMesh, MeshData, Vertex};
+use super::text::{GlyphInstance, TextRenderer};
+use super::viewpoint::{Viewpoint, relative_to_eye};
 
-pub const MESH_SHADER: &str = include_str!("../shaders/mesh.wgsl");
+pub const MESH_SHADER: &str = include_str!("../../shaders/mesh.wgsl");
 
 /// MSAA samples per pixel. 4 is supported for our formats on every backend
 /// (WebGPU guarantees it), and is the usual balance between quality and cost.
@@ -103,13 +107,25 @@ impl Default for Lighting {
     }
 }
 
-/// Everything one frame draws.
-pub struct FrameInputs<'a> {
-    pub camera: &'a OrbitCamera,
+/// One mesh to draw: the 2 m cube (the only mesh until the asset milestones)
+/// reshaped by its model matrix, in world space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshInstance {
+    pub model: Mat4,
+    /// Linear RGB.
+    pub color: Vec3,
+}
+
+/// Everything one frame draws, extracted from the game's state by the layers
+/// above. Plain data: the renderer needs nothing else.
+pub struct RenderFrame<'a> {
+    pub viewpoint: Viewpoint,
     pub lighting: &'a Lighting,
-    pub objects: &'a [SceneObject],
-    pub lines: &'a DebugLines,
-    pub text: &'a DebugText,
+    pub meshes: &'a [MeshInstance],
+    /// In world space; made camera-relative on upload.
+    pub lines: &'a [LineVertex],
+    /// In pixels from the top-left corner of the image.
+    pub glyphs: &'a [GlyphInstance],
 }
 
 /// How much work a frame sent to the GPU.
@@ -277,15 +293,15 @@ impl Renderer {
     }
 
     /// Uploads everything the frame needs: matrices made relative to the camera,
-    /// lighting, debug lines and text.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &FrameInputs) {
+    /// lighting, lines and text.
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &RenderFrame) {
         profiling::scope!("prepare frame");
-        let eye = frame.camera.eye();
+        let eye = frame.viewpoint.eye;
         let aspect_ratio = self.targets.width as f32 / self.targets.height as f32;
         let lighting = frame.lighting;
         let globals = GlobalsUniform {
             view_proj: frame
-                .camera
+                .viewpoint
                 .view_proj_relative(aspect_ratio)
                 .to_cols_array_2d(),
             direction_to_sun: lighting.direction_to_sun.normalize().extend(0.0).to_array(),
@@ -296,7 +312,7 @@ impl Renderer {
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
         // one uniform buffer per object, created the first time it is needed
-        while self.objects.len() < frame.objects.len() {
+        while self.objects.len() < frame.meshes.len() {
             let label = format!("object {}", self.objects.len());
             let uniform_buffer = uniform_buffer::<ObjectUniform>(device, &label);
             let bind_group =
@@ -307,18 +323,18 @@ impl Renderer {
             });
         }
         // the camera moves every frame, so every camera-relative matrix changes too
-        for (object, gpu) in frame.objects.iter().zip(&self.objects) {
-            let uniform = ObjectUniform::new(relative_to_eye(object.model, eye), object.color);
+        for (mesh, gpu) in frame.meshes.iter().zip(&self.objects) {
+            let uniform = ObjectUniform::new(relative_to_eye(mesh.model, eye), mesh.color);
             // the copy is queued and happens before the next submitted commands run
             queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         }
-        self.object_count = frame.objects.len();
+        self.object_count = frame.meshes.len();
 
         self.lines.prepare(device, queue, frame.lines, eye);
         self.text.prepare(
             device,
             queue,
-            frame.text,
+            frame.glyphs,
             self.targets.width,
             self.targets.height,
         );
@@ -578,8 +594,8 @@ mod tests {
     use std::mem::offset_of;
 
     use super::*;
-    use crate::debug_lines::LINE_SHADER;
-    use crate::debug_text::{ScreenUniform, TEXT_SHADER};
+    use crate::render::lines::LINE_SHADER;
+    use crate::render::text::{ScreenUniform, TEXT_SHADER};
 
     fn globals_offsets() -> [(&'static str, usize); 5] {
         [

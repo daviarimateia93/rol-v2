@@ -1,4 +1,5 @@
 //! The interactive mode: a window, mouse and keyboard, time from the clock.
+//! Input is applied here, before the frame's update (docs/CONVENTIONS.md, section 7).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,8 +13,8 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::gpu::{GpuContext, WindowSurface};
-use crate::session::Session;
+use super::session::Session;
+use crate::render::{GpuContext, WindowSurface};
 
 /// Trackpads report scroll in pixels, mouse wheels in lines; this many pixels = 1 line.
 const PIXELS_PER_SCROLL_LINE: f32 = 40.0;

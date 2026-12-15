@@ -83,6 +83,7 @@ a loading screen, connected to the world through portals.
 | `rol-server` does not know `rol-protocol`; translating message ↔ command and event ↔ message happens in `rol-infrastructure` | the protocol is shared with the client and only has primitives; the domain stays 100% pure (the reference's "convert at the boundary" rule, taken all the way) |
 | Aggregates refer to each other only by id; operations record domain events instead of sending messages | in Rust, objects pointing at each other fight the borrow checker; events make the domain testable and deterministic |
 | The client is **presentation**, not DDD: visual mirrors, predicts with `rol-sim`, never decides rules | like the reference's client; authority belongs to the server |
+| `rol-client` in **layers of modules** (decided by the owner during milestone 3): `render` (platform: the GPU; later `input`, `net`, `audio`) < `debug` (tools) < `scene` (presentation; later `ui` with MVVM) < `app` (the program and the frame loop). A module uses only lower layers, peers are independent, `debug` and `scene` never name wgpu or winit; checked by `cargo xtask arch`. The renderer draws a `RenderFrame` of plain data extracted every frame and never reads game state; camera controllers produce a `Viewpoint` (`docs/CONVENTIONS.md`, section 7.1) | the client was a flat list of modules and only crate boundaries were checked; a renderer that knows the game cannot be tested, reused or moved to another thread, and every later milestone (terrain, character, network, UI) would add to the tangle. The same separation as Bevy's extract phase and Unreal's render proxies; the reference's client has the same spirit (views, view models, orchestrators, adapters), adapted to Rust modules |
 
 ### World and LOD
 
@@ -129,7 +130,7 @@ a loading screen, connected to the world through portals.
 | Crate | Role | Status |
 |---|---|---|
 | `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
-| `rol-client` | window, renderer, scene, input, camera, UI | milestone 3 |
+| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 3 |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules), `cargo xtask accept` (GPU acceptance tests) | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)` query, streaming (no GPU) | planned (milestone 5) |
 | `rol-sim` | shared deterministic rules: fixed-step movement, collision with the terrain, formulas | planned (milestone 6) |

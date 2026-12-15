@@ -15,6 +15,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod architecture;
+mod module_layers;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -28,7 +29,8 @@ commands:
   check --quick  format, clippy for this machine only and architecture rules (no tests)
   accept         the GPU acceptance tests (acceptance_..., need a GPU): render offscreen and
                  check pixels
-  arch           only the architecture rules
+  arch           only the architecture rules (between crates, and between the layers of a
+                 crate's modules)
   worktree <branch>
                  git worktree in .claude/worktrees/<branch> of the main copy: resumes the
                  branch if it already exists (locally or on origin), otherwise creates it from
@@ -317,7 +319,10 @@ fn host_target() -> Option<String> {
 
 fn run_architecture() -> bool {
     println!("==> architecture rules");
-    let violations = architecture::check(&workspace_root());
+    let root = workspace_root();
+    let mut violations = architecture::check(&root);
+    // inside crates: the layers between a crate's modules
+    violations.extend(module_layers::check(&root));
     for violation in &violations {
         eprintln!("{violation}");
     }

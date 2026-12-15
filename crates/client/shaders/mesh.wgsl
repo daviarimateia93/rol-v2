@@ -3,7 +3,7 @@
 // Bind groups are split by how often they change:
 //   group 0 = per frame  (camera and light, shared by every draw)
 //   group 1 = per object (where the object is and its color)
-// Every struct here has a Rust twin in renderer.rs; a test checks that their
+// Every struct here has a Rust twin in src/render/renderer.rs; a test checks their
 // byte layouts match.
 //
 // Camera-relative rendering: `model` already has the camera position subtracted

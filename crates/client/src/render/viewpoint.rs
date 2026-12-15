@@ -1,0 +1,264 @@
+//! Where a frame is seen from, and how 3D positions become screen positions.
+//!
+//! A [`Viewpoint`] is all the renderer needs to know about "the camera": a position,
+//! a direction and a field of view. How the camera moves (orbiting, zooming,
+//! following a character) is game behavior and lives in `scene::camera`.
+//!
+//! World convention (used everywhere in the game): right-handed, +Y up,
+//! 1 unit = 1 meter.
+//!
+//! Two techniques keep a large world precise:
+//!
+//! - **Camera-relative rendering.** Positions stay in world space on the CPU, but the
+//!   eye position is subtracted *before* anything reaches the GPU ([`relative_to_eye`]),
+//!   so the GPU only ever sees small numbers (meters away from the camera, not
+//!   kilometers away from the origin). The view matrix then only rotates:
+//!   [`Viewpoint::view_proj_relative`]. Subtracting two nearby `f32` values is exact;
+//!   multiplying a matrix by a point 8 km away is not (each product rounds at the
+//!   scale of 8000, about half a millimeter), and that rounding changes every frame
+//!   as the camera moves: vertex jitter.
+//! - **Reversed-Z with an infinite far plane.** Depth is 1 at the near plane and goes
+//!   towards 0 far away (`depth = near / distance`), never reaching 0 at any finite
+//!   distance. A normal projection spends almost all of the [0, 1] range right in front
+//!   of the camera; floats are far more precise near 0 than near 1, so putting the far
+//!   distances near 0 spreads the precision evenly. The depth buffer is cleared to 0 and
+//!   compared with `Greater` (closer = bigger).
+//!
+//! The projection matches what wgpu (like DirectX, Metal and Vulkan) expects:
+//! clip-space depth in [0, 1].
+
+use glam::{Mat4, Vec3};
+
+/// The near plane, in meters. Depth is exactly 1 here.
+pub const NEAR: f32 = 0.1;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewpoint {
+    /// The camera position in world space.
+    pub eye: Vec3,
+    /// Unit vector the camera looks along.
+    pub forward: Vec3,
+    /// Vertical field of view, in radians.
+    pub vertical_fov: f32,
+}
+
+impl Viewpoint {
+    /// The camera's rotation only: turns world directions so the camera looks
+    /// down -Z. Applied to positions already made relative to the eye.
+    pub fn rotation(&self) -> Mat4 {
+        glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.forward, Vec3::Y)
+    }
+
+    /// View space to clip space: perspective (far things get smaller) with
+    /// reversed-Z and no far plane.
+    pub fn projection(&self, aspect_ratio: f32) -> Mat4 {
+        glam::camera::rh::proj::directx::perspective_infinite_reverse(
+            self.vertical_fov,
+            aspect_ratio,
+            NEAR,
+        )
+    }
+
+    /// Camera-relative view-projection: takes `world_position - eye` (not a world
+    /// position) to clip space. Read right to left: rotate, then project.
+    pub fn view_proj_relative(&self, aspect_ratio: f32) -> Mat4 {
+        self.projection(aspect_ratio) * self.rotation()
+    }
+}
+
+/// Makes an object's model matrix camera-relative: the same scale and rotation,
+/// with the translation measured from the eye instead of the world origin.
+/// The subtraction is the only step that sees world-sized numbers, and it is exact.
+pub fn relative_to_eye(model: Mat4, eye: Vec3) -> Mat4 {
+    let mut relative = model;
+    relative.w_axis = (model.w_axis.truncate() - eye).extend(1.0);
+    relative
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::{FRAC_PI_4, TAU};
+
+    use super::*;
+    use glam::{DVec3, Vec4};
+
+    /// NDC position of a world point, through the camera-relative path.
+    fn project(viewpoint: &Viewpoint, aspect_ratio: f32, world: Vec3) -> Vec3 {
+        let clip = viewpoint.view_proj_relative(aspect_ratio) * (world - viewpoint.eye).extend(1.0);
+        clip.truncate() / clip.w
+    }
+
+    /// A camera at the origin looking down -Z, to test depth along the view axis.
+    fn looking_down_minus_z() -> Viewpoint {
+        Viewpoint {
+            eye: Vec3::ZERO,
+            forward: Vec3::NEG_Z,
+            vertical_fov: FRAC_PI_4,
+        }
+    }
+
+    #[test]
+    fn reversed_z_puts_the_near_plane_at_depth_one() {
+        let depth = project(&looking_down_minus_z(), 1.0, Vec3::new(0.0, 0.0, -NEAR)).z;
+        assert!(
+            (depth - 1.0).abs() < 1e-6,
+            "depth at the near plane = {depth}"
+        );
+    }
+
+    #[test]
+    fn reversed_z_depth_shrinks_with_distance() {
+        let viewpoint = looking_down_minus_z();
+        let depths: Vec<f32> = [0.5, 2.0, 10.0, 100.0, 1_000.0, 8_000.0]
+            .iter()
+            .map(|&distance| project(&viewpoint, 1.0, Vec3::new(0.0, 0.0, -distance)).z)
+            .collect();
+        for pair in depths.windows(2) {
+            assert!(pair[0] > pair[1], "depth does not shrink: {depths:?}");
+        }
+    }
+
+    #[test]
+    fn reversed_z_depth_stays_above_zero_at_any_finite_distance() {
+        let viewpoint = looking_down_minus_z();
+        for distance in [1e3, 1e5, 1e7, 1e9] {
+            let depth = project(&viewpoint, 1.0, Vec3::new(0.0, 0.0, -distance)).z;
+            assert!(depth > 0.0, "depth at {distance} m = {depth}");
+        }
+    }
+
+    #[test]
+    fn the_point_looked_at_lands_in_the_center_and_up_stays_up() {
+        let viewpoint = Viewpoint {
+            eye: Vec3::new(3.0, 4.0, 5.0),
+            forward: Vec3::new(-3.0, -3.0, -5.0).normalize(),
+            vertical_fov: FRAC_PI_4,
+        };
+        let looked_at = viewpoint.eye + viewpoint.forward * 7.0;
+        let center = project(&viewpoint, 16.0 / 9.0, looked_at);
+        assert!(center.x.abs() < 1e-5 && center.y.abs() < 1e-5, "{center}");
+        assert!(project(&viewpoint, 16.0 / 9.0, looked_at + Vec3::Y).y > 0.0);
+    }
+
+    // Camera-relative rendering.
+
+    /// A viewpoint orbiting `target`, like the orbit camera (computed here so the
+    /// renderer's tests do not depend on the scene's camera).
+    fn orbiting(target: Vec3, yaw: f32, pitch: f32, distance: f32) -> Viewpoint {
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = pitch.sin_cos();
+        let offset = Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw);
+        Viewpoint {
+            eye: target + offset * distance,
+            forward: -offset,
+            vertical_fov: FRAC_PI_4,
+        }
+    }
+
+    /// The usual way: a view matrix that contains the eye position, applied to
+    /// world positions. What the GPU computed before milestone 3.
+    fn absolute_view(viewpoint: &Viewpoint) -> Mat4 {
+        glam::camera::rh::view::look_to_mat4(viewpoint.eye, viewpoint.forward, Vec3::Y)
+    }
+
+    #[test]
+    fn relative_and_absolute_paths_agree_near_the_origin() {
+        let viewpoint = orbiting(Vec3::Y, 0.6, 0.45, 12.0);
+        let model = Mat4::from_translation(Vec3::new(1.5, 0.5, -2.0)) * Mat4::from_rotation_y(0.7);
+        let view_proj_absolute = viewpoint.projection(1.5) * absolute_view(&viewpoint);
+        let view_proj_relative = viewpoint.view_proj_relative(1.5);
+        let model_relative = relative_to_eye(model, viewpoint.eye);
+        for corner in [Vec3::ONE, Vec3::NEG_ONE, Vec3::new(1.0, -1.0, 1.0)] {
+            let point = corner.extend(1.0);
+            let absolute: Vec4 = view_proj_absolute * (model * point);
+            let relative = view_proj_relative * (model_relative * point);
+            assert!(
+                (absolute - relative).abs().max_element() < 1e-4,
+                "{absolute} vs {relative}"
+            );
+        }
+    }
+
+    /// The exact view-space position of `model * corner`, computed in f64 from the
+    /// same f32 inputs (the eye, and the angles the direction comes from): the
+    /// reference both f32 paths are compared against.
+    fn exact_view_position(eye: Vec3, yaw: f32, pitch: f32, model: Mat4, corner: Vec3) -> DVec3 {
+        let (sin_yaw, cos_yaw) = f64::from(yaw).sin_cos();
+        let (sin_pitch, cos_pitch) = f64::from(pitch).sin_cos();
+        let forward = -DVec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw);
+        let view = glam::dcamera::rh::view::look_to_mat4(eye.as_dvec3(), forward, DVec3::Y);
+        let world = model.as_dmat4().transform_point3(corner.as_dvec3());
+        view.transform_point3(world)
+    }
+
+    /// The worst view-space error, in meters, of each f32 path while the camera orbits
+    /// (several distances and heights) around a spinning cube 8 km from the origin:
+    /// (absolute, relative).
+    fn worst_errors_8_km_from_the_origin() -> (f64, f64) {
+        let center = Vec3::new(5000.0, 2.0, -6245.0);
+        assert!(
+            (center.length() - 8000.0).abs() < 1.0,
+            "the test is about 8 km"
+        );
+        let corners: Vec<Vec3> = (0..8)
+            .map(|i| {
+                Vec3::new(
+                    if i & 1 == 0 { -1.0 } else { 1.0 },
+                    if i & 2 == 0 { -1.0 } else { 1.0 },
+                    if i & 4 == 0 { -1.0 } else { 1.0 },
+                )
+            })
+            .collect();
+        let (mut worst_absolute, mut worst_relative) = (0.0_f64, 0.0_f64);
+        // the orbit camera's distance limits and a range of heights
+        for distance in [2.0, 12.0, 30.0] {
+            for pitch in [-0.3, 0.45, 1.2] {
+                for step in 0..360 {
+                    let yaw = step as f32 * TAU / 360.0;
+                    let viewpoint = orbiting(center, yaw, pitch, distance);
+                    let model =
+                        Mat4::from_translation(center) * Mat4::from_rotation_y(step as f32 * 0.05);
+                    let absolute_view = absolute_view(&viewpoint);
+                    let relative_view = viewpoint.rotation();
+                    let model_relative = relative_to_eye(model, viewpoint.eye);
+                    for &corner in &corners {
+                        let exact = exact_view_position(viewpoint.eye, yaw, pitch, model, corner);
+                        // what the GPU does in each path: model first, then the view
+                        let absolute =
+                            absolute_view.transform_point3(model.transform_point3(corner));
+                        let relative =
+                            relative_view.transform_point3(model_relative.transform_point3(corner));
+                        worst_absolute = worst_absolute.max(absolute.as_dvec3().distance(exact));
+                        worst_relative = worst_relative.max(relative.as_dvec3().distance(exact));
+                    }
+                }
+            }
+        }
+        (worst_absolute, worst_relative)
+    }
+
+    #[test]
+    fn camera_relative_keeps_sub_millimeter_precision_8_km_from_the_origin() {
+        let (worst_absolute, worst_relative) = worst_errors_8_km_from_the_origin();
+        assert!(
+            worst_relative < 0.001,
+            "relative path is off by {worst_relative} m"
+        );
+        assert!(
+            worst_absolute > 0.001,
+            "the absolute path was expected to lose precision, worst error {worst_absolute} m"
+        );
+    }
+
+    #[test]
+    fn exact_reference_matches_f64_matrices() {
+        // sanity check of the reference itself, near the origin where f32 is fine
+        let (yaw, pitch) = (0.6, 0.45);
+        let viewpoint = orbiting(Vec3::Y, yaw, pitch, 12.0);
+        let model = Mat4::from_rotation_x(0.3);
+        let exact = exact_view_position(viewpoint.eye, yaw, pitch, model, Vec3::ONE);
+        let f32_path =
+            absolute_view(&viewpoint).transform_point3(model.transform_point3(Vec3::ONE));
+        assert!(exact.distance(f32_path.as_dvec3()) < 1e-5);
+    }
+}

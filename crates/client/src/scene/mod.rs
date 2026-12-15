@@ -1,16 +1,23 @@
-//! The test scene: the cubes of milestone 2, a spinning cube 8 km from the origin
-//! (the far-origin view), their debug shapes, and the cameras that look at them.
+//! Layer 3, presentation: what the world looks like (docs/CONVENTIONS.md, section 7).
+//!
+//! For now the test scene: the cubes of milestone 2, a spinning cube 8 km from the
+//! origin (the far-origin view), their debug shapes, and the cameras that look at
+//! them. Later this is where the visual mirrors of server entities, the terrain's
+//! presentation and the character's camera live. No GPU types here: the scene
+//! hands plain render data ([`MeshInstance`]) to the renderer.
 //!
 //! Everything here is plain data driven by a time in seconds, so the window (clock
 //! time) and the verification mode (fixed time step) show exactly the same scene
 //! for the same time.
 
-use std::f32::consts::TAU;
+pub mod camera;
 
 use glam::{Mat4, Vec3};
 
-use crate::camera::OrbitCamera;
-use crate::debug_lines::DebugLines;
+pub use camera::{Cameras, OrbitCamera, ViewMode};
+
+use crate::debug::DebugLines;
+use crate::render::MeshInstance;
 
 // Indices into `Scene::objects`.
 pub const GROUND: usize = 0;
@@ -33,25 +40,16 @@ pub const SPHERE_COLOR: Vec3 = Vec3::new(0.2, 0.9, 1.0);
 pub const GROUND_COLOR: Vec3 = Vec3::new(0.30, 0.45, 0.25);
 pub const BURIED_CUBE_COLOR: Vec3 = Vec3::new(0.80, 0.55, 0.30);
 pub const FAR_CUBE_COLOR: Vec3 = Vec3::new(0.15, 0.65, 0.70);
-/// How fast the far view's camera circles by itself, in radians per second.
-pub const FAR_ORBIT_SPEED: f32 = 0.3;
 
-/// One drawable object: the 2 m cube reshaped by its model matrix (world space).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SceneObject {
-    pub model: Mat4,
-    /// Linear RGB.
-    pub color: Vec3,
-}
-
+/// Every object is the 2 m cube reshaped by its model matrix (world space).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
-    pub objects: Vec<SceneObject>,
+    pub objects: Vec<MeshInstance>,
 }
 
 impl Default for Scene {
     fn default() -> Self {
-        let mut objects = [SceneObject {
+        let mut objects = [MeshInstance {
             model: Mat4::IDENTITY,
             color: Vec3::ZERO,
         }; OBJECT_COUNT];
@@ -59,18 +57,18 @@ impl Default for Scene {
         // rotate, then move into place.
 
         // 20 x 0.2 x 20 m slab whose top face is at y = 0
-        objects[GROUND] = SceneObject {
+        objects[GROUND] = MeshInstance {
             model: Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0))
                 * Mat4::from_scale(Vec3::new(10.0, 0.1, 10.0)),
             color: GROUND_COLOR,
         };
         // half sunk into the ground: the depth buffer cuts it exactly at y = 0
-        objects[BURIED_CUBE] = SceneObject {
+        objects[BURIED_CUBE] = MeshInstance {
             model: Mat4::from_translation(Vec3::new(3.5, 0.4, -1.5)) * Mat4::from_rotation_y(0.5),
             color: BURIED_CUBE_COLOR,
         };
         // non-uniform scale: tests the normal matrix
-        objects[PILLAR] = SceneObject {
+        objects[PILLAR] = MeshInstance {
             model: Mat4::from_translation(Vec3::new(-3.0, 2.0, 1.0))
                 * Mat4::from_scale(Vec3::new(0.5, 2.0, 0.5)),
             color: Vec3::new(0.55, 0.55, 0.65),
@@ -141,65 +139,6 @@ pub fn cube_bounds(model: Mat4) -> (Vec3, Vec3) {
         )
 }
 
-/// Which object the camera looks at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewMode {
-    Main,
-    Far,
-}
-
-/// One orbit camera per view; `F` switches between them.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Cameras {
-    pub main: OrbitCamera,
-    pub far: OrbitCamera,
-    pub view: ViewMode,
-}
-
-impl Default for Cameras {
-    fn default() -> Self {
-        Self {
-            main: OrbitCamera::default(),
-            far: OrbitCamera {
-                target: FAR_CUBE_CENTER,
-                ..OrbitCamera::default()
-            },
-            view: ViewMode::Main,
-        }
-    }
-}
-
-impl Cameras {
-    pub fn active(&self) -> &OrbitCamera {
-        match self.view {
-            ViewMode::Main => &self.main,
-            ViewMode::Far => &self.far,
-        }
-    }
-
-    pub fn active_mut(&mut self) -> &mut OrbitCamera {
-        match self.view {
-            ViewMode::Main => &mut self.main,
-            ViewMode::Far => &mut self.far,
-        }
-    }
-
-    pub fn toggle(&mut self) {
-        self.view = match self.view {
-            ViewMode::Main => ViewMode::Far,
-            ViewMode::Far => ViewMode::Main,
-        };
-    }
-
-    /// Advances the camera motion that depends on time: in the far view the
-    /// camera circles by itself, so jitter would show without touching the mouse.
-    pub fn advance(&mut self, dt: f32) {
-        if self.view == ViewMode::Far {
-            self.far.yaw = (self.far.yaw + dt * FAR_ORBIT_SPEED).rem_euclid(TAU);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,20 +175,5 @@ mod tests {
         second.set_time(0.3);
         second.set_time(1.5);
         assert_eq!(first, second);
-    }
-
-    #[test]
-    fn far_view_orbits_by_itself_and_the_main_view_does_not() {
-        let mut cameras = Cameras::default();
-        cameras.advance(1.0);
-        assert_eq!(cameras, Cameras::default());
-
-        cameras.toggle();
-        assert_eq!(cameras.view, ViewMode::Far);
-        assert_eq!(cameras.active().target, FAR_CUBE_CENTER);
-        let yaw = cameras.far.yaw;
-        cameras.advance(1.0);
-        assert!((cameras.far.yaw - (yaw + FAR_ORBIT_SPEED)).abs() < 1e-6);
-        assert_eq!(cameras.far.distance, OrbitCamera::default().distance);
     }
 }

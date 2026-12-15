@@ -15,15 +15,15 @@
 //!
 //! The fragment shader finds which glyph cell the pixel falls in and discards it
 //! when that bit is 0. Text is drawn last and is not depth-tested, so it is always
-//! on top. Developer-only: plain English, never player-facing (no localization).
+//! on top. Laying out strings into glyphs is done by the debug tools
+//! (`debug::DebugText`). Developer-only text: plain English, never player-facing.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec2, Vec3};
 
-use crate::renderer::{DEPTH_FORMAT, SAMPLE_COUNT};
-use crate::stream_buffer::StreamBuffer;
+use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT};
+use super::stream_buffer::StreamBuffer;
 
-pub const TEXT_SHADER: &str = include_str!("../shaders/text.wgsl");
+pub const TEXT_SHADER: &str = include_str!("../../shaders/text.wgsl");
 
 /// Glyph width and height in font pixels (before scaling).
 pub const GLYPH_SIZE: u32 = 8;
@@ -41,7 +41,7 @@ pub const GLYPH_COUNT: usize = BASIC_GLYPHS + LATIN1_GLYPHS + 1;
 pub const FALLBACK_GLYPH: u32 = (BASIC_GLYPHS + LATIN1_GLYPHS) as u32;
 const FALLBACK_BITMAP: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
 /// Characters reserved up front: a full statistics overlay fits without growing.
-const INITIAL_CHARACTERS: usize = 1024;
+pub const INITIAL_CHARACTERS: usize = 1024;
 
 /// The glyph index of a character in the glyph buffer.
 pub fn glyph_index(character: char) -> u32 {
@@ -63,6 +63,12 @@ fn glyph_bitmap(glyph: u32) -> [u8; 8] {
     } else {
         FALLBACK_BITMAP
     }
+}
+
+/// Whether a glyph has any pixel (a space or a no-break space has none, so it
+/// needs no quad).
+pub fn glyph_is_visible(glyph: u32) -> bool {
+    glyph_bitmap(glyph) != [0; 8]
 }
 
 /// The contents of the glyph storage buffer: two `u32` per glyph, rows 0-3 in the
@@ -114,54 +120,6 @@ impl GlyphInstance {
     };
 }
 
-/// Collects the text of one frame as glyph quads.
-pub struct DebugText {
-    instances: Vec<GlyphInstance>,
-}
-
-impl Default for DebugText {
-    fn default() -> Self {
-        Self {
-            instances: Vec::with_capacity(INITIAL_CHARACTERS),
-        }
-    }
-}
-
-impl DebugText {
-    /// Lays out `text` from `top_left` (pixels), `scale` screen pixels per font
-    /// pixel. `\n` starts a new line; spaces move the pen but draw nothing.
-    pub fn text(&mut self, top_left: Vec2, scale: u32, color: Vec3, text: &str) {
-        let advance = (GLYPH_SIZE * scale) as f32;
-        let line_height = (LINE_HEIGHT * scale) as f32;
-        let mut pen = top_left;
-        for character in text.chars() {
-            if character == '\n' {
-                pen = Vec2::new(top_left.x, pen.y + line_height);
-                continue;
-            }
-            let glyph = glyph_index(character);
-            if glyph_bitmap(glyph) != [0; 8] {
-                self.instances.push(GlyphInstance {
-                    position: pen.to_array(),
-                    glyph,
-                    scale,
-                    color: color.to_array(),
-                });
-            }
-            pen.x += advance;
-        }
-    }
-
-    /// Forgets this frame's text but keeps the memory for the next frame.
-    pub fn clear(&mut self) {
-        self.instances.clear();
-    }
-
-    pub fn instances(&self) -> &[GlyphInstance] {
-        &self.instances
-    }
-}
-
 /// Rust twin of `Screen` in text.wgsl.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -171,7 +129,7 @@ pub struct ScreenUniform {
     pub unused: [f32; 2],
 }
 
-/// Draws a [`DebugText`] collector on the GPU.
+/// The text pipeline, its glyph buffer and its per-frame instance buffer.
 pub struct TextRenderer {
     pipeline: wgpu::RenderPipeline,
     screen_buffer: wgpu::Buffer,
@@ -287,7 +245,7 @@ impl TextRenderer {
             bind_group,
             instance_buffer: StreamBuffer::new(
                 device,
-                "debug text instances",
+                "text instances",
                 wgpu::BufferUsages::VERTEX,
                 (INITIAL_CHARACTERS * size_of::<GlyphInstance>()) as u64,
             ),
@@ -299,19 +257,19 @@ impl TextRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        text: &DebugText,
+        glyphs: &[GlyphInstance],
         width: u32,
         height: u32,
     ) {
-        profiling::scope!("upload debug text");
+        profiling::scope!("upload text");
         let screen = ScreenUniform {
             size: [width as f32, height as f32],
             unused: [0.0; 2],
         };
         queue.write_buffer(&self.screen_buffer, 0, bytemuck::bytes_of(&screen));
         self.instance_buffer
-            .write(device, queue, bytemuck::cast_slice(text.instances()));
-        self.instance_count = text.instances().len() as u32;
+            .write(device, queue, bytemuck::cast_slice(glyphs));
+        self.instance_count = glyphs.len() as u32;
     }
 
     /// Records the draw. Returns the number of draw calls and triangles.
@@ -332,15 +290,6 @@ impl TextRenderer {
 mod tests {
     use super::*;
 
-    const WHITE: Vec3 = Vec3::ONE;
-
-    fn positions(text: &DebugText) -> Vec<[f32; 2]> {
-        text.instances()
-            .iter()
-            .map(|glyph| glyph.position)
-            .collect()
-    }
-
     #[test]
     fn glyph_instance_is_tightly_packed() {
         assert_eq!(size_of::<GlyphInstance>(), 28);
@@ -351,44 +300,12 @@ mod tests {
 
     #[test]
     fn glyph_instance_matches_the_shader_inputs() {
-        crate::renderer::assert_vertex_inputs_match(
+        crate::render::renderer::assert_vertex_inputs_match(
             "text.wgsl",
             TEXT_SHADER,
             "vs_main",
             GlyphInstance::LAYOUT.attributes,
         );
-    }
-
-    #[test]
-    fn layout_places_one_quad_per_visible_character() {
-        let mut text = DebugText::default();
-        // scale 2: each character is 16 px wide, each line 20 px tall
-        text.text(Vec2::new(10.0, 20.0), 2, WHITE, "Ab c\n d");
-        assert_eq!(
-            positions(&text),
-            [[10.0, 20.0], [26.0, 20.0], [58.0, 20.0], [26.0, 40.0]],
-            "the spaces move the pen without drawing"
-        );
-        let glyphs: Vec<u32> = text.instances().iter().map(|g| g.glyph).collect();
-        assert_eq!(glyphs, ['A', 'b', 'c', 'd'].map(|c| c as u32));
-        assert!(text.instances().iter().all(|g| g.scale == 2));
-    }
-
-    #[test]
-    fn empty_lines_still_advance() {
-        let mut text = DebugText::default();
-        text.text(Vec2::ZERO, 1, WHITE, "a\n\nb");
-        assert_eq!(positions(&text), [[0.0, 0.0], [0.0, 20.0]]);
-    }
-
-    #[test]
-    fn clearing_keeps_the_capacity() {
-        let mut text = DebugText::default();
-        text.text(Vec2::ZERO, 1, WHITE, &"x".repeat(5000));
-        let capacity = text.instances.capacity();
-        text.clear();
-        assert!(text.instances().is_empty());
-        assert_eq!(text.instances.capacity(), capacity);
     }
 
     #[test]
@@ -411,10 +328,8 @@ mod tests {
             assert_eq!(glyph_index(character), FALLBACK_GLYPH, "{character:?}");
         }
         assert_ne!(glyph_bitmap(FALLBACK_GLYPH), [0; 8]);
-
-        let mut text = DebugText::default();
-        text.text(Vec2::ZERO, 1, WHITE, "€");
-        assert_eq!(text.instances().len(), 1, "the fallback glyph is drawn");
+        assert!(glyph_is_visible(FALLBACK_GLYPH));
+        assert!(!glyph_is_visible(glyph_index(' ')));
     }
 
     #[test]
