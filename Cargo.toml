@@ -22,6 +22,14 @@ glam = "0.34"
 bytemuck = { version = "1", features = ["derive"] }
 # same major as wgpu's own naga, so tests validate shaders with the exact compiler the game uses
 naga = { version = "31", features = ["wgsl-in"] }
+# debug text glyphs (milestone 3, D2); only the `legacy` byte arrays are used, no std needed
+font8x8 = { version = "0.3.1", default-features = false }
+# profiling scopes; the backend is chosen by a feature (milestone 3, D1). No proc macros: wgpu
+# uses it the same way
+profiling = { version = "1.0.18", default-features = false }
+# the profiler's server: exact, because it must speak the protocol of puffin_viewer 0.23.0
+# (both on puffin 0.20, docs/PLAN.md)
+puffin_http = "=0.17.0"
 
 # Project-wide lints (see docs/CONVENTIONS.md). Every crate opts in with `[lints] workspace = true`.
 # `cargo xtask check` runs clippy with `-D warnings`, so every "warn" here blocks a merge.

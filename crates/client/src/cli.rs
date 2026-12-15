@@ -1,0 +1,187 @@
+//! Command-line options.
+//!
+//! Without options the client opens its window. The verification mode renders a
+//! fixed number of frames without a window, writes the last one to a BMP file and
+//! exits: how an agent (or a test) sees a frame without a screen or a mouse.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use crate::scene::ViewMode;
+
+pub const USAGE: &str = "\
+usage: rol-client                                  open the window
+       rol-client --frames <N> --capture <file.bmp> [--far]
+                                                   render N frames offscreen (1/60 s each),
+                                                   write the last one as BMP and exit;
+                                                   --far looks at the cube 8 km away";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Window,
+    Capture(CaptureOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureOptions {
+    pub frames: u32,
+    pub path: PathBuf,
+    pub view: ViewMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliError {
+    UnknownOption(String),
+    MissingValue(&'static str),
+    BadFrameCount(String),
+    NotBmp(PathBuf),
+    Repeated(&'static str),
+    /// `--frames` and `--capture` only make sense together.
+    Incomplete,
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownOption(option) => write!(f, "unknown option {option:?}"),
+            Self::MissingValue(option) => write!(f, "{option} needs a value"),
+            Self::BadFrameCount(value) => {
+                write!(
+                    f,
+                    "--frames needs a whole number of at least 1, got {value:?}"
+                )
+            }
+            Self::NotBmp(path) => write!(f, "--capture writes a .bmp file, got {path:?}"),
+            Self::Repeated(option) => write!(f, "{option} was given twice"),
+            Self::Incomplete => write!(f, "--frames, --capture and --far go together"),
+        }
+    }
+}
+
+/// Parses the arguments after the program name.
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, CliError> {
+    let mut frames = None;
+    let mut path = None;
+    let mut far = false;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--frames" => {
+                let value = args.next().ok_or(CliError::MissingValue("--frames"))?;
+                let count = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&count| count >= 1)
+                    .ok_or(CliError::BadFrameCount(value))?;
+                if frames.replace(count).is_some() {
+                    return Err(CliError::Repeated("--frames"));
+                }
+            }
+            "--capture" => {
+                let value = PathBuf::from(args.next().ok_or(CliError::MissingValue("--capture"))?);
+                let is_bmp = value
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("bmp"));
+                if !is_bmp {
+                    return Err(CliError::NotBmp(value));
+                }
+                if path.replace(value).is_some() {
+                    return Err(CliError::Repeated("--capture"));
+                }
+            }
+            "--far" => {
+                if far {
+                    return Err(CliError::Repeated("--far"));
+                }
+                far = true;
+            }
+            _ => return Err(CliError::UnknownOption(arg)),
+        }
+    }
+    match (frames, path) {
+        (None, None) if !far => Ok(Mode::Window),
+        (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
+            frames,
+            path,
+            view: if far { ViewMode::Far } else { ViewMode::Main },
+        })),
+        _ => Err(CliError::Incomplete),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_str(args: &str) -> Result<Mode, CliError> {
+        parse(args.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn no_options_open_the_window() {
+        assert_eq!(parse_str(""), Ok(Mode::Window));
+    }
+
+    #[test]
+    fn capture_options_parse_in_any_order() {
+        let expected = Mode::Capture(CaptureOptions {
+            frames: 120,
+            path: PathBuf::from("out.bmp"),
+            view: ViewMode::Main,
+        });
+        assert_eq!(
+            parse_str("--frames 120 --capture out.bmp"),
+            Ok(expected.clone())
+        );
+        assert_eq!(parse_str("--capture out.bmp --frames 120"), Ok(expected));
+    }
+
+    #[test]
+    fn far_selects_the_far_view() {
+        let Ok(Mode::Capture(options)) = parse_str("--far --frames 1 --capture far.BMP") else {
+            panic!("expected a capture");
+        };
+        assert_eq!(options.view, ViewMode::Far);
+        assert_eq!(options.frames, 1);
+    }
+
+    #[test]
+    fn bad_values_are_rejected() {
+        let cases = [
+            (
+                "--frames 0 --capture a.bmp",
+                CliError::BadFrameCount("0".into()),
+            ),
+            (
+                "--frames -3 --capture a.bmp",
+                CliError::BadFrameCount("-3".into()),
+            ),
+            (
+                "--frames ten --capture a.bmp",
+                CliError::BadFrameCount("ten".into()),
+            ),
+            ("--frames", CliError::MissingValue("--frames")),
+            ("--frames 2 --capture", CliError::MissingValue("--capture")),
+            (
+                "--frames 2 --capture a.png",
+                CliError::NotBmp("a.png".into()),
+            ),
+            ("--frames 2 --capture a", CliError::NotBmp("a".into())),
+            (
+                "--frames 2 --frames 3 --capture a.bmp",
+                CliError::Repeated("--frames"),
+            ),
+            (
+                "--frames 2 --far --far --capture a.bmp",
+                CliError::Repeated("--far"),
+            ),
+            ("--frames 2", CliError::Incomplete),
+            ("--capture a.bmp", CliError::Incomplete),
+            ("--far", CliError::Incomplete),
+            ("--fast", CliError::UnknownOption("--fast".into())),
+        ];
+        for (args, expected) in cases {
+            assert_eq!(parse_str(args), Err(expected), "{args}");
+        }
+    }
+}

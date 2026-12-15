@@ -1,0 +1,176 @@
+//! Frame statistics shown on screen with the debug text.
+//!
+//! - **Frame time**: from the start of one frame to the start of the next, as the
+//!   player feels it (includes waiting for vsync). Shown as the average and the
+//!   worst of the last second: the average says how fast, the worst says whether
+//!   it stutters.
+//! - **CPU time**: how long our code took to prepare and submit the frame.
+//! - **GPU time**: how long the GPU took to run the main pass (see `gpu_timer`).
+//! - **Draw calls and triangles**: how much work was sent to the GPU.
+
+use std::collections::VecDeque;
+use std::fmt::Write;
+use std::time::Duration;
+
+use crate::scene::ViewMode;
+
+/// How far back the average and the worst frame time look.
+pub const WINDOW: Duration = Duration::from_secs(1);
+
+/// The frame times of the last [`WINDOW`].
+pub struct FrameTimes {
+    times: VecDeque<Duration>,
+    total: Duration,
+}
+
+impl Default for FrameTimes {
+    fn default() -> Self {
+        Self {
+            // a second at 240 fps, so a fast display does not grow it either
+            times: VecDeque::with_capacity(256),
+            total: Duration::ZERO,
+        }
+    }
+}
+
+impl FrameTimes {
+    pub fn record(&mut self, frame_time: Duration) {
+        self.times.push_back(frame_time);
+        self.total += frame_time;
+        // drop the oldest frames while the rest still cover the whole window
+        while let Some(&oldest) = self.times.front() {
+            if self.total - oldest < WINDOW {
+                break;
+            }
+            self.total -= oldest;
+            self.times.pop_front();
+        }
+    }
+
+    pub fn average(&self) -> Duration {
+        match self.times.len() {
+            0 => Duration::ZERO,
+            count => self.total / count as u32,
+        }
+    }
+
+    pub fn worst(&self) -> Duration {
+        self.times.iter().copied().max().unwrap_or_default()
+    }
+}
+
+/// Everything the overlay shows about one frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameReport {
+    pub average: Duration,
+    pub worst: Duration,
+    pub cpu: Duration,
+    /// `None` when the GPU cannot time passes (no `TIMESTAMP_QUERY`) or no
+    /// measurement has arrived yet.
+    pub gpu: Option<Duration>,
+    pub draw_calls: u32,
+    pub triangles: u32,
+}
+
+fn milliseconds(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+/// Writes the overlay text into `out` (cleared first and reused between frames).
+pub fn write_overlay(out: &mut String, report: &FrameReport, view: ViewMode) {
+    out.clear();
+    let fps = if report.average.is_zero() {
+        0.0
+    } else {
+        1.0 / report.average.as_secs_f64()
+    };
+    // writing into a String cannot fail
+    let _ = writeln!(
+        out,
+        "frame {:.2} ms avg, {:.2} ms worst ({fps:.0} fps)",
+        milliseconds(report.average),
+        milliseconds(report.worst),
+    );
+    let _ = write!(out, "cpu {:.2} ms, gpu ", milliseconds(report.cpu));
+    let _ = match report.gpu {
+        Some(gpu) => writeln!(out, "{:.2} ms", milliseconds(gpu)),
+        None => writeln!(out, "n/a"),
+    };
+    let _ = writeln!(
+        out,
+        "{} draw calls, {} triangles",
+        report.draw_calls, report.triangles
+    );
+    let _ = writeln!(
+        out,
+        "{} (F: {})",
+        match view {
+            ViewMode::Main => "main scene",
+            ViewMode::Far => "far view, 8 km from the origin",
+        },
+        match view {
+            ViewMode::Main => "far view",
+            ViewMode::Far => "main scene",
+        },
+    );
+    let _ = write!(out, "Café naïve: Latin-1 accents");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn average_and_worst_cover_the_last_second() {
+        let mut times = FrameTimes::default();
+        times.record(MS * 500); // old: will leave the window
+        for _ in 0..100 {
+            times.record(MS * 10);
+        }
+        // the last 100 frames already fill the second, the 500 ms frame is gone
+        assert_eq!(times.average(), MS * 10);
+        assert_eq!(times.worst(), MS * 10);
+
+        times.record(MS * 40);
+        assert_eq!(times.worst(), MS * 40);
+        assert!(times.average() > MS * 10);
+    }
+
+    #[test]
+    fn no_frames_means_zero() {
+        let times = FrameTimes::default();
+        assert_eq!(times.average(), Duration::ZERO);
+        assert_eq!(times.worst(), Duration::ZERO);
+    }
+
+    #[test]
+    fn overlay_shows_every_statistic() {
+        let report = FrameReport {
+            average: MS * 20,
+            worst: MS * 25,
+            cpu: MS,
+            gpu: Some(MS * 2),
+            draw_calls: 7,
+            triangles: 120,
+        };
+        let mut out = String::new();
+        write_overlay(&mut out, &report, ViewMode::Main);
+        assert!(
+            out.contains("frame 20.00 ms avg, 25.00 ms worst (50 fps)"),
+            "{out}"
+        );
+        assert!(out.contains("cpu 1.00 ms, gpu 2.00 ms"), "{out}");
+        assert!(out.contains("7 draw calls, 120 triangles"), "{out}");
+        assert!(out.contains("Café naïve"), "{out}");
+    }
+
+    #[test]
+    fn overlay_shows_na_without_gpu_time() {
+        let mut out = String::new();
+        write_overlay(&mut out, &FrameReport::default(), ViewMode::Far);
+        assert!(out.contains("gpu n/a"), "{out}");
+        assert!(out.contains("far view"), "{out}");
+    }
+}

@@ -5,9 +5,13 @@
 //   group 1 = per object (where the object is and its color)
 // Every struct here has a Rust twin in renderer.rs; a test checks that their
 // byte layouts match.
+//
+// Camera-relative rendering: `model` already has the camera position subtracted
+// (on the CPU), and `view_proj` only rotates and projects. So "world_position"
+// below is really "position relative to the camera": small numbers, full precision.
 
 struct Globals {
-    // world space -> clip space (camera view, then perspective projection)
+    // camera-relative position -> clip space (camera rotation, then reversed-Z projection)
     view_proj: mat4x4<f32>,
     // unit vector from the surface towards the sun; w unused (padding)
     direction_to_sun: vec4<f32>,
@@ -19,7 +23,7 @@ struct Globals {
 };
 
 struct Object {
-    // object space -> world space (scale, rotate, then move)
+    // object space -> camera-relative space (scale, rotate, then move)
     model: mat4x4<f32>,
     // inverse-transpose of `model`: transforms normals correctly even under
     // non-uniform scale. A mat4 instead of mat3 avoids mat3 padding rules.

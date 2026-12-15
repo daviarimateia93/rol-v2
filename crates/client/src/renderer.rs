@@ -1,4 +1,5 @@
-//! Draws lit meshes with a camera and a depth buffer.
+//! Draws the frame: lit meshes, then debug lines, then debug text, all in one
+//! render pass ("the main pass").
 //!
 //! How the data reaches the shader:
 //! - a *uniform buffer* is a small block of GPU memory with values that are the
@@ -7,29 +8,55 @@
 //! - a *bind group layout* is the type of a bind group (what kinds of resources,
 //!   which shader stages see them). The pipeline is built against layouts, so any
 //!   bind group with the same layout can be swapped in between draws.
+//!
+//! Anti-aliasing (MSAA): the pass draws into a color texture with [`SAMPLE_COUNT`]
+//! samples per pixel. Coverage and depth are tested at every sample, but the
+//! fragment shader still runs once per pixel. At the end of the pass the samples
+//! are averaged ("resolved") into the output image, so a pixel half covered by a
+//! cube gets a color halfway between the cube and the background: smooth edges.
+//! The multisampled textures only live during the pass (`TRANSIENT_ATTACHMENT`,
+//! `StoreOp::Discard`): on Apple GPUs they never leave on-chip tile memory.
+
+use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
-use crate::gpu::DEPTH_FORMAT;
+use crate::camera::{OrbitCamera, relative_to_eye};
+use crate::debug_lines::{DebugLines, LineRenderer};
+use crate::debug_text::{DebugText, TextRenderer};
+use crate::gpu_timer::GpuTimer;
 use crate::mesh::{GpuMesh, MeshData, Vertex};
+use crate::scene::SceneObject;
 
 pub const MESH_SHADER: &str = include_str!("../shaders/mesh.wgsl");
 
-/// Background (linear RGB, like every color the GPU works with: the sRGB surface
+/// MSAA samples per pixel. 4 is supported for our formats on every backend
+/// (WebGPU guarantees it), and is the usual balance between quality and cost.
+pub const SAMPLE_COUNT: u32 = 4;
+
+/// 32-bit float depth: the most precise format, supported everywhere. With
+/// reversed-Z it keeps precision even kilometers away.
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Background (linear RGB, like every color the GPU works with: an sRGB target
 /// converts to screen colors when the pixel is written).
-const CLEAR_COLOR: wgpu::Color = wgpu::Color {
+pub const CLEAR_COLOR: wgpu::Color = wgpu::Color {
     r: 0.04,
     g: 0.05,
     b: 0.08,
     a: 1.0,
 };
 
-/// Rust twin of `Globals` in mesh.wgsl. vec3 values travel as `[f32; 4]`
-/// because in a WGSL uniform a vec3 takes 16 bytes anyway (alignment rule).
+/// Reversed-Z: 0 is infinitely far away, so at the start everything is closer.
+const DEPTH_CLEAR: f32 = 0.0;
+
+/// Rust twin of `Globals` in mesh.wgsl and line.wgsl. vec3 values travel as
+/// `[f32; 4]` because in a WGSL uniform a vec3 takes 16 bytes anyway (alignment rule).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct GlobalsUniform {
+    /// Camera-relative position to clip space.
     pub view_proj: [[f32; 4]; 4],
     pub direction_to_sun: [f32; 4],
     pub sun_color: [f32; 4],
@@ -76,27 +103,98 @@ impl Default for Lighting {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ObjectId(usize);
+/// Everything one frame draws.
+pub struct FrameInputs<'a> {
+    pub camera: &'a OrbitCamera,
+    pub lighting: &'a Lighting,
+    pub objects: &'a [SceneObject],
+    pub lines: &'a DebugLines,
+    pub text: &'a DebugText,
+}
+
+/// How much work a frame sent to the GPU.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawCounts {
+    pub draw_calls: u32,
+    pub triangles: u32,
+}
 
 /// One drawable thing: its own uniform buffer and the bind group pointing at it.
 struct DrawObject {
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    color: Vec3,
+}
+
+/// The multisampled color and depth textures of the main pass, sized like the
+/// output image.
+struct RenderTargets {
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+impl RenderTargets {
+    fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let target = |label, format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: SAMPLE_COUNT,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    // TRANSIENT: only needed while the pass runs, never read later
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        Self {
+            color: target("msaa color", color_format),
+            depth: target("msaa depth", DEPTH_FORMAT),
+            width,
+            height,
+        }
+    }
 }
 
 pub struct Renderer {
-    pipeline: wgpu::RenderPipeline,
+    color_format: wgpu::TextureFormat,
+    targets: RenderTargets,
+    mesh_pipeline: wgpu::RenderPipeline,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     object_layout: wgpu::BindGroupLayout,
     cube: GpuMesh,
     objects: Vec<DrawObject>,
+    object_count: usize,
+    lines: LineRenderer,
+    text: TextRenderer,
+    timer: Option<GpuTimer>,
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
         let globals_layout = uniform_layout::<GlobalsUniform>(device, "globals layout");
         let object_layout = uniform_layout::<ObjectUniform>(device, "object layout");
 
@@ -116,7 +214,7 @@ impl Renderer {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -138,116 +236,173 @@ impl Renderer {
                 cull_mode: Some(wgpu::Face::Back),
                 ..Default::default()
             },
-            // Depth test: each pixel remembers the depth of the closest thing drawn
-            // so far; a new fragment is kept only if it is closer (`Less`).
+            // Depth test: each sample remembers the depth of the closest thing drawn
+            // so far; a new fragment is kept only if it is closer. Reversed-Z: closer
+            // means a *bigger* depth, hence `Greater`.
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            // every pipeline used in a pass must match its sample count
+            multisample: wgpu::MultisampleState {
+                count: SAMPLE_COUNT,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
 
-        let cube = GpuMesh::upload(device, "cube", &MeshData::cube());
-
         Self {
-            pipeline,
+            color_format,
+            targets: RenderTargets::new(device, color_format, width, height),
+            mesh_pipeline,
             globals_buffer,
             globals_bind_group,
-            object_layout,
-            cube,
+            cube: GpuMesh::upload(device, "cube", &MeshData::cube()),
             objects: Vec::new(),
+            object_count: 0,
+            lines: LineRenderer::new(device, color_format, &globals_layout),
+            text: TextRenderer::new(device, color_format),
+            timer: GpuTimer::new(device, queue),
+            object_layout,
         }
     }
 
-    /// Adds a cube drawn with `model` (scale, rotation and position) and a color.
-    pub fn add_cube(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        model: Mat4,
-        color: Vec3,
-    ) -> ObjectId {
-        let index = self.objects.len();
-        let label = format!("object {index}");
-        let uniform_buffer = uniform_buffer::<ObjectUniform>(device, &label);
-        let bind_group = uniform_bind_group(device, &label, &self.object_layout, &uniform_buffer);
-        queue.write_buffer(
-            &uniform_buffer,
-            0,
-            bytemuck::bytes_of(&ObjectUniform::new(model, color)),
-        );
-        self.objects.push(DrawObject {
-            uniform_buffer,
-            bind_group,
-            color,
-        });
-        ObjectId(index)
+    /// The multisampled targets must have exactly the size of the output image.
+    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.targets = RenderTargets::new(device, self.color_format, width, height);
     }
 
-    pub fn set_transform(&self, queue: &wgpu::Queue, id: ObjectId, model: Mat4) {
-        let object = &self.objects[id.0];
-        let uniform = ObjectUniform::new(model, object.color);
-        // the copy is queued and happens before the next submitted commands run
-        queue.write_buffer(&object.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
-    }
-
-    pub fn set_frame(&self, queue: &wgpu::Queue, view_proj: Mat4, lighting: &Lighting) {
+    /// Uploads everything the frame needs: matrices made relative to the camera,
+    /// lighting, debug lines and text.
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &FrameInputs) {
+        profiling::scope!("prepare frame");
+        let eye = frame.camera.eye();
+        let aspect_ratio = self.targets.width as f32 / self.targets.height as f32;
+        let lighting = frame.lighting;
         let globals = GlobalsUniform {
-            view_proj: view_proj.to_cols_array_2d(),
+            view_proj: frame
+                .camera
+                .view_proj_relative(aspect_ratio)
+                .to_cols_array_2d(),
             direction_to_sun: lighting.direction_to_sun.normalize().extend(0.0).to_array(),
             sun_color: lighting.sun_color.extend(1.0).to_array(),
             ambient_sky: lighting.ambient_sky.extend(1.0).to_array(),
             ambient_ground: lighting.ambient_ground.extend(1.0).to_array(),
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+
+        // one uniform buffer per object, created the first time it is needed
+        while self.objects.len() < frame.objects.len() {
+            let label = format!("object {}", self.objects.len());
+            let uniform_buffer = uniform_buffer::<ObjectUniform>(device, &label);
+            let bind_group =
+                uniform_bind_group(device, &label, &self.object_layout, &uniform_buffer);
+            self.objects.push(DrawObject {
+                uniform_buffer,
+                bind_group,
+            });
+        }
+        // the camera moves every frame, so every camera-relative matrix changes too
+        for (object, gpu) in frame.objects.iter().zip(&self.objects) {
+            let uniform = ObjectUniform::new(relative_to_eye(object.model, eye), object.color);
+            // the copy is queued and happens before the next submitted commands run
+            queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+        }
+        self.object_count = frame.objects.len();
+
+        self.lines.prepare(device, queue, frame.lines, eye);
+        self.text.prepare(
+            device,
+            queue,
+            frame.text,
+            self.targets.width,
+            self.targets.height,
+        );
     }
 
-    /// Records the commands that draw every object into `color_view`.
+    /// Records the main pass, resolving into `output` (the window image or an
+    /// offscreen texture of the same size and format).
     pub fn render(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        color_view: &wgpu::TextureView,
-        depth_view: &wgpu::TextureView,
-    ) {
+        output: &wgpu::TextureView,
+    ) -> DrawCounts {
+        profiling::scope!("record main pass");
+        let timestamp_writes = self.timer.as_mut().and_then(GpuTimer::pass_timestamps);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("main pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color_view,
+                view: &self.targets.color,
                 depth_slice: None,
-                resolve_target: None,
+                // the samples are averaged into the output at the end of the pass
+                resolve_target: Some(output),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(CLEAR_COLOR),
-                    store: wgpu::StoreOp::Store,
+                    // the samples themselves are not needed after the resolve
+                    store: wgpu::StoreOp::Discard,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_view,
+                view: &self.targets.depth,
                 depth_ops: Some(wgpu::Operations {
-                    // 1.0 = the far plane: at the start, everything is closer than "nothing"
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: wgpu::LoadOp::Clear(DEPTH_CLEAR),
                     // nobody reads depth after this pass (required by TRANSIENT_ATTACHMENT)
                     store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes,
             occlusion_query_set: None,
             multiview_mask: None,
         });
 
-        pass.set_pipeline(&self.pipeline);
+        let mut counts = DrawCounts::default();
+
+        pass.set_pipeline(&self.mesh_pipeline);
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
         pass.set_vertex_buffer(0, self.cube.vertex_buffer.slice(..));
         pass.set_index_buffer(self.cube.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        for object in &self.objects {
+        for object in &self.objects[..self.object_count] {
             pass.set_bind_group(1, &object.bind_group, &[]);
             pass.draw_indexed(0..self.cube.index_count, 0, 0..1);
+            counts.draw_calls += 1;
+            counts.triangles += self.cube.index_count / 3;
         }
+
+        // lines read the same globals (group 0), still bound
+        counts.draw_calls += self.lines.draw(&mut pass);
+
+        // last and not depth-tested: always on top
+        let (text_draws, text_triangles) = self.text.draw(&mut pass);
+        counts.draw_calls += text_draws;
+        counts.triangles += text_triangles;
+
+        drop(pass);
+        if let Some(timer) = &self.timer {
+            timer.resolve(encoder);
+        }
+        counts
+    }
+
+    /// Call right after the frame's commands were submitted.
+    pub fn submitted(&mut self) {
+        if let Some(timer) = &mut self.timer {
+            timer.submitted();
+        }
+    }
+
+    /// The latest measured GPU time of the main pass. Never waits for the GPU.
+    pub fn gpu_time(&mut self, device: &wgpu::Device) -> Option<Duration> {
+        let timer = self.timer.as_mut()?;
+        // runs the callbacks of finished mappings, without blocking
+        if let Err(error) = device.poll(wgpu::PollType::Poll) {
+            log::warn!("polling the device failed: {error}");
+        }
+        timer.collect()
     }
 }
 
@@ -294,77 +449,121 @@ fn uniform_bind_group(
     })
 }
 
+/// Checks that a WGSL struct and its Rust twin have the same size and the same
+/// byte offset for every field. A mismatch would not crash: the shader would
+/// silently read garbage (for example a light color as a matrix row).
+#[cfg(test)]
+pub fn assert_layout_matches(
+    shader_name: &str,
+    shader_source: &str,
+    wgsl_struct: &str,
+    rust_size: usize,
+    rust_offsets: &[(&str, usize)],
+) {
+    let module = naga::front::wgsl::parse_str(shader_source)
+        .unwrap_or_else(|error| panic!("{shader_name} does not parse: {error}"));
+    let (members, span) = module
+        .types
+        .iter()
+        .find_map(|(_, ty)| match (&ty.name, &ty.inner) {
+            (Some(name), naga::TypeInner::Struct { members, span }) if name == wgsl_struct => {
+                Some((members, *span))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("struct {wgsl_struct} not found in {shader_name}"));
+
+    assert_eq!(
+        span as usize, rust_size,
+        "{shader_name} {wgsl_struct}: size differs between WGSL and Rust"
+    );
+    assert_eq!(
+        members.len(),
+        rust_offsets.len(),
+        "{shader_name} {wgsl_struct}: field count differs"
+    );
+    for (member, &(rust_name, rust_offset)) in members.iter().zip(rust_offsets) {
+        assert_eq!(
+            member.name.as_deref(),
+            Some(rust_name),
+            "{shader_name} {wgsl_struct}: field order differs"
+        );
+        assert_eq!(
+            member.offset as usize, rust_offset,
+            "{shader_name} {wgsl_struct}.{rust_name}: offset differs"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::offset_of;
 
     use super::*;
+    use crate::debug_lines::LINE_SHADER;
+    use crate::debug_text::{ScreenUniform, TEXT_SHADER};
 
-    /// Checks that a WGSL struct and its Rust twin have the same size and the
-    /// same byte offset for every field. A mismatch would not crash: the shader
-    /// would silently read garbage (for example a light color as a matrix row).
-    fn assert_layout_matches(wgsl_struct: &str, rust_size: usize, rust_offsets: &[(&str, usize)]) {
-        let module = naga::front::wgsl::parse_str(MESH_SHADER).expect("mesh.wgsl does not parse");
-        let (members, span) = module
-            .types
-            .iter()
-            .find_map(|(_, ty)| match (&ty.name, &ty.inner) {
-                (Some(name), naga::TypeInner::Struct { members, span }) if name == wgsl_struct => {
-                    Some((members, *span))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("struct {wgsl_struct} not found in mesh.wgsl"));
-
-        assert_eq!(
-            span as usize, rust_size,
-            "{wgsl_struct}: size differs between WGSL and Rust"
-        );
-        assert_eq!(
-            members.len(),
-            rust_offsets.len(),
-            "{wgsl_struct}: field count differs"
-        );
-        for (member, &(rust_name, rust_offset)) in members.iter().zip(rust_offsets) {
-            assert_eq!(
-                member.name.as_deref(),
-                Some(rust_name),
-                "{wgsl_struct}: field order differs"
-            );
-            assert_eq!(
-                member.offset as usize, rust_offset,
-                "{wgsl_struct}.{rust_name}: offset differs"
-            );
-        }
+    fn globals_offsets() -> [(&'static str, usize); 5] {
+        [
+            ("view_proj", offset_of!(GlobalsUniform, view_proj)),
+            (
+                "direction_to_sun",
+                offset_of!(GlobalsUniform, direction_to_sun),
+            ),
+            ("sun_color", offset_of!(GlobalsUniform, sun_color)),
+            ("ambient_sky", offset_of!(GlobalsUniform, ambient_sky)),
+            ("ambient_ground", offset_of!(GlobalsUniform, ambient_ground)),
+        ]
     }
 
     #[test]
     fn globals_layout_matches_wgsl() {
         assert_layout_matches(
+            "mesh.wgsl",
+            MESH_SHADER,
             "Globals",
             size_of::<GlobalsUniform>(),
-            &[
-                ("view_proj", offset_of!(GlobalsUniform, view_proj)),
-                (
-                    "direction_to_sun",
-                    offset_of!(GlobalsUniform, direction_to_sun),
-                ),
-                ("sun_color", offset_of!(GlobalsUniform, sun_color)),
-                ("ambient_sky", offset_of!(GlobalsUniform, ambient_sky)),
-                ("ambient_ground", offset_of!(GlobalsUniform, ambient_ground)),
-            ],
+            &globals_offsets(),
+        );
+    }
+
+    /// The line pipeline binds the very same globals buffer.
+    #[test]
+    fn line_globals_layout_matches_wgsl() {
+        assert_layout_matches(
+            "line.wgsl",
+            LINE_SHADER,
+            "Globals",
+            size_of::<GlobalsUniform>(),
+            &globals_offsets(),
         );
     }
 
     #[test]
     fn object_layout_matches_wgsl() {
         assert_layout_matches(
+            "mesh.wgsl",
+            MESH_SHADER,
             "Object",
             size_of::<ObjectUniform>(),
             &[
                 ("model", offset_of!(ObjectUniform, model)),
                 ("normal_matrix", offset_of!(ObjectUniform, normal_matrix)),
                 ("color", offset_of!(ObjectUniform, color)),
+            ],
+        );
+    }
+
+    #[test]
+    fn text_screen_layout_matches_wgsl() {
+        assert_layout_matches(
+            "text.wgsl",
+            TEXT_SHADER,
+            "Screen",
+            size_of::<ScreenUniform>(),
+            &[
+                ("size", offset_of!(ScreenUniform, size)),
+                ("unused", offset_of!(ScreenUniform, unused)),
             ],
         );
     }

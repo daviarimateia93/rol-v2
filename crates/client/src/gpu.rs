@@ -1,3 +1,11 @@
+//! Connection to the GPU.
+//!
+//! - [`GpuContext`]: the device (creates resources) and the queue (runs commands).
+//!   Needed for any rendering, with or without a window.
+//! - [`WindowSurface`]: the window's swapchain, the images that end up on screen.
+//!   Only the interactive mode has one; the verification mode and the acceptance
+//!   tests render into an offscreen texture instead.
+
 use std::sync::Arc;
 
 use wgpu::CurrentSurfaceTexture;
@@ -6,35 +14,69 @@ use winit::{
     window::Window,
 };
 
-/// 32-bit float depth: the most precise format, supported everywhere, and the
-/// one needed later for "reversed-Z" (better precision far away in a big world).
-pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub struct GpuContext {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
 
-/// Owns the window surface, the device and the per-window textures (depth).
-/// Knows nothing about what is drawn: that is the renderer's job.
-pub struct Gpu {
+impl GpuContext {
+    async fn from_adapter(adapter: &wgpu::Adapter) -> Result<Self, String> {
+        log::info!("GPU adapter: {:?}", adapter.get_info());
+        // Optional features are only requested where the adapter has them
+        // (docs/CONVENTIONS.md, section 7). Timestamps time the GPU work.
+        let optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        if !optional_features.contains(wgpu::Features::TIMESTAMP_QUERY) {
+            log::info!("no TIMESTAMP_QUERY: the GPU time will show n/a");
+        }
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("rol device"),
+                required_features: optional_features,
+                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                default_queue: wgpu::QueueDescriptor { label: None },
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .map_err(|error| format!("failed to create the device: {error}"))?;
+        Ok(Self { device, queue })
+    }
+
+    /// A GPU connection without any window, for offscreen rendering.
+    pub fn headless() -> Result<Self, String> {
+        pollster::block_on(async {
+            let instance = wgpu::Instance::new(
+                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+            );
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| format!("no suitable GPU adapter found: {error}"))?;
+            Self::from_adapter(&adapter).await
+        })
+    }
+}
+
+/// Owns the window surface. Knows nothing about what is drawn.
+pub struct WindowSurface {
     instance: wgpu::Instance,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    depth_view: wgpu::TextureView,
 }
 
-/// A window image acquired for drawing; give it back with [`Gpu::present`].
-pub struct Frame {
-    surface_texture: wgpu::SurfaceTexture,
-    pub view: wgpu::TextureView,
-}
-
-impl Gpu {
-    pub fn new(event_loop: &ActiveEventLoop, window: Arc<Window>) -> Self {
+impl WindowSurface {
+    pub fn new(event_loop: &ActiveEventLoop, window: Arc<Window>) -> (Self, GpuContext) {
         let display_handle = event_loop.owned_display_handle();
         pollster::block_on(Self::init(display_handle, window))
     }
 
-    async fn init(display_handle: OwnedDisplayHandle, window: Arc<Window>) -> Self {
+    async fn init(display_handle: OwnedDisplayHandle, window: Arc<Window>) -> (Self, GpuContext) {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -54,136 +96,92 @@ impl Gpu {
             })
             .await
             .expect("no suitable GPU adapter found");
-        log::info!("GPU adapter: {:?}", adapter.get_info());
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("rol device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-                default_queue: wgpu::QueueDescriptor { label: None },
-                experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                memory_hints: wgpu::MemoryHints::Performance,
-                trace: wgpu::Trace::Off,
-            })
+        let context = GpuContext::from_adapter(&adapter)
             .await
-            .expect("failed to create the device");
+            .unwrap_or_else(|error| panic!("{error}"));
 
         let config = surface
             .get_default_config(&adapter, width, height)
             .expect("the surface is not supported by the adapter");
-        surface.configure(&device, &config);
+        surface.configure(&context.device, &config);
         log::info!("surface format: {:?}", config.format);
 
-        let depth_view = create_depth_view(&device, width, height);
-
-        Self {
-            instance,
-            window,
-            surface,
-            device,
-            queue,
-            config,
-            depth_view,
-        }
+        (
+            Self {
+                instance,
+                window,
+                surface,
+                config,
+            },
+            context,
+        )
     }
 
     pub fn color_format(&self) -> wgpu::TextureFormat {
         self.config.format
     }
 
-    pub fn depth_view(&self) -> &wgpu::TextureView {
-        &self.depth_view
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
     }
 
-    pub fn aspect_ratio(&self) -> f32 {
-        self.config.width as f32 / self.config.height as f32
+    /// Physical pixels per logical pixel (2 on a Retina display).
+    pub fn scale_factor(&self) -> f64 {
+        self.window.scale_factor()
     }
 
     pub fn request_redraw(&self) {
         self.window.request_redraw();
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
+    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.config.width = width.max(1);
         self.config.height = height.max(1);
-        self.surface.configure(&self.device, &self.config);
-        // the depth buffer must have exactly the size of the color image
-        self.depth_view = create_depth_view(&self.device, self.config.width, self.config.height);
+        self.surface.configure(device, &self.config);
         // macOS does not redraw by itself after a resize
         self.window.request_redraw();
     }
 
     /// Gets the next window image to draw into, or `None` if this frame should
     /// be skipped (window hidden, surface being reconfigured...).
-    pub fn acquire_frame(&mut self) -> Option<Frame> {
-        let surface_texture = match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(frame) => frame,
+    pub fn acquire(&mut self, device: &wgpu::Device) -> Option<wgpu::SurfaceTexture> {
+        match self.surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(frame) => Some(frame),
             CurrentSurfaceTexture::Timeout => {
                 self.window.request_redraw();
-                return None;
+                None
             }
             // the loop restarts from the Occluded(false) window event
-            CurrentSurfaceTexture::Occluded => return None,
+            CurrentSurfaceTexture::Occluded => None,
             CurrentSurfaceTexture::Suboptimal(texture) => {
                 drop(texture);
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(device, &self.config);
                 self.window.request_redraw();
-                return None;
+                None
             }
             CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(device, &self.config);
                 self.window.request_redraw();
-                return None;
+                None
             }
             CurrentSurfaceTexture::Lost => {
                 self.surface = self
                     .instance
                     .create_surface(self.window.clone())
                     .expect("failed to recreate the surface");
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(device, &self.config);
                 self.window.request_redraw();
-                return None;
+                None
             }
             CurrentSurfaceTexture::Validation => {
                 unreachable!("no error scope registered, so validation errors panic")
             }
-        };
-
-        let view = surface_texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        Some(Frame {
-            surface_texture,
-            view,
-        })
+        }
     }
 
-    /// Sends the recorded commands to the GPU and shows the image.
-    pub fn present(&self, encoder: wgpu::CommandEncoder, frame: Frame) {
-        self.queue.submit(Some(encoder.finish()));
+    /// Shows the image (its commands must already be submitted).
+    pub fn present(&self, queue: &wgpu::Queue, frame: wgpu::SurfaceTexture) {
         self.window.pre_present_notify();
-        self.queue.present(frame.surface_texture);
+        queue.present(frame);
     }
-}
-
-fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("depth"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        // TRANSIENT: depth is only needed while the pass runs, never read later.
-        // On Apple GPUs it then lives only in on-chip tile memory: no RAM, no bandwidth.
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }

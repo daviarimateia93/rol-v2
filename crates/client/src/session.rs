@@ -1,0 +1,152 @@
+//! One rendering session: the scene, its cameras, the debug overlays and the
+//! renderer, driven frame by frame. The window and the offscreen renderer
+//! (verification mode, acceptance tests) both use it, so they draw exactly the
+//! same thing; they only differ in where the image goes and where time comes from.
+
+use std::time::Duration;
+
+use glam::{Vec2, Vec3};
+
+use crate::debug_lines::DebugLines;
+use crate::debug_text::{DebugText, GLYPH_SIZE};
+use crate::frame_stats::{FrameReport, FrameTimes, write_overlay};
+use crate::gpu::GpuContext;
+use crate::renderer::{FrameInputs, Lighting, Renderer};
+use crate::scene::{Cameras, Scene};
+
+/// Debug text color, linear RGB.
+pub const TEXT_COLOR: Vec3 = Vec3::ONE;
+/// Distance of the overlay from the top-left corner, in font pixels.
+pub const TEXT_MARGIN: u32 = 4;
+
+pub struct Session {
+    renderer: Renderer,
+    pub scene: Scene,
+    pub cameras: Cameras,
+    lighting: Lighting,
+    lines: DebugLines,
+    text: DebugText,
+    text_scale: u32,
+    frame_times: FrameTimes,
+    report: FrameReport,
+    /// The overlay text, rebuilt every frame in the same memory.
+    overlay: String,
+}
+
+impl Session {
+    pub fn new(
+        context: &GpuContext,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        text_scale: u32,
+    ) -> Self {
+        Self {
+            renderer: Renderer::new(&context.device, &context.queue, color_format, width, height),
+            scene: Scene::default(),
+            cameras: Cameras::default(),
+            lighting: Lighting::default(),
+            lines: DebugLines::default(),
+            text: DebugText::default(),
+            text_scale,
+            frame_times: FrameTimes::default(),
+            report: FrameReport::default(),
+            overlay: String::with_capacity(512),
+        }
+    }
+
+    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.renderer.resize(device, width, height);
+    }
+
+    pub fn set_text_scale(&mut self, text_scale: u32) {
+        self.text_scale = text_scale.max(1);
+    }
+
+    /// The top-left corner of the overlay text, in pixels.
+    fn text_origin(&self) -> Vec2 {
+        Vec2::splat((TEXT_MARGIN * self.text_scale) as f32)
+    }
+
+    /// The rectangle (top-left, bottom-right, in pixels) covered by the last
+    /// frame's text, or `None` if there was none.
+    pub fn text_bounds(&self) -> Option<(Vec2, Vec2)> {
+        let glyph = (GLYPH_SIZE * self.text_scale) as f32;
+        self.text.instances().iter().fold(None, |bounds, instance| {
+            let top_left = Vec2::from(instance.position);
+            let bottom_right = top_left + glyph;
+            Some(match bounds {
+                None => (top_left, bottom_right),
+                Some((min, max)) => (top_left.min(min), bottom_right.max(max)),
+            })
+        })
+    }
+
+    /// Advances the world to `seconds` after the start; `dt` is the time since the
+    /// previous frame (it drives the far view's own orbit).
+    pub fn update(&mut self, seconds: f32, dt: f32) {
+        profiling::scope!("update");
+        self.scene.set_time(seconds);
+        self.cameras.advance(dt);
+    }
+
+    /// Time from the start of the previous frame to the start of this one.
+    pub fn record_frame_time(&mut self, frame_time: Duration) {
+        self.frame_times.record(frame_time);
+    }
+
+    /// Builds this frame's overlays, uploads everything and records the main pass
+    /// into `output`. Submit the returned commands, then call [`Self::submitted`].
+    pub fn render(
+        &mut self,
+        context: &GpuContext,
+        output: &wgpu::TextureView,
+    ) -> wgpu::CommandBuffer {
+        profiling::scope!("render");
+        let (device, queue) = (&context.device, &context.queue);
+
+        // the statistics shown are the latest known: CPU and draw counts from the
+        // previous frame, GPU time from a frame or two before (it arrives later)
+        self.report.average = self.frame_times.average();
+        self.report.worst = self.frame_times.worst();
+        self.report.gpu = self.renderer.gpu_time(device);
+        write_overlay(&mut self.overlay, &self.report, self.cameras.view);
+
+        self.lines.clear();
+        self.scene.draw_debug(&mut self.lines);
+        self.text.clear();
+        self.text.text(
+            self.text_origin(),
+            self.text_scale,
+            TEXT_COLOR,
+            &self.overlay,
+        );
+
+        self.renderer.prepare(
+            device,
+            queue,
+            &FrameInputs {
+                camera: self.cameras.active(),
+                lighting: &self.lighting,
+                objects: &self.scene.objects,
+                lines: &self.lines,
+                text: &self.text,
+            },
+        );
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("frame"),
+        });
+        let counts = self.renderer.render(&mut encoder, output);
+        self.report.draw_calls = counts.draw_calls;
+        self.report.triangles = counts.triangles;
+        encoder.finish()
+    }
+
+    /// Call after submitting the frame; `cpu_time` is how long the frame's CPU
+    /// work took, shown on the next frame.
+    pub fn submitted(&mut self, cpu_time: Duration) {
+        self.report.cpu = cpu_time;
+        self.renderer.submitted();
+    }
+}

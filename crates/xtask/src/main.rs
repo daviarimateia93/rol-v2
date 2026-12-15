@@ -5,6 +5,9 @@
 //! target platforms), tests and the architecture rules. It runs every step and reports all
 //! failures at once, so one run shows everything to fix.
 //!
+//! `cargo xtask accept` runs the GPU acceptance tests of the milestones (`acceptance_...`, ignored by
+//! the normal test run because they need a GPU).
+//!
 //! `cargo xtask worktree <branch>` prepares a working copy for one more agent (docs/CONVENTIONS.md,
 //! section 13).
 
@@ -23,6 +26,8 @@ commands:
   check          format, clippy (warnings = errors) for every target platform, tests and
                  architecture rules
   check --quick  format, clippy for this machine only and architecture rules (no tests)
+  accept         the GPU acceptance tests (acceptance_..., need a GPU): render offscreen and
+                 check pixels
   arch           only the architecture rules
   worktree <branch>
                  git worktree in .claude/worktrees/<branch> of the main copy: resumes the
@@ -58,6 +63,10 @@ const PLATFORM_TARGETS: [&str; 3] = [
     "x86_64-unknown-linux-gnu",
 ];
 
+/// Optional Cargo features linted on this machine only, so their code never rots while off by
+/// default: (package, feature).
+const FEATURES_TO_LINT: [(&str, &str); 1] = [("rol-client", "profile-with-puffin")];
+
 const CLIPPY: [&str; 7] = [
     "clippy",
     "--workspace",
@@ -74,6 +83,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => check(quick),
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
+        Some("accept") => accept(),
         Some("worktree") => match args.get(1) {
             Some(branch) => create_worktree(branch),
             None => {
@@ -105,6 +115,15 @@ fn check(quick: bool) -> ExitCode {
             args.extend(rest);
             results.push((format!("clippy {target}"), cargo(&args)));
         }
+        for (package, feature) in FEATURES_TO_LINT {
+            let [subcommand, rest @ ..] = CLIPPY;
+            let mut args = vec![subcommand, "--package", package, "--features", feature];
+            args.extend(rest.iter().filter(|&&arg| arg != "--workspace"));
+            results.push((
+                format!("clippy {package} --features {feature}"),
+                cargo(&args),
+            ));
+        }
         results.push((
             "tests".to_string(),
             cargo(&["test", "--workspace", "--quiet"]),
@@ -113,6 +132,29 @@ fn check(quick: bool) -> ExitCode {
     results.push(("architecture".to_string(), run_architecture()));
     finish(&results)
 }
+
+/// `cargo xtask accept`: the GPU acceptance tests. They are `#[ignore]`d (the normal check may run
+/// without a GPU), named `acceptance_...`, and live in the packages listed here.
+fn accept() -> ExitCode {
+    let results: Vec<(String, bool)> = ACCEPTANCE_PACKAGES
+        .iter()
+        .map(|package| {
+            let passed = cargo(&[
+                "test",
+                "--package",
+                package,
+                "acceptance_",
+                "--",
+                "--ignored",
+            ]);
+            (format!("acceptance {package}"), passed)
+        })
+        .collect();
+    finish(&results)
+}
+
+/// The packages with GPU acceptance tests.
+const ACCEPTANCE_PACKAGES: [&str; 1] = ["rol-client"];
 
 /// `cargo xtask worktree <branch>`: a working copy for one more agent, inside the main copy.
 fn create_worktree(branch: &str) -> ExitCode {
