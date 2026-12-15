@@ -63,6 +63,8 @@ a loading screen, connected to the world through portals.
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
+| Work with several agents: one task per branch and pull request, parallel agents in separate git worktrees, the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
+| No paid GitHub plan, so no server-side branch protection on the private repository; the rule is enforced on the agent side by a `PreToolUse` hook (`guard-git.sh`) | a guardrail against agent mistakes at no cost; the owner keeps full control from their own terminal |
 | `cargo xtask check` as the single gate (formatting, clippy without warnings, tests, architecture rules), workspace lints and a Claude Code hook that runs the check when an agent finishes | a written rule alone holds nothing; a rule checked by a machine does. No new dependency (`xtask` only uses the standard library) |
 
 ### Code architecture
