@@ -1,7 +1,6 @@
 # Milestone 3: groundwork tools
 
-Status: Approved (2026-12-15; amended the same day by the owner: every acceptance criterion is a test or an
-owner check, and `cargo xtask accept` runs the GPU ones)
+Status: Done (2026-12-15)
 
 ## Goal
 
