@@ -1,0 +1,27 @@
+# Runs the project's single gate on every target platform (docs/CONVENTIONS.md, section 3).
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: cargo xtask check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # installs the exact version pinned in rust-toolchain.toml, with rustfmt and clippy
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo xtask check
+        run: cargo xtask check

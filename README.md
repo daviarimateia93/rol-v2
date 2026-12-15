@@ -1,60 +1,67 @@
 # rol-v2
 
-MMORPG com a jogabilidade do ROSE Online num mundo como o de Breath of the Wild, escrito em Rust
-sobre `wgpu`, com base própria (sem engine pronta). Desenvolvimento solo, aprendendo enquanto constrói.
+An MMORPG with ROSE Online's gameplay in a world like Breath of the Wild's, written in Rust on top of `wgpu`,
+on a home-grown foundation (no off-the-shelf engine). Solo development, learning while building.
 
-Pilares:
-- **mundo grande e contínuo**, com o horizonte visível; dungeons e interiores são mapas avulsos com loading;
-- **LOD eficiente** no espírito da Unreal: células com streaming, LOD gerado offline, HLOD, culling na GPU;
-- **jogabilidade estilo ROSE** com servidor autoritativo: clicar para andar, chase camera, skills, itens.
+Pillars:
+- **a large, continuous world** with the horizon visible; dungeons and interiors are standalone maps with a
+  loading screen;
+- **efficient LOD** in the spirit of Unreal: streamed cells, LOD generated offline, HLOD, GPU culling;
+- **ROSE-style gameplay** with an authoritative server: click to walk, chase camera, skills, items.
 
-Estado atual: marco 2 de 22 concluído (malha com câmera, depth e luz). Plano completo, decisões e status
-em [`docs/PLAN.md`](docs/PLAN.md).
+Current status: milestone 2 of 24 done (mesh with camera, depth and lighting). Full plan, decisions and status
+in [`docs/PLAN.md`](docs/PLAN.md).
 
-## Como rodar
+## Running
 
-Requisitos: Rust estável (a versão é fixada por `rust-toolchain.toml`) e uma GPU com Metal, Vulkan ou DX12.
+Platforms: macOS, Windows and Linux. Requirements: `rustup` (it installs the Rust version pinned in
+`rust-toolchain.toml` by itself) and a GPU with Metal, DX12 or Vulkan.
 
 ```bash
 git clone git@github.com:daviarimateia93/rol-v2.git
 cd rol-v2
-cargo test               # testes sem GPU: shaders, câmera, malha, layout dos uniforms
-cargo run -p rol-client  # abre o cliente
+cargo xtask check        # formatting, clippy, tests and architecture rules (the gate for everything)
+cargo run -p rol-client  # opens the client
 ```
 
-Você deve ver um chão verde com um cubo vermelho girando, um bloco laranja meio enterrado no chão
-e um pilar cinza, iluminados por um sol.
+You should see a green ground with a spinning red cube, an orange block half buried in the ground and a gray
+pillar, lit by a sun.
 
-- Arrastar com o botão esquerdo: orbita a câmera.
-- Scroll (roda ou trackpad): aproxima e afasta.
-- Logs detalhados: `RUST_LOG=debug cargo run -p rol-client`.
+- Drag with the left button: orbits the camera.
+- Scroll (wheel or trackpad): zooms in and out.
+- Detailed logs: `RUST_LOG=debug cargo run -p rol-client`.
 
-## Estrutura
+## Layout
 
-| Caminho | Papel |
+| Path | Role |
 |---|---|
-| `crates/protocol` | Mensagens cliente/servidor. Sem rede, sem render, sem regras. |
-| `crates/client` | Janela (`winit`), renderer (`wgpu`), câmera e input. Shaders WGSL em `crates/client/shaders`. |
-| `docs/PLAN.md` | Visão, decisões, arquitetura, roadmap e questões em aberto. Fonte de verdade do projeto. |
-| `docs/vertice-matriz.html` | Página interativa de estudo: como uma matriz transforma um vértice. |
-| `docs/history/` | Versões anteriores do plano. |
-| `CLAUDE.md` | Instruções para agentes de IA que trabalham no projeto. |
+| `crates/protocol` | Client/server messages. No network, no rendering, no rules. |
+| `crates/client` | Window (`winit`), renderer (`wgpu`), camera and input. WGSL shaders in `crates/client/shaders`. |
+| `crates/xtask` | Automation: `cargo xtask check` and the architecture rules between crates. |
+| `docs/PLAN.md` | Vision, decisions, architecture, roadmap and open questions. The project's source of truth. |
+| `docs/CONVENTIONS.md` | Rules for how to build: architecture, server DDD, determinism, tests, glossary. |
+| `docs/DESIGN.md` | Game design (classes, combat, economy, world), filled in over time. |
+| `docs/vertex-matrix.html` | Interactive study page: how a matrix transforms a vertex. |
+| `docs/history/` | Previous versions of the plan. |
+| `CLAUDE.md`, `.claude/` | Instructions for AI agents and the hook that runs the check when an agent finishes. |
+| `.github/workflows/` | CI: `cargo xtask check` on Linux, macOS and Windows on every push. |
 
-Previstos: `world` (mapa, células, alturas), `sim` (regras compartilhadas), `assets` (cooker),
-`server`, `editor`.
+Planned: `rol-world` (map, cells, heights), `rol-sim` (shared rules), `rol-assets` (cooker), `rol-server`
+(the game domain, DDD) and `rol-infrastructure` (the server executable).
 
-Regra de dependência: `protocol`, `sim`, `world`, `assets` e `server` nunca dependem do renderer.
-Assim o crate de render pode ser trocado (por exemplo por Bevy) sem refazer o resto.
+Dependency rules (checked by `cargo xtask arch`): nothing but the client depends on the renderer, the client
+never depends on the server and the server's domain knows no network, database or protocol.
 
 ## Roadmap
 
-1. Fundamentos do renderer (marcos 1 a 6, atual: 3), terminando com um personagem andando no terreno
-2. Mundo grande: streaming, LOD do terreno, céu e névoa, cooker, HLOD, sombras (marcos 7 a 11)
-3. MMO mínimo: rede, movimento autoritativo, combate (marcos 12 a 14)
-4. Cara de jogo: personagem animado, efeitos, skills e itens (marcos 15 a 17)
-5. Conteúdo e mundo de MMO: editor, dungeons, persistência, sistemas do ROSE, segunda região (marcos 18 a 22)
+1. Renderer foundations (milestones 1 to 6, current: 3), ending with a character walking on the terrain
+2. Large world: streaming, terrain LOD, sky and fog, cooker, HLOD, shadows (milestones 7 to 11)
+3. Minimal MMO: networking, authoritative movement, combat (milestones 12 to 14)
+4. Looking like a game: animated character, effects, skills and items, audio (milestones 15 to 18)
+5. Content and an MMO world: editor with procedural generation, dungeons, accounts and persistence, ROSE
+   systems, second region and operations (milestones 19 to 24)
 
-## Versões fixadas
+## Pinned versions
 
-`wgpu 31`, `winit 0.30`, `glam 0.34`. A API do wgpu muda entre versões maiores: confira o exemplo oficial
-da versão antes de copiar código de tutoriais.
+Rust 1.100.1, `wgpu 31`, `winit 0.30`, `glam 0.34`. The wgpu API changes between major versions: check the
+official example for the pinned version before copying code from tutorials.

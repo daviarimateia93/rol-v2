@@ -1,11 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/client"]
+members = ["crates/protocol", "crates/client", "crates/xtask"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.87"
+# matches the toolchain pinned in rust-toolchain.toml (the code already needs 1.88+ for let chains)
+rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
@@ -21,6 +22,19 @@ glam = "0.34"
 bytemuck = { version = "1", features = ["derive"] }
 # same major as wgpu's own naga, so tests validate shaders with the exact compiler the game uses
 naga = { version = "31", features = ["wgsl-in"] }
+
+# Project-wide lints (see docs/CONVENTIONS.md). Every crate opts in with `[lints] workspace = true`.
+# `cargo xtask check` runs clippy with `-D warnings`, so every "warn" here blocks a merge.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+# use the `log` crate, so output can be filtered with RUST_LOG
+print_stdout = "warn"
+print_stderr = "warn"
 
 # own code stays quick to compile; dependencies (wgpu, naga, ...) get optimized
 # because unoptimized wgpu makes debug builds painfully slow.

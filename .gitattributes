@@ -1,0 +1,8 @@
+# Same line endings on macOS, Linux and Windows, so `cargo fmt --check` and diffs agree everywhere.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ktx2 binary
+*.glb binary
+*.bin binary

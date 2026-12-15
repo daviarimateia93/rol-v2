@@ -149,8 +149,10 @@ mod tests {
     #[test]
     fn triangles_are_counter_clockwise_from_outside() {
         let cube = MeshData::cube();
-        for triangle in cube.indices.chunks_exact(3) {
-            let [a, b, c] = [0, 1, 2].map(|k| cube.vertices[triangle[k] as usize]);
+        let (triangles, rest) = cube.indices.as_chunks::<3>();
+        assert!(rest.is_empty(), "index count is not a multiple of 3");
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|index| cube.vertices[index as usize]);
             let (pa, pb, pc) = (
                 Vec3::from(a.position),
                 Vec3::from(b.position),

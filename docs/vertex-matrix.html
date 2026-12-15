@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Vértice × Matriz</title>
+<title>Vertex × Matrix</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
@@ -152,76 +152,76 @@ summary { cursor: pointer; font-weight: 500; }
 
 <div class="page">
   <header>
-    <div class="eyebrow">rol-v2 · marco 2 · matriz model</div>
-    <h1>Vértice × Matriz</h1>
-    <p class="lede">Um vértice é uma lista de números. A matriz é uma tabela de números. Multiplicar os dois dá a nova posição do vértice no mundo. Mexa nos controles e veja os números e o desenho mudarem juntos. Os valores iniciais são os do bloco laranja em <code>app.rs</code>.</p>
+    <div class="eyebrow">rol-v2 · milestone 2 · model matrix</div>
+    <h1>Vertex × Matrix</h1>
+    <p class="lede">A vertex is a list of numbers. A matrix is a table of numbers. Multiplying the two gives the vertex its new position in the world. Move the controls and watch the numbers and the drawing change together. The initial values are those of the orange block in <code>app.rs</code>.</p>
   </header>
 
   <div class="lab">
-    <section class="panel view" aria-label="Vista de cima do mundo">
+    <section class="panel view" aria-label="Top view of the world">
       <div class="row" style="justify-content: space-between;">
-        <h2>Mundo visto de cima</h2>
-        <span class="hint">clique numa quina para escolher o vértice</span>
+        <h2>The world seen from above</h2>
+        <span class="hint">click a corner to pick the vertex</span>
       </div>
-      <div class="canvas-wrap"><canvas id="world" aria-label="Vista de cima: eixo x para a direita, eixo z para baixo, cubo de fábrica na origem e cubo transformado"></canvas></div>
+      <div class="canvas-wrap"><canvas id="world" aria-label="Top view: x axis to the right, z axis down, the factory cube at the origin and the transformed cube"></canvas></div>
       <div class="legend">
-        <span><i class="sw ghost"></i>cubo de fábrica (na origem)</span>
-        <span><i class="sw mid"></i>depois do passo 1</span>
-        <span><i class="sw final"></i>cubo no mundo</span>
-        <span><i class="dot from"></i>vértice antes</span>
-        <span><i class="dot to"></i>vértice depois</span>
+        <span><i class="sw ghost"></i>factory cube (at the origin)</span>
+        <span><i class="sw mid"></i>after step 1</span>
+        <span><i class="sw final"></i>cube in the world</span>
+        <span><i class="dot from"></i>vertex before</span>
+        <span><i class="dot to"></i>vertex after</span>
       </div>
-      <p class="hint">Você olha o mundo do alto, de +y para baixo. A altura (y) não aparece no desenho, só nos números ao lado. Uma quina aqui são duas quinas do cubo, a de cima e a de baixo.</p>
+      <p class="hint">You look at the world from above, from +y down. Height (y) does not show in the drawing, only in the numbers beside it. One corner here is two corners of the cube, the top one and the bottom one.</p>
     </section>
 
     <div class="side">
-      <section class="panel" aria-label="Controles">
-        <h2>Controles</h2>
+      <section class="panel" aria-label="Controls">
+        <h2>Controls</h2>
         <div class="controls">
           <div class="slider">
-            <label for="theta">Rotação em y</label>
+            <label for="theta">Rotation around y</label>
             <input type="range" id="theta" min="-3.14" max="3.14" step="0.01" value="0.5">
             <output id="theta-out" for="theta"></output>
           </div>
           <div class="slider">
-            <label for="tx">Mover em <span class="ax-x">x</span></label>
+            <label for="tx">Move along <span class="ax-x">x</span></label>
             <input type="range" id="tx" min="-5" max="5" step="0.1" value="3.5">
             <output id="tx-out" for="tx"></output>
           </div>
           <div class="slider">
-            <label for="ty">Mover em <span class="ax-y">y</span></label>
+            <label for="ty">Move along <span class="ax-y">y</span></label>
             <input type="range" id="ty" min="-2" max="3" step="0.1" value="0.4">
             <output id="ty-out" for="ty"></output>
           </div>
           <div class="slider">
-            <label for="tz">Mover em <span class="ax-z">z</span></label>
+            <label for="tz">Move along <span class="ax-z">z</span></label>
             <input type="range" id="tz" min="-5" max="5" step="0.1" value="-1.5">
             <output id="tz-out" for="tz"></output>
           </div>
           <div class="row">
-            <span class="label">Vértice</span>
-            <span class="seg" role="group" aria-label="x do vértice"><button id="vx-n" type="button">x −1</button><button id="vx-p" type="button">x +1</button></span>
-            <span class="seg" role="group" aria-label="y do vértice"><button id="vy-n" type="button">y −1</button><button id="vy-p" type="button">y +1</button></span>
-            <span class="seg" role="group" aria-label="z do vértice"><button id="vz-n" type="button">z −1</button><button id="vz-p" type="button">z +1</button></span>
+            <span class="label">Vertex</span>
+            <span class="seg" role="group" aria-label="vertex x"><button id="vx-n" type="button">x −1</button><button id="vx-p" type="button">x +1</button></span>
+            <span class="seg" role="group" aria-label="vertex y"><button id="vy-n" type="button">y −1</button><button id="vy-p" type="button">y +1</button></span>
+            <span class="seg" role="group" aria-label="vertex z"><button id="vz-n" type="button">z −1</button><button id="vz-p" type="button">z +1</button></span>
           </div>
           <div class="row">
-            <span class="label">Ordem</span>
-            <span class="seg" role="group" aria-label="Ordem da multiplicação"><button id="ord-tr" type="button">T × R (o código)</button><button id="ord-rt" type="button">R × T (trocada)</button></span>
+            <span class="label">Order</span>
+            <span class="seg" role="group" aria-label="Multiplication order"><button id="ord-tr" type="button">T × R (the code)</button><button id="ord-rt" type="button">R × T (swapped)</button></span>
           </div>
           <div class="row">
-            <span class="label">4º número (w)</span>
-            <span class="seg" role="group" aria-label="Valor de w"><button id="w-1" type="button">w = 1 (ponto)</button><button id="w-0" type="button">w = 0 (direção)</button></span>
+            <span class="label">4th number (w)</span>
+            <span class="seg" role="group" aria-label="Value of w"><button id="w-1" type="button">w = 1 (point)</button><button id="w-0" type="button">w = 0 (direction)</button></span>
           </div>
           <div class="row">
-            <button class="btn primary" id="play" type="button">Animar passo a passo</button>
-            <button class="btn" id="reset" type="button">Voltar ao bloco laranja</button>
+            <button class="btn primary" id="play" type="button">Animate step by step</button>
+            <button class="btn" id="reset" type="button">Back to the orange block</button>
           </div>
         </div>
-        <div class="codeline" id="code" aria-label="Código Rust equivalente"></div>
+        <div class="codeline" id="code" aria-label="Equivalent Rust code"></div>
       </section>
 
-      <section class="panel" aria-label="A multiplicação">
-        <h2>A conta que o shader faz: <code>model * vec4(position, w)</code></h2>
+      <section class="panel" aria-label="The multiplication">
+        <h2>The math the shader does: <code>model * vec4(position, w)</code></h2>
         <div class="mathwrap">
           <div class="math">
             <div class="bracket m" id="M"></div>
@@ -232,18 +232,18 @@ summary { cursor: pointer; font-weight: 500; }
           </div>
         </div>
         <div class="tags">
-          <span><i style="background: var(--rot)"></i>rotação (cos e sen do ângulo)</span>
-          <span><i style="background: var(--trans)"></i>translação (o quanto mover)</span>
+          <span><i style="background: var(--rot)"></i>rotation (cos and sin of the angle)</span>
+          <span><i style="background: var(--trans)"></i>translation (how far to move)</span>
         </div>
-        <p class="hint">Cada número do resultado = uma linha da matriz multiplicada termo a termo pelo vértice e somada. Passe o mouse numa linha.</p>
+        <p class="hint">Each number of the result = one row of the matrix multiplied term by term with the vertex and summed. Hover over a row.</p>
         <div class="calc" id="calc"></div>
       </section>
 
-      <section class="panel" aria-label="Os dois passos">
-        <h2>Os dois passos, na ordem em que acontecem</h2>
+      <section class="panel" aria-label="The two steps">
+        <h2>The two steps, in the order they happen</h2>
         <ol class="steps" id="steps"></ol>
         <details>
-          <summary>Ver as duas matrizes separadas</summary>
+          <summary>See the two matrices separately</summary>
           <div class="factors" id="factors"></div>
         </details>
       </section>
@@ -251,10 +251,10 @@ summary { cursor: pointer; font-weight: 500; }
   </div>
 
   <div class="try">
-    <section class="panel"><h2>1. Zere a rotação</h2><p>Com rotação 0 o bloco azul vira 1 e 0. A conta fica <code>novo x = x + mover_x</code>: a matriz só soma a translação.</p></section>
-    <section class="panel"><h2>2. Troque para R × T e anime</h2><p>Agora o cubo anda primeiro e gira depois. Como a rotação é sempre em torno da origem do mundo, ele faz um arco grande e para em outro lugar.</p></section>
-    <section class="panel"><h2>3. Mude w para 0</h2><p>A coluna laranja passa a ser multiplicada por 0 e some. É assim que a normal (uma direção) gira junto com o cubo, mas não é deslocada.</p></section>
-    <section class="panel"><h2>4. Troque de vértice</h2><p>A matriz é a mesma para todos os vértices do cubo. Só o vértice muda, e cada um cai no seu lugar.</p></section>
+    <section class="panel"><h2>1. Set rotation to zero</h2><p>With rotation 0 the blue block turns into 1s and 0s. The math becomes <code>new x = x + move_x</code>: the matrix only adds the translation.</p></section>
+    <section class="panel"><h2>2. Switch to R × T and animate</h2><p>Now the cube moves first and rotates after. Since rotation always happens around the world origin, it swings in a wide arc and stops somewhere else.</p></section>
+    <section class="panel"><h2>3. Change w to 0</h2><p>The orange column is now multiplied by 0 and disappears. This is how the normal (a direction) rotates with the cube but is not moved.</p></section>
+    <section class="panel"><h2>4. Pick another vertex</h2><p>The matrix is the same for every vertex of the cube. Only the vertex changes, and each one lands in its own place.</p></section>
   </div>
 </div>
 
@@ -319,24 +319,24 @@ summary { cursor: pointer; font-weight: 500; }
         if (j === 3 && state.w === 0 && i < 3) cls += " t-off";
         return `<span class="${cls}">${fmt(m)}·<span class="ax-${AX[j]}">${fmt(v4[j], 0)}</span></span>`;
       });
-      return `<div data-row="${i}" class="${i === hoverRow ? "hl" : ""}">novo <span class="ax-${AX[i]}">${AX[i]}</span> = ${terms.join(" + ")} = <b>${fmt(r[i])}</b></div>`;
+      return `<div data-row="${i}" class="${i === hoverRow ? "hl" : ""}">new <span class="ax-${AX[i]}">${AX[i]}</span> = ${terms.join(" + ")} = <b>${fmt(r[i])}</b></div>`;
     }).join("");
 
     // code line
     const T = `Mat4::from_translation(Vec3::new(${fmtCode(state.tx)}, ${fmtCode(state.ty)}, ${fmtCode(state.tz)}))`;
     const R = `Mat4::from_rotation_y(${fmtCode(state.theta)})`;
     const prod = state.order === "TR" ? `${T}\n    * ${R}` : `${R}\n    * ${T}`;
-    $("code").innerHTML = `<span class="k">// matriz model (3º parâmetro de add_cube)</span>\n${prod}\n<span class="k">// vértice: position = [${state.v.map((x) => x.toFixed(1)).join(", ")}], w = ${state.w}</span>`;
+    $("code").innerHTML = `<span class="k">// model matrix (3rd argument of add_cube)</span>\n${prod}\n<span class="k">// vertex: position = [${state.v.map((x) => x.toFixed(1)).join(", ")}], w = ${state.w}</span>`;
 
     // steps
     const v1 = [...state.v, state.w];
     const mid = apply(matsAt(1).M, v1);
     const fin = apply(matsAt(2).M, v1);
     const deg = (state.theta * 180 / Math.PI).toFixed(1);
-    const rotTxt = `<b>Girar</b> ${fmt(state.theta, 2)} rad (${deg}°) em torno do eixo y, <b>passando pela origem do mundo</b>`;
-    const movTxt = `<b>Mover</b> (${fmt(state.tx, 1)}, ${fmt(state.ty, 1)}, ${fmt(state.tz, 1)})`;
+    const rotTxt = `<b>Rotate</b> ${fmt(state.theta, 2)} rad (${deg}°) around the y axis, <b>which passes through the world origin</b>`;
+    const movTxt = `<b>Move</b> (${fmt(state.tx, 1)}, ${fmt(state.ty, 1)}, ${fmt(state.tz, 1)})`;
     const [s1, s2] = state.order === "TR" ? [rotTxt, movTxt] : [movTxt, rotTxt];
-    const wNote = state.w === 0 ? ` <span class="hint">(com w = 0, mover não muda nada)</span>` : "";
+    const wNote = state.w === 0 ? ` <span class="hint">(with w = 0, moving changes nothing)</span>` : "";
     $("steps").innerHTML =
       `<li>${s1}${state.order === "RT" ? wNote : ""}: <span class="mono">${vec(state.v)} → ${vec(mid)}</span></li>` +
       `<li>${s2}${state.order === "TR" ? wNote : ""}: <span class="mono">→ ${vec(fin)}</span></li>`;
@@ -350,12 +350,12 @@ summary { cursor: pointer; font-weight: 500; }
       if (kind === "M") cls += i < 3 && j < 3 ? " rot" : i < 3 && j === 3 ? " tr" : "";
       return `<div class="${cls}">${fmt(val)}</div>`;
     }).join("")).join("")}</div>`;
-    const first = state.order === "TR" ? ["T", full.T, "translação"] : ["R", full.R, "rotação"];
-    const second = state.order === "TR" ? ["R", full.R, "rotação"] : ["T", full.T, "translação"];
+    const first = state.order === "TR" ? ["T", full.T, "translation"] : ["R", full.R, "rotation"];
+    const second = state.order === "TR" ? ["R", full.R, "rotation"] : ["T", full.T, "translation"];
     $("factors").innerHTML =
       `<div class="factor">${small(first[1], first[0])}<div class="cap">${first[0]}: ${first[2]}</div></div><span class="op">×</span>` +
       `<div class="factor">${small(second[1], second[0])}<div class="cap">${second[0]}: ${second[2]}</div></div><span class="op">=</span>` +
-      `<div class="factor">${small(full.M, "M")}<div class="cap">model: as duas ações numa tabela só</div></div>`;
+      `<div class="factor">${small(full.M, "M")}<div class="cap">model: both actions in a single table</div></div>`;
   }
 
   // hover a row in the matrix, the result or the calc lines
@@ -444,7 +444,7 @@ summary { cursor: pointer; font-weight: 500; }
       const [sx, sy] = toScreen(i, 0); ctx.fillText(String(i), sx - 4, sy + 14);
       const [tx, ty] = toScreen(0, i); ctx.fillText(String(i), tx + 5, ty + 4);
     }
-    { const [ox, oy] = toScreen(0, 0); ctx.fillText("origem", ox + 5, oy + 14); }
+    { const [ox, oy] = toScreen(0, 0); ctx.fillText("origin", ox + 5, oy + 14); }
 
     const v4 = [...state.v, state.w];
     const isPoint = state.w === 1;
@@ -486,8 +486,8 @@ summary { cursor: pointer; font-weight: 500; }
     } else {
       arrow([0, 0], before, c.fg, 2);
       arrow([0, 0], after, c.accent, 2.5);
-      label("direção antes", before[0], before[1], c.fg, 10, 18);
-      label(`direção depois ${vec(afterP)}`, after[0], after[1], c.accent);
+      label("direction before", before[0], before[1], c.fg, 10, 18);
+      label(`direction after ${vec(afterP)}`, after[0], after[1], c.accent);
     }
   }
 
@@ -523,7 +523,7 @@ summary { cursor: pointer; font-weight: 500; }
     press("w-1", state.w === 1); press("w-0", state.w === 0);
   }
 
-  function stopAnim() { if (animId) cancelAnimationFrame(animId); animId = null; state.t = 2; $("play").textContent = "Animar passo a passo"; }
+  function stopAnim() { if (animId) cancelAnimationFrame(animId); animId = null; state.t = 2; $("play").textContent = "Animate step by step"; }
   function update() { syncControls(); renderMath(); draw(); }
 
   sliders.forEach((id) => $(id).addEventListener("input", (e) => { stopAnim(); state[id] = parseFloat(e.target.value); update(); }));
@@ -539,7 +539,7 @@ summary { cursor: pointer; font-weight: 500; }
     if (animId) { stopAnim(); update(); return; }
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { state.t = 2; update(); return; }
     const start = performance.now(), PER_STEP = 1600, PAUSE = 500;
-    $("play").textContent = "Parar";
+    $("play").textContent = "Stop";
     const tick = (now) => {
       const ms = now - start;
       // step 1, short pause, step 2

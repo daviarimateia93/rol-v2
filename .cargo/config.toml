@@ -1,0 +1,3 @@
+[alias]
+# `cargo xtask check` — see crates/xtask and docs/CONVENTIONS.md
+xtask = "run --quiet --package xtask --"

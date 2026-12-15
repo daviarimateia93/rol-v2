@@ -1,3 +1,7 @@
 [toolchain]
-channel = "stable"
+# Pinned on purpose: every machine, agent and CI runner compiles with the same rustc and clippy,
+# so `cargo xtask check` never starts failing just because a new Rust came out.
+# To upgrade: change this version and `rust-version` in Cargo.toml together, run `cargo xtask check`,
+# fix what the new lints find, and record it in docs/PLAN.md.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

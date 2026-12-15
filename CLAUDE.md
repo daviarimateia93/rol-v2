@@ -1,47 +1,62 @@
 # CLAUDE.md
 
-Leia `docs/PLAN.md` inteiro antes de qualquer coisa. Ele é a fonte de verdade das decisões,
-da arquitetura e do status. Atualize o status dele ao fim de cada marco.
+Before anything else, read in full:
+- `docs/PLAN.md`: the source of truth for decisions, architecture and status. Update its status at the end of
+  every milestone.
+- `docs/CONVENTIONS.md`: the normative rules for how to build (architecture, server DDD, determinism, tests,
+  dependencies, git, glossary). If this file and it disagree, `CONVENTIONS.md` wins.
 
-## Como trabalhar neste projeto
+And check `docs/DESIGN.md` (the game design) whenever the task involves a game rule or number. Do not invent
+design: if what you need is not there, ask the owner and record the answer.
 
-- O dono está **aprendendo** programação gráfica e de MMO enquanto constrói. Cada conceito novo
-  deve ser explicado quando aparecer (o que é, por que existe, onde está no código), em português.
-- Avance em marcos pequenos que terminam em algo visível. Não adiante etapas do plano sem combinar.
-- Não adicione dependências novas sem discutir antes e registrar a decisão em `docs/PLAN.md`.
-- Respeite as fronteiras entre crates (seção "Arquitetura" do plano). `protocol`, `sim`, `world`
-  e `server` nunca dependem do renderer.
+## Language
 
-## Limites do ambiente do agente
+Everything written into the repository is in **English**: code, comments, logs, docs and commit messages.
+Talk to the owner in **Portuguese**, including every explanation of a new concept.
 
-- Se você tem um shell **no Mac do dono** (por exemplo, rodando no Claude Code dentro desta pasta),
-  rode `cargo check`, `cargo test` e `cargo run -p rol-client` você mesmo e corrija os erros em ciclo.
-  Antes de mudar código, rode `cargo test` para saber o estado de partida.
-- Se você roda numa VM Linux sem Rust e sem GPU (por exemplo, no chat do Claude), **não consegue compilar
-  nem rodar o jogo**: escreva o código com cuidado e peça a saída de `cargo check`/`cargo test` ao dono.
-- Antes de escrever código de `wgpu` ou `winit`, leia o exemplo oficial **da versão fixada**
-  (a API do wgpu muda muito entre versões; tutoriais antigos estão errados para a 31):
-  - exemplos: `https://raw.githubusercontent.com/gfx-rs/wgpu/v<versão>/examples/features/src/...`
-  - código dos crates: `https://static.crates.io/crates/<nome>/<nome>-<versão>.crate`
-  - versões: `https://index.crates.io/...` (o índice do crates.io é acessível; rustup não é)
-- `git commit` e `git push`: só quando o dono pedir. Se estiver numa VM com a pasta montada, deixe o commit
-  para o dono (evita arquivos `.lock` presos).
-- Repositório no GitHub via SSH (`git@github.com:daviarimateia93/rol-v2.git`), branch `main`.
-  Nunca reescreva histórico já enviado (sem `--amend`, `rebase` ou `push --force` em commits publicados).
-- Antes de commitar: `cargo fmt --check`, `cargo clippy --all-targets` sem avisos e `cargo test` passando.
-- Mac do dono: Apple Silicon, rustup via Homebrew (keg-only), PATH em `~/.zprofile`,
-  rustc/cargo 1.100.1.
+## How to work on this project
 
-## Testes automatizados
+- The owner is **learning** graphics and MMO programming while building. Every new concept must be explained
+  when it shows up (what it is, why it exists, where it lives in the code), in Portuguese.
+- Move forward in small milestones that end in something visible. Do not jump ahead in the plan without
+  agreeing first.
+- Do not add new dependencies without discussing them first and recording the decision in `docs/PLAN.md`.
+- Respect the boundaries between crates (`docs/CONVENTIONS.md`, section 4). They are checked by
+  `cargo xtask arch`.
+- Server: DDD with a rich model, no ECS (`docs/CONVENTIONS.md`, section 5). Client: presentation, never decides
+  rules.
 
-Todo código novo de regra, protocolo ou mundo vem com teste (`cargo test`). Veja a estratégia em
-`docs/PLAN.md`, seção "Testes automatizados". Resumo: `sim`, `world`, `protocol` e `server` são testados
-sem GPU; todo shader novo ganha um teste de validação com `naga`; passo de tempo fixo e semente nos
-sorteios para manter a simulação determinística.
+## Definition of done
 
-## Projeto de referência
+Nothing is done without `cargo xtask check` passing (formatting, clippy without warnings, tests, architecture),
+tests for the new code, the result seen working, the plan updated and the new concepts explained. Details in
+`docs/CONVENTIONS.md`, section 2.
 
-`~/Dev/Repositories/roseonline-like` (Java, JMonkeyEngine, assets do ROSE Online). É só **referência
-de design**: regras de combate, skills, estrutura de servidor, lições do que deu errado.
-Não copie código nem assets de lá (os assets do ROSE têm direitos autorais e o jogo novo precisa de
-conteúdo original). Veja a seção "Lições do roseonline-like" do plano.
+A Claude Code hook (`.claude/settings.json`) runs `cargo xtask check` when you finish, if Rust or Cargo files
+changed. If it blocks you, fix the cause; never disable or weaken a test, lint or rule to get through.
+
+## Limits of the agent's environment
+
+- If you have a shell **on the owner's Mac** (for example, running in Claude Code inside this folder), run
+  `cargo xtask check` and `cargo run -p rol-client` yourself and fix errors in a loop. Before changing code,
+  run `cargo xtask check` to know the starting state.
+- If you run in a Linux VM without Rust or a GPU (for example, in the Claude chat), **you cannot build or run
+  the game**: write the code carefully and ask the owner for the output of `cargo xtask check`.
+- Before writing `wgpu` or `winit` code, read the official example **for the pinned version** (the wgpu API
+  changes a lot between versions; old tutorials are wrong for 31):
+  - examples: `https://raw.githubusercontent.com/gfx-rs/wgpu/v<version>/examples/features/src/...`
+  - crate sources: `https://static.crates.io/crates/<name>/<name>-<version>.crate`
+  - versions: `https://index.crates.io/...` (the crates.io index is reachable; rustup is not)
+- `git commit` and `git push`: only when the owner asks. If you are in a VM with the folder mounted, leave the
+  commit to the owner (avoids stuck `.lock` files).
+- GitHub repository over SSH (`git@github.com:daviarimateia93/rol-v2.git`), branch `main`. Never rewrite history
+  that was already pushed (no `--amend`, `rebase` or `push --force` on published commits).
+- The owner's Mac: Apple Silicon, rustup through Homebrew (keg-only), PATH set in `~/.zprofile`; the Rust
+  version comes from `rust-toolchain.toml`.
+
+## Reference project
+
+`~/Dev/Repositories/roseonline-like` (Java, JMonkeyEngine, ROSE Online assets). It is only a **design
+reference**: combat rules, skills, server structure (its DDD inspired ours), lessons on what went wrong. Do not
+copy code or assets from it (the ROSE assets are copyrighted and the new game needs original content). See the
+"Lessons from roseonline-like" section of the plan.

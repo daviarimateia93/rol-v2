@@ -1,300 +1,440 @@
-# rol-v2: plano e decisões
+# rol-v2: plan and decisions
 
-Última atualização: 2026-12-15 (revisão geral do plano; a versão anterior está em
-`docs/history/PLAN-2026-12-09.md`). Status atual: **marco 2 concluído** (cubos com câmera orbital,
-depth e luz simples). Próximo: **marco 3** (ferramentas de base do renderer).
+Last updated: 2026-12-15 (full plan review, code architecture and project rules; the previous version is in
+`docs/history/PLAN-2026-12-09.md`). Current status:
+**milestone 2 done** (cubes with an orbit camera, depth buffer and simple lighting) and **automated checks in
+place** (`cargo xtask check`, locally, in the agents' hook and in CI on Linux, macOS and Windows).
+Next: **milestone 3** (renderer groundwork tools).
 
-## 1. Visão
+Project documents:
+- this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
+- `docs/CONVENTIONS.md`: the rules for how to build (architecture, DDD, determinism, tests, glossary);
+- `docs/DESIGN.md`: the game design (classes, progression, combat, economy, world), filled in over time.
 
-Um **MMORPG com a jogabilidade do ROSE Online num mundo como o de Breath of the Wild**, feito sozinho,
-sobre uma base própria em Rust que cresce junto com o jogo (como o Minecraft nasceu), não uma engine
-genérica. Aprender construindo é parte do objetivo.
+## 1. Vision
 
-Três pilares, nesta ordem de risco técnico:
+An **MMORPG with ROSE Online's gameplay in a world like Breath of the Wild's**, built solo on a home-grown
+Rust foundation that grows together with the game (the way Minecraft was born), not a generic engine.
+Learning by building is part of the goal.
 
-1. **Mundo como o de BotW.** Grande, contínuo, sem loading ao andar, com o horizonte visível
-   (montanhas distantes, névoa atmosférica), visual estilizado. O mapa pode ser alterado e melhorado
-   depois.
-2. **LOD eficiente, no espírito da Unreal.** Grade de células com streaming automático por distância
-   (como o *World Partition*), versões simplificadas geradas offline para longe (LOD de malha e
-   *HLOD* por célula), culling na GPU e orçamento medido. É o que permite o pilar 1 rodar a 60 fps.
-3. **Jogabilidade de MMORPG estilo ROSE.** Clicar no chão para andar, câmera que segue o personagem,
-   alvo por clique, auto-ataque, skills com efeitos, itens com refino e gemas, classes, party, NPCs e
-   lojas. Servidor autoritativo.
+Three pillars, in order of technical risk:
 
-**Dungeons, interiores e cidades fechadas são mapas avulsos**: arquivos de mapa próprios, pequenos,
-carregados inteiros atrás de uma tela de loading, ligados ao mundo por portais.
+1. **A world like BotW's.** Large, continuous, no loading while walking, with the horizon visible (distant
+   mountains, atmospheric fog), stylized visuals. The map can be changed and improved later.
+2. **Efficient LOD, in the spirit of Unreal.** A grid of cells streamed automatically by distance (like
+   *World Partition*), simplified versions generated offline for far away (mesh LOD and per-cell *HLOD*),
+   GPU culling and a measured budget. This is what lets pillar 1 run at 60 fps.
+3. **ROSE-style MMORPG gameplay.** Click on the ground to walk, a camera that follows the character, click
+   to target, auto-attack, skills with effects, items with refining and gems, classes, party, NPCs and
+   shops. Authoritative server.
 
-### Metas mensuráveis (a validar com a cena de estresse)
+**Dungeons, interiors and closed cities are standalone maps**: their own small map files, loaded whole behind
+a loading screen, connected to the world through portals.
 
-| Meta | Valor inicial | Por que esse valor |
+### Measurable targets (to be validated with the stress scene)
+
+| Target | Initial value | Why this value |
 |---|---|---|
-| Tamanho de uma região contínua | 8 × 8 km (64 km²) | ordem de grandeza do mapa de BotW (estimado em torno de 70 km²) |
-| Distância de visão | terreno até o limite da região, com névoa; objetos com detalhe até ~500 m, HLOD até ~3 km | o horizonte de BotW é o que vende o tamanho |
-| Desempenho | 60 fps (16,6 ms por frame) na máquina mais fraca do dono | |
-| Cena de estresse | 200 personagens, 50 magias simultâneas, zoom máximo e mínimo, câmera parada no ponto mais denso do mapa | rodada toda semana |
-| Jogadores por região | 300 a 500 (bots de carga) | define o orçamento do servidor e da AoI |
+| Size of a continuous region | 8 × 8 km (64 km²) | the order of magnitude of BotW's map (estimated at around 70 km²) |
+| View distance | terrain up to the region's edge, with fog; detailed objects up to ~500 m, HLOD up to ~3 km | BotW's horizon is what sells its size |
+| Performance | 60 fps (16.6 ms per frame) on the owner's weakest machine | |
+| Stress scene | 200 characters, 50 simultaneous spells, maximum and minimum zoom, camera parked at the densest spot of the map | run every week |
+| Players per region | 300 to 500 (load bots) | sets the budget of the server and of the AoI |
+| Server simulation | 20 ticks per second (50 ms per tick) | same as the reference; the client renders at 60 fps by interpolating |
+| Entity AoI radius | ~150 m | players and monsters only exist on the network nearby; far away only the static world shows |
+| Bandwidth per player | up to ~10 KB/s on average in a crowded area | fits any home connection; measured with bots |
+| Maximum loss in a server crash | the checkpoint interval (1 to 5 min), **never** a duplicated item | a sound economy is what keeps an MMO alive |
 
-## 2. Decisões e motivos
+## 2. Decisions and reasons
 
-### Base técnica
+### Technical foundation
 
-| Decisão | Motivo |
+| Decision | Reason |
 |---|---|
-| Rust no cliente e no servidor | desempenho previsível, sem GC no loop; crates compartilhados |
-| Renderer próprio sobre `wgpu` (`winit` para janela) | Metal nativo no Mac, Vulkan/DX12 no Windows; controle total; o dono quer aprender |
-| Não usar engine pronta (Unity, Unreal, Godot) | o objetivo é a base própria; Rust não é primeira classe nelas |
-| Bevy como plano B do cliente | renderer genérico e API instável; ainda assim é a saída se o renderer próprio travar (gatilho na seção 5) |
-| `glam 0.34` para matemática | padrão do ecossistema (Bevy, exemplos do wgpu), SIMD, testado (decidido no marco 2) |
-| `bytemuck` (com `derive`) para mandar structs à GPU | `&[Vertex]` vira bytes sem cópia e sem `unsafe`; já vinha com o wgpu |
-| `naga 31` como dev-dependency | valida os shaders WGSL em `cargo test` com o mesmo compilador do wgpu |
-| Dependências novas só depois de discutidas e registradas aqui | regra do `CLAUDE.md` |
+| Rust on the client and the server | predictable performance, no GC in the loop; shared crates |
+| Target platforms: **macOS, Windows and Linux** (client); server on Linux | `wgpu` covers Metal, DX12 and Vulkan; CI runs on all three from day one so none falls behind |
+| Rust toolchain **pinned** (`rust-toolchain.toml`, 1.100.1) with `rust-version` equal to it | the same compiler and the same clippy on every machine, agent and CI runner; upgrading is a decision recorded here. When the declared version was corrected (it said 1.87), clippy started flagging an API use the old version was hiding |
+| CI on GitHub Actions running `cargo xtask check` on Linux, macOS and Windows on every push | checking does not depend on someone remembering to run it |
+| Own renderer on top of `wgpu` (`winit` for windowing) | native Metal on the Mac, Vulkan/DX12 on Windows; full control; the owner wants to learn |
+| No off-the-shelf engine (Unity, Unreal, Godot) | the goal is our own foundation; Rust is not first-class in them |
+| Bevy as the client's plan B | generic renderer and unstable API; still the way out if our own renderer stalls (trigger in section 5) |
+| `glam 0.34` for math | the ecosystem standard (Bevy, wgpu's examples), SIMD, well tested (decided in milestone 2) |
+| `bytemuck` (with `derive`) to send structs to the GPU | turns `&[Vertex]` into bytes without copying and without `unsafe`; already came with wgpu |
+| `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
+| New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
+| **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
+| `cargo xtask check` as the single gate (formatting, clippy without warnings, tests, architecture rules), workspace lints and a Claude Code hook that runs the check when an agent finishes | a written rule alone holds nothing; a rule checked by a machine does. No new dependency (`xtask` only uses the standard library) |
 
-### Mundo e LOD
+### Code architecture
 
-| Decisão | Motivo |
+| Decision | Reason |
 |---|---|
-| Mundo contínuo **dentro de cada região**; regiões ligadas por transição | continuidade entre processos de servidor é a parte mais difícil; fica para depois |
-| Coordenadas destras, +Y para cima, 1 unidade = 1 metro, `f32` local à região | mesma convenção do glTF (assets sem conversão de eixo, lição do roseonline-like); numa região de 8 km o `f32` ainda tem ~1 mm de precisão |
-| **Render relativo à câmera** e **reversed-Z** | sem isso, objetos longe da origem tremem e o depth perde precisão ao longe (hoje 10 m já ocupam 99% da faixa de depth); é o que a Unreal faz com *Large World Coordinates* |
-| Grade de células com streaming por anéis (estilo *World Partition*) | só carrega o que está perto; a mesma célula serve ao servidor (AoI), ao editor e ao cliente |
-| LOD de terreno contínuo até o horizonte (CDLOD ou clipmaps, escolher no marco 8) | o terreno é o que se vê a quilômetros |
-| LOD de malha **gerado offline** pelo cooker, mais **HLOD por célula** e impostores para árvores | longe, muitos objetos viram poucos draws; é o ganho principal do HLOD da Unreal |
-| Culling na GPU com draws indiretos, depois de medir | escala para dezenas de milhares de instâncias; validar o suporte no Metal cedo |
-| LOD por clusters no estilo *Nanite*: **pesquisa, não compromisso** | projeto de pesquisa em si; depende de recursos de GPU que variam por backend, inclusive no Metal. Só entra se a cena de estresse mostrar que HLOD e LOD de malha não bastam |
-| Zoom da câmera como parâmetro de LOD (distância máxima limitada) | o jogo nunca precisa do pior caso de distância |
+| Server in **DDD with a rich model**: aggregates that protect their own data, meaningful operations, named denials (`Result<_, Denial>`), "Tell, don't ask" | the DDD of the roseonline-like server worked well; MMO rules (inventory, skills, economy) call for protected invariants |
+| **No ECS on the server**: aggregates are structs stored by id in the `Space`, which orchestrates the operations between them | ECS spreads the rules across systems and any system can change any component, the opposite of an aggregate; 500 players per region do not need ECS's bulk performance |
+| Server in **two crates**: `rol-server` (pure domain) and `rol-infrastructure` (executable: network, persistence, loop, wiring) | the same `server` / `infrastructure` split as the reference, but enforced by the compiler: the domain cannot do IO |
+| `rol-server` does not know `rol-protocol`; translating message ↔ command and event ↔ message happens in `rol-infrastructure` | the protocol is shared with the client and only has primitives; the domain stays 100% pure (the reference's "convert at the boundary" rule, taken all the way) |
+| Aggregates refer to each other only by id; operations record domain events instead of sending messages | in Rust, objects pointing at each other fight the borrow checker; events make the domain testable and deterministic |
+| The client is **presentation**, not DDD: visual mirrors, predicts with `rol-sim`, never decides rules | like the reference's client; authority belongs to the server |
 
-### Mapas, conteúdo e dados
+### World and LOD
 
-| Decisão | Motivo |
+| Decision | Reason |
 |---|---|
-| Um formato de **mapa** só: grade de células versionadas. O overworld faz streaming; mapas avulsos (dungeons, interiores) carregam inteiros | um único formato, um único editor e um único exportador para o servidor |
-| Itens e mapa como **dados**, nunca código gerado | lição do roseonline-like (ItemDefinitions.java gerado por script) |
-| glTF só como formato de autoria; o jogo carrega um formato **cozinhado** (com LODs já gerados) | glTF para troca, formato otimizado para carregar rápido |
-| Editor dentro do próprio cliente (`egui`) | evita um editor separado; mapa em células é só dados |
-| Conteúdo original | os assets do ROSE têm direitos autorais |
+| Continuous world **within each region**; regions connected by a transition | continuity across server processes is the hardest part; left for later |
+| Right-handed coordinates, +Y up, 1 unit = 1 meter, `f32` local to the region | the same convention as glTF (assets without axis conversion, a lesson from roseonline-like); in an 8 km region `f32` still has ~1 mm of precision |
+| **Camera-relative rendering** and **reversed-Z** | without them, objects far from the origin jitter and depth loses precision in the distance (today 10 m already use 99% of the depth range); this is what Unreal does with *Large World Coordinates* |
+| A grid of cells streamed in rings (*World Partition* style) | only what is near is loaded; the same cell serves the server (AoI), the editor and the client |
+| Continuous terrain LOD up to the horizon (CDLOD or clipmaps, chosen in milestone 8) | terrain is what you see kilometers away |
+| Mesh LOD **generated offline** by the cooker, plus **per-cell HLOD** and impostors for trees | far away, many objects become few draws; this is the main gain of Unreal's HLOD |
+| GPU culling with indirect draws, after measuring | scales to tens of thousands of instances; validate Metal support early |
+| *Nanite*-style cluster LOD: **research, not a commitment** | a research project in itself; depends on GPU features that vary by backend, including Metal. Only enters if the stress scene shows HLOD and mesh LOD are not enough |
+| Camera zoom as an LOD parameter (limited maximum distance) | the game never needs the worst-case distance |
 
-### Jogabilidade e apresentação
+### Maps, content and data
 
-| Decisão | Motivo |
+| Decision | Reason |
 |---|---|
-| Servidor autoritativo, AoI por células | o custo do servidor cresce quadraticamente sem AoI |
-| Movimento enviado como intenção, não posição | anti-cheat e reconciliação |
-| Controle estilo ROSE: clicar no chão para andar, arrastar para girar a câmera (separando clique de arrasto), scroll para zoom, clicar no alvo | é o jogo de referência; o projeto antigo já validou esse fluxo |
-| **Chase camera**: segue o personagem (mirando a cabeça), nunca fica abaixo do chão e se aproxima quando o terreno fica no caminho | igual ao `CollidableChaseCamera` do roseonline-like, mas consultando a altura do terreno direto em vez de lançar raios contra a malha |
-| Efeitos de skill como dados (timeline de emissores, malhas, luz, som), partículas na GPU | GLB não é o formato certo para efeitos; partículas na CPU foram um gargalo no projeto antigo |
-| Visual estilizado: forward rendering, sombras em poucas cascatas, sem iluminação global, céu e névoa atmosféricos | cabe no esforço de uma pessoa e no orçamento; é o caminho visual de BotW |
-| Cores em RGB linear no código; a surface sRGB converte na saída | iluminação só soma e multiplica certo em espaço linear |
-| Depth `Depth32Float` transitório | precisão máxima, pronto para reversed-Z; em GPU Apple fica só na memória do tile |
+| A single **map** format: a grid of versioned cells. The overworld streams; standalone maps (dungeons, interiors) load whole | one format, one editor and one exporter for the server |
+| Items and map as **data**, never generated code | a lesson from roseonline-like (ItemDefinitions.java generated by a script) |
+| glTF only as an authoring format; the game loads a **cooked** format (with LODs already generated) | glTF for interchange, an optimized format for fast loading |
+| Editor inside the client itself (`egui`) | avoids a separate editor; a map made of cells is just data |
+| Original content | the ROSE assets are copyrighted |
 
-## 3. Arquitetura
+### Gameplay and presentation
+
+| Decision | Reason |
+|---|---|
+| Authoritative server, AoI by cells | without AoI the server's cost grows quadratically |
+| Movement sent as intent, not position | anti-cheat and reconciliation |
+| From BotW come **only the world and the visuals**; no climbing, gliding or elaborate character physics | ROSE-style movement (walk, run, click to walk) keeps authoritative movement simple |
+| ROSE-style controls: click on the ground to walk, drag to rotate the camera (telling clicks from drags), scroll to zoom, click on the target | it is the reference game; the old project already validated this flow |
+| **Chase camera**: follows the character (aiming at the head), never goes below the ground and moves closer when terrain gets in the way | like roseonline-like's `CollidableChaseCamera`, but querying the terrain height directly instead of casting rays against the mesh |
+| Skill effects as data (a timeline of emitters, meshes, light, sound), particles on the GPU | GLB is not the right format for effects; CPU particles were a bottleneck in the old project |
+| Stylized visuals: forward rendering, shadows in few cascades, no global illumination, atmospheric sky and fog | fits one person's effort and the budget; it is BotW's visual path |
+| Colors in linear RGB in code; the sRGB surface converts on output | lighting only adds and multiplies correctly in linear space |
+| Transient `Depth32Float` depth | maximum precision, ready for reversed-Z; on Apple GPUs it lives only in tile memory |
+
+## 3. Architecture
 
 ### Crates
 
-| Crate | Papel | Estado |
+| Crate | Role | Status |
 |---|---|---|
-| `protocol` (`rol-protocol`) | mensagens cliente/servidor; sem rede, sem render, sem regras | esqueleto |
-| `client` (`rol-client`) | janela, renderer, input, câmera, UI | marco 2 |
-| `world` | formato de mapa e célula, alturas, consulta `altura(x, z)`, streaming (sem GPU) | previsto (marco 5) |
-| `sim` | regras compartilhadas: movimento com passo fixo, combate, skills | previsto (marco 6) |
-| `assets` | cooker (glTF para formato do jogo, LODs, HLOD), registro por id | previsto (marco 9) |
-| `server` | simulação autoritativa, espaços, AoI, persistência | previsto (marco 12) |
-| `editor` | modo de edição (`egui`) dentro do cliente | previsto (marco 18) |
+| `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
+| `rol-client` | window, renderer, scene, input, camera, UI | milestone 2 |
+| `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules) | in use |
+| `rol-world` | map and cell format, heights, the `height(x, z)` query, streaming (no GPU) | planned (milestone 5) |
+| `rol-sim` | shared deterministic rules: fixed-step movement, collision with the terrain, formulas | planned (milestone 6) |
+| `rol-assets` | cooker (glTF to the game format, LODs, HLOD), registry by id | planned (milestone 9) |
+| `rol-server` | the game domain (DDD with a rich model): spaces, aggregates, AoI, authoritative rules | planned (milestone 12) |
+| `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop | planned (milestone 12) |
+| editor | editing mode (`egui`) inside the client; a module of `rol-client` or its own crate, decided in milestone 19 | planned (milestone 19) |
 
-**Regra de dependência:** `protocol`, `sim`, `world`, `assets` e `server` nunca dependem do renderer.
-O servidor usa `sim`, `world` e `protocol`. Assim o crate de render pode ser trocado sem refazer o resto.
+Each crate's role, style and allowed dependencies are in `docs/CONVENTIONS.md`, section 4, and are checked by
+`cargo xtask arch`. Summary: nothing but the client depends on the renderer; the client never depends on the
+server; `rol-server` knows no network, database or protocol.
 
-### Espaços, regiões e mapas avulsos
+### Spaces, regions and standalone maps
 
-- Um **espaço** é uma simulação autoritativa sobre um mapa, com AoI por célula.
-- **Região do overworld** = um espaço persistente sobre um mapa grande, com streaming no cliente.
-- **Mapa avulso** (dungeon, interior, cidade fechada) = espaço pequeno, instanciado sob demanda ou
-  compartilhado, carregado inteiro no cliente atrás de uma tela de loading.
-- Transição = portal: o servidor transfere o jogador de espaço e o cliente mostra o loading.
-- Fronteira entre regiões: escondida com uma passagem (desfiladeiro, ponte) ou um loading curto.
+- A **space** is an authoritative simulation over a map, with AoI by cell.
+- **Overworld region** = a persistent space over a large map, streamed on the client.
+- **Standalone map** (dungeon, interior, closed city) = a small space, instanced on demand or shared, loaded
+  whole on the client behind a loading screen.
+- Transition = portal: the server moves the player to another space and the client shows the loading screen.
+- Border between regions: hidden behind a pass (canyon, bridge) or a short loading screen.
 
-### Mundo e LOD
+### MMO architecture (proposals, to be validated in the milestones shown)
 
-- **Célula**: o quadrado de mundo que é carregado, exportado e simulado como unidade (tamanho a
-  decidir no marco 5; ponto de partida 256 m com 1 amostra de altura por metro).
-- **Anéis de streaming**: perto, células completas; meio, LOD de malha e HLOD; longe, só terreno em
-  baixa resolução, céu e névoa.
-- **Terreno**: heightmap por célula, malha gerada com LOD contínuo, textura por mistura de camadas
-  (grama, terra, pedra) pintadas num *splat map*.
-- **Objetos**: cada malha chega do cooker com sua cadeia de LODs; cada célula tem um HLOD (todos os
-  objetos estáticos fundidos e simplificados) para quando está longe; árvores distantes viram impostores.
-- **Culling**: por frustum na CPU primeiro, na GPU depois; draws instanciados.
-- O carregamento de células roda em outra thread e nunca trava o frame.
+**Service topology** (milestones 12, 20, 21 and 22). All are built from `rol-server` (domain) and
+`rol-infrastructure` (adapters). In milestone 12 everything runs in a single process; services split apart as
+the milestones arrive, without changing the domain.
 
-### Mapa (autoria e exportação)
+| Service | Role |
+|---|---|
+| login | account, authentication, issues the session token |
+| characters | lists, creates and deletes characters; picks the entry space (may live together with login) |
+| space | the authoritative simulation of a region or instance; one process per region |
+| directory | knows which spaces exist, where they are and how full; creates standalone map instances |
+| social | global and guild chat, party and guild **across spaces**, friends |
 
-Autorado só no formato do jogo, em células. A exportação gera, por célula, os dados leves do servidor:
-alturas e colisão, navmesh, zonas, spawns, objetos interativos. Alterar uma área = re-exportar só
-aquelas células, com versão. No começo o heightmap vem de geração procedural ou de ferramenta externa;
-o editor próprio chega no marco 18.
+**Transfer between spaces** (portal, region change): the source space saves the player and removes them; the
+directory returns the destination and a single-use token; the client reconnects to the destination behind the
+loading screen. A player never exists in two spaces at the same time.
 
-### Itens
+**Network, tick and area of interest** (milestones 12 and 13)
+- The server simulates at 20 ticks/s; the client renders at 60+ fps interpolating between states (~100 ms
+  behind) and predicts only its own movement.
+- State goes out 10 to 20 times per second, only for entities inside the AoI (~150 m), quantized (position in
+  centimeters, angles in 16 bits) and as a difference from the last acknowledged state.
+- Events (damage, skill, item) are reliable; position may be unreliable (the next state replaces it). This
+  guides the choice of transport.
+- Terrain view distance (kilometers) and the AoI (~150 m) are different things: far away only the static world
+  shows.
 
-Tabela legível (JSON/RON/CSV ou SQLite) com id numérico estável, chave textual, slot, stats, durabilidade,
-encaixes de gema, referência de visual e de ícone. O servidor lê a tabela sem conhecer caminhos de asset.
-O cliente tem um registro de visual para malha. Validação automática: todo item tem malha, ícone e slot
-válidos. Os visuais de equipado, solto no chão e ícone saem do mesmo registro.
+**Persistence and economy** (milestone 21)
+- Equipment items are **instances with a unique id** (refining, gems and durability live on the instance);
+  stackable items have a quantity.
+- Economic operations (trade, shop, mail, picking up a drop) are **atomic transactions**: everything happens or
+  nothing happens. A server crash in the middle can neither duplicate nor lose anything.
+- Player checkpoint periodically (1 to 5 min), when changing spaces, on logout and right after transactions.
+- An economy audit log (who, what, from where, to where, when).
+- Writes happen off the tick thread (an asynchronous queue, like the reference's `AsyncPlayerPersistQueue`).
 
-### Personagens e animação
+**Security** (milestones 12 and 21)
+- Passwords with a strong hash (argon2), token sessions with expiry, no secrets in the repository.
+- Encrypted traffic (TLS; QUIC already includes it).
+- A message rate limit per connection; an invalid or over-the-limit message disconnects.
+- Every client intent is validated by the domain (range, cooldown, item ownership, speed).
+- GM permissions by role; every GM command goes to the audit log.
 
-Esqueleto compartilhado por raça/gênero; corpo modular (cabeça, torso, mãos, pés) no mesmo esqueleto;
-armas e escudos como malhas rígidas em sockets; animações em biblioteca separada com eventos autorados
-(frame de acerto, som de passo) dentro do clipe. Skinning na GPU. Jogadores remotos com LOD de malha e
-de animação, equipamento fundido em um mesh com atlas.
+**Operations and observability** (milestones 12 and 24)
+- Metrics per space: tick duration (average and worst), players, entities, bandwidth per player, memory; an
+  alert when the tick goes over budget.
+- Structured logs with player and space ids; crash reports.
+- GM commands from milestone 12 (teleport, spawn, heal, kick); ban and inspect later.
+- Server configuration in a file, no recompiling; data tables reloadable during development.
+- One space crashing does not take the others down (separate processes).
 
-### Efeitos e orçamento
+**Data versions and distribution** (milestones 12 and 24)
+- The handshake checks the protocol version **and** the hash of the data tables; if they differ, the client
+  must update.
+- Assets in versioned packages; a launcher downloads only what changed (milestone 24).
 
-Orçamento global por frame (emissores, partículas, luzes) com prioridade: o próprio jogador, o alvo,
-o grupo, os outros. Cada efeito com variantes de LOD (alta, baixa, desligado). O custo real é o overdraw
-de quads transparentes grandes. AoE no chão como decal. Na rede, um efeito é um evento compacto
-(id da skill, origem, alvo); um AoE em 30 alvos é um evento, não 30.
+**Threads and memory** (milestones 7 and 12)
+- Client: rendering and input on the main thread; asset loading and decoding in a thread pool; network on its
+  own thread.
+- Server: each space simulates on a single thread (deterministic, no locks in the domain); network and
+  persistence are asynchronous in `rol-infrastructure`.
+- Assets accessed through reference-counted handles; cells that leave the rings are unloaded; a fixed GPU memory
+  budget for textures and meshes, with mipmap levels loaded according to distance.
 
-### Interface do jogo
+### World and LOD
 
-HUD (vida, mana, barra de skills), janelas no estilo ROSE (inventário, livro de skills, personagem,
-loja), nomes sobre as cabeças e números de dano. Tecnologia a decidir antes do marco 14 (seção 5).
+- **Cell**: the square of world that is loaded, exported and simulated as a unit (size to be decided in
+  milestone 5; starting point 256 m with 1 height sample per meter).
+- **Streaming rings**: near, full cells; middle, mesh LOD and HLOD; far, only low-resolution terrain, sky and
+  fog.
+- **Terrain**: a heightmap per cell, a mesh generated with continuous LOD, texturing by blending layers (grass,
+  dirt, rock) painted in a *splat map*.
+- **Objects**: each mesh arrives from the cooker with its LOD chain; each cell has an HLOD (all static objects
+  merged and simplified) for when it is far; distant trees become impostors.
+- **Culling**: by frustum on the CPU first, on the GPU later; instanced draws.
+- Cell loading runs on another thread and never stalls the frame.
 
-### Testes automatizados
+### Map (authoring and export)
 
-Testar em camadas, conforme o que precisa de GPU. A maior parte não precisa.
+Authored only in the game's own format, in cells. Export produces, per cell, the lightweight data the server
+needs: heights and collision, navmesh, zones, spawns, interactive objects. Changing an area = re-exporting only
+those cells, with a version. At first the heightmap comes from procedural generation or an external tool; our
+own editor arrives in milestone 19.
 
-| O que | Como | GPU? |
+**Producing content is the real bottleneck** of a 64 km² world made by one person. So the world is born from
+**rules**: terrain and biomes generated procedurally, vegetation, rocks and details scattered automatically by
+biome, slope and altitude rules. Manual work goes to what matters (cities, dungeons, points of interest) and to
+touching up what was generated. The rules are versioned data, and generation is deterministic (same seed, same
+world).
+
+**Navigation**: monsters move with A* pathfinding on a grid over the heightmap (slope and obstacles mark blocked
+cells) from milestone 14; a navmesh only if the grid is not enough.
+
+### Items
+
+A readable table (JSON/RON/CSV or SQLite) with a stable numeric id, a text key, slot, stats, durability, gem
+sockets, and visual and icon references. The server reads the table without knowing asset paths. The client
+has a visual-to-mesh registry. Automated validation: every item has a valid mesh, icon and slot. The equipped,
+dropped-on-the-ground and icon visuals all come from the same registry.
+
+### Characters and animation
+
+A skeleton shared per race/gender; a modular body (head, torso, hands, feet) on the same skeleton; weapons and
+shields as rigid meshes in sockets; animations in a separate library with authored events (hit frame, footstep
+sound) inside the clip. GPU skinning. Remote players with mesh and animation LOD, equipment merged into one mesh
+with an atlas.
+
+### Effects and budget
+
+A global per-frame budget (emitters, particles, lights) with priority: the player themself, the target, the
+party, everyone else. Each effect has LOD variants (high, low, off). The real cost is the overdraw of large
+transparent quads. Ground AoE as a decal. On the network, an effect is a compact event (skill id, origin,
+target); an AoE on 30 targets is one event, not 30.
+
+### Game interface
+
+HUD (health, mana, skill bar), ROSE-style windows (inventory, skill book, character, shop), names over heads
+and damage numbers. Technology to be decided before milestone 14 (section 5). Every visible text is a
+**localization key** from day one. Remappable keys, graphics options and player preferences saved in a
+configuration file.
+
+### Audio
+
+Music per region and situation, sound effects, 3D positional sound and sounds triggered by animation events
+(footsteps, impacts). Skill sounds are part of the effects timeline. The same budget rule as effects: a limit
+on simultaneous voices, prioritizing the player themself and the target.
+
+### Automated tests
+
+Test in layers, according to what needs a GPU. Most things do not.
+
+| What | How | GPU? |
 |---|---|---|
-| Regras do jogo (movimento, dano, skills, inventário) | testes unitários em `sim` | não |
-| Protocolo | ida e volta (serializar e desserializar) e fuzzing do decodificador | não |
-| Mundo e células | testes em `world`: carregar célula, `altura(x, z)`, versão do formato | não |
-| Cooker | LODs com menos triângulos que o original, limites de erro, formato de saída versionado | não |
-| Servidor | bots (clientes sem janela) que conectam, andam e atacam; asserções sobre o estado | não |
-| Shaders | validar o WGSL com `naga` num teste, sem abrir janela | não |
-| Renderer | desenhar numa textura fora da tela, ler os pixels e comparar com imagem de referência (golden image) com tolerância | sim |
-| Performance | a cena de estresse sem janela, medindo ms por frame contra o orçamento | sim |
+| Game rules (movement, damage, skills, inventory) | unit tests in `rol-sim` and `rol-server` | no |
+| Protocol | round trip (serialize and deserialize) and fuzzing the decoder | no |
+| World and cells | tests in `rol-world`: load a cell, `height(x, z)`, format version | no |
+| Procedural generation | the same seed generates the same world; biome rules are respected | no |
+| Cooker | LODs with fewer triangles than the original, error bounds, versioned output format | no |
+| Server (end-to-end) | bots (windowless clients) that connect, walk and attack; assertions on the state | no |
+| Network under bad conditions | bots with simulated latency, jitter and loss (150 ms, 2%); prediction converges | no |
+| Economy | property tests: no sequence of operations creates or destroys items or money outside the rules; a crash in the middle of a transaction duplicates nothing | no |
+| Load | 300 to 500 bots against one space; tick within budget | no |
+| Shaders | validate the WGSL with `naga` in a test, without opening a window | no |
+| Renderer | draw into an offscreen texture, read the pixels back and compare against a reference image (golden image) with tolerance | yes |
+| Performance | the stress scene without a window, measuring ms per frame against the budget | yes |
 
-Regras:
-- `cargo test` deve passar sempre antes de fechar um marco.
-- Passo de tempo fixo e números aleatórios com semente na simulação, para ser determinística.
-- Gravar entradas de uma partida e reproduzi-las em teste (replay) para pegar bugs de combate.
-- Testes de propriedade (por exemplo com `proptest`) para invariantes: dano nunca deixa a vida negativa,
-  jogador nunca atravessa parede.
-- Bots de carga (200 a 500 clientes falsos) contra o servidor assim que ele existir.
-- Golden images só para marcos estáveis do renderer (terreno, sombras), não para tudo.
-- CI sem GPU: rasterizador por software (por exemplo Lavapipe no Linux) para os testes de renderer.
+Rules (the normative ones are in `docs/CONVENTIONS.md`, sections 2, 6 and 11):
+- `cargo xtask check` must always pass before closing a milestone; CI runs it on Linux, macOS and Windows.
+- Fixed time step and seeded random numbers in the simulation, so it is deterministic.
+- Record a match's inputs and replay them in a test to catch combat bugs.
+- Property tests (for example with `proptest`) for invariants: damage never makes health negative, a player
+  never walks through a wall.
+- Load bots (200 to 500 fake clients) against the server as soon as it exists.
+- Golden images only for stable renderer milestones (terrain, shadows), not for everything.
+- GPU-less CI: a software rasterizer (for example Lavapipe on Linux) for the renderer tests.
 
 ## 4. Roadmap
 
-Uma sequência só, em fases. Cada marco termina em algo visível e com testes. O foco inicial é o renderer
-e o mundo (pilares 1 e 2); a jogabilidade começa cedo com o personagem andando sozinho (marco 6) e
-ganha rede na fase 3.
+A single sequence, in phases. Each milestone ends in something visible and tested. The initial focus is the
+renderer and the world (pillars 1 and 2); gameplay starts early with the character walking alone (milestone 6)
+and gets networking in phase 3.
 
-### Fase 1: fundamentos do renderer
+### Phase 1: renderer foundations
 
-- [x] **1. Janela e triângulo** (winit, wgpu, shader WGSL, pipeline, render pass)
-- [x] **2. Malha com câmera, depth e luz simples** (buffers, uniforms, bind groups, matrizes; 15 testes sem GPU)
-- [ ] 3. **Ferramentas de base**: desenho de debug (linhas, caixas, eixos), tempo por frame na tela
-      (CPU e GPU), anti-aliasing (MSAA), reversed-Z e render relativo à câmera
-- [ ] 4. **Texturas e materiais**: carregar imagem, sampler, mipmaps, sRGB, material como dado
-- [ ] 5. **Terreno de uma célula**: heightmap para malha, normais pelas alturas, mistura de texturas;
-      crate `world` com `altura(x, z)`; raio do mouse até o chão
-- [ ] 6. **Andar no terreno**: crate `sim` com passo fixo, uma cápsula que anda até onde se clicou,
-      chase camera estilo ROSE seguindo e sem atravessar o chão (primeira versão jogável, sem rede)
+- [x] **1. Window and triangle** (winit, wgpu, WGSL shader, pipeline, render pass)
+- [x] **2. Mesh with camera, depth and simple lighting** (buffers, uniforms, bind groups, matrices; 15 GPU-less tests)
+- [ ] 3. **Groundwork tools**: debug drawing (lines, boxes, axes), frame time on screen (CPU and GPU) and a
+      profiler (to be discussed), anti-aliasing (MSAA), reversed-Z and camera-relative rendering
+- [ ] 4. **Textures and materials**: image loading, sampler, mipmaps, sRGB, material as data
+- [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
+      crate with `height(x, z)`; a ray from the mouse to the ground
+- [ ] 6. **Walking on the terrain**: the `rol-sim` crate with a fixed step, a capsule that walks to where you
+      clicked, a ROSE-style chase camera following it without going through the ground (first playable
+      version, no networking)
 
-### Fase 2: mundo grande (BotW + LOD estilo Unreal)
+### Phase 2: large world (BotW + Unreal-style LOD)
 
-- [ ] 7. **Streaming de células por anéis**: formato de célula versionado, carregamento em outra thread
-- [ ] 8. **LOD do terreno até o horizonte** (CDLOD ou clipmaps) + **céu e névoa**
-- [ ] 9. **Cooker de assets** (crate `assets`: glTF para formato do jogo, cadeia de LODs) + props
-      instanciados com culling
-- [ ] 10. **HLOD por célula, impostores e folhagem recortada** (alpha); a cena de estresse do mundo vira rotina
-- [ ] 11. **Sombras em cascata**
+- [ ] 7. **Streaming cells in rings**: versioned cell format, loading in a thread pool, asset handles and a
+      memory budget (cells that leave the rings are unloaded)
+- [ ] 8. **Terrain LOD up to the horizon** (CDLOD or clipmaps) + **sky and fog**
+- [ ] 9. **Asset cooker** (the `rol-assets` crate: glTF to the game format, LOD chain) + instanced props with
+      culling
+- [ ] 10. **Per-cell HLOD, impostors and alpha-tested foliage**; the world stress scene becomes routine
+- [ ] 11. **Cascaded shadows**
 
-### Fase 3: MMO mínimo (estilo ROSE)
+### Phase 3: minimal MMO (ROSE style)
 
-- [ ] 12. **Rede**: protocolo com codec e transporte escolhidos + servidor mínimo + cliente-bot; dois
-      jogadores se veem andando
-- [ ] 13. **Movimento autoritativo** com predição no cliente e reconciliação + AoI por células
-- [ ] 14. **Combate contra um monstro**: alvo por clique, auto-ataque, vida, morte, drop simples, IA básica;
-      HUD, números de dano e círculo de seleção (decal)
+- [ ] 12. **Networking**: protocol with the chosen codec and transport + a minimal server (`rol-server` and
+      `rol-infrastructure`, with the layer graph between the domain modules checked by `xtask`) + a bot client
+      and the first end-to-end test; basic server metrics and minimal GM commands; a handshake with the
+      protocol version and the data hash; two players see each other walking
+- [ ] 13. **Authoritative movement** with client-side prediction and reconciliation + AoI by cells; tests with
+      simulated latency and loss
+- [ ] 14. **Combat against a monster**: click to target, auto-attack, health, death, a simple drop, basic AI with
+      pathfinding (A* on a grid over the heightmap); a HUD with texts as localization keys, damage numbers and a
+      selection circle (decal)
 
-### Fase 4: cara de jogo
+### Phase 4: looking like a game
 
-- [ ] 15. **Personagem** com skinning na GPU, animação com eventos, equipamento em sockets
-- [ ] 16. **Efeitos**: partículas na GPU com orçamento, HDR, tonemapping e bloom, decals de AoE
-- [ ] 17. **Skills e itens**: conjuração, cooldown, efeito como evento compacto; tabela de itens,
-      inventário, equipar mudando o visual
+- [ ] 15. **Character** with GPU skinning, animation with events, equipment in sockets
+- [ ] 16. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals
+- [ ] 17. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
+      instanced items (unique id), equipping changes the visuals
+- [ ] 18. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events
 
-### Fase 5: conteúdo e mundo de MMO
+### Phase 5: content and an MMO world
 
-- [ ] 18. **Editor** (`egui`): esculpir e pintar terreno, posicionar props e spawns, exportar células
-- [ ] 19. **Mapas avulsos**: dungeon com portal e tela de loading, instância por grupo
-- [ ] 20. **Persistência e login**
-- [ ] 21. **Sistemas do ROSE**, cada um como marco próprio quando chegar a vez: NPC e loja, party, chat,
-      quests, trade, classes (jobs), refino e gemas, elementos, clã
-- [ ] 22. **Segunda região** e a transição entre regiões
+- [ ] 19. **Editor and procedural generation** (`egui`): terrain and biomes generated by rules, automatic scattering
+      of vegetation and rocks; sculpt, paint and touch up; place spawns; export cells
+- [ ] 20. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
+      service and player transfer between spaces
+- [ ] 21. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
+      transactions and the audit log
+- [ ] 22. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
+      classes (jobs), refining and gems, elements, clan; the social service across spaces
+- [ ] 23. **Second region** and the transition between regions
+- [ ] 24. **Operations**: deploying the services, a launcher that updates assets, monitoring, a load test with
+      500 bots and a closed play session with real people
 
-### Pesquisa e polimento (quando a cena de estresse ou o jogo pedirem)
+### Research and polish (when the stress scene or the game asks for it)
 
-- LOD por clusters no estilo Nanite (só com motivo medido e suporte confirmado no Metal)
-- Água com reflexo e ondas; grama densa com vento; ciclo de dia e noite; clima
-- Níveis de qualidade gráfica; destaque do alvo selecionado (contorno)
+- Nanite-style cluster LOD (only with a measured reason and confirmed Metal support)
+- Water with reflections and waves; dense grass with wind; day and night cycle; weather
+- Graphics quality levels; highlighting the selected target (outline)
 
-## 5. Questões em aberto
+## 5. Open questions
 
-| Questão | Quando decidir | Inclinação atual |
+| Question | When to decide | Current leaning |
 |---|---|---|
-| Crate para ler imagens (texturas) | marco 4 | `image` ou `png`, a discutir |
-| Tamanho da célula e resolução do heightmap | marco 5 | 256 m, 1 amostra por metro |
-| Origem do primeiro heightmap | marco 5 | geração procedural (sem dependência) ou exportado de ferramenta externa |
-| CDLOD ou clipmaps para o terreno | marco 8 | CDLOD (combina com células e culling por nó) |
-| Simplificação de malha no cooker | marco 9 | `meshopt` (bindings do meshoptimizer), a discutir |
-| Codec e transporte de rede | marco 12 | `postcard`; QUIC (`quinn`) ou TCP+UDP |
-| ECS compartilhado entre cliente e servidor | marco 12 | `bevy_ecs` standalone ou `hecs` |
-| Tecnologia da interface do jogo | antes do marco 14 | `egui` também para o jogo no começo (janelas arrastáveis são o forte dele), reavaliar depois |
-| Persistência do servidor | marco 20 | SQLite para começar |
-| Do BotW, entra algo além do mundo? (escalar, planar, física) | antes da fase 4 | só o mundo e o visual, até decisão em contrário |
-| Estilo de arte e origem dos assets | antes do marco 15 | conteúdo original; pipeline Blender para glTF |
-| Gatilho do plano B | sempre | se a fase 2 travar por semanas, trocar o crate de render por Bevy |
+| CPU and GPU profiler | milestone 3 | Tracy (more complete, includes GPU) or puffin (pure Rust, simpler), to be discussed |
+| Crate for reading images (textures) | milestone 4 | `image` or `png`, to be discussed |
+| Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
+| Source of the first heightmap | milestone 5 | procedural generation (no dependency) or exported from an external tool |
+| CDLOD or clipmaps for the terrain | milestone 8 | CDLOD (fits cells and per-node culling) |
+| Mesh simplification in the cooker | milestone 9 | `meshopt` (bindings to meshoptimizer), to be discussed |
+| Network codec and transport | milestone 12 | `postcard`; QUIC (`quinn`, which brings encryption and both reliable and unreliable messages) or TCP+UDP |
+| Async runtime for `rol-infrastructure` | milestone 12 | `tokio` |
+| Structured logs and server metrics | milestone 12 | `tracing` for logs; metrics to be discussed |
+| Format of the data tables (items, skills, monsters, drops) | milestone 14 | versioned RON or CSV, validated by tests, with its hash in the handshake |
+| Localization format and first languages | milestone 14 | key → text files per language (for example Fluent); first languages to be decided (Portuguese and English are the natural candidates) |
+| Audio crate | milestone 18 | `kira` or `rodio`, to be discussed |
+| Authentication | milestone 21 | argon2 for passwords, session tokens with expiry |
+| Hosting and deployment of the servers | milestone 24 | to be discussed (server on Linux) |
+| Renderer tests in CI, without a GPU | when there are golden images | Lavapipe (software Vulkan) on Linux |
+| ECS for the client's scene (the server is decided: no ECS) | when the scene grows (milestones 9, 10 or 15) | only if it measurably helps; standalone `bevy_ecs` or `hecs` |
+| Layers between the modules of `rol-server` (the graph, like the reference's) | milestone 12 | start from the reference's graph, without the cycles (the `Space` orchestrates) |
+| Game interface technology | before milestone 14 | `egui` for the game too at first (draggable windows are its strength), reassess later |
+| Server database | milestone 21 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
+| Repository license | when the repository is opened or gets collaborators | open (no license = all rights reserved) |
+| `cargo-deny` (dependency licenses, banned crates, security advisories) | when assets and the server arrive | an external tool, to be discussed |
+| Art style and source of assets | before milestone 15 | original content; Blender pipeline to glTF |
+| Plan B trigger | always | if phase 2 stalls for weeks, swap the render crate for Bevy |
 
-## 6. Lições do roseonline-like (`~/Dev/Repositories/roseonline-like`)
+## 6. Lessons from roseonline-like (`~/Dev/Repositories/roseonline-like`)
 
-O projeto antigo carregava os formatos nativos do ROSE em runtime (ZMS/ZMD/ZMO/ZSC/DDS/EFT/PTL/STB).
+The old project loaded ROSE's native formats at runtime (ZMS/ZMD/ZMO/ZSC/DDS/EFT/PTL/STB).
 
-**Evitar:**
-- formato proprietário com loaders escritos à mão e colunas de tabela inferidas por engenharia reversa;
-- conversão de eixo e escala em runtime (feita vértice a vértice no loader);
-- CPU skinning como solução definitiva;
-- partículas simuladas na CPU, com uma malha por emissor e reescrita de buffers todo frame;
-- dezenas de milhares de arquivos soltos versionados (inclusive dados que o jogo nem usa);
-- itens como código gerado por script a partir de colunas numeradas;
-- construir o jogo sobre assets de terceiros.
+**Avoid:**
+- proprietary formats with hand-written loaders and table columns inferred by reverse engineering;
+- axis and scale conversion at runtime (done vertex by vertex in the loader);
+- CPU skinning as the final solution;
+- particles simulated on the CPU, with one mesh per emitter and buffers rewritten every frame;
+- tens of thousands of loose versioned files (including data the game does not even use);
+- items as code generated by a script from numbered columns;
+- building the game on third-party assets.
 
-**Reaproveitar como ideia:**
-- servidor só conhece ids opacos (`visualId`, `iconId`), nunca caminhos de asset;
-- cada mapa como processo independente (generalizado aqui em "espaços");
-- eventos autorados dentro dos clipes de animação (frame de acerto);
-- sockets de equipamento (mão, costas, cabeça) em ossos nomeados;
-- efeitos descritos como dados (timeline de emissores), com cache e carregamento sob demanda;
-- chase camera que se aproxima quando o terreno fica no caminho e nunca entra no chão
+**Reuse as ideas:**
+- the server only knows opaque ids (`visualId`, `iconId`), never asset paths;
+- each map as an independent process (generalized here as "spaces");
+- events authored inside animation clips (hit frame);
+- equipment sockets (hand, back, head) on named bones;
+- effects described as data (a timeline of emitters), cached and loaded on demand;
+- a chase camera that moves closer when terrain gets in the way and never goes into the ground
   (`client/.../camera/CollidableChaseCamera.java`);
-- separar clique de arrasto com limite em pixels (`DragClickGuard`).
+- telling clicks from drags with a pixel threshold (`DragClickGuard`).
 
-**Onde olhar quando precisar de regras de jogo:**
+**Where to look for game rules:**
 `docs/architecture/server.md`, `docs/plans/skill-system.md`, `docs/reference/combat-units.md`,
-`docs/ROADMAP.md` (lista de sistemas do ROSE ainda pendentes), `docs/guides/rose-assets.md`
-(só como referência de design).
+`docs/ROADMAP.md` (the list of ROSE systems still pending), `docs/guides/rose-assets.md` (as design reference
+only).
 
-## 7. Ambiente
+## 7. Environment
 
-- Onde trabalhar: implementação em ciclo (compilar, rodar, testar, corrigir) é muito melhor no **Claude Code**
-  no terminal do Mac, dentro desta pasta, porque ele roda `cargo` direto. O chat do Claude é melhor para
-  explicações com visuais, decisões de design e pesquisa. O `CLAUDE.md` vale nos dois.
-- Mac Apple Silicon (M1 Pro); Rust via `brew install rustup` (keg-only), `rustup default stable`;
-  PATH em `~/.zprofile`; rustc e cargo 1.100.1.
-- Versões fixadas: `wgpu 31` (31.0.1), `winit 0.30` (0.30.13), `glam 0.34` (0.34.3), `bytemuck 1` (1.25.2),
-  `naga 31` (31.0.1, só em testes).
-- Rodar: `cargo check`, `cargo test` e `cargo run -p rol-client`; logs com `RUST_LOG=debug`.
-- Material de estudo: `docs/vertice-matriz.html` (página interativa de vértice × matriz).
-- Repositório: `git@github.com:daviarimateia93/rol-v2.git` (SSH), branch `main`.
+- Where to work: implementation in a loop (compile, run, test, fix) works much better in **Claude Code** in the
+  Mac's terminal, inside this folder, because it runs `cargo` directly. The Claude chat is better for
+  explanations with visuals, design decisions and research. `CLAUDE.md` applies to both.
+- Apple Silicon Mac (M1 Pro); Rust through `brew install rustup` (keg-only); PATH set in `~/.zprofile`.
+  The Rust version comes from `rust-toolchain.toml` (1.100.1); rustup installs it on the first build.
+- Pinned versions: Rust 1.100.1, `wgpu 31` (31.0.1), `winit 0.30` (0.30.13), `glam 0.34` (0.34.3),
+  `bytemuck 1` (1.25.2), `naga 31` (31.0.1, tests only).
+- CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows on every push.
+- Run: `cargo xtask check` (the single gate) and `cargo run -p rol-client`; logs with `RUST_LOG=debug`.
+- Study material: `docs/vertex-matrix.html` (an interactive vertex × matrix page).
+- Repository: `git@github.com:daviarimateia93/rol-v2.git` (SSH), branch `main`.
