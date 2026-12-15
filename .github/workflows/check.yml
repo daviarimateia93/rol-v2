@@ -1,8 +1,8 @@
 # Manual only: runs `cargo xtask check` natively on Linux, macOS and Windows when started from the
 # GitHub "Actions" tab ("Run workflow"). Day-to-day checking is local (docs/CONVENTIONS.md, section 3):
 # `cargo xtask check` already lints all three platforms from any machine. Automatic runs were turned off
-# because the repository is private (macOS minutes count 10x against the free quota) and hosted macOS
-# runners were often unavailable.
+# while the repository was private (macOS minutes counted 10x) and because hosted macOS runners were often
+# unavailable; the repository is public now, so they can be turned back on for free if wanted.
 name: check
 
 on:

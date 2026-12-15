@@ -54,7 +54,7 @@ a loading screen, connected to the world through portals.
 | Rust on the client and the server | predictable performance, no GC in the loop; shared crates |
 | Target platforms: **macOS, Windows and Linux** (client); server on Linux | `wgpu` covers Metal, DX12 and Vulkan; `cargo xtask check` lints all three from any machine so none falls behind |
 | Rust toolchain **pinned** (`rust-toolchain.toml`, 1.100.1) with `rust-version` equal to it | the same compiler and the same clippy on every machine, agent and CI runner; upgrading is a decision recorded here. When the declared version was corrected (it said 1.87), clippy started flagging an API use the old version was hiding |
-| **Checking is local**: `cargo xtask check` (also run by the agents' Stop hook) lints all three platforms with `cargo clippy --target` (checking never links, so no other OS is needed); the GitHub Actions workflow only runs manually | the repository is private: macOS minutes count 10x against the free quota, and hosted macOS runners were often unavailable (a job sat 15 minutes in the queue and was cancelled). Local cross-platform clippy catches code that only breaks on another platform; tests on the other platforms run when the owner starts the workflow by hand |
+| **Checking is local**: `cargo xtask check` (also run by the agents' Stop hook) lints all three platforms with `cargo clippy --target` (checking never links, so no other OS is needed); the GitHub Actions workflow only runs manually | decided while the repository was private (macOS minutes counted 10x) and hosted macOS runners were often unavailable (a job sat 15 minutes in the queue and was cancelled). Since the repository became public, Actions minutes are free; automatic runs can be turned back on at any time, the owner chose to keep checking local |
 | Own renderer on top of `wgpu` (`winit` for windowing) | native Metal on the Mac, Vulkan/DX12 on Windows; full control; the owner wants to learn |
 | No off-the-shelf engine (Unity, Unreal, Godot) | the goal is our own foundation; Rust is not first-class in them |
 | Bevy as the client's plan B | generic renderer and unstable API; still the way out if our own renderer stalls (trigger in section 5) |
@@ -62,12 +62,12 @@ a loading screen, connected to the world through portals.
 | `bytemuck` (with `derive`) to send structs to the GPU | turns `&[Vertex]` into bytes without copying and without `unsafe`; already came with wgpu |
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
-| `profiling` (facade, already used inside wgpu) with **Tracy** as an optional backend: `rol-client` feature `profile-with-tracy`, off by default; `tracy-client 0.19.1` + `tracy-client-sys = "=0.31.0"`, matching the Tracy 0.15.0 viewer (decided for milestone 3) | measuring before optimizing from the start; one timeline for our code and wgpu's; normal builds and CI stay free of the C++ client and its network port |
-| `font8x8` for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
-| **wgpu upgrades follow the ecosystem**: move to a new wgpu major only when the crates we depend on support it | at wgpu 31, `egui-wgpu`, `glyphon` and `wgpu-profiler` still target 30; that is why debug text is our own and Tracy has no GPU zones yet |
+| Profiler: **puffin through the `profiling` facade** (already used inside wgpu): `rol-client` feature `profile-with-puffin`, off by default, with `puffin 0.20` and a `puffin_http 0.17.0` server on `127.0.0.1:8585`; the owner's viewer is `puffin_viewer 0.23.0` (`cargo install`, not a project dependency) (decided for milestone 3, D1) | measuring before optimizing from the start; one timeline for our code and wgpu's; every version in the chain lines up on `puffin 0.20`; pure Rust; normal builds contain no profiler and open no port. Tracy was the first choice but `profiling` reaches it through `tracy-client ^0.18` (Tracy 0.14 protocol), not the 0.15 in Homebrew; revisit when that changes |
+| `font8x8` 0.3.1 for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
+| **wgpu upgrades follow the ecosystem**: move to a new wgpu major only when the crates we depend on support it | at wgpu 31, `egui-wgpu`, `glyphon` and `wgpu-profiler` still target 30; that is why debug text is our own and the profiler has no GPU timeline yet |
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
-| Work with several agents: one task per branch and pull request, parallel agents in separate git worktrees, the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
-| No paid GitHub plan, so no server-side branch protection on the private repository; the rule is enforced on the agent side by a `PreToolUse` hook (`guard-git.sh`) | a guardrail against agent mistakes at no cost; the owner keeps full control from their own terminal |
+| Work with several agents: one task per branch and pull request, one agent per milestone, every agent in its own git worktree (`cargo xtask worktree <branch>`; build cache cloned where the filesystem allows it: ~4 s on the owner's Mac instead of a cold build), the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
+| **Public repository** with `main` protected on GitHub by the ruleset "protect main" (no deletion, no force push, pull requests only, squash merge only, **no bypass**); commits use the GitHub noreply e-mail (set in this repository's git config) | branch protection is not available for private repositories on the free plan; agents push with the owner's credentials, so only a server-side rule without exceptions stops an agent mistake. An agent-side shell-parsing guard was tried first and dropped: reading commands as text could never be complete. The owner's personal e-mail remains visible in the commits made before the change |
 | `cargo xtask check` as the single gate (formatting, clippy without warnings, tests, architecture rules), workspace lints and a Claude Code hook that runs the check when an agent finishes | a written rule alone holds nothing; a rule checked by a machine does. No new dependency (`xtask` only uses the standard library) |
 
 ### Code architecture
@@ -316,9 +316,10 @@ and gets networking in phase 3.
 
 - [x] **1. Window and triangle** (winit, wgpu, WGSL shader, pipeline, render pass)
 - [x] **2. Mesh with camera, depth and simple lighting** (buffers, uniforms, bind groups, matrices; 15 GPU-less tests)
-- [ ] 3. **Groundwork tools** (spec approved: `docs/milestones/03-groundwork-tools.md`): debug drawing (lines,
-      boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), the Tracy profiler as an
-      optional feature, 4× MSAA, reversed-Z and camera-relative rendering
+- [ ] 3. **Groundwork tools** (spec approved: `docs/milestones/03-groundwork-tools.md`): debug drawing
+      (lines, boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), a profiler as an
+      optional feature, 4× MSAA, reversed-Z, camera-relative rendering, a far-origin test view and a verification
+      mode that renders frames to a file for agents
 - [ ] 4. **Textures and materials**: image loading, sampler, mipmaps, sRGB, material as data
 - [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
       crate with `height(x, z)`; a ray from the mouse to the ground
@@ -380,7 +381,7 @@ and gets networking in phase 3.
 
 | Question | When to decide | Current leaning |
 |---|---|---|
-| GPU zones in Tracy | when `wgpu-profiler` supports our wgpu | add `wgpu-profiler`; until then GPU time comes from our own timestamp queries |
+| GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
 | Crate for reading images (textures) | milestone 4 | `image` or `png`, to be discussed |
 | Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
 | Source of the first heightmap | milestone 5 | procedural generation (no dependency) or exported from an external tool |
@@ -399,7 +400,7 @@ and gets networking in phase 3.
 | Layers between the modules of `rol-server` (the graph, like the reference's) | milestone 12 | start from the reference's graph, without the cycles (the `Space` orchestrates) |
 | Game interface technology | before milestone 14 | `egui` for the game too at first (draggable windows are its strength), once `egui-wgpu` supports our wgpu; reassess later |
 | Server database | milestone 21 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
-| Repository license | when the repository is opened or gets collaborators | open (no license = all rights reserved) |
+| Repository license | now (the repository is public) | without a license the code is visible but all rights reserved; choose one (permissive such as MIT/Apache-2.0, or keep all rights reserved) |
 | `cargo-deny` (dependency licenses, banned crates, security advisories) | when assets and the server arrive | an external tool, to be discussed |
 | Art style and source of assets | before milestone 15 | original content; Blender pipeline to glTF |
 | Plan B trigger | always | if phase 2 stalls for weeks, swap the render crate for Bevy |
@@ -446,4 +447,4 @@ only).
   `rust-toolchain.toml`, so rustup installs them automatically.
 - Run: `cargo xtask check` (the single gate) and `cargo run -p rol-client`; logs with `RUST_LOG=debug`.
 - Study material: `docs/vertex-matrix.html` (an interactive vertex × matrix page).
-- Repository: `git@github.com:daviarimateia93/rol-v2.git` (SSH), branch `main`.
+- Repository: `git@github.com:daviarimateia93/rol-v2.git` (SSH, public), branch `main` protected by the ruleset "protect main"; commits use the GitHub noreply e-mail.

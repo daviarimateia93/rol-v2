@@ -18,7 +18,12 @@
 - [ ] new code has tests (rules, protocol, world, formats, shaders)
 - [ ] `docs/PLAN.md` updated (status, decisions, dependencies)
 
-<!-- Screenshot or short description of what was seen running. -->
+<!-- Capture or short description of what was seen running. -->
+
+## Owner checks
+
+<!-- What only a person can verify (mouse interaction, an external viewer such as a profiler, judging motion),
+     as a checklist for the owner. Never claim these as verified. Write "none" if everything was checked above. -->
 
 ## Out of scope / follow-ups
 

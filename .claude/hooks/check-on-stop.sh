@@ -1,17 +1,43 @@
 #!/usr/bin/env bash
-# Claude Code "Stop" hook: when an agent says it is done, run `cargo xtask check` if Rust/Cargo
-# files changed since the last passing run. On failure the agent is told to keep working
-# (decision "block") with the tail of the output; see docs/CONVENTIONS.md, "Automated checks".
+# Claude Code "Stop" and "SubagentStop" hook: when an agent says it is done, run `cargo xtask check` if
+# Rust/Cargo files (or the agent tooling in .claude/) changed since the last passing run. On failure the agent
+# is told to keep working (decision "block") with the tail of the output; see docs/CONVENTIONS.md,
+# "Automated checks".
 set -u
 
 input=$(cat)
-cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}" || exit 0
+event=$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')
+cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+project=$(cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}" 2>/dev/null && pwd -P) || exit 0
+
+# Check the working copy the agent was in, if it belongs to this repository (same git common dir);
+# otherwise the project's main copy.
+common_dir() { (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P); }
+root=$project
+if [ -n "$cwd" ]; then
+  candidate=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)
+  if [ -n "$candidate" ] && [ "$(common_dir "$candidate")" = "$(common_dir "$project")" ]; then
+    root=$(cd "$candidate" && pwd -P)
+  fi
+fi
+
+# A subagent is checked only when it ends inside its own worktree (.claude/worktrees/<branch>): read-only
+# subagents (the reviewer, explorers) and subagents whose shell went back to the project root are not
+# blocked for work that is not theirs. Agents working in a worktree run the check themselves before
+# finishing (finish-milestone skill).
+if [ "$event" = SubagentStop ]; then
+  case "$root" in
+    "$project"/.claude/worktrees/*) ;;
+    *) exit 0 ;;
+  esac
+fi
+cd "$root" || exit 0
 
 # rustup from Homebrew is keg-only: cargo is only on PATH through ~/.zprofile
 command -v cargo >/dev/null 2>&1 || PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null 2>&1 || exit 0
 
-watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml)
+watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml .claude)
 changes=$(
   git diff HEAD -- "${watched[@]}" 2>/dev/null
   git ls-files --others --exclude-standard -- "${watched[@]}" 2>/dev/null | while IFS= read -r file; do
@@ -21,10 +47,18 @@ changes=$(
 )
 [ -z "$changes" ] && exit 0
 
-# skip when exactly these changes already passed (the stamp lives in .git, never versioned)
-fingerprint=$(printf '%s' "$changes" | shasum | cut -d' ' -f1)
+# skip when exactly these changes already passed (the stamp lives in .git, never versioned);
+# shasum is missing on minimal Linux installs, so fall back to sha1sum or cksum, and never skip
+# with an empty fingerprint
+hash_changes() {
+  if command -v shasum >/dev/null 2>&1; then shasum
+  elif command -v sha1sum >/dev/null 2>&1; then sha1sum
+  else cksum
+  fi
+}
+fingerprint=$(printf '%s' "$changes" | hash_changes | cut -d' ' -f1)
 stamp="$(git rev-parse --git-dir)/xtask-check-passed"
-[ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ] && exit 0
+[ -n "$fingerprint" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ] && exit 0
 
 if output=$(cargo xtask check 2>&1); then
   printf '%s' "$fingerprint" > "$stamp"

@@ -39,9 +39,10 @@ A milestone, or any task that touches code, is only done when:
 | `cargo xtask check --quick` | formatting, clippy for this machine only and architecture rules (no tests) |
 | `cargo xtask arch` | only the architecture rules |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
-| Claude Code hook (`.claude/settings.json`) | when an agent finishes, runs `cargo xtask check` if Rust or Cargo files changed since the last passing run; on failure the agent is sent back to fix it (the script needs `bash`: macOS, Linux or Git Bash on Windows) |
+| Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
 | CI (`.github/workflows/check.yml`) | **manual only** ("Run workflow" in the GitHub Actions tab): `cargo xtask check` natively on Linux, macOS and Windows, when the owner wants the tests run on the other platforms too (for example before a release) |
-| git guard (`.claude/hooks/guard-git.sh`) | before any shell command of an agent: refuses force push, pushing to `main`, committing on `main`, `git reset --hard` and `rm -rf` (section 13) |
+| GitHub ruleset "protect main" | on the server, for everyone (no bypass, since agents push with the owner's credentials): `main` cannot be deleted or force-pushed and changes only through a pull request, merged by squash (section 13) |
+| permissions (`.claude/settings.json`) | `rm -rf`, `git reset --hard`, `git clean -f` and force push are denied to agents; `git switch` and `gh pr merge` always ask |
 
 Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exception to a lint is local
 (`#[allow(...)]` on the item) and comes with a comment explaining why.
@@ -125,7 +126,8 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 - **Three platforms** (macOS, Windows, Linux): no file paths built by hand with `/` (use `std::path`), no
   single-OS API without an alternative for the others, and an optional GPU feature only after checking that
   the adapter supports it (Metal, DX12 and Vulkan do not support the same things).
-- Every text visible to the player is a localization key, never a string literal in the code.
+- Every text visible to the **player** is a localization key, never a string literal in the code. Developer-only
+  text (debug overlays, logs, statistics) is plain English and needs no key.
 
 ## 8. Data, content and formats
 
@@ -169,11 +171,17 @@ Applies to `rol-sim` and to the domain in `rol-server`.
   state (from milestone 12). Recorded replays become regression tests.
 - Renderer: golden images only in stable milestones (terrain, shadows).
 - Never disable, ignore or weaken a test to make the check pass; if the test is wrong, fix it and explain why.
+  A test whose expected behavior changes **by design** (the milestone spec says so, for example reversed-Z
+  inverting the depth range) is rewritten to the new behavior, with the reason in the commit message.
 
 ## 12. Dependencies
 
 - A new dependency only after being discussed with the owner and recorded in `docs/PLAN.md` (decision and
-  reason). Declared in `[workspace.dependencies]`, with a pinned version.
+  reason). Declared once in `[workspace.dependencies]`; the exact versions are locked by the committed
+  `Cargo.lock`. Use an exact `=` requirement where two pieces must match precisely (a wire protocol, for
+  example a profiler client and its viewer), and record the pair in the plan.
+- Before choosing a crate that integrates with another (a wgpu helper, a profiler backend), check the **whole
+  chain** of version requirements in the crates.io index, not only the crate itself.
 - Prefer the standard library and what is already in the project.
 - The Rust version is pinned in `rust-toolchain.toml`, with the same `rust-version` in `Cargo.toml`. Upgrading
   is a task of its own: change both together, fix what the new lints point out and record it in the plan.
@@ -182,23 +190,44 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 
 Several agents may work at the same time. The flow keeps them apart and keeps `main` always green.
 
-- **One task = one branch = one pull request.** Branch names: `m03-debug-draw` for milestone work (milestone
-  number + short slug), `fix-<slug>`, `docs-<slug>` or `chore-<slug>` otherwise.
+- **One task = one branch = one pull request.** Branch names: `mNN-<spec slug>` for milestone work (spec
+  `03-groundwork-tools.md` → `m03-groundwork-tools`), `fix-<slug>`, `docs-<slug>` or `chore-<slug>` otherwise.
+- **One agent per milestone.** A milestone's scope items edit the same files, so splitting one across agents
+  only produces conflicts. Parallel agents work on **different areas**: another milestone that touches other
+  crates, drafting the next milestone specs, design questions, tests or tooling.
 - **Agents never commit or push to `main` and never merge.** They commit on their task branch, push it and
   open a pull request with the template (`.github/pull_request_template.md`). The owner reviews and merges.
 - **Checking is local** (no automatic CI): before opening or updating a pull request, merge the latest `main`
-  into the branch (`git fetch` + `git merge origin/main`) and run `cargo xtask check`; say so in the pull request.
+  into the branch (`git fetch origin` + `git merge origin/main`) and run `cargo xtask check`; say so in the pull
+  request. Conflicts in shared files (`docs/PLAN.md`, `Cargo.lock`) are resolved in that merge.
   The owner merges only branches that are up to date with `main` (GitHub shows "out-of-date" otherwise).
   Prefer **squash merge**, so `main` gets one commit per task.
-- **Parallel agents use separate git worktrees** (one working copy per branch: `git worktree add
-  ../rol-v2-<branch> -b <branch>`, or Claude Code's worktree isolation), so they never touch each other's
-  files. The Stop hook and `cargo xtask check` work inside worktrees.
-- To bring `main` into a task branch, **merge** it (`git merge main`); never rebase a branch that was pushed.
+- **Every agent works in its own git worktree**, created with `cargo xtask worktree <branch>`: a working copy
+  in `.claude/worktrees/<branch>` of the main copy (ignored by git). A new task branches from `origin/main`
+  without tracking it (`--no-track`); an existing branch (local or pushed) is resumed. Where the filesystem
+  clones instantly (APFS on macOS; btrfs or xfs on Linux) the build cache is cloned too, keeping file times:
+  a worktree is ready in about 4 s and its first check takes about 15 s on the owner's Mac, instead of a cold
+  build of several minutes and ~2 GB. On other filesystems (ext4, NTFS, a non-APFS Mac volume) the first build
+  starts cold or is a slow full copy. Nobody switches the main copy's checkout, which may be in use. Remove the
+  worktree after the merge: `git worktree remove .claude/worktrees/<branch>`.
+- **How to run agents in parallel**: one Claude Code session per worktree, started inside it (`cd
+  .claude/worktrees/<branch>`, then `claude`), so its shell, the Stop hook and its permissions all work there.
+  A subagent's shell returns to the project root after every command: a subagent given a worktree prefixes
+  every command with `cd <worktree> &&` (or uses `git -C <worktree>`), and the Stop hook checks a subagent only
+  when it ends inside its own worktree, so a subagent working that way runs `cargo xtask check` itself.
+- To bring `main` into a task branch, **merge** it (`git merge origin/main`); never rebase a branch that was
+  pushed.
 - Never rewrite history that was already pushed (`--amend`, `rebase`, `push --force` on published commits).
 - Commit messages in English, describing what changed and why. `cargo xtask check` passes before every commit.
-- GitHub branch protection needs a paid plan for private repositories, so these rules are enforced on the
-  agent side by `.claude/hooks/guard-git.sh`: force push, pushing to `main`, committing on `main`,
-  `git reset --hard` and `rm -rf` are refused. It is a guardrail against mistakes, not a security boundary.
+- **`main` is protected on GitHub** by the ruleset "protect main" (the repository is public, which makes it
+  available on the free plan): no deletion, no force push, changes only through a pull request, squash merge
+  only, branches deleted after the merge. There is **no bypass, not even for the owner**, because agents push
+  with the owner's credentials: an exception for the owner would be an exception for every agent. In an
+  emergency the owner disables the ruleset in Settings → Rules. Locally, the permissions deny `rm -rf`,
+  `git reset --hard`, `git clean -f` and force push.
+- The Stop hook runs the check when an agent ends its turn, also when it stops mid-task to ask the owner a
+  question; it blocks once and lets the agent stop the second time. An agent stopping with work in progress
+  says so plainly.
 
 ## 13a. Milestone specs
 
