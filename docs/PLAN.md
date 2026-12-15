@@ -3,7 +3,7 @@
 Last updated: 2026-12-15 (full plan review, code architecture and project rules; the previous version is in
 `docs/history/PLAN-2026-12-09.md`). Current status:
 **milestone 2 done** (cubes with an orbit camera, depth buffer and simple lighting) and **automated checks in
-place** (`cargo xtask check`, locally, in the agents' hook and in CI on Linux, macOS and Windows).
+place** (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on demand).
 Next: **milestone 3** (renderer groundwork tools).
 
 Project documents:
@@ -52,9 +52,9 @@ a loading screen, connected to the world through portals.
 | Decision | Reason |
 |---|---|
 | Rust on the client and the server | predictable performance, no GC in the loop; shared crates |
-| Target platforms: **macOS, Windows and Linux** (client); server on Linux | `wgpu` covers Metal, DX12 and Vulkan; CI runs on all three from day one so none falls behind |
+| Target platforms: **macOS, Windows and Linux** (client); server on Linux | `wgpu` covers Metal, DX12 and Vulkan; `cargo xtask check` lints all three from any machine so none falls behind |
 | Rust toolchain **pinned** (`rust-toolchain.toml`, 1.100.1) with `rust-version` equal to it | the same compiler and the same clippy on every machine, agent and CI runner; upgrading is a decision recorded here. When the declared version was corrected (it said 1.87), clippy started flagging an API use the old version was hiding |
-| CI on GitHub Actions running `cargo xtask check` on Linux, macOS and Windows on every push | checking does not depend on someone remembering to run it |
+| **Checking is local**: `cargo xtask check` (also run by the agents' Stop hook) lints all three platforms with `cargo clippy --target` (checking never links, so no other OS is needed); the GitHub Actions workflow only runs manually | the repository is private: macOS minutes count 10x against the free quota, and hosted macOS runners were often unavailable (a job sat 15 minutes in the queue and was cancelled). Local cross-platform clippy catches code that only breaks on another platform; tests on the other platforms run when the owner starts the workflow by hand |
 | Own renderer on top of `wgpu` (`winit` for windowing) | native Metal on the Mac, Vulkan/DX12 on Windows; full control; the owner wants to learn |
 | No off-the-shelf engine (Unity, Unreal, Godot) | the goal is our own foundation; Rust is not first-class in them |
 | Bevy as the client's plan B | generic renderer and unstable API; still the way out if our own renderer stalls (trigger in section 5) |
@@ -62,7 +62,12 @@ a loading screen, connected to the world through portals.
 | `bytemuck` (with `derive`) to send structs to the GPU | turns `&[Vertex]` into bytes without copying and without `unsafe`; already came with wgpu |
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
+| `profiling` (facade, already used inside wgpu) with **Tracy** as an optional backend: `rol-client` feature `profile-with-tracy`, off by default; `tracy-client 0.19.1` + `tracy-client-sys = "=0.31.0"`, matching the Tracy 0.15.0 viewer (decided for milestone 3) | measuring before optimizing from the start; one timeline for our code and wgpu's; normal builds and CI stay free of the C++ client and its network port |
+| `font8x8` for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
+| **wgpu upgrades follow the ecosystem**: move to a new wgpu major only when the crates we depend on support it | at wgpu 31, `egui-wgpu`, `glyphon` and `wgpu-profiler` still target 30; that is why debug text is our own and Tracy has no GPU zones yet |
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
+| Work with several agents: one task per branch and pull request, parallel agents in separate git worktrees, the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
+| No paid GitHub plan, so no server-side branch protection on the private repository; the rule is enforced on the agent side by a `PreToolUse` hook (`guard-git.sh`) | a guardrail against agent mistakes at no cost; the owner keeps full control from their own terminal |
 | `cargo xtask check` as the single gate (formatting, clippy without warnings, tests, architecture rules), workspace lints and a Claude Code hook that runs the check when an agent finishes | a written rule alone holds nothing; a rule checked by a machine does. No new dependency (`xtask` only uses the standard library) |
 
 ### Code architecture
@@ -291,7 +296,8 @@ Test in layers, according to what needs a GPU. Most things do not.
 | Performance | the stress scene without a window, measuring ms per frame against the budget | yes |
 
 Rules (the normative ones are in `docs/CONVENTIONS.md`, sections 2, 6 and 11):
-- `cargo xtask check` must always pass before closing a milestone; CI runs it on Linux, macOS and Windows.
+- `cargo xtask check` must always pass before closing a milestone (it lints macOS, Windows and Linux); the
+  GitHub workflow runs the tests natively on all three when started by hand.
 - Fixed time step and seeded random numbers in the simulation, so it is deterministic.
 - Record a match's inputs and replay them in a test to catch combat bugs.
 - Property tests (for example with `proptest`) for invariants: damage never makes health negative, a player
@@ -310,8 +316,9 @@ and gets networking in phase 3.
 
 - [x] **1. Window and triangle** (winit, wgpu, WGSL shader, pipeline, render pass)
 - [x] **2. Mesh with camera, depth and simple lighting** (buffers, uniforms, bind groups, matrices; 15 GPU-less tests)
-- [ ] 3. **Groundwork tools**: debug drawing (lines, boxes, axes), frame time on screen (CPU and GPU) and a
-      profiler (to be discussed), anti-aliasing (MSAA), reversed-Z and camera-relative rendering
+- [ ] 3. **Groundwork tools** (spec approved: `docs/milestones/03-groundwork-tools.md`): debug drawing (lines,
+      boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), the Tracy profiler as an
+      optional feature, 4× MSAA, reversed-Z and camera-relative rendering
 - [ ] 4. **Textures and materials**: image loading, sampler, mipmaps, sRGB, material as data
 - [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
       crate with `height(x, z)`; a ray from the mouse to the ground
@@ -373,7 +380,7 @@ and gets networking in phase 3.
 
 | Question | When to decide | Current leaning |
 |---|---|---|
-| CPU and GPU profiler | milestone 3 | Tracy (more complete, includes GPU) or puffin (pure Rust, simpler), to be discussed |
+| GPU zones in Tracy | when `wgpu-profiler` supports our wgpu | add `wgpu-profiler`; until then GPU time comes from our own timestamp queries |
 | Crate for reading images (textures) | milestone 4 | `image` or `png`, to be discussed |
 | Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
 | Source of the first heightmap | milestone 5 | procedural generation (no dependency) or exported from an external tool |
@@ -390,7 +397,7 @@ and gets networking in phase 3.
 | Renderer tests in CI, without a GPU | when there are golden images | Lavapipe (software Vulkan) on Linux |
 | ECS for the client's scene (the server is decided: no ECS) | when the scene grows (milestones 9, 10 or 15) | only if it measurably helps; standalone `bevy_ecs` or `hecs` |
 | Layers between the modules of `rol-server` (the graph, like the reference's) | milestone 12 | start from the reference's graph, without the cycles (the `Space` orchestrates) |
-| Game interface technology | before milestone 14 | `egui` for the game too at first (draggable windows are its strength), reassess later |
+| Game interface technology | before milestone 14 | `egui` for the game too at first (draggable windows are its strength), once `egui-wgpu` supports our wgpu; reassess later |
 | Server database | milestone 21 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
 | Repository license | when the repository is opened or gets collaborators | open (no license = all rights reserved) |
 | `cargo-deny` (dependency licenses, banned crates, security advisories) | when assets and the server arrive | an external tool, to be discussed |
@@ -434,7 +441,9 @@ only).
   The Rust version comes from `rust-toolchain.toml` (1.100.1); rustup installs it on the first build.
 - Pinned versions: Rust 1.100.1, `wgpu 31` (31.0.1), `winit 0.30` (0.30.13), `glam 0.34` (0.34.3),
   `bytemuck 1` (1.25.2), `naga 31` (31.0.1, tests only).
-- CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows on every push.
+- CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows, **only when started by
+  hand** (GitHub "Actions" tab, "Run workflow"). The targets for the other platforms are listed in
+  `rust-toolchain.toml`, so rustup installs them automatically.
 - Run: `cargo xtask check` (the single gate) and `cargo run -p rol-client`; logs with `RUST_LOG=debug`.
 - Study material: `docs/vertex-matrix.html` (an interactive vertex × matrix page).
 - Repository: `git@github.com:daviarimateia93/rol-v2.git` (SSH), branch `main`.

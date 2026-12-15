@@ -26,6 +26,18 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 - Server: DDD with a rich model, no ECS (`docs/CONVENTIONS.md`, section 5). Client: presentation, never decides
   rules.
 
+## Workflow with several agents
+
+- A milestone starts only from an **approved spec** in `docs/milestones/`. Use the `start-milestone` skill to
+  begin (it refuses drafts) and the `finish-milestone` skill to end (check, see it working, `reviewer` agent,
+  plan update, pull request).
+- **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
+  to `main`, never merge. The owner reviews and merges. Parallel agents work in separate git worktrees.
+  Details in `docs/CONVENTIONS.md`, section 13.
+- `.claude/hooks/guard-git.sh` refuses force push, pushing to `main`, committing on `main`, `git reset --hard`
+  and `rm -rf`. If it refuses something, do not look for a way around it: change approach or ask the owner.
+  After changing the guard, run `.claude/hooks/test-guard-git.sh` (cases in `guard-git.cases.json`).
+
 ## Definition of done
 
 Nothing is done without `cargo xtask check` passing (formatting, clippy without warnings, tests, architecture),
@@ -47,8 +59,8 @@ changed. If it blocks you, fix the cause; never disable or weaken a test, lint o
   - examples: `https://raw.githubusercontent.com/gfx-rs/wgpu/v<version>/examples/features/src/...`
   - crate sources: `https://static.crates.io/crates/<name>/<name>-<version>.crate`
   - versions: `https://index.crates.io/...` (the crates.io index is reachable; rustup is not)
-- `git commit` and `git push`: only when the owner asks. If you are in a VM with the folder mounted, leave the
-  commit to the owner (avoids stuck `.lock` files).
+- `git commit` and `git push`: only on your task branch, as part of the workflow above. If you are in a VM with
+  the folder mounted, leave the commit to the owner (avoids stuck `.lock` files).
 - GitHub repository over SSH (`git@github.com:daviarimateia93/rol-v2.git`), branch `main`. Never rewrite history
   that was already pushed (no `--amend`, `rebase` or `push --force` on published commits).
 - The owner's Mac: Apple Silicon, rustup through Homebrew (keg-only), PATH set in `~/.zprofile`; the Rust
