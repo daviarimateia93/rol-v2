@@ -495,6 +495,84 @@ pub fn assert_layout_matches(
     }
 }
 
+/// Checks that the vertex buffer attributes declared in Rust (location and format)
+/// match the `@location` inputs of the shader's vertex entry point. A mismatch
+/// (for example `Uint32` sent where the shader reads a `vec3<f32>`) would only be
+/// caught when the pipeline is created, on a GPU.
+#[cfg(test)]
+pub fn assert_vertex_inputs_match(
+    shader_name: &str,
+    shader_source: &str,
+    entry_point: &str,
+    attributes: &[wgpu::VertexAttribute],
+) {
+    let module = naga::front::wgsl::parse_str(shader_source)
+        .unwrap_or_else(|error| panic!("{shader_name} does not parse: {error}"));
+    let function = &module
+        .entry_points
+        .iter()
+        .find(|entry| entry.name == entry_point)
+        .unwrap_or_else(|| panic!("entry point {entry_point} not found in {shader_name}"))
+        .function;
+
+    // every (location, type) input, whether a plain argument or a struct member
+    let mut inputs = Vec::new();
+    for argument in &function.arguments {
+        match (&argument.binding, &module.types[argument.ty].inner) {
+            (Some(naga::Binding::Location { location, .. }), _) => {
+                inputs.push((*location, argument.ty));
+            }
+            (None, naga::TypeInner::Struct { members, .. }) => {
+                for member in members {
+                    if let Some(naga::Binding::Location { location, .. }) = member.binding {
+                        inputs.push((location, member.ty));
+                    }
+                }
+            }
+            _ => {} // a builtin such as the vertex index
+        }
+    }
+    inputs.sort_by_key(|&(location, _)| location);
+
+    let mut declared: Vec<_> = attributes
+        .iter()
+        .map(|attribute| (attribute.shader_location, attribute.format))
+        .collect();
+    declared.sort_by_key(|&(location, _)| location);
+
+    let found: Vec<_> = inputs
+        .iter()
+        .map(|&(location, ty)| (location, wgsl_vertex_format(&module.types[ty].inner)))
+        .collect();
+    let expected: Vec<_> = declared
+        .iter()
+        .map(|&(location, format)| (location, Some(format)))
+        .collect();
+    assert_eq!(
+        found, expected,
+        "{shader_name} {entry_point}: shader inputs differ from the Rust vertex attributes"
+    );
+}
+
+/// The vertex format that feeds a WGSL input type (only the ones we use).
+#[cfg(test)]
+fn wgsl_vertex_format(inner: &naga::TypeInner) -> Option<wgpu::VertexFormat> {
+    use naga::{Scalar, TypeInner, VectorSize};
+    match *inner {
+        TypeInner::Scalar(Scalar::F32) => Some(wgpu::VertexFormat::Float32),
+        TypeInner::Scalar(Scalar::U32) => Some(wgpu::VertexFormat::Uint32),
+        TypeInner::Vector {
+            size,
+            scalar: Scalar::F32,
+        } => Some(match size {
+            VectorSize::Bi => wgpu::VertexFormat::Float32x2,
+            VectorSize::Tri => wgpu::VertexFormat::Float32x3,
+            VectorSize::Quad => wgpu::VertexFormat::Float32x4,
+        }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::offset_of;
@@ -565,6 +643,16 @@ mod tests {
                 ("size", offset_of!(ScreenUniform, size)),
                 ("unused", offset_of!(ScreenUniform, unused)),
             ],
+        );
+    }
+
+    #[test]
+    fn mesh_vertex_matches_the_shader_inputs() {
+        assert_vertex_inputs_match(
+            "mesh.wgsl",
+            MESH_SHADER,
+            "vs_main",
+            Vertex::LAYOUT.attributes,
         );
     }
 

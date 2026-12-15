@@ -139,18 +139,47 @@ fn accept() -> ExitCode {
     let results: Vec<(String, bool)> = ACCEPTANCE_PACKAGES
         .iter()
         .map(|package| {
-            let passed = cargo(&[
+            let filter = [
                 "test",
                 "--package",
                 package,
-                "acceptance_",
+                ACCEPTANCE_PREFIX,
                 "--",
                 "--ignored",
-            ]);
+            ];
+            // a renamed test would silently stop running: zero tests is a failure
+            let found = count_tests(&filter);
+            if found == Some(0) {
+                eprintln!("no {ACCEPTANCE_PREFIX}... test found in {package}");
+            }
+            let passed = found.is_some_and(|count| count > 0) && cargo(&filter);
             (format!("acceptance {package}"), passed)
         })
         .collect();
     finish(&results)
+}
+
+const ACCEPTANCE_PREFIX: &str = "acceptance_";
+
+/// How many tests `cargo <args> --list` names (`None` if it cannot even list them).
+fn count_tests(args: &[&str]) -> Option<usize> {
+    let output = Command::new(cargo_program())
+        .args(args)
+        .args(["--list", "--format", "terse"])
+        .current_dir(workspace_root())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    Some(count_listed_tests(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Counts the `name: test` lines of a `cargo test -- --list --format terse` listing.
+fn count_listed_tests(listing: &str) -> usize {
+    listing
+        .lines()
+        .filter(|line| line.ends_with(": test"))
+        .count()
 }
 
 /// The packages with GPU acceptance tests.
@@ -348,6 +377,16 @@ mod tests {
         assert!(manifest.contains("[workspace]"));
         let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
         assert_eq!(here, root.join("crates").join("xtask"));
+    }
+
+    #[test]
+    fn listed_tests_are_counted() {
+        let listing =
+            "acceptance_tests::acceptance_a: test\nacceptance_tests::acceptance_b: test\n";
+        assert_eq!(count_listed_tests(listing), 2);
+        assert_eq!(count_listed_tests(""), 0);
+        // benchmarks are not tests
+        assert_eq!(count_listed_tests("bench_x: bench\n"), 0);
     }
 
     #[test]

@@ -247,6 +247,16 @@ mod tests {
     }
 
     #[test]
+    fn line_vertex_matches_the_shader_inputs() {
+        crate::renderer::assert_vertex_inputs_match(
+            "line.wgsl",
+            LINE_SHADER,
+            "vs_main",
+            LineVertex::LAYOUT.attributes,
+        );
+    }
+
+    #[test]
     fn aabb_produces_12_edges() {
         let mut lines = DebugLines::default();
         let (min, max) = (Vec3::new(-1.0, 0.0, 2.0), Vec3::new(3.0, 1.0, 5.0));

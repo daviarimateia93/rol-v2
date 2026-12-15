@@ -176,6 +176,19 @@ fn visible_fraction(
     passed as f32 / pixels.len() as f32
 }
 
+/// Scope item 9: a capture of frame N is the same every run (fixed time step,
+/// and no measured times in the overlay).
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_capture_is_the_same_every_run() {
+    let first = capture(ViewMode::Main);
+    let second = capture(ViewMode::Main);
+    assert!(
+        first.image == second.image,
+        "two captures of frame {FRAMES} differ"
+    );
+}
+
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_axes_are_drawn() {

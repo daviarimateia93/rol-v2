@@ -4,6 +4,7 @@
 //! fixed number of frames without a window, writes the last one to a BMP file and
 //! exits: how an agent (or a test) sees a frame without a screen or a mouse.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -58,21 +59,23 @@ impl fmt::Display for CliError {
     }
 }
 
-/// Parses the arguments after the program name.
-pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, CliError> {
+/// Parses the arguments after the program name. They are `OsString`s, not
+/// `String`s: a file name does not have to be valid UTF-8 (any bytes on Linux,
+/// unpaired UTF-16 on Windows), and `std::env::args` would panic on one.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError> {
     let mut frames = None;
     let mut path = None;
     let mut far = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
+        match arg.to_str().unwrap_or_default() {
             "--frames" => {
                 let value = args.next().ok_or(CliError::MissingValue("--frames"))?;
                 let count = value
-                    .parse::<u32>()
-                    .ok()
+                    .to_str()
+                    .and_then(|text| text.parse::<u32>().ok())
                     .filter(|&count| count >= 1)
-                    .ok_or(CliError::BadFrameCount(value))?;
+                    .ok_or_else(|| CliError::BadFrameCount(value.to_string_lossy().into_owned()))?;
                 if frames.replace(count).is_some() {
                     return Err(CliError::Repeated("--frames"));
                 }
@@ -95,7 +98,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, CliError> {
                 }
                 far = true;
             }
-            _ => return Err(CliError::UnknownOption(arg)),
+            _ => return Err(CliError::UnknownOption(arg.to_string_lossy().into_owned())),
         }
     }
     match (frames, path) {
@@ -114,7 +117,41 @@ mod tests {
     use super::*;
 
     fn parse_str(args: &str) -> Result<Mode, CliError> {
-        parse(args.split_whitespace().map(String::from))
+        parse(args.split_whitespace().map(OsString::from))
+    }
+
+    /// A file name that is not valid UTF-8 is still a file name: it must not
+    /// panic, and as a capture path it is accepted as is.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_arguments_do_not_panic() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let name = OsString::from_vec(b"frame-\xFF.bmp".to_vec());
+        let args = [
+            OsString::from("--frames"),
+            OsString::from("2"),
+            OsString::from("--capture"),
+            name.clone(),
+        ];
+        let Ok(Mode::Capture(options)) = parse(args) else {
+            panic!("expected a capture");
+        };
+        assert_eq!(options.path, PathBuf::from(name));
+
+        let bad_option = OsString::from_vec(b"--\xFF".to_vec());
+        assert!(matches!(
+            parse([bad_option]),
+            Err(CliError::UnknownOption(_))
+        ));
+        let bad_count = OsString::from_vec(b"\xFF".to_vec());
+        let args = [
+            OsString::from("--frames"),
+            bad_count,
+            OsString::from("--capture"),
+            OsString::from("a.bmp"),
+        ];
+        assert!(matches!(parse(args), Err(CliError::BadFrameCount(_))));
     }
 
     #[test]

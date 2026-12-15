@@ -70,6 +70,9 @@ pub struct FrameReport {
     pub gpu: Option<Duration>,
     pub draw_calls: u32,
     pub triangles: u32,
+    /// A fixed-step capture: the CPU and GPU times are left out, because they
+    /// change from run to run and a capture of frame N must always be the same.
+    pub reproducible: bool,
 }
 
 fn milliseconds(duration: Duration) -> f64 {
@@ -91,10 +94,15 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, view: ViewMode) {
         milliseconds(report.average),
         milliseconds(report.worst),
     );
-    let _ = write!(out, "cpu {:.2} ms, gpu ", milliseconds(report.cpu));
-    let _ = match report.gpu {
-        Some(gpu) => writeln!(out, "{:.2} ms", milliseconds(gpu)),
-        None => writeln!(out, "n/a"),
+    let _ = if report.reproducible {
+        writeln!(out, "cpu and gpu times not shown in captures")
+    } else {
+        write!(out, "cpu {:.2} ms, gpu ", milliseconds(report.cpu)).and_then(|()| {
+            match report.gpu {
+                Some(gpu) => writeln!(out, "{:.2} ms", milliseconds(gpu)),
+                None => writeln!(out, "n/a"),
+            }
+        })
     };
     let _ = writeln!(
         out,
@@ -154,6 +162,7 @@ mod tests {
             gpu: Some(MS * 2),
             draw_calls: 7,
             triangles: 120,
+            reproducible: false,
         };
         let mut out = String::new();
         write_overlay(&mut out, &report, ViewMode::Main);
@@ -164,6 +173,20 @@ mod tests {
         assert!(out.contains("cpu 1.00 ms, gpu 2.00 ms"), "{out}");
         assert!(out.contains("7 draw calls, 120 triangles"), "{out}");
         assert!(out.contains("Café naïve"), "{out}");
+    }
+
+    #[test]
+    fn reproducible_overlay_leaves_out_the_measured_times() {
+        let report = FrameReport {
+            cpu: MS * 3,
+            gpu: Some(MS * 4),
+            reproducible: true,
+            ..FrameReport::default()
+        };
+        let mut out = String::new();
+        write_overlay(&mut out, &report, ViewMode::Main);
+        assert!(!out.contains("3.00") && !out.contains("4.00"), "{out}");
+        assert!(out.contains("not shown in captures"), "{out}");
     }
 
     #[test]

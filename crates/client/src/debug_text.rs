@@ -350,6 +350,16 @@ mod tests {
     }
 
     #[test]
+    fn glyph_instance_matches_the_shader_inputs() {
+        crate::renderer::assert_vertex_inputs_match(
+            "text.wgsl",
+            TEXT_SHADER,
+            "vs_main",
+            GlyphInstance::LAYOUT.attributes,
+        );
+    }
+
+    #[test]
     fn layout_places_one_quad_per_visible_character() {
         let mut text = DebugText::default();
         // scale 2: each character is 16 px wide, each line 20 px tall

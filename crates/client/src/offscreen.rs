@@ -66,6 +66,7 @@ pub fn render_frames(
 
     let mut session = Session::new(&context, FORMAT, width, height, CAPTURE_TEXT_SCALE);
     session.cameras.view = view;
+    session.make_reproducible();
     for frame in 0..frames {
         let dt = if frame == 0 { 0.0 } else { FIXED_STEP };
         session.record_frame_time(Duration::from_secs_f32(FIXED_STEP));

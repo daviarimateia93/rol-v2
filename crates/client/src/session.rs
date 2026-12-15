@@ -59,6 +59,12 @@ impl Session {
         self.renderer.resize(device, width, height);
     }
 
+    /// For fixed-step captures: leave the measured CPU and GPU times out of the
+    /// overlay, so the same frame always gives the same image.
+    pub fn make_reproducible(&mut self) {
+        self.report.reproducible = true;
+    }
+
     pub fn set_text_scale(&mut self, text_scale: u32) {
         self.text_scale = text_scale.max(1);
     }

@@ -31,7 +31,7 @@ fn main() -> ExitCode {
     )
     .init();
 
-    let mode = match cli::parse(std::env::args().skip(1)) {
+    let mode = match cli::parse(std::env::args_os().skip(1)) {
         Ok(mode) => mode,
         Err(error) => {
             log::error!("{error}\n{}", cli::USAGE);

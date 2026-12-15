@@ -39,6 +39,8 @@ const FAILED: u8 = 4;
 
 struct Slot {
     buffer: wgpu::Buffer,
+    /// Which frame's timestamps it holds (frames are numbered as they are armed).
+    frame: u64,
     /// Written by the `map_async` callback, which may run on another thread.
     state: Arc<AtomicU8>,
 }
@@ -51,7 +53,10 @@ pub struct GpuTimer {
     period: f64,
     /// The slot armed for the frame being recorded.
     armed: Option<usize>,
-    latest: Option<Duration>,
+    /// Frames measured so far, to number them.
+    frames_armed: u64,
+    /// The newest result and the number of its frame.
+    latest: Option<(u64, Duration)>,
 }
 
 impl GpuTimer {
@@ -80,6 +85,7 @@ impl GpuTimer {
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            frame: 0,
             state: Arc::new(AtomicU8::new(FREE)),
         });
         Some(Self {
@@ -88,6 +94,7 @@ impl GpuTimer {
             slots,
             period: f64::from(queue.get_timestamp_period()),
             armed: None,
+            frames_armed: 0,
             latest: None,
         })
     }
@@ -108,14 +115,16 @@ impl GpuTimer {
                 (read(0), read(8))
             };
             slot.buffer.unmap();
+            slot.state.store(FREE, Ordering::Release);
             // the counter may wrap around between the two writes
             let ticks = end.wrapping_sub(begin);
-            self.latest = Some(Duration::from_nanos(
-                (ticks as f64 * self.period).round() as u64
-            ));
-            slot.state.store(FREE, Ordering::Release);
+            let duration = Duration::from_nanos((ticks as f64 * self.period).round() as u64);
+            // slots can finish in any order: keep the newest frame's time
+            if self.latest.is_none_or(|(frame, _)| slot.frame > frame) {
+                self.latest = Some((slot.frame, duration));
+            }
         }
-        self.latest
+        self.latest.map(|(_, duration)| duration)
     }
 
     /// Picks a free slot for the frame being recorded and returns the timestamp
@@ -125,7 +134,10 @@ impl GpuTimer {
             .slots
             .iter()
             .position(|slot| slot.state.load(Ordering::Acquire) == FREE)?;
-        self.slots[free].state.store(RECORDED, Ordering::Release);
+        self.frames_armed += 1;
+        let slot = &mut self.slots[free];
+        slot.frame = self.frames_armed;
+        slot.state.store(RECORDED, Ordering::Release);
         self.armed = Some(free);
         Some(wgpu::RenderPassTimestampWrites {
             query_set: &self.query_set,
