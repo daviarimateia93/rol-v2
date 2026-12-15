@@ -15,7 +15,10 @@ touch the same files, so a milestone is not split across agents (docs/CONVENTION
 3. Create your working copy, never touching the main copy's checkout (another agent may be using it):
    `cargo xtask worktree mNN-<slug>`, where `<slug>` is the spec's file name without the number
    (spec `03-groundwork-tools.md` → branch `m03-groundwork-tools`). It branches from `origin/main` into
-   `.claude/worktrees/mNN-<slug>` and clones the build cache. Then `cd` into it and work only there.
+   `.claude/worktrees/mNN-<slug>` and clones the build cache (an existing branch is resumed). Then work only
+   there: in a main session, `cd` into it (or the owner starts a new Claude Code session inside it); as a
+   subagent, whose shell returns to the project root after every command, prefix every command with
+   `cd <worktree> &&` and use absolute paths for files.
 4. Run `cargo xtask check` to record the starting state. If it fails on a fresh branch, stop and tell the owner:
    do not build on a broken base.
 5. Turn the spec's "Scope" into a task list and work through it in small steps, each ending with

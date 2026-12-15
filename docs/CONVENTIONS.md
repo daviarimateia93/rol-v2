@@ -35,13 +35,14 @@ A milestone, or any task that touches code, is only done when:
 
 | Where | What |
 |---|---|
-| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests, the git guard's test cases (on macOS and Linux) and architecture rules; shows every failure at once |
+| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests and architecture rules; shows every failure at once |
 | `cargo xtask check --quick` | formatting, clippy for this machine only and architecture rules (no tests) |
 | `cargo xtask arch` | only the architecture rules |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
 | Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
 | CI (`.github/workflows/check.yml`) | **manual only** ("Run workflow" in the GitHub Actions tab): `cargo xtask check` natively on Linux, macOS and Windows, when the owner wants the tests run on the other platforms too (for example before a release) |
-| git guard (`PreToolUse` hook, `.claude/hooks/guard-git.sh`) | before any shell command of an agent: refuses force and mirror push, pushing to `main`, committing on `main`, `git reset --hard`, `git clean -f` and recursive forced `rm` (section 13); test cases in `guard-git.cases.json`. Pure bash: a 10 000-line command is checked in under 3 s, well within its 10 s timeout |
+| GitHub ruleset "protect main" | on the server, for everyone (no bypass, since agents push with the owner's credentials): `main` cannot be deleted or force-pushed and changes only through a pull request, merged by squash (section 13) |
+| permissions (`.claude/settings.json`) | `rm -rf`, `git reset --hard`, `git clean -f` and force push are denied to agents; `git switch` and `gh pr merge` always ask |
 
 Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exception to a lint is local
 (`#[allow(...)]` on the item) and comes with a comment explaining why.
@@ -202,24 +203,28 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
   The owner merges only branches that are up to date with `main` (GitHub shows "out-of-date" otherwise).
   Prefer **squash merge**, so `main` gets one commit per task.
 - **Every agent works in its own git worktree**, created with `cargo xtask worktree <branch>`: a working copy
-  in `.claude/worktrees/<branch>` (inside the project, so the agent can `cd` into it without extra permissions;
-  ignored by git), on a new branch from `origin/main` that does not track it (`--no-track`). Where the filesystem
-  clones instantly (APFS on macOS; btrfs or xfs on Linux) the build cache is cloned too: a worktree is ready in
-  about 4 s and its first check takes about 15 s on the owner's Mac, instead of a cold build of several minutes
-  and ~2 GB. On other filesystems (ext4, NTFS) the first build starts cold. Nobody switches the main copy's
-  checkout, which may be in use. The git guard follows `cd <dir> &&` and `git -C <dir>` to check the branch the
-  command really runs in. Remove the worktree after the merge: `git worktree remove .claude/worktrees/<branch>`.
+  in `.claude/worktrees/<branch>` of the main copy (ignored by git). A new task branches from `origin/main`
+  without tracking it (`--no-track`); an existing branch (local or pushed) is resumed. Where the filesystem
+  clones instantly (APFS on macOS; btrfs or xfs on Linux) the build cache is cloned too, keeping file times:
+  a worktree is ready in about 4 s and its first check takes about 15 s on the owner's Mac, instead of a cold
+  build of several minutes and ~2 GB. On other filesystems (ext4, NTFS, a non-APFS Mac volume) the first build
+  starts cold or is a slow full copy. Nobody switches the main copy's checkout, which may be in use. Remove the
+  worktree after the merge: `git worktree remove .claude/worktrees/<branch>`.
+- **How to run agents in parallel**: one Claude Code session per worktree, started inside it (`cd
+  .claude/worktrees/<branch>`, then `claude`), so its shell, the Stop hook and its permissions all work there.
+  A subagent's shell returns to the project root after every command: a subagent given a worktree prefixes
+  every command with `cd <worktree> &&` (or uses `git -C <worktree>`), and the Stop hook checks a subagent only
+  when it ends inside its own worktree, so a subagent working that way runs `cargo xtask check` itself.
 - To bring `main` into a task branch, **merge** it (`git merge origin/main`); never rebase a branch that was
   pushed.
 - Never rewrite history that was already pushed (`--amend`, `rebase`, `push --force` on published commits).
 - Commit messages in English, describing what changed and why. `cargo xtask check` passes before every commit.
-- GitHub branch protection needs a paid plan for private repositories, so these rules are enforced on the
-  agent side by `.claude/hooks/guard-git.sh`: force push, pushing to `main`, committing on `main`,
-  `git reset --hard`, `git clean -f` and `rm -rf` are refused. It is a guardrail against mistakes, not a
-  security boundary: it splits commands at `&&`, `||`, `;`, `|`, `(`, `)` and newlines **without understanding
-  quotes or heredocs**, so a command that merely *writes* text where a line or piece starts with a forbidden
-  command (for example inside a heredoc) may be refused. Write such text with the file-writing tool, not
-  through a shell command.
+- **`main` is protected on GitHub** by the ruleset "protect main" (the repository is public, which makes it
+  available on the free plan): no deletion, no force push, changes only through a pull request, squash merge
+  only, branches deleted after the merge. There is **no bypass, not even for the owner**, because agents push
+  with the owner's credentials: an exception for the owner would be an exception for every agent. In an
+  emergency the owner disables the ruleset in Settings → Rules. Locally, the permissions deny `rm -rf`,
+  `git reset --hard`, `git clean -f` and force push.
 - The Stop hook runs the check when an agent ends its turn, also when it stops mid-task to ask the owner a
   question; it blocks once and lets the agent stop the second time. An agent stopping with work in progress
   says so plainly.

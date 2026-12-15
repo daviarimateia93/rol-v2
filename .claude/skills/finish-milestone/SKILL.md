@@ -21,7 +21,8 @@ must pass. Fix failures; never weaken a test, lint or rule.
 4. Push the branch (`git push -u origin <branch>`) and open the pull request with `gh pr create`, filling every
    section of `.github/pull_request_template.md`. "New concepts" is written in Portuguese, for the owner.
 5. Add the number to the spec's status: `Done (<date>, PR #<number>)`. Commit.
-6. Push, then run the `reviewer` agent on the branch and the pull request.
+6. Push, then run the `reviewer` agent, giving it the worktree's absolute path, the branch and the pull
+   request number (its shell starts at the project root, not in your worktree).
 7. Fix the findings that apply, commit and push again; report the ones you disagree with to the owner instead
    of silently ignoring them. If the pull request text changed, update it with `gh pr edit`.
 8. Give the owner the pull request link, the owner checks and a short summary in Portuguese.

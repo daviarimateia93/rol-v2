@@ -44,7 +44,7 @@ pillar, lit by a sun.
 | `docs/milestones/` | One spec per milestone (scope, acceptance criteria, tests), approved before work starts. |
 | `docs/vertex-matrix.html` | Interactive study page: how a matrix transforms a vertex. |
 | `docs/history/` | Previous versions of the plan. |
-| `CLAUDE.md`, `.claude/` | Instructions for AI agents, their hooks (the check when an agent finishes, the git guard), the `reviewer` agent and the `start-milestone` / `finish-milestone` skills. |
+| `CLAUDE.md`, `.claude/` | Instructions for AI agents, their hook (the check when an agent finishes), the `reviewer` agent and the `start-milestone` / `finish-milestone` skills. |
 | `.github/` | The pull request template and an on-demand CI workflow (`cargo xtask check` natively on Linux, macOS and Windows). |
 
 Workflow: one task per branch and pull request, each agent in its own worktree (`cargo xtask worktree <branch>`);

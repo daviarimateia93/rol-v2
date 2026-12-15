@@ -32,12 +32,14 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
   begin (it refuses drafts) and the `finish-milestone` skill to end (see it working, plan update, pull request,
   `reviewer` agent; `main` merged in and the check passing before every push).
 - **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
-  to `main`, never merge. The owner reviews and merges. One agent per milestone; every agent works in its own
-  worktree, created with `cargo xtask worktree <branch>` (never switch the main copy's checkout).
-  Details in `docs/CONVENTIONS.md`, section 13.
-- `.claude/hooks/guard-git.sh` refuses force push, pushing to `main`, committing on `main`, `git reset --hard`
-  and `rm -rf`. If it refuses something, do not look for a way around it: change approach or ask the owner.
-  After changing the guard, run `.claude/hooks/test-guard-git.sh` (cases in `guard-git.cases.json`).
+  to `main`, never merge. The owner reviews and merges. GitHub enforces this on `main` (a ruleset with no
+  bypass: no direct push, no force push, pull requests only, squash merge).
+- **One agent per milestone, each in its own worktree** (`cargo xtask worktree <branch>`), never switching the
+  main copy's checkout. Run each parallel agent as its own Claude Code session started inside its worktree.
+  A subagent's shell returns to the project root after every command, so a subagent given a worktree prefixes
+  every command with `cd <worktree> &&`. Details in `docs/CONVENTIONS.md`, section 13.
+- `rm -rf`, `git reset --hard`, `git clean -f` and force push are denied by the permissions. If something is
+  refused, do not look for a way around it: change approach or ask the owner.
 
 ## Definition of done
 
