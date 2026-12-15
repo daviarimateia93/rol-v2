@@ -1,7 +1,6 @@
 # Milestone 3: groundwork tools
 
-Status: Draft (D1 reopened on 2026-12-15: the approved Tracy versions cannot work through the `profiling` crate;
-D2 and D3 stand)
+Status: Approved (2026-12-15)
 
 ## Goal
 
@@ -27,9 +26,11 @@ renders without jitter.
    owner's Apple M1 Pro supports `TIMESTAMP_QUERY` but not timestamps inside passes or encoders, so pass-level
    timestamps are the method. Results are read back through a ring of 3 buffers with `map_async`, never blocking
    the frame; without the feature the value shows "n/a".
-4. **Profiler** (D1, reopened): `profiling::scope!` scopes in the frame code, with the backend chosen in D1 behind
-   an optional `rol-client` feature, off by default. `cargo xtask check` also lints `rol-client` with that feature
-   on this machine, so the feature's code never rots.
+4. **Profiler** (D1): `profiling::scope!` scopes in the frame code. The `rol-client` feature `profile-with-puffin`,
+   off by default, turns on `profiling`'s puffin backend and starts a `puffin_http` server on `127.0.0.1:8585`
+   (`puffin_http::DEFAULT_PORT`, local machine only) at startup; the owner connects with `puffin_viewer`. Default
+   builds contain no profiler and open no port. `cargo xtask check` also lints `rol-client` with that feature on
+   this machine, so the feature's code never rots.
 5. **Anti-aliasing** (D3): the main pass renders with **4× MSAA** and resolves into the window image. Every pipeline
    in the main pass (mesh, lines, text) and the depth texture use 4 samples.
 6. **Reversed-Z**: depth 1 at the near plane and 0 far away, with an infinite far plane; depth cleared to 0 and
@@ -51,24 +52,16 @@ renders without jitter.
 - Golden-image tests (first stable renderer milestones: terrain, shadows); this milestone only adds the capture.
 - Textures, terrain and any new mesh type (milestones 4 and 5).
 
-## Decisions needed before starting
+## Decisions (answered by the owner on 2026-12-15)
 
-D1 is open; D2 and D3 are answered.
-
-
-- **D1. Profiler (reopened, waiting for the owner).** The approved choice (Tracy through `profiling`, with
-  `tracy-client 0.19.1` and `tracy-client-sys = "=0.31.0"` for the Tracy 0.15.0 viewer) does not work:
-  `profiling` 1.0.18 enables Tracy through `tracy-client ^0.18`, which accepts `tracy-client-sys` only up to 0.29,
-  the protocol of the Tracy **0.14.0** viewer, and Homebrew only ships 0.15.0. Options, all checked against the
-  crates.io index:
-  - (a) **puffin through `profiling`** (`profile-with-puffin`, `puffin 0.20`) plus a `puffin_http 0.17` server in
-    the client; the viewer is `puffin_viewer 0.23` (`cargo install puffin_viewer`, not a project dependency). Every
-    version lines up on `puffin 0.20`. Shows our scopes **and wgpu's**. CPU only, pure Rust (no C++).
-  - (b) **Tracy directly** (`tracy-client 0.19.1` + `tracy-client-sys = "=0.31.0"`, Tracy 0.15.0 from Homebrew).
-    The stronger tool, but only our own scopes: wgpu's scopes go through `profiling` and would not show.
-  - (c) **Tracy through `profiling`** with `tracy-client 0.18.5` + `tracy-client-sys = "=0.29.0"`: our scopes and
-    wgpu's, but the Tracy 0.14.0 viewer must be built from source on macOS.
-  - **Recommendation: (a)**; Tracy can be revisited when `profiling` moves to a newer `tracy-client`.
+- **D1. Profiler: puffin through `profiling`.** `profiling` 1.0.18 (already in the tree, used inside wgpu) with its
+  `profile-with-puffin` feature (`puffin 0.20`), plus `puffin_http 0.17.0` (which requires `puffin 0.20`) as the
+  server; the viewer is `puffin_viewer 0.23.0` (also on `puffin 0.20`), installed by the owner with
+  `cargo install puffin_viewer --version 0.23.0`, not a project dependency. Shows our scopes **and wgpu's**; CPU
+  only; pure Rust. Rejected: Tracy directly (our scopes only) and Tracy through `profiling` (its `tracy-client ^0.18`
+  speaks the Tracy 0.14.0 protocol, which Homebrew does not ship). Tracy can be revisited when `profiling` moves to
+  a newer `tracy-client`. History: the first answer (Tracy 0.15 through `profiling`) was approved on a version check
+  of only one link of the chain and did not work; see CONVENTIONS, section 12.
 - **D2. Debug text: our own renderer with `font8x8` 0.3.1** (answered 2026-12-15). The ready-made text libraries
   (`glyphon`, `egui-wgpu`) only support wgpu 30 for now; `font8x8` has no dependencies, MIT license and
   public-domain glyph data (the IBM VGA fonts), and does not depend on wgpu.
@@ -87,8 +80,8 @@ Checked by the agent (verification mode, tests):
 Owner checks (need a person; listed in the pull request, never claimed by the agent):
 - In the far view, no vertex jitter while the camera orbits.
 - The statistics update while the scene runs, and the GPU time is plausible.
-- The profiler viewer chosen in D1 connects and shows frame scopes from `rol-client` (and from wgpu, if the choice
-  supports it).
+- `cargo run -p rol-client --features profile-with-puffin` and `puffin_viewer` (connecting to `127.0.0.1:8585`)
+  show frame scopes from `rol-client` and from wgpu.
 
 ## Tests
 

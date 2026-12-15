@@ -62,7 +62,7 @@ a loading screen, connected to the world through portals.
 | `bytemuck` (with `derive`) to send structs to the GPU | turns `&[Vertex]` into bytes without copying and without `unsafe`; already came with wgpu |
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
-| Profiler through the `profiling` facade (already used inside wgpu), with the backend behind an optional `rol-client` feature, off by default; the **backend is an open question** (section 5, milestone 3 spec D1) | measuring before optimizing from the start; one timeline for our code and wgpu's; normal builds stay free of the profiler |
+| Profiler: **puffin through the `profiling` facade** (already used inside wgpu): `rol-client` feature `profile-with-puffin`, off by default, with `puffin 0.20` and a `puffin_http 0.17.0` server on `127.0.0.1:8585`; the owner's viewer is `puffin_viewer 0.23.0` (`cargo install`, not a project dependency) (decided for milestone 3, D1) | measuring before optimizing from the start; one timeline for our code and wgpu's; every version in the chain lines up on `puffin 0.20`; pure Rust; normal builds contain no profiler and open no port. Tracy was the first choice but `profiling` reaches it through `tracy-client ^0.18` (Tracy 0.14 protocol), not the 0.15 in Homebrew; revisit when that changes |
 | `font8x8` 0.3.1 for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
 | **wgpu upgrades follow the ecosystem**: move to a new wgpu major only when the crates we depend on support it | at wgpu 31, `egui-wgpu`, `glyphon` and `wgpu-profiler` still target 30; that is why debug text is our own and the profiler has no GPU timeline yet |
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
@@ -316,7 +316,7 @@ and gets networking in phase 3.
 
 - [x] **1. Window and triangle** (winit, wgpu, WGSL shader, pipeline, render pass)
 - [x] **2. Mesh with camera, depth and simple lighting** (buffers, uniforms, bind groups, matrices; 15 GPU-less tests)
-- [ ] 3. **Groundwork tools** (spec: `docs/milestones/03-groundwork-tools.md`, D1 reopened): debug drawing
+- [ ] 3. **Groundwork tools** (spec approved: `docs/milestones/03-groundwork-tools.md`): debug drawing
       (lines, boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), a profiler as an
       optional feature, 4× MSAA, reversed-Z, camera-relative rendering, a far-origin test view and a verification
       mode that renders frames to a file for agents
@@ -381,7 +381,6 @@ and gets networking in phase 3.
 
 | Question | When to decide | Current leaning |
 |---|---|---|
-| Profiler backend (milestone 3 spec, D1) | before milestone 3 starts | (a) puffin through `profiling` (`puffin 0.20`, `puffin_http 0.17`, viewer `puffin_viewer 0.23`; every version lines up; our scopes and wgpu's; CPU only), recommended; (b) Tracy directly (0.15 from Homebrew; our scopes only); (c) Tracy through `profiling` (needs the 0.14 viewer built from source). Lesson recorded: the first choice failed because only one link of the version chain was checked |
 | GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
 | Crate for reading images (textures) | milestone 4 | `image` or `png`, to be discussed |
 | Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
