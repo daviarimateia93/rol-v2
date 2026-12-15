@@ -44,8 +44,9 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 ## Definition of done
 
 Nothing is done without `cargo xtask check` passing (formatting, clippy without warnings, tests, architecture),
-tests for the new code, the result seen working, the plan updated and the new concepts explained. Details in
-`docs/CONVENTIONS.md`, section 2.
+`cargo xtask accept` passing when the milestone has GPU acceptance tests, tests for the new code, the result
+seen working, the plan updated and the new concepts explained. Every acceptance criterion of a spec is an
+automated test or an explicit owner check. Details in `docs/CONVENTIONS.md`, sections 2 and 11.
 
 A Claude Code hook (`.claude/settings.json`) runs `cargo xtask check` when you finish, if Rust, Cargo or
 `.claude/` files changed in the working copy you were in; for subagents, only when they end inside their own

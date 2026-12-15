@@ -9,12 +9,12 @@ Run inside the task's worktree, on its branch (`mNN-<slug>` or another task bran
 **Before every push** (steps 4, 6 and 7): `git fetch origin`, `git merge origin/main`, then `cargo xtask check`
 must pass. Fix failures; never weaken a test, lint or rule.
 
-1. **See it working**, as far as an agent can:
-   - run the client in its verification mode (when the milestone provides one), which renders a fixed number
-     of frames, saves a capture of the last one and exits; look at the capture;
-   - check every acceptance criterion of the spec that can be checked this way or by a test;
-   - list the criteria that need a person (mouse interaction, an external viewer such as a profiler, judging
-     motion) for the "Owner checks" section of the pull request. Never claim those as verified.
+1. **See it working**, criterion by criterion of the spec:
+   - `[check: ...]` criteria: covered by `cargo xtask check` above; confirm the named tests and steps exist;
+   - `[accept: ...]` criteria: run `cargo xtask accept` (needs a GPU); every named `acceptance_...` test must
+     exist and pass;
+   - also run the client in its verification mode (when the milestone provides one) and look at the capture;
+   - `[owner]` criteria go to the "Owner checks" section of the pull request. Never claim those as verified.
 2. Update `docs/PLAN.md` (milestone status, new decisions, new dependencies) and set the spec's status to
    `Done (<date>)`; the pull request number is added in step 5.
 3. Commit on the task branch (English message: what changed and why).
