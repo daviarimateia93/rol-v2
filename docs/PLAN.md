@@ -62,11 +62,11 @@ a loading screen, connected to the world through portals.
 | `bytemuck` (with `derive`) to send structs to the GPU | turns `&[Vertex]` into bytes without copying and without `unsafe`; already came with wgpu |
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
-| `profiling` (facade, already used inside wgpu) with **Tracy** as an optional backend: `rol-client` feature `profile-with-tracy`, off by default; `tracy-client 0.19.1` + `tracy-client-sys = "=0.31.0"`, matching the Tracy 0.15.0 viewer (decided for milestone 3) | measuring before optimizing from the start; one timeline for our code and wgpu's; normal builds and CI stay free of the C++ client and its network port |
-| `font8x8` for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
+| Profiler through the `profiling` facade (already used inside wgpu), with the backend behind an optional `rol-client` feature, off by default; **backend reopened** (milestone 3 spec, D1): the approved Tracy pairing does not work through `profiling` 1.0.18, which uses `tracy-client ^0.18` (Tracy 0.14.0 protocol, not the 0.15.0 in Homebrew); recommended now: puffin (`puffin 0.20`, `puffin_http 0.17`, viewer `puffin_viewer 0.23`) | measuring before optimizing from the start; one timeline for our code and wgpu's; normal builds stay free of the profiler. Lesson: check the whole chain of version requirements before choosing (CONVENTIONS, section 12) |
+| `font8x8` 0.3.1 for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
 | **wgpu upgrades follow the ecosystem**: move to a new wgpu major only when the crates we depend on support it | at wgpu 31, `egui-wgpu`, `glyphon` and `wgpu-profiler` still target 30; that is why debug text is our own and Tracy has no GPU zones yet |
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
-| Work with several agents: one task per branch and pull request, parallel agents in separate git worktrees, the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
+| Work with several agents: one task per branch and pull request, one agent per milestone, every agent in its own git worktree (`cargo xtask worktree <branch>`, build cache cloned: ~4 s instead of a cold build), the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
 | No paid GitHub plan, so no server-side branch protection on the private repository; the rule is enforced on the agent side by a `PreToolUse` hook (`guard-git.sh`) | a guardrail against agent mistakes at no cost; the owner keeps full control from their own terminal |
 | `cargo xtask check` as the single gate (formatting, clippy without warnings, tests, architecture rules), workspace lints and a Claude Code hook that runs the check when an agent finishes | a written rule alone holds nothing; a rule checked by a machine does. No new dependency (`xtask` only uses the standard library) |
 
@@ -316,9 +316,10 @@ and gets networking in phase 3.
 
 - [x] **1. Window and triangle** (winit, wgpu, WGSL shader, pipeline, render pass)
 - [x] **2. Mesh with camera, depth and simple lighting** (buffers, uniforms, bind groups, matrices; 15 GPU-less tests)
-- [ ] 3. **Groundwork tools** (spec approved: `docs/milestones/03-groundwork-tools.md`): debug drawing (lines,
-      boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), the Tracy profiler as an
-      optional feature, 4× MSAA, reversed-Z and camera-relative rendering
+- [ ] 3. **Groundwork tools** (spec: `docs/milestones/03-groundwork-tools.md`, D1 reopened): debug drawing
+      (lines, boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), a profiler as an
+      optional feature, 4× MSAA, reversed-Z, camera-relative rendering, a far-origin test view and a verification
+      mode that renders frames to a file for agents
 - [ ] 4. **Textures and materials**: image loading, sampler, mipmaps, sRGB, material as data
 - [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
       crate with `height(x, z)`; a ray from the mouse to the ground
@@ -380,7 +381,7 @@ and gets networking in phase 3.
 
 | Question | When to decide | Current leaning |
 |---|---|---|
-| GPU zones in Tracy | when `wgpu-profiler` supports our wgpu | add `wgpu-profiler`; until then GPU time comes from our own timestamp queries |
+| GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
 | Crate for reading images (textures) | milestone 4 | `image` or `png`, to be discussed |
 | Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
 | Source of the first heightmap | milestone 5 | procedural generation (no dependency) or exported from an external tool |

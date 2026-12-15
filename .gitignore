@@ -12,3 +12,6 @@
 
 # Claude Code: personal settings stay local; the shared .claude/settings.json is versioned
 .claude/settings.local.json
+
+# agents' git worktrees (cargo xtask worktree <branch>)
+.claude/worktrees/

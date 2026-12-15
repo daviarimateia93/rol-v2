@@ -125,7 +125,8 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 - **Three platforms** (macOS, Windows, Linux): no file paths built by hand with `/` (use `std::path`), no
   single-OS API without an alternative for the others, and an optional GPU feature only after checking that
   the adapter supports it (Metal, DX12 and Vulkan do not support the same things).
-- Every text visible to the player is a localization key, never a string literal in the code.
+- Every text visible to the **player** is a localization key, never a string literal in the code. Developer-only
+  text (debug overlays, logs, statistics) is plain English and needs no key.
 
 ## 8. Data, content and formats
 
@@ -169,11 +170,17 @@ Applies to `rol-sim` and to the domain in `rol-server`.
   state (from milestone 12). Recorded replays become regression tests.
 - Renderer: golden images only in stable milestones (terrain, shadows).
 - Never disable, ignore or weaken a test to make the check pass; if the test is wrong, fix it and explain why.
+  A test whose expected behavior changes **by design** (the milestone spec says so, for example reversed-Z
+  inverting the depth range) is rewritten to the new behavior, with the reason in the commit message.
 
 ## 12. Dependencies
 
 - A new dependency only after being discussed with the owner and recorded in `docs/PLAN.md` (decision and
-  reason). Declared in `[workspace.dependencies]`, with a pinned version.
+  reason). Declared once in `[workspace.dependencies]`; the exact versions are locked by the committed
+  `Cargo.lock`. Use an exact `=` requirement where two pieces must match precisely (a wire protocol, for
+  example a profiler client and its viewer), and record the pair in the plan.
+- Before choosing a crate that integrates with another (a wgpu helper, a profiler backend), check the **whole
+  chain** of version requirements in the crates.io index, not only the crate itself.
 - Prefer the standard library and what is already in the project.
 - The Rust version is pinned in `rust-toolchain.toml`, with the same `rust-version` in `Cargo.toml`. Upgrading
   is a task of its own: change both together, fix what the new lints point out and record it in the plan.
@@ -182,23 +189,36 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 
 Several agents may work at the same time. The flow keeps them apart and keeps `main` always green.
 
-- **One task = one branch = one pull request.** Branch names: `m03-debug-draw` for milestone work (milestone
-  number + short slug), `fix-<slug>`, `docs-<slug>` or `chore-<slug>` otherwise.
+- **One task = one branch = one pull request.** Branch names: `mNN-<spec slug>` for milestone work (spec
+  `03-groundwork-tools.md` → `m03-groundwork-tools`), `fix-<slug>`, `docs-<slug>` or `chore-<slug>` otherwise.
+- **One agent per milestone.** A milestone's scope items edit the same files, so splitting one across agents
+  only produces conflicts. Parallel agents work on **different areas**: another milestone that touches other
+  crates, drafting the next milestone specs, design questions, tests or tooling.
 - **Agents never commit or push to `main` and never merge.** They commit on their task branch, push it and
   open a pull request with the template (`.github/pull_request_template.md`). The owner reviews and merges.
 - **Checking is local** (no automatic CI): before opening or updating a pull request, merge the latest `main`
-  into the branch (`git fetch` + `git merge origin/main`) and run `cargo xtask check`; say so in the pull request.
+  into the branch (`git fetch origin` + `git merge origin/main`) and run `cargo xtask check`; say so in the pull
+  request. Conflicts in shared files (`docs/PLAN.md`, `Cargo.lock`) are resolved in that merge.
   The owner merges only branches that are up to date with `main` (GitHub shows "out-of-date" otherwise).
   Prefer **squash merge**, so `main` gets one commit per task.
-- **Parallel agents use separate git worktrees** (one working copy per branch: `git worktree add
-  ../rol-v2-<branch> -b <branch>`, or Claude Code's worktree isolation), so they never touch each other's
-  files. The Stop hook and `cargo xtask check` work inside worktrees.
-- To bring `main` into a task branch, **merge** it (`git merge main`); never rebase a branch that was pushed.
+- **Every agent works in its own git worktree**, created with `cargo xtask worktree <branch>`: a working copy
+  in `.claude/worktrees/<branch>` (inside the project, so the agent can `cd` into it without extra permissions;
+  ignored by git), branched from `origin/main`, with the build cache cloned (about 4 s instead of a cold build
+  of several minutes and ~2 GB on macOS and Linux). Nobody switches the main copy's checkout, which may be in
+  use. The git guard and the Stop hook check the directory the agent really works in. Remove the worktree after
+  the merge: `git worktree remove .claude/worktrees/<branch>`.
+- To bring `main` into a task branch, **merge** it (`git merge origin/main`); never rebase a branch that was
+  pushed.
 - Never rewrite history that was already pushed (`--amend`, `rebase`, `push --force` on published commits).
 - Commit messages in English, describing what changed and why. `cargo xtask check` passes before every commit.
 - GitHub branch protection needs a paid plan for private repositories, so these rules are enforced on the
   agent side by `.claude/hooks/guard-git.sh`: force push, pushing to `main`, committing on `main`,
-  `git reset --hard` and `rm -rf` are refused. It is a guardrail against mistakes, not a security boundary.
+  `git reset --hard` and `rm -rf` are refused. It is a guardrail against mistakes, not a security boundary: it
+  reads shell commands without fully understanding quotes, so a command that merely *writes* a forbidden
+  command inside a quoted string with `&&` or `;` may be refused (put such text in a file instead).
+- The Stop hook runs the check when an agent ends its turn, also when it stops mid-task to ask the owner a
+  question; it blocks once and lets the agent stop the second time. An agent stopping with work in progress
+  says so plainly.
 
 ## 13a. Milestone specs
 

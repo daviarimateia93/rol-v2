@@ -4,6 +4,9 @@
 //! work done: formatting, clippy with warnings as errors (for this machine and for the other
 //! target platforms), tests and the architecture rules. It runs every step and reports all
 //! failures at once, so one run shows everything to fix.
+//!
+//! `cargo xtask worktree <branch>` prepares a working copy for one more agent (docs/CONVENTIONS.md,
+//! section 13).
 
 // this crate is a command-line tool: printing is its job
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -20,7 +23,14 @@ commands:
   check          format, clippy (warnings = errors) for every target platform, tests and
                  architecture rules
   check --quick  format, clippy for this machine only and architecture rules (no tests)
-  arch           only the architecture rules";
+  arch           only the architecture rules
+  worktree <branch>
+                 new git worktree in .claude/worktrees/<branch>, on a new branch from
+                 origin/main, with the build cache cloned so the first build is fast";
+
+/// Where agents' worktrees live: inside the project, so the agent's shell can `cd` into it and its
+/// file tools need no extra permission. Ignored by git.
+const WORKTREES_DIR: &str = ".claude/worktrees";
 
 /// The platforms the game ships on (docs/PLAN.md). Each must also be listed in
 /// rust-toolchain.toml so rustup installs it. Clippy only checks, it never links, so this
@@ -47,6 +57,13 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => check(quick),
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
+        Some("worktree") => match args.get(1) {
+            Some(branch) => create_worktree(branch),
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::FAILURE
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             ExitCode::FAILURE
@@ -75,9 +92,107 @@ fn check(quick: bool) -> ExitCode {
             "tests".to_string(),
             cargo(&["test", "--workspace", "--quiet"]),
         ));
+        if let Some(passed) = run_guard_tests() {
+            results.push(("agent git guard".to_string(), passed));
+        }
     }
     results.push(("architecture".to_string(), run_architecture()));
     finish(&results)
+}
+
+/// Runs the git guard's test cases (.claude/hooks), which need bash and jq. Returns `None` where they
+/// are missing (typically Windows without Git Bash): the guard cannot run there either.
+fn run_guard_tests() -> Option<bool> {
+    let script = workspace_root().join(".claude/hooks/test-guard-git.sh");
+    let available = |program: &str| {
+        Command::new(program)
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    };
+    if !script.exists() || !available("bash") || !available("jq") {
+        println!("==> agent git guard: skipped (needs bash and jq)");
+        return None;
+    }
+    println!("==> agent git guard tests");
+    let output = Command::new("bash")
+        .arg(&script)
+        .current_dir(workspace_root())
+        .output()
+        .ok()?;
+    let report = String::from_utf8_lossy(&output.stdout);
+    // print only the wrong cases and the total, not every passing line
+    for line in report
+        .lines()
+        .filter(|line| line.starts_with("WRONG") || line.starts_with("wrong:"))
+    {
+        println!("    {line}");
+    }
+    if !output.status.success() {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Some(output.status.success())
+}
+
+/// `cargo xtask worktree <branch>`: a working copy for one more agent, inside the project.
+fn create_worktree(branch: &str) -> ExitCode {
+    let root = workspace_root();
+    let path = root.join(WORKTREES_DIR).join(branch);
+    if path.exists() {
+        eprintln!("{} already exists", path.display());
+        return ExitCode::FAILURE;
+    }
+    let git = |args: &[&str]| {
+        println!("==> git {}", args.join(" "));
+        Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    let path_text = path.to_string_lossy().to_string();
+    if !git(&["fetch", "--quiet", "origin"])
+        || !git(&["worktree", "add", "-b", branch, &path_text, "origin/main"])
+    {
+        return ExitCode::FAILURE;
+    }
+
+    // Clone the build cache so the new copy does not rebuild every dependency from scratch
+    // (minutes and ~2 GB). On macOS (APFS) and on Linux filesystems with reflinks the clone is
+    // instant and shares disk blocks until a file changes.
+    let cache = root.join("target");
+    if cache.exists() {
+        let target = path.join("target");
+        let cloned = if cfg!(target_os = "macos") {
+            Command::new("cp")
+                .args(["-c", "-R"])
+                .arg(&cache)
+                .arg(&target)
+                .status()
+        } else if cfg!(target_os = "linux") {
+            Command::new("cp")
+                .args(["-R", "--reflink=auto"])
+                .arg(&cache)
+                .arg(&target)
+                .status()
+        } else {
+            println!("==> build cache not cloned on this platform: the first build starts cold");
+            return worktree_ready(&path);
+        };
+        match cloned {
+            Ok(status) if status.success() => println!("==> build cache cloned"),
+            _ => println!("==> could not clone the build cache: the first build starts cold"),
+        }
+    }
+    worktree_ready(&path)
+}
+
+fn worktree_ready(path: &Path) -> ExitCode {
+    println!();
+    println!("ready: {}", path.display());
+    println!("work there (cd into it), and remove it after the merge with:");
+    println!("  git worktree remove {}", path.display());
+    ExitCode::SUCCESS
 }
 
 /// The target triple of this machine, from `rustc -vV` (the same rustc cargo uses).

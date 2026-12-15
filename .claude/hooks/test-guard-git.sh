@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# Runs guard-git.sh against the cases in guard-git.cases.json. Run it after changing the guard:
+# Runs guard-git.sh against the cases in guard-git.cases.json, from any branch:
 #   .claude/hooks/test-guard-git.sh
-# "on": "task" runs in this repository (expected to be on a task branch); "on": "main" runs in a temporary
-# worktree checked out on main. Prints every case and exits non-zero if any decision is wrong.
+# A throwaway local clone provides both situations: "on": "task" runs with a task branch checked out,
+# "on": "main" with main checked out. Prints every case and exits non-zero if any decision is wrong.
+# `cargo xtask check` runs it (on machines with bash and jq).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-main_dir=$(mktemp -d)/main
-if [ "$(git -C "$repo" branch --show-current)" = "main" ] || ! git -C "$repo" worktree add -q "$main_dir" main; then
-  echo "run this from a task branch: the 'main' cases need main checked out in a temporary worktree" >&2
-  exit 1
-fi
-trap 'git -C "$repo" worktree remove --force "$main_dir" >/dev/null 2>&1' EXIT
+scratch=$(mktemp -d)
+trap 'rm -r -f -- "$scratch"' EXIT
+
+git clone -q --local --no-hardlinks "$repo" "$scratch/clone" 2>/dev/null || git clone -q "$repo" "$scratch/clone"
+git -C "$scratch/clone" switch -q -C main origin/main 2>/dev/null || git -C "$scratch/clone" switch -q main
+git -C "$scratch/clone" worktree add -q -b guard-test-task "$scratch/task"
 
 wrong=0
 while IFS= read -r case; do
   on=$(jq -r .on <<<"$case"); want=$(jq -r .expect <<<"$case"); command=$(jq -r .command <<<"$case")
-  dir=$repo; [ "$on" = main ] && dir=$main_dir
+  dir=$scratch/task; [ "$on" = main ] && dir=$scratch/clone
   out=$(jq -n --arg c "$command" --arg d "$dir" '{tool_input: {command: $c}, cwd: $d}' | "$here/guard-git.sh")
   got=allow; [ -n "$out" ] && got=deny
   mark=ok; [ "$got" != "$want" ] && { mark=WRONG; wrong=$((wrong + 1)); }

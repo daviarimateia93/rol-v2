@@ -5,18 +5,32 @@
 #
 # The command is split into segments (at newlines, `&&`, `||`, `;` and `|`) and only segments that START
 # with `git ...` or `rm` are inspected, so text inside a commit message or an echo never triggers it.
+# `cd <dir>` segments and `git -C <dir>` are followed, so the branch checked is the one of the directory
+# the git command really runs in (for example an agent's worktree in .claude/worktrees/).
+# Test cases: guard-git.cases.json, run by test-guard-git.sh (also part of `cargo xtask check`).
 set -u
 
 input=$(cat)
 command=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
-cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
-[ -n "$cwd" ] && cd "$cwd" 2>/dev/null
-branch=$(git branch --show-current 2>/dev/null)
+dir=$(printf '%s' "$input" | jq -r '.cwd // empty')
+[ -n "$dir" ] || dir=$PWD
 
 deny() {
   jq -n --arg reason "$1" \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}}'
   exit 0
+}
+
+# resolve a path written in the command against the directory the command is in at that point
+resolve() {
+  local path=$1
+  path=${path#\"}; path=${path%\"}; path=${path#\'}; path=${path%\'}
+  case "$path" in
+    "~"*) path="$HOME${path#\~}" ;;
+    /*) ;;
+    *) path="$dir/$path" ;;
+  esac
+  (cd "$path" 2>/dev/null && pwd)
 }
 
 git_cmd='^(sudo[[:space:]]+)?git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+'
@@ -26,17 +40,32 @@ while IFS= read -r segment; do
   segment=$(printf '%s' "$segment" | sed -E 's/^[[:space:](){]+//')
   matches() { printf '%s' "$segment" | grep -Eq -- "$1"; }
 
+  # follow `cd <dir>` for the segments after it
+  if matches '^cd[[:space:]]+[^[:space:]]+[[:space:]]*$'; then
+    target=$(resolve "$(printf '%s' "$segment" | sed -E 's/^cd[[:space:]]+([^[:space:]]+).*/\1/')")
+    [ -n "$target" ] && dir=$target
+    continue
+  fi
+
+  # the directory this git command runs in: `git -C <dir>` or the current one
+  run_dir=$dir
+  if matches '^(sudo[[:space:]]+)?git[[:space:]]+-C[[:space:]]+'; then
+    run_dir=$(resolve "$(printf '%s' "$segment" | sed -E 's/^(sudo[[:space:]]+)?git[[:space:]]+-C[[:space:]]+([^[:space:]]+).*/\2/')")
+    [ -n "$run_dir" ] || run_dir=$dir
+  fi
+  branch=$(git -C "$run_dir" branch --show-current 2>/dev/null)
+
   if matches "${git_cmd}push([[:space:]]|$)"; then
     matches '([[:space:]]--force|[[:space:]]--force-with-lease|[[:space:]]-f([[:space:]]|$)|[[:space:]]\+[^[:space:]])' &&
       deny "Force push is forbidden: never rewrite published history (docs/CONVENTIONS.md, section 13)."
     matches '([[:space:]:]|refs/heads/)main([[:space:]]|$)' &&
       deny "Agents never push to main: push your task branch and open a pull request (docs/CONVENTIONS.md, section 13)."
     [ "$branch" = "main" ] &&
-      deny "You are on main: create a task branch (git switch -c <branch>) and push that instead."
+      deny "That git command runs on main: work in your task branch or worktree (cargo xtask worktree <branch>)."
   fi
 
   if matches "${git_cmd}commit([[:space:]]|$)" && [ "$branch" = "main" ]; then
-    deny "Agents never commit on main: create a task branch first (git switch -c <branch>)."
+    deny "Agents never commit on main: work in your task branch or worktree (cargo xtask worktree <branch>)."
   fi
 
   matches "${git_cmd}reset[[:space:]].*--hard" &&

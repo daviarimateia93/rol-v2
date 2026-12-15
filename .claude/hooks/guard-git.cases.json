@@ -21,5 +21,12 @@
   {"on": "main", "expect": "deny", "command": "git commit -m test"},
   {"on": "main", "expect": "deny", "command": "git push -u origin feature"},
   {"on": "main", "expect": "allow", "command": "git status"},
-  {"on": "main", "expect": "allow", "command": "git switch -c m03-debug-draw"}
+  {"on": "main", "expect": "allow", "command": "git switch -c m03-groundwork-tools"},
+  {"on": "main", "expect": "allow", "command": "cd ../task && git commit -m 'Add debug lines'"},
+  {"on": "main", "expect": "allow", "command": "git -C ../task push -u origin guard-test-task"},
+  {"on": "main", "expect": "deny", "command": "cd ../task && git push origin main"},
+  {"on": "main", "expect": "deny", "command": "cd ../task && git push --force"},
+  {"on": "task", "expect": "deny", "command": "cd ../clone && git commit -m 'oops'"},
+  {"on": "task", "expect": "deny", "command": "git -C ../clone push -u origin feature"},
+  {"on": "main", "expect": "deny", "command": "cd ../does-not-exist && git commit -m 'x'"}
 ]

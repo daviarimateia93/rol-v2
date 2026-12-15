@@ -32,7 +32,8 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
   begin (it refuses drafts) and the `finish-milestone` skill to end (check, see it working, `reviewer` agent,
   plan update, pull request).
 - **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
-  to `main`, never merge. The owner reviews and merges. Parallel agents work in separate git worktrees.
+  to `main`, never merge. The owner reviews and merges. One agent per milestone; every agent works in its own
+  worktree, created with `cargo xtask worktree <branch>` (never switch the main copy's checkout).
   Details in `docs/CONVENTIONS.md`, section 13.
 - `.claude/hooks/guard-git.sh` refuses force push, pushing to `main`, committing on `main`, `git reset --hard`
   and `rm -rf`. If it refuses something, do not look for a way around it: change approach or ask the owner.

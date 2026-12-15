@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Claude Code "Stop" hook: when an agent says it is done, run `cargo xtask check` if Rust/Cargo
-# files changed since the last passing run. On failure the agent is told to keep working
-# (decision "block") with the tail of the output; see docs/CONVENTIONS.md, "Automated checks".
+# Claude Code "Stop" and "SubagentStop" hook: when an agent says it is done, run `cargo xtask check` if
+# Rust/Cargo files (or the agent tooling in .claude/) changed since the last passing run. On failure the agent
+# is told to keep working (decision "block") with the tail of the output; see docs/CONVENTIONS.md,
+# "Automated checks".
 set -u
 
 input=$(cat)
-cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}" || exit 0
+# check the working copy the agent was in (a subagent may work in its own git worktree), falling back to
+# the project root
+cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+root=$( { [ -n "$cwd" ] && git -C "$cwd" rev-parse --show-toplevel 2>/dev/null; } || echo "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}")
+cd "$root" || exit 0
 
 # rustup from Homebrew is keg-only: cargo is only on PATH through ~/.zprofile
 command -v cargo >/dev/null 2>&1 || PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null 2>&1 || exit 0
 
-watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml)
+watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml .claude)
 changes=$(
   git diff HEAD -- "${watched[@]}" 2>/dev/null
   git ls-files --others --exclude-standard -- "${watched[@]}" 2>/dev/null | while IFS= read -r file; do
