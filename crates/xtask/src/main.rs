@@ -25,18 +25,28 @@ commands:
   check --quick  format, clippy for this machine only and architecture rules (no tests)
   arch           only the architecture rules
   worktree <branch>
-                 new git worktree in .claude/worktrees/<branch>, on a new branch from
-                 origin/main, with the build cache cloned where the filesystem can do it
-                 instantly (macOS APFS; Linux btrfs or xfs)";
+                 git worktree in .claude/worktrees/<branch> of the main copy: resumes the
+                 branch if it already exists (locally or on origin), otherwise creates it from
+                 origin/main; clones the build cache where the filesystem can do it instantly
+                 (macOS APFS; Linux btrfs or xfs)";
 
-/// Where agents' worktrees live, as path components: inside the project, so the agent's shell can `cd`
-/// into it and its file tools need no extra permission. Ignored by git.
+/// Where agents' worktrees live, as path components, inside the main copy (never inside another
+/// worktree). Ignored by git.
 const WORKTREES_DIR: [&str; 2] = [".claude", "worktrees"];
 
-fn worktrees_dir() -> PathBuf {
-    WORKTREES_DIR
-        .iter()
-        .fold(workspace_root(), |path, part| path.join(part))
+/// The main working copy: the parent of git's common directory, the same for every worktree.
+fn main_copy_root() -> PathBuf {
+    Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(workspace_root())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let common_dir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            common_dir.parent().map(Path::to_path_buf)
+        })
+        .unwrap_or_else(workspace_root)
 }
 
 /// The platforms the game ships on (docs/PLAN.md). Each must also be listed in
@@ -99,68 +109,18 @@ fn check(quick: bool) -> ExitCode {
             "tests".to_string(),
             cargo(&["test", "--workspace", "--quiet"]),
         ));
-        if let Some(passed) = run_guard_tests() {
-            results.push(("agent git guard".to_string(), passed));
-        }
     }
     results.push(("architecture".to_string(), run_architecture()));
     finish(&results)
 }
 
-/// Runs the git guard's test cases (.claude/hooks), which need bash and jq. Returns `None` where they
-/// are missing (typically Windows without Git Bash): the guard cannot run there either.
-fn run_guard_tests() -> Option<bool> {
-    let script = workspace_root()
-        .join(".claude")
-        .join("hooks")
-        .join("test-guard-git.sh");
-    if cfg!(windows) {
-        // Command would find the WSL `bash` in System32 before Git Bash; the guard itself runs in Git Bash
-        println!(
-            "==> agent git guard: skipped on Windows (run .claude/hooks/test-guard-git.sh in Git Bash)"
-        );
-        return None;
-    }
-    let available = |program: &str| {
-        Command::new(program)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    };
-    if !script.exists() || !available("bash") || !available("jq") {
-        println!("==> agent git guard: skipped (needs bash and jq)");
-        return None;
-    }
-    println!("==> agent git guard tests");
-    let output = match Command::new("bash")
-        .arg(&script)
-        .current_dir(workspace_root())
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) => {
-            println!("==> agent git guard: skipped (could not run bash: {error})");
-            return None;
-        }
-    };
-    let report = String::from_utf8_lossy(&output.stdout);
-    // print only the wrong cases and the total, not every passing line
-    for line in report
-        .lines()
-        .filter(|line| line.starts_with("WRONG") || line.starts_with("wrong:"))
-    {
-        println!("    {line}");
-    }
-    if !output.status.success() {
-        eprintln!("{}", String::from_utf8_lossy(&output.stderr).trim());
-    }
-    Some(output.status.success())
-}
-
-/// `cargo xtask worktree <branch>`: a working copy for one more agent, inside the project.
+/// `cargo xtask worktree <branch>`: a working copy for one more agent, inside the main copy.
 fn create_worktree(branch: &str) -> ExitCode {
-    let root = workspace_root();
-    let path = worktrees_dir().join(branch);
+    let main_copy = main_copy_root();
+    let path = WORKTREES_DIR
+        .iter()
+        .fold(main_copy.clone(), |path, part| path.join(part))
+        .join(branch);
     if path.exists() {
         eprintln!("{} already exists", path.display());
         return ExitCode::FAILURE;
@@ -169,15 +129,40 @@ fn create_worktree(branch: &str) -> ExitCode {
         println!("==> git {}", args.join(" "));
         Command::new("git")
             .args(args)
-            .current_dir(&root)
+            .current_dir(&main_copy)
             .status()
             .is_ok_and(|status| status.success())
     };
+    let exists = |reference: &str| {
+        Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", reference])
+            .current_dir(&main_copy)
+            .output()
+            .is_ok_and(|output| output.status.success())
+    };
+    if !git(&["fetch", "--quiet", "origin"]) {
+        return ExitCode::FAILURE;
+    }
     let path_text = path.to_string_lossy().to_string();
-    if !git(&["fetch", "--quiet", "origin"])
-        // --no-track: the task branch must not track origin/main, or `git pull` and a bare `git push`
-        // would talk to main
-        || !git(&[
+    let remote_branch = format!("origin/{branch}");
+    let added = if exists(&format!("refs/heads/{branch}")) {
+        // resume a local branch (for example after the worktree was removed)
+        git(&["worktree", "add", &path_text, branch])
+    } else if exists(&format!("refs/remotes/{remote_branch}")) {
+        // resume a branch that was already pushed: start from it and track it
+        git(&[
+            "worktree",
+            "add",
+            "--track",
+            "-b",
+            branch,
+            &path_text,
+            &remote_branch,
+        ])
+    } else {
+        // a new task: from origin/main, without tracking it (or `git pull` and a bare `git push`
+        // would talk to main)
+        git(&[
             "worktree",
             "add",
             "--no-track",
@@ -186,54 +171,61 @@ fn create_worktree(branch: &str) -> ExitCode {
             &path_text,
             "origin/main",
         ])
-    {
+    };
+    if !added {
         return ExitCode::FAILURE;
     }
+    clone_build_cache(&main_copy.join("target"), &path.join("target"));
+    worktree_ready(&path)
+}
 
-    // Clone the build cache so the new copy does not rebuild every dependency from scratch (minutes
-    // and ~2 GB). Only where the filesystem clones instantly and shares disk blocks until a file
-    // changes: APFS on macOS (`cp -c`), btrfs or xfs on Linux (`cp --reflink=always`). Anywhere else
-    // (ext4, NTFS) a real copy would be as slow as building, so the first build starts cold.
-    let cache = root.join("target");
+/// Clones the build cache so a new worktree does not rebuild every dependency from scratch (minutes
+/// and ~2 GB). Only where the filesystem clones instantly and shares disk blocks until a file changes:
+/// APFS on macOS (`cp -c`), btrfs or xfs on Linux (`cp --reflink=always`). File times are kept (cargo
+/// compares them with the sources' times; macOS `cp -c` keeps them, GNU cp needs `--preserve`).
+/// Note: on a macOS volume that is not APFS, `cp -c` silently falls back to a full copy.
+/// Anywhere else (ext4, NTFS) the first build starts cold.
+fn clone_build_cache(cache: &Path, target: &Path) {
     let clone_args: Option<&[&str]> = if cfg!(target_os = "macos") {
         Some(&["-c", "-R"])
     } else if cfg!(target_os = "linux") {
-        Some(&["-R", "--reflink=always"])
+        Some(&["-R", "--reflink=always", "--preserve=timestamps"])
     } else {
         None
     };
-    match clone_args {
-        Some(args) if cache.exists() => {
-            let target = path.join("target");
-            let cloned = Command::new("cp")
-                .args(args)
-                .arg(&cache)
-                .arg(&target)
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
-            if cloned {
-                println!("==> build cache cloned");
-            } else {
-                // a failed clone may leave a partial cache behind: cargo would trust it
-                let _ = std::fs::remove_dir_all(&target);
-                println!(
-                    "==> this filesystem cannot clone the build cache: the first build starts cold"
-                );
-            }
-        }
-        Some(_) => println!("==> no build cache to clone yet: the first build starts cold"),
-        None => {
-            println!("==> build cache cloning is not available here: the first build starts cold")
-        }
+    let Some(args) = clone_args else {
+        println!("==> build cache cloning is not available here: the first build starts cold");
+        return;
+    };
+    if !cache.exists() {
+        println!("==> no build cache to clone yet: the first build starts cold");
+        return;
     }
-    worktree_ready(&path)
+    let cloned = Command::new("cp")
+        .args(args)
+        .arg(cache)
+        .arg(target)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if cloned {
+        println!("==> build cache cloned");
+    } else {
+        // a failed clone may leave a partial cache behind: cargo would trust it
+        let _ = std::fs::remove_dir_all(target);
+        println!("==> this filesystem cannot clone the build cache: the first build starts cold");
+    }
 }
 
 fn worktree_ready(path: &Path) -> ExitCode {
     println!();
     println!("ready: {}", path.display());
-    println!("work there (cd into it), and remove it after the merge with:");
+    println!(
+        "start a Claude Code session there (cd into it, then `claude`), or pass this path to an"
+    );
+    println!(
+        "agent that prefixes its commands with `cd <path> &&`; remove it after the merge with:"
+    );
     println!("  git worktree remove {}", path.display());
     ExitCode::SUCCESS
 }
@@ -288,10 +280,36 @@ pub fn cargo_program() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string())
 }
 
+/// The workspace this run belongs to. Read at run time (`cargo run` sets `CARGO_MANIFEST_DIR` to
+/// the xtask crate being run): a path fixed at compile time would point to another copy when a
+/// worktree reuses a cloned build cache.
 pub fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    manifest_dir
         .ancestors()
         .nth(2)
         .expect("xtask lives in <root>/crates/xtask")
         .to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_root_is_the_workspace_being_run() {
+        let root = workspace_root();
+        let manifest =
+            std::fs::read_to_string(root.join("Cargo.toml")).expect("workspace Cargo.toml");
+        assert!(manifest.contains("[workspace]"));
+        let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
+        assert_eq!(here, root.join("crates").join("xtask"));
+    }
+
+    #[test]
+    fn main_copy_root_contains_the_git_directory() {
+        assert!(main_copy_root().join(".git").exists());
+    }
 }

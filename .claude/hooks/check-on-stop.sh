@@ -47,10 +47,18 @@ changes=$(
 )
 [ -z "$changes" ] && exit 0
 
-# skip when exactly these changes already passed (the stamp lives in .git, never versioned)
-fingerprint=$(printf '%s' "$changes" | shasum | cut -d' ' -f1)
+# skip when exactly these changes already passed (the stamp lives in .git, never versioned);
+# shasum is missing on minimal Linux installs, so fall back to sha1sum or cksum, and never skip
+# with an empty fingerprint
+hash_changes() {
+  if command -v shasum >/dev/null 2>&1; then shasum
+  elif command -v sha1sum >/dev/null 2>&1; then sha1sum
+  else cksum
+  fi
+}
+fingerprint=$(printf '%s' "$changes" | hash_changes | cut -d' ' -f1)
 stamp="$(git rev-parse --git-dir)/xtask-check-passed"
-[ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ] && exit 0
+[ -n "$fingerprint" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ] && exit 0
 
 if output=$(cargo xtask check 2>&1); then
   printf '%s' "$fingerprint" > "$stamp"
