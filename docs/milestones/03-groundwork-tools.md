@@ -1,6 +1,6 @@
 # Milestone 3: groundwork tools
 
-Status: Done (2026-12-15)
+Status: Done (2026-12-15, PR #4)
 
 ## Goal
 
