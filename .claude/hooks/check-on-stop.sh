@@ -6,10 +6,31 @@
 set -u
 
 input=$(cat)
-# check the working copy the agent was in (a subagent may work in its own git worktree), falling back to
-# the project root
+event=$(printf '%s' "$input" | jq -r '.hook_event_name // "Stop"')
 cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
-root=$( { [ -n "$cwd" ] && git -C "$cwd" rev-parse --show-toplevel 2>/dev/null; } || echo "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}")
+project=$(cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}" 2>/dev/null && pwd -P) || exit 0
+
+# Check the working copy the agent was in, if it belongs to this repository (same git common dir);
+# otherwise the project's main copy.
+common_dir() { (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P); }
+root=$project
+if [ -n "$cwd" ]; then
+  candidate=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)
+  if [ -n "$candidate" ] && [ "$(common_dir "$candidate")" = "$(common_dir "$project")" ]; then
+    root=$(cd "$candidate" && pwd -P)
+  fi
+fi
+
+# A subagent is checked only when it ends inside its own worktree (.claude/worktrees/<branch>): read-only
+# subagents (the reviewer, explorers) and subagents whose shell went back to the project root are not
+# blocked for work that is not theirs. Agents working in a worktree run the check themselves before
+# finishing (finish-milestone skill).
+if [ "$event" = SubagentStop ]; then
+  case "$root" in
+    "$project"/.claude/worktrees/*) ;;
+    *) exit 0 ;;
+  esac
+fi
 cd "$root" || exit 0
 
 # rustup from Homebrew is keg-only: cargo is only on PATH through ~/.zprofile

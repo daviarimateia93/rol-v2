@@ -11,7 +11,9 @@ scratch=$(mktemp -d)
 trap 'rm -r -f -- "$scratch"' EXIT
 
 git clone -q --local --no-hardlinks "$repo" "$scratch/clone" 2>/dev/null || git clone -q "$repo" "$scratch/clone"
-git -C "$scratch/clone" switch -q -C main origin/main 2>/dev/null || git -C "$scratch/clone" switch -q main
+# only the branch NAME matters to the guard, so create `main` from whatever is checked out: this works in
+# any checkout, including CI runners that only fetched the task branch
+git -C "$scratch/clone" switch -q -C main
 git -C "$scratch/clone" worktree add -q -b guard-test-task "$scratch/task"
 
 wrong=0

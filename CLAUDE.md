@@ -29,8 +29,8 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 ## Workflow with several agents
 
 - A milestone starts only from an **approved spec** in `docs/milestones/`. Use the `start-milestone` skill to
-  begin (it refuses drafts) and the `finish-milestone` skill to end (check, see it working, `reviewer` agent,
-  plan update, pull request).
+  begin (it refuses drafts) and the `finish-milestone` skill to end (see it working, plan update, pull request,
+  `reviewer` agent; `main` merged in and the check passing before every push).
 - **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
   to `main`, never merge. The owner reviews and merges. One agent per milestone; every agent works in its own
   worktree, created with `cargo xtask worktree <branch>` (never switch the main copy's checkout).
@@ -45,8 +45,9 @@ Nothing is done without `cargo xtask check` passing (formatting, clippy without 
 tests for the new code, the result seen working, the plan updated and the new concepts explained. Details in
 `docs/CONVENTIONS.md`, section 2.
 
-A Claude Code hook (`.claude/settings.json`) runs `cargo xtask check` when you finish, if Rust or Cargo files
-changed. If it blocks you, fix the cause; never disable or weaken a test, lint or rule to get through.
+A Claude Code hook (`.claude/settings.json`) runs `cargo xtask check` when you finish, if Rust, Cargo or
+`.claude/` files changed in the working copy you were in; for subagents, only when they end inside their own
+worktree. If it blocks you, fix the cause; never disable or weaken a test, lint or rule to get through.
 
 ## Limits of the agent's environment
 

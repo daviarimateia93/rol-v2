@@ -6,7 +6,8 @@ what lets an agent work alone: it says what to build, what not to build and how 
 Lifecycle, written in the spec's `Status` line:
 1. **Draft**: written by an agent or the owner; may contain open questions.
 2. **Approved**: the owner answered the open questions and approved the scope. Only now can work start.
-3. **Done**: merged, `docs/PLAN.md` updated.
+3. **Done**: set in the pull request as `Done (<date>, PR #<number>)`, so it reaches `main` exactly when the
+   owner merges; `docs/PLAN.md` updated in the same pull request.
 
 File name: `NN-short-slug.md` (for example `03-groundwork-tools.md`). The task branch uses the same number:
 `m03-<slug>`.
@@ -16,7 +17,7 @@ File name: `NN-short-slug.md` (for example `03-groundwork-tools.md`). The task b
 ```markdown
 # Milestone NN: title
 
-Status: Draft | Approved (date) | Done (date, PR link)
+Status: Draft | Approved (date) | Done (date, PR #number)
 
 ## Goal
 One paragraph: what the owner sees when this milestone is done.

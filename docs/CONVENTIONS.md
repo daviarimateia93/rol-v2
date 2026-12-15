@@ -35,13 +35,13 @@ A milestone, or any task that touches code, is only done when:
 
 | Where | What |
 |---|---|
-| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests and architecture rules; shows every failure at once |
+| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests, the git guard's test cases (on macOS and Linux) and architecture rules; shows every failure at once |
 | `cargo xtask check --quick` | formatting, clippy for this machine only and architecture rules (no tests) |
 | `cargo xtask arch` | only the architecture rules |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
-| Claude Code hook (`.claude/settings.json`) | when an agent finishes, runs `cargo xtask check` if Rust or Cargo files changed since the last passing run; on failure the agent is sent back to fix it (the script needs `bash`: macOS, Linux or Git Bash on Windows) |
+| Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
 | CI (`.github/workflows/check.yml`) | **manual only** ("Run workflow" in the GitHub Actions tab): `cargo xtask check` natively on Linux, macOS and Windows, when the owner wants the tests run on the other platforms too (for example before a release) |
-| git guard (`.claude/hooks/guard-git.sh`) | before any shell command of an agent: refuses force push, pushing to `main`, committing on `main`, `git reset --hard` and `rm -rf` (section 13) |
+| git guard (`PreToolUse` hook, `.claude/hooks/guard-git.sh`) | before any shell command of an agent: refuses force and mirror push, pushing to `main`, committing on `main`, `git reset --hard`, `git clean -f` and recursive forced `rm` (section 13); test cases in `guard-git.cases.json`. Pure bash: a 10 000-line command is checked in under 3 s, well within its 10 s timeout |
 
 Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exception to a lint is local
 (`#[allow(...)]` on the item) and comes with a comment explaining why.
@@ -203,19 +203,23 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
   Prefer **squash merge**, so `main` gets one commit per task.
 - **Every agent works in its own git worktree**, created with `cargo xtask worktree <branch>`: a working copy
   in `.claude/worktrees/<branch>` (inside the project, so the agent can `cd` into it without extra permissions;
-  ignored by git), branched from `origin/main`, with the build cache cloned (about 4 s instead of a cold build
-  of several minutes and ~2 GB on macOS and Linux). Nobody switches the main copy's checkout, which may be in
-  use. The git guard and the Stop hook check the directory the agent really works in. Remove the worktree after
-  the merge: `git worktree remove .claude/worktrees/<branch>`.
+  ignored by git), on a new branch from `origin/main` that does not track it (`--no-track`). Where the filesystem
+  clones instantly (APFS on macOS; btrfs or xfs on Linux) the build cache is cloned too: a worktree is ready in
+  about 4 s and its first check takes about 15 s on the owner's Mac, instead of a cold build of several minutes
+  and ~2 GB. On other filesystems (ext4, NTFS) the first build starts cold. Nobody switches the main copy's
+  checkout, which may be in use. The git guard follows `cd <dir> &&` and `git -C <dir>` to check the branch the
+  command really runs in. Remove the worktree after the merge: `git worktree remove .claude/worktrees/<branch>`.
 - To bring `main` into a task branch, **merge** it (`git merge origin/main`); never rebase a branch that was
   pushed.
 - Never rewrite history that was already pushed (`--amend`, `rebase`, `push --force` on published commits).
 - Commit messages in English, describing what changed and why. `cargo xtask check` passes before every commit.
 - GitHub branch protection needs a paid plan for private repositories, so these rules are enforced on the
   agent side by `.claude/hooks/guard-git.sh`: force push, pushing to `main`, committing on `main`,
-  `git reset --hard` and `rm -rf` are refused. It is a guardrail against mistakes, not a security boundary: it
-  reads shell commands without fully understanding quotes, so a command that merely *writes* a forbidden
-  command inside a quoted string with `&&` or `;` may be refused (put such text in a file instead).
+  `git reset --hard`, `git clean -f` and `rm -rf` are refused. It is a guardrail against mistakes, not a
+  security boundary: it splits commands at `&&`, `||`, `;`, `|`, `(`, `)` and newlines **without understanding
+  quotes or heredocs**, so a command that merely *writes* text where a line or piece starts with a forbidden
+  command (for example inside a heredoc) may be refused. Write such text with the file-writing tool, not
+  through a shell command.
 - The Stop hook runs the check when an agent ends its turn, also when it stops mid-task to ask the owner a
   question; it blocks once and lets the agent stop the second time. An agent stopping with work in progress
   says so plainly.

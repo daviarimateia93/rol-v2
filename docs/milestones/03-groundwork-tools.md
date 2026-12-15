@@ -51,7 +51,10 @@ renders without jitter.
 - Golden-image tests (first stable renderer milestones: terrain, shadows); this milestone only adds the capture.
 - Textures, terrain and any new mesh type (milestones 4 and 5).
 
-## Decisions
+## Decisions needed before starting
+
+D1 is open; D2 and D3 are answered.
+
 
 - **D1. Profiler (reopened, waiting for the owner).** The approved choice (Tracy through `profiling`, with
   `tracy-client 0.19.1` and `tracy-client-sys = "=0.31.0"` for the Tracy 0.15.0 viewer) does not work:

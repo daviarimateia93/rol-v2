@@ -26,11 +26,18 @@ commands:
   arch           only the architecture rules
   worktree <branch>
                  new git worktree in .claude/worktrees/<branch>, on a new branch from
-                 origin/main, with the build cache cloned so the first build is fast";
+                 origin/main, with the build cache cloned where the filesystem can do it
+                 instantly (macOS APFS; Linux btrfs or xfs)";
 
-/// Where agents' worktrees live: inside the project, so the agent's shell can `cd` into it and its
-/// file tools need no extra permission. Ignored by git.
-const WORKTREES_DIR: &str = ".claude/worktrees";
+/// Where agents' worktrees live, as path components: inside the project, so the agent's shell can `cd`
+/// into it and its file tools need no extra permission. Ignored by git.
+const WORKTREES_DIR: [&str; 2] = [".claude", "worktrees"];
+
+fn worktrees_dir() -> PathBuf {
+    WORKTREES_DIR
+        .iter()
+        .fold(workspace_root(), |path, part| path.join(part))
+}
 
 /// The platforms the game ships on (docs/PLAN.md). Each must also be listed in
 /// rust-toolchain.toml so rustup installs it. Clippy only checks, it never links, so this
@@ -103,7 +110,17 @@ fn check(quick: bool) -> ExitCode {
 /// Runs the git guard's test cases (.claude/hooks), which need bash and jq. Returns `None` where they
 /// are missing (typically Windows without Git Bash): the guard cannot run there either.
 fn run_guard_tests() -> Option<bool> {
-    let script = workspace_root().join(".claude/hooks/test-guard-git.sh");
+    let script = workspace_root()
+        .join(".claude")
+        .join("hooks")
+        .join("test-guard-git.sh");
+    if cfg!(windows) {
+        // Command would find the WSL `bash` in System32 before Git Bash; the guard itself runs in Git Bash
+        println!(
+            "==> agent git guard: skipped on Windows (run .claude/hooks/test-guard-git.sh in Git Bash)"
+        );
+        return None;
+    }
     let available = |program: &str| {
         Command::new(program)
             .arg("--version")
@@ -115,11 +132,17 @@ fn run_guard_tests() -> Option<bool> {
         return None;
     }
     println!("==> agent git guard tests");
-    let output = Command::new("bash")
+    let output = match Command::new("bash")
         .arg(&script)
         .current_dir(workspace_root())
         .output()
-        .ok()?;
+    {
+        Ok(output) => output,
+        Err(error) => {
+            println!("==> agent git guard: skipped (could not run bash: {error})");
+            return None;
+        }
+    };
     let report = String::from_utf8_lossy(&output.stdout);
     // print only the wrong cases and the total, not every passing line
     for line in report
@@ -137,7 +160,7 @@ fn run_guard_tests() -> Option<bool> {
 /// `cargo xtask worktree <branch>`: a working copy for one more agent, inside the project.
 fn create_worktree(branch: &str) -> ExitCode {
     let root = workspace_root();
-    let path = root.join(WORKTREES_DIR).join(branch);
+    let path = worktrees_dir().join(branch);
     if path.exists() {
         eprintln!("{} already exists", path.display());
         return ExitCode::FAILURE;
@@ -152,36 +175,56 @@ fn create_worktree(branch: &str) -> ExitCode {
     };
     let path_text = path.to_string_lossy().to_string();
     if !git(&["fetch", "--quiet", "origin"])
-        || !git(&["worktree", "add", "-b", branch, &path_text, "origin/main"])
+        // --no-track: the task branch must not track origin/main, or `git pull` and a bare `git push`
+        // would talk to main
+        || !git(&[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            branch,
+            &path_text,
+            "origin/main",
+        ])
     {
         return ExitCode::FAILURE;
     }
 
-    // Clone the build cache so the new copy does not rebuild every dependency from scratch
-    // (minutes and ~2 GB). On macOS (APFS) and on Linux filesystems with reflinks the clone is
-    // instant and shares disk blocks until a file changes.
+    // Clone the build cache so the new copy does not rebuild every dependency from scratch (minutes
+    // and ~2 GB). Only where the filesystem clones instantly and shares disk blocks until a file
+    // changes: APFS on macOS (`cp -c`), btrfs or xfs on Linux (`cp --reflink=always`). Anywhere else
+    // (ext4, NTFS) a real copy would be as slow as building, so the first build starts cold.
     let cache = root.join("target");
-    if cache.exists() {
-        let target = path.join("target");
-        let cloned = if cfg!(target_os = "macos") {
-            Command::new("cp")
-                .args(["-c", "-R"])
+    let clone_args: Option<&[&str]> = if cfg!(target_os = "macos") {
+        Some(&["-c", "-R"])
+    } else if cfg!(target_os = "linux") {
+        Some(&["-R", "--reflink=always"])
+    } else {
+        None
+    };
+    match clone_args {
+        Some(args) if cache.exists() => {
+            let target = path.join("target");
+            let cloned = Command::new("cp")
+                .args(args)
                 .arg(&cache)
                 .arg(&target)
+                .stderr(std::process::Stdio::null())
                 .status()
-        } else if cfg!(target_os = "linux") {
-            Command::new("cp")
-                .args(["-R", "--reflink=auto"])
-                .arg(&cache)
-                .arg(&target)
-                .status()
-        } else {
-            println!("==> build cache not cloned on this platform: the first build starts cold");
-            return worktree_ready(&path);
-        };
-        match cloned {
-            Ok(status) if status.success() => println!("==> build cache cloned"),
-            _ => println!("==> could not clone the build cache: the first build starts cold"),
+                .is_ok_and(|status| status.success());
+            if cloned {
+                println!("==> build cache cloned");
+            } else {
+                // a failed clone may leave a partial cache behind: cargo would trust it
+                let _ = std::fs::remove_dir_all(&target);
+                println!(
+                    "==> this filesystem cannot clone the build cache: the first build starts cold"
+                );
+            }
+        }
+        Some(_) => println!("==> no build cache to clone yet: the first build starts cold"),
+        None => {
+            println!("==> build cache cloning is not available here: the first build starts cold")
         }
     }
     worktree_ready(&path)
