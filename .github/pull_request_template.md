@@ -13,7 +13,7 @@
 
 ## How it was verified
 
-- [ ] `cargo xtask check` passes locally
+- [ ] the latest `main` is merged into this branch and `cargo xtask check` passes locally (it lints macOS, Windows and Linux)
 - [ ] the result was seen working (`cargo run -p rol-client`, or the end-to-end test)
 - [ ] new code has tests (rules, protocol, world, formats, shaders)
 - [ ] `docs/PLAN.md` updated (status, decisions, dependencies)

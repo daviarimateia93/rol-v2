@@ -41,7 +41,7 @@ screen, and an extra test object 8 km from the origin renders without jitter.
 
 - **D1. Profiler: Tracy, through the `profiling` crate.** `profiling` is already in the dependency tree (wgpu,
   wgpu-core and wgpu-hal use it), so Tracy shows our code and wgpu's internals on one timeline. Tracy is an
-  optional feature, off by default: normal builds and CI do not compile it (it is C++) and do not open its
+  optional feature, off by default: normal builds and `cargo xtask check` do not compile it (it is C++) and do not open its
   network port. Versions pinned as a matched pair: `tracy-client 0.19.1` with `tracy-client-sys = "=0.31.0"`,
   which speaks the protocol of the **Tracy 0.15.0** viewer (`brew install tracy`), per the version table in
   `tracy-client`'s README.
@@ -62,7 +62,7 @@ screen, and an extra test object 8 km from the origin renders without jitter.
   depth testing).
 - `cargo run -p rol-client --features profile-with-tracy` connects to the Tracy 0.15.0 viewer and shows frame
   zones from `rol-client` and from wgpu. The default build does not include Tracy.
-- `cargo xtask check` passes; CI is green on Linux, macOS and Windows.
+- `cargo xtask check` passes (it lints macOS, Windows and Linux).
 
 ## Tests
 

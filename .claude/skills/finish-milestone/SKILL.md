@@ -7,7 +7,8 @@ description: Finish a rol-v2 milestone or task branch: verify, review, update th
 
 Run on the task branch (`mNN-<slug>` or another task branch), never on `main`.
 
-1. `cargo xtask check` must pass. Fix failures; never weaken a test, lint or rule.
+1. Merge the latest `main` into the branch (`git fetch` and `git merge origin/main`), then `cargo xtask check`
+   must pass. Fix failures; never weaken a test, lint or rule.
 2. **See it working**: run `cargo run -p rol-client` (or the end-to-end test) and check every acceptance
    criterion of the spec. Capture a screenshot when possible (`screencapture -x <file>` on macOS needs the
    terminal to have the Screen Recording permission); if not possible, describe exactly what was checked.
@@ -18,5 +19,6 @@ Run on the task branch (`mNN-<slug>` or another task branch), never on `main`.
 5. Commit on the task branch (English message: what changed and why), push the branch with `git push -u origin
    <branch>`, and open the pull request with `gh pr create`, filling every section of
    `.github/pull_request_template.md`. "New concepts" is written in Portuguese, for the owner.
-6. Wait for CI (`gh pr checks <number> --watch`). If it fails, fix and push again.
+6. There is no automatic CI: state in the pull request that `main` was merged in and `cargo xtask check` passed
+   (it lints macOS, Windows and Linux).
 7. Give the owner the pull request link and a short summary in Portuguese. **Do not merge**: the owner merges.

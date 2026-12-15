@@ -1,7 +1,10 @@
 [toolchain]
-# Pinned on purpose: every machine, agent and CI runner compiles with the same rustc and clippy,
+# Pinned on purpose: every machine, agent and CI run compiles with the same rustc and clippy,
 # so `cargo xtask check` never starts failing just because a new Rust came out.
 # To upgrade: change this version and `rust-version` in Cargo.toml together, run `cargo xtask check`,
 # fix what the new lints find, and record it in docs/PLAN.md.
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
+# the three target platforms: `cargo xtask check` lints every one of them from any machine
+# (checking does not link, so no other OS or SDK is needed)
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]

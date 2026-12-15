@@ -3,7 +3,7 @@
 Last updated: 2026-12-15 (full plan review, code architecture and project rules; the previous version is in
 `docs/history/PLAN-2026-12-09.md`). Current status:
 **milestone 2 done** (cubes with an orbit camera, depth buffer and simple lighting) and **automated checks in
-place** (`cargo xtask check`, locally, in the agents' hook and in CI on Linux, macOS and Windows).
+place** (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on demand).
 Next: **milestone 3** (renderer groundwork tools).
 
 Project documents:
@@ -52,9 +52,9 @@ a loading screen, connected to the world through portals.
 | Decision | Reason |
 |---|---|
 | Rust on the client and the server | predictable performance, no GC in the loop; shared crates |
-| Target platforms: **macOS, Windows and Linux** (client); server on Linux | `wgpu` covers Metal, DX12 and Vulkan; CI runs on all three from day one so none falls behind |
+| Target platforms: **macOS, Windows and Linux** (client); server on Linux | `wgpu` covers Metal, DX12 and Vulkan; `cargo xtask check` lints all three from any machine so none falls behind |
 | Rust toolchain **pinned** (`rust-toolchain.toml`, 1.100.1) with `rust-version` equal to it | the same compiler and the same clippy on every machine, agent and CI runner; upgrading is a decision recorded here. When the declared version was corrected (it said 1.87), clippy started flagging an API use the old version was hiding |
-| CI on GitHub Actions running `cargo xtask check` on Linux, macOS and Windows on every push | checking does not depend on someone remembering to run it |
+| **Checking is local**: `cargo xtask check` (also run by the agents' Stop hook) lints all three platforms with `cargo clippy --target` (checking never links, so no other OS is needed); the GitHub Actions workflow only runs manually | the repository is private: macOS minutes count 10x against the free quota, and hosted macOS runners were often unavailable (a job sat 15 minutes in the queue and was cancelled). Local cross-platform clippy catches code that only breaks on another platform; tests on the other platforms run when the owner starts the workflow by hand |
 | Own renderer on top of `wgpu` (`winit` for windowing) | native Metal on the Mac, Vulkan/DX12 on Windows; full control; the owner wants to learn |
 | No off-the-shelf engine (Unity, Unreal, Godot) | the goal is our own foundation; Rust is not first-class in them |
 | Bevy as the client's plan B | generic renderer and unstable API; still the way out if our own renderer stalls (trigger in section 5) |
@@ -296,7 +296,8 @@ Test in layers, according to what needs a GPU. Most things do not.
 | Performance | the stress scene without a window, measuring ms per frame against the budget | yes |
 
 Rules (the normative ones are in `docs/CONVENTIONS.md`, sections 2, 6 and 11):
-- `cargo xtask check` must always pass before closing a milestone; CI runs it on Linux, macOS and Windows.
+- `cargo xtask check` must always pass before closing a milestone (it lints macOS, Windows and Linux); the
+  GitHub workflow runs the tests natively on all three when started by hand.
 - Fixed time step and seeded random numbers in the simulation, so it is deterministic.
 - Record a match's inputs and replay them in a test to catch combat bugs.
 - Property tests (for example with `proptest`) for invariants: damage never makes health negative, a player
@@ -440,7 +441,9 @@ only).
   The Rust version comes from `rust-toolchain.toml` (1.100.1); rustup installs it on the first build.
 - Pinned versions: Rust 1.100.1, `wgpu 31` (31.0.1), `winit 0.30` (0.30.13), `glam 0.34` (0.34.3),
   `bytemuck 1` (1.25.2), `naga 31` (31.0.1, tests only).
-- CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows on every push.
+- CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows, **only when started by
+  hand** (GitHub "Actions" tab, "Run workflow"). The targets for the other platforms are listed in
+  `rust-toolchain.toml`, so rustup installs them automatically.
 - Run: `cargo xtask check` (the single gate) and `cargo run -p rol-client`; logs with `RUST_LOG=debug`.
 - Study material: `docs/vertex-matrix.html` (an interactive vertex × matrix page).
 - Repository: `git@github.com:daviarimateia93/rol-v2.git` (SSH), branch `main`.

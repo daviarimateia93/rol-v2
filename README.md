@@ -20,7 +20,7 @@ Platforms: macOS, Windows and Linux. Requirements: `rustup` (it installs the Rus
 ```bash
 git clone git@github.com:daviarimateia93/rol-v2.git
 cd rol-v2
-cargo xtask check        # formatting, clippy, tests and architecture rules (the gate for everything)
+cargo xtask check        # formatting, clippy for macOS/Windows/Linux, tests and architecture rules (the gate)
 cargo run -p rol-client  # opens the client
 ```
 
@@ -45,7 +45,7 @@ pillar, lit by a sun.
 | `docs/vertex-matrix.html` | Interactive study page: how a matrix transforms a vertex. |
 | `docs/history/` | Previous versions of the plan. |
 | `CLAUDE.md`, `.claude/` | Instructions for AI agents, their hooks (the check when an agent finishes, the git guard), the `reviewer` agent and the `start-milestone` / `finish-milestone` skills. |
-| `.github/` | CI (`cargo xtask check` on Linux, macOS and Windows) and the pull request template. |
+| `.github/` | The pull request template and an on-demand CI workflow (`cargo xtask check` natively on Linux, macOS and Windows). |
 
 Workflow: one task per branch and pull request; agents never commit to `main`; the owner reviews and merges.
 See `docs/CONVENTIONS.md`, section 13.
