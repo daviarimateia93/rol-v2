@@ -14,6 +14,8 @@
 ## How it was verified
 
 - [ ] the latest `main` is merged into this branch and `cargo xtask check` passes locally (it lints macOS, Windows and Linux)
+- [ ] `cargo xtask accept` passes (milestones with GPU acceptance tests)
+- [ ] every acceptance criterion of the spec is covered: its `[check]` or `[accept]` test exists and passes, or it is listed below as an owner check
 - [ ] the result was seen working (`cargo run -p rol-client`, or the end-to-end test)
 - [ ] new code has tests (rules, protocol, world, formats, shaders)
 - [ ] `docs/PLAN.md` updated (status, decisions, dependencies)

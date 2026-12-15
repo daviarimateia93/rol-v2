@@ -68,6 +68,7 @@ a loading screen, connected to the world through portals.
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
 | Work with several agents: one task per branch and pull request, one agent per milestone, every agent in its own git worktree (`cargo xtask worktree <branch>`; build cache cloned where the filesystem allows it: ~4 s on the owner's Mac instead of a cold build), the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
 | **Public repository** with `main` protected on GitHub by the ruleset "protect main" (no deletion, no force push, pull requests only, squash merge only, **no bypass**); commits use the GitHub noreply e-mail (set in this repository's git config) | branch protection is not available for private repositories on the free plan; agents push with the owner's credentials, so only a server-side rule without exceptions stops an agent mistake. An agent-side shell-parsing guard was tried first and dropped: reading commands as text could never be complete. The owner's personal e-mail remains visible in the commits made before the change |
+| **Every acceptance criterion is a test or an owner check** (`[check]`, `[accept]`, `[owner]` in each spec); `cargo xtask accept` runs the GPU acceptance tests | a feature is delivered when a machine says so; a feature with no test is invisible (a missing Cargo feature failed nothing until it was asked for) |
 | `cargo xtask check` as the single gate (formatting, clippy without warnings, tests, architecture rules), workspace lints and a Claude Code hook that runs the check when an agent finishes | a written rule alone holds nothing; a rule checked by a machine does. No new dependency (`xtask` only uses the standard library) |
 
 ### Code architecture
@@ -292,6 +293,7 @@ Test in layers, according to what needs a GPU. Most things do not.
 | Economy | property tests: no sequence of operations creates or destroys items or money outside the rules; a crash in the middle of a transaction duplicates nothing | no |
 | Load | 300 to 500 bots against one space; tick within budget | no |
 | Shaders | validate the WGSL with `naga` in a test, without opening a window | no |
+| Milestone acceptance | `cargo xtask accept`: GPU tests named `acceptance_...` render offscreen and check pixels at projected positions, one per `[accept]` criterion of the spec (from milestone 3) | yes |
 | Renderer | draw into an offscreen texture, read the pixels back and compare against a reference image (golden image) with tolerance | yes |
 | Performance | the stress scene without a window, measuring ms per frame against the budget | yes |
 

@@ -20,7 +20,8 @@ review and by behavior tests.
 
 A milestone, or any task that touches code, is only done when:
 
-1. `cargo xtask check` passes (formatting, clippy without warnings, tests, architecture rules);
+1. `cargo xtask check` passes (formatting, clippy without warnings, tests, architecture rules), and
+   `cargo xtask accept` passes when the milestone has GPU acceptance tests;
 2. all new rule, protocol, world or format code has tests; every new shader is validated by the shader test;
 3. the result was **seen working** (`cargo run -p rol-client`, or the end-to-end test once there is a server),
    not just compiled;
@@ -38,6 +39,7 @@ A milestone, or any task that touches code, is only done when:
 | `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests and architecture rules; shows every failure at once |
 | `cargo xtask check --quick` | formatting, clippy for this machine only and architecture rules (no tests) |
 | `cargo xtask arch` | only the architecture rules |
+| `cargo xtask accept` (from milestone 3) | the GPU acceptance tests (`acceptance_...`, `#[ignore]`d in the normal check): render offscreen and check pixels. Needs a GPU, so it runs on the owner's Mac and agents running on it, not in the Stop hook |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
 | Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
 | CI (`.github/workflows/check.yml`) | **manual only** ("Run workflow" in the GitHub Actions tab): `cargo xtask check` natively on Linux, macOS and Windows, when the owner wants the tests run on the other platforms too (for example before a release) |
@@ -169,7 +171,12 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 - Protocol messages: a round-trip test (serialize and deserialize) and fuzzing of the decoder.
 - **End-to-end**: a real windowless server and bot clients that connect, walk and attack, with assertions on the
   state (from milestone 12). Recorded replays become regression tests.
-- Renderer: golden images only in stable milestones (terrain, shadows).
+- **Every acceptance criterion of a milestone spec is either an automated test or an explicit owner check**
+  (tags `[check: ...]`, `[accept: acceptance_...]`, `[owner]`; see `docs/milestones/README.md`). A feature is
+  delivered when a machine says so: a criterion with no test and no `[owner]` tag is incomplete.
+- GPU acceptance tests check pixels at positions computed from known world points, with a color tolerance, so
+  they do not depend on exact images. Golden images (whole-image comparison) only in stable milestones
+  (terrain, shadows).
 - Never disable, ignore or weaken a test to make the check pass; if the test is wrong, fix it and explain why.
   A test whose expected behavior changes **by design** (the milestone spec says so, for example reversed-Z
   inverting the depth range) is rewritten to the new behavior, with the reason in the commit message.
@@ -232,7 +239,8 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
 ## 13a. Milestone specs
 
 A milestone starts only from an approved spec in `docs/milestones/` (format in `docs/milestones/README.md`):
-scope, what is out of scope, acceptance criteria, expected tests and the decisions it depends on. An agent
+scope, what is out of scope, acceptance criteria (each one a test or an owner check), expected tests and the
+decisions it depends on. An agent
 does not widen the scope; anything new becomes a note in the pull request or a question to the owner.
 
 ## 14. Glossary (ubiquitous language)

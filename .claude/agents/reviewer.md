@@ -18,6 +18,10 @@ If a pull request exists for the branch, read it with `gh pr view <number>` (and
 Check, in this order:
 
 1. **Scope**: the change does what the milestone spec asks and nothing beyond it. Anything extra is a finding.
+   Every acceptance criterion of the spec has its tag satisfied: each `[check: ...]` and `[accept: ...]` test
+   named in the spec exists and really tests the criterion (not a placeholder); `[owner]` items are listed in the
+   pull request's "Owner checks". Run `cargo xtask accept` once if this machine has a GPU and the milestone has
+   acceptance tests.
 2. **Architecture** (CONVENTIONS sections 4 and 5): crate boundaries; in `rol-server`, private aggregate fields,
    meaningful operations instead of setters, `Result<_, ...Denial>` for refusals, references by id, the `Space`
    orchestrating cross-aggregate operations, domain events instead of network calls, injected time.

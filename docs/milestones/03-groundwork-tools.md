@@ -1,6 +1,7 @@
 # Milestone 3: groundwork tools
 
-Status: Approved (2026-12-15)
+Status: Approved (2026-12-15; amended the same day by the owner: every acceptance criterion is a test or an
+owner check, and `cargo xtask accept` runs the GPU ones)
 
 ## Goal
 
@@ -43,7 +44,13 @@ renders without jitter.
 9. **Verification mode**: `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--far]` renders N frames,
    writes the last one as a BMP (no dependency; it becomes the base of golden-image tests later) and exits. The
    frame is rendered to an offscreen target when the window surface cannot be copied. This is how an agent
-   sees the result without screen-recording permission or mouse input.
+   sees the result without screen-recording permission or mouse input. Frames advance with a **fixed time step**
+   (1/60 s per frame, not the clock), so a capture of frame N is the same every run.
+10. **Acceptance tests and `cargo xtask accept`**: the scene rendering behind the verification mode is a function
+    that renders the scene at a given frame into an offscreen image of a given size, without a window. GPU tests
+    named `acceptance_...` in `rol-client` use it and check pixels (see "Tests"); they are `#[ignore]`d so
+    `cargo xtask check` (no GPU) skips them. The new command `cargo xtask accept` runs them
+    (`cargo test -p rol-client acceptance_ -- --ignored`) and fails if any fails.
 
 ## Out of scope
 
@@ -69,21 +76,31 @@ renders without jitter.
 
 ## Acceptance criteria
 
-Checked by the agent (verification mode, tests):
-- A capture of the main scene shows XYZ axes at the origin (red, green, blue), a wireframe box around each cube,
-  and the frame statistics in the top-left corner, including a line with accents ("Café naïve").
-- A capture shows cube edges smoothed by MSAA (no stair-stepping on the silhouettes).
-- A capture with `--far` shows the far test object rendered correctly 8 km from the origin.
-- The half-buried cube is still cut exactly at the ground line (reversed-Z did not break depth testing).
-- `cargo xtask check` passes (it lints macOS, Windows and Linux, and the profiler feature).
+Each criterion is tagged with how it is verified (`docs/milestones/README.md`). The milestone is done when
+`cargo xtask check` and `cargo xtask accept` pass and the owner ticked the `[owner]` items.
 
-Owner checks (need a person; listed in the pull request, never claimed by the agent):
-- In the far view, no vertex jitter while the camera orbits.
-- The statistics update while the scene runs, and the GPU time is plausible.
+- XYZ axes at the origin are drawn in red, green and blue. `[accept: acceptance_axes_are_drawn]`
+- A wireframe box is drawn around each cube. `[accept: acceptance_boxes_surround_the_cubes]`
+- Frame statistics are written in the top-left corner, including a line with accents ("Café naïve").
+  `[accept: acceptance_debug_text_is_drawn]` for the pixels; `[check: debug text layout tests]` for the glyphs
+  and positions.
+- Cube edges are smoothed by MSAA (no stair-stepping on the silhouettes). `[accept: acceptance_msaa_smooths_edges]`
+- The far test object renders correctly 8 km from the origin. `[accept: acceptance_far_view_renders_the_far_cube]`
+- The half-buried cube is still cut exactly at the ground line (reversed-Z did not break depth testing).
+  `[accept: acceptance_depth_cuts_at_the_ground]`
+- Camera-relative rendering keeps sub-millimeter precision 8 km from the origin. `[check: camera-relative tests]`
+- The profiler feature exists and compiles: `cargo xtask check` also runs clippy on `rol-client` with
+  `--features profile-with-puffin` on this machine, so a missing or broken feature fails the check.
+  `[check: profiler feature step]`
+- `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
+- In the far view, no vertex jitter while the camera orbits. `[owner]` (judging motion)
+- The statistics update while the scene runs, and the GPU time is plausible. `[owner]`
 - `cargo run -p rol-client --features profile-with-puffin` and `puffin_viewer` (connecting to `127.0.0.1:8585`)
-  show frame scopes from `rol-client` and from wgpu.
+  show frame scopes from `rol-client` and from wgpu. `[owner]` (an external viewer)
 
 ## Tests
+
+`cargo xtask check` (no GPU):
 
 - Debug drawing: an AABB produces 12 edges (24 vertices); axes produce 3 colored lines; clearing the collector
   between frames keeps its capacity (no reallocation).
@@ -102,6 +119,23 @@ Owner checks (need a person; listed in the pull request, never claimed by the ag
 - Shaders: the new line and text shaders pass the naga validation test; their uniform layouts match the Rust
   structs. `assert_layout_matches` (`renderer.rs`) is generalized to take the shader source, since today it only
   reads the mesh shader.
+
+`cargo xtask accept` (GPU; each renders the scene offscreen at a fixed frame and size, then checks pixels whose
+positions come from projecting known world points with the same camera, so the tests do not depend on exact
+images; colors are compared with a tolerance):
+
+- `acceptance_axes_are_drawn`: pixels along each projected axis (away from its ends) are mostly red, green and
+  blue respectively.
+- `acceptance_boxes_surround_the_cubes`: pixels on the projected edges of each cube's bounding box have the
+  debug box color.
+- `acceptance_debug_text_is_drawn`: the top-left text area contains text-colored pixels, and the background
+  between lines does not.
+- `acceptance_msaa_smooths_edges`: across a cube's silhouette, at least one pixel has a color strictly between the
+  cube's and the background's (a hard edge would have none).
+- `acceptance_far_view_renders_the_far_cube`: with the far view, the pixel where the far cube's center projects
+  has the cube's color.
+- `acceptance_depth_cuts_at_the_ground`: a point of the half-buried cube just above the ground shows the cube's
+  color; a point of it just below the ground shows the ground's color.
 
 ## New concepts
 
