@@ -29,8 +29,11 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 ## Workflow with several agents
 
 - A milestone starts only from an **approved spec** in `docs/milestones/`. Use the `start-milestone` skill to
-  begin (it refuses drafts) and the `finish-milestone` skill to end (see it working, plan update, pull request,
-  `reviewer` agent; `main` merged in and the check passing before every push).
+  begin (it never starts from a draft: it records the owner's answers to the open decisions first) and the
+  `finish-milestone` skill to end (see it working, plan update, pull request, `reviewer` agent; `main` merged in
+  and the check passing before every push). Finishing milestone N launches the draft of N+1 (`draft-spec`
+  skill, reviewed by the `planner` agent), so specs stay one milestone ahead (`docs/CONVENTIONS.md`, 13a).
+  Agents never decide design or dependencies in a spec: they are `[open]` decisions for the owner.
 - **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
   to `main`, never merge. The owner reviews and merges. GitHub enforces this on `main` (a ruleset with no
   bypass: no direct push, no force push, pull requests only, squash merge).

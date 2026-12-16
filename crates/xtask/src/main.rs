@@ -2,7 +2,7 @@
 //!
 //! `cargo xtask check` is the single gate an agent or a human must pass before calling
 //! work done: formatting, clippy with warnings as errors (for this machine and for the other
-//! target platforms), tests and the architecture rules. It runs every step and reports all
+//! target platforms), tests, the architecture rules and the milestone spec rules. It runs every step and reports all
 //! failures at once, so one run shows everything to fix.
 //!
 //! `cargo xtask accept` runs the GPU acceptance tests of the milestones (`acceptance_...`, ignored by
@@ -16,6 +16,7 @@
 
 mod architecture;
 mod module_layers;
+mod specs;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -24,11 +25,12 @@ const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  check          format, clippy (warnings = errors) for every target platform, tests and
-                 architecture rules
-  check --quick  format, clippy for this machine only and architecture rules (no tests)
+  check          format, clippy (warnings = errors) for every target platform, tests,
+                 architecture rules and milestone spec rules
+  check --quick  format, clippy for this machine only, architecture and spec rules (no tests)
   accept         the GPU acceptance tests (acceptance_..., need a GPU): render offscreen and
                  check pixels
+  specs          only the milestone spec rules (docs/milestones)
   arch           only the architecture rules (between crates, and between the layers of a
                  crate's modules)
   worktree <branch>
@@ -86,6 +88,7 @@ fn main() -> ExitCode {
         Some("check") => check(quick),
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
         Some("accept") => accept(),
+        Some("specs") => finish(&[("specs".to_string(), run_specs())]),
         Some("worktree") => match args.get(1) {
             Some(branch) => create_worktree(branch),
             None => {
@@ -132,6 +135,7 @@ fn check(quick: bool) -> ExitCode {
         ));
     }
     results.push(("architecture".to_string(), run_architecture()));
+    results.push(("specs".to_string(), run_specs()));
     finish(&results)
 }
 
@@ -327,6 +331,15 @@ fn run_architecture() -> bool {
         eprintln!("{violation}");
     }
     violations.is_empty()
+}
+
+fn run_specs() -> bool {
+    println!("==> milestone spec rules");
+    let problems = specs::check(&workspace_root());
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    problems.is_empty()
 }
 
 fn finish(results: &[(String, bool)]) -> ExitCode {

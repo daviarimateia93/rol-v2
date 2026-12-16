@@ -44,14 +44,14 @@ statistics in the top-left corner.
 |---|---|
 | `crates/protocol` | Client/server messages. No network, no rendering, no rules. |
 | `crates/client` | The game client, in layers: `render` (the GPU, `wgpu`), `debug` (debug lines, text, statistics), `scene` (what is shown, cameras), `app` (window with `winit`, frame loop, verification mode). WGSL shaders in `crates/client/shaders`. |
-| `crates/xtask` | Automation: `cargo xtask check`, `cargo xtask accept` and the architecture rules (between crates, and between the layers of the client's modules). |
+| `crates/xtask` | Automation: `cargo xtask check`, `cargo xtask accept`, the architecture rules (between crates, and between the layers of the client's modules) and the milestone spec rules. |
 | `docs/PLAN.md` | Vision, decisions, architecture, roadmap and open questions. The project's source of truth. |
 | `docs/CONVENTIONS.md` | Rules for how to build: architecture, server DDD, determinism, tests, glossary. |
 | `docs/DESIGN.md` | Game design (classes, combat, economy, world), filled in over time. |
-| `docs/milestones/` | One spec per milestone (scope, acceptance criteria, tests), approved before work starts. |
+| `docs/milestones/` | One spec per milestone (scope, acceptance criteria, tests), drafted one milestone ahead by an agent and approved by the owner before work starts. |
 | `docs/vertex-matrix.html` | Interactive study page: how a matrix transforms a vertex. |
 | `docs/history/` | Previous versions of the plan. |
-| `CLAUDE.md`, `.claude/` | Instructions for AI agents, their hook (the check when an agent finishes), the `reviewer` agent and the `start-milestone` / `finish-milestone` skills. |
+| `CLAUDE.md`, `.claude/` | Instructions for AI agents, their hook (the check when an agent finishes), the `reviewer` and `planner` agents and the `draft-spec` / `start-milestone` / `finish-milestone` skills. |
 | `.github/` | The pull request template and an on-demand CI workflow (`cargo xtask check` natively on Linux, macOS and Windows). |
 
 Workflow: one task per branch and pull request, each agent in its own worktree (`cargo xtask worktree <branch>`);

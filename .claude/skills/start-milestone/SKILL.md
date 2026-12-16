@@ -8,10 +8,19 @@ description: Start working on a rol-v2 milestone from its approved spec, in its 
 The argument is the milestone number (for example `3`). One agent works on one milestone: its scope items
 touch the same files, so a milestone is not split across agents (docs/CONVENTIONS.md, section 13).
 
-1. Read `CLAUDE.md`, `docs/PLAN.md`, `docs/CONVENTIONS.md` and the spec `docs/milestones/NN-*.md`
-   (NN with two digits).
-2. **Stop if the spec's status is not `Approved`** or it still lists open decisions: show the owner the open
-   questions, with the options and the recommendation, and wait for the answers. Never start from a draft.
+1. Read `CLAUDE.md`, `docs/PLAN.md` and `docs/CONVENTIONS.md`, then `git fetch origin` and find the spec
+   `docs/milestones/NN-*.md` (NN with two digits) on `origin/main`, or as a draft in the open pull request
+   from `docs-mNN-spec` (`gh pr list --head docs-mNN-spec`; read the file from `origin/docs-mNN-spec`). With no
+   spec at all, use the `draft-spec` skill first.
+2. **Never start from a draft.** If the spec on `origin/main` is not `Approved`:
+   - show the owner every `[open]` decision, with its options and the recommendation, and wait for the
+     answers. Never assume one;
+   - record the answers on the spec's branch (`cargo xtask worktree docs-mNN-spec` resumes it): each `[open]`
+     becomes `(answered <date>)` with the choice and its reason; then `Status: Approved (<date>)`,
+     `cargo xtask check`, commit and push;
+   - ask the owner to merge the spec's pull request, and continue only once the approved spec is on
+     `origin/main`. The decisions reach `docs/PLAN.md` with the milestone's own pull request
+     (`finish-milestone`, step 2).
 3. Create your working copy, never touching the main copy's checkout (another agent may be using it):
    `cargo xtask worktree mNN-<slug>`, where `<slug>` is the spec's file name without the number
    (spec `03-groundwork-tools.md` → branch `m03-groundwork-tools`). It branches from `origin/main` into
