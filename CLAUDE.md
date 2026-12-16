@@ -21,10 +21,10 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 - Move forward in small milestones that end in something visible. Do not jump ahead in the plan without
   agreeing first.
 - Do not add new dependencies without discussing them first and recording the decision in `docs/PLAN.md`.
-- Respect the boundaries between crates (`docs/CONVENTIONS.md`, section 4). They are checked by
-  `cargo xtask arch`.
+- Respect the boundaries between crates (`docs/CONVENTIONS.md`, section 4) and between the layers of the
+  client's modules (`render` < `debug` < `scene` < `app`, section 7.1). Both are checked by `cargo xtask arch`.
 - Server: DDD with a rich model, no ECS (`docs/CONVENTIONS.md`, section 5). Client: presentation, never decides
-  rules.
+  rules; the renderer draws plain data extracted every frame and never reads game state.
 
 ## Workflow with several agents
 

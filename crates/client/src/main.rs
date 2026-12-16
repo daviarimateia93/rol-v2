@@ -1,25 +1,27 @@
+//! The game client. Its modules are layers, each using only the ones below it
+//! (docs/CONVENTIONS.md, section 7.1; checked by `cargo xtask arch`):
+//!
+//! 4. `app`: the program, its modes and the frame loop;
+//! 3. `scene`: what the world looks like (presentation, no GPU types);
+//! 2. `debug`: developer tools built on the renderer;
+//! 1. `render`: the GPU, which knows nothing about the game.
+
 mod app;
-mod camera;
-mod gpu;
-mod mesh;
-mod renderer;
+mod debug;
+mod render;
+mod scene;
+
+#[cfg(test)]
+mod acceptance_tests;
 #[cfg(test)]
 mod shader_tests;
 
-use winit::event_loop::EventLoop;
+use std::process::ExitCode;
 
-fn main() {
+fn main() -> ExitCode {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
     )
     .init();
-
-    log::info!(
-        "rol client starting, protocol v{}",
-        rol_protocol::PROTOCOL_VERSION
-    );
-
-    let event_loop = EventLoop::new().expect("failed to create the event loop");
-    let mut app = app::App::default();
-    event_loop.run_app(&mut app).expect("the event loop failed");
+    app::run(std::env::args_os().skip(1))
 }

@@ -1,10 +1,12 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-15 (full plan review, code architecture and project rules; the previous version is in
-`docs/history/PLAN-2026-12-09.md`). Current status:
-**milestone 2 done** (cubes with an orbit camera, depth buffer and simple lighting) and **automated checks in
-place** (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on demand).
-Next: **milestone 3** (renderer groundwork tools).
+Last updated: 2026-12-15 (milestone 3 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 3 done** (debug lines and text, frame statistics with GPU time, an optional puffin
+profiler, 4× MSAA, reversed-Z, camera-relative rendering, a far view 8 km away, a verification mode that writes
+a frame to BMP, and GPU acceptance tests run by `cargo xtask accept`), on top of milestone 2 (cubes with an
+orbit camera, depth buffer and simple lighting) and the automated checks (`cargo xtask check`, locally and in
+the agents' hook, linting macOS, Windows and Linux; CI on demand).
+Next: **milestone 4** (textures and materials; its spec is still to be written).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -81,6 +83,7 @@ a loading screen, connected to the world through portals.
 | `rol-server` does not know `rol-protocol`; translating message ↔ command and event ↔ message happens in `rol-infrastructure` | the protocol is shared with the client and only has primitives; the domain stays 100% pure (the reference's "convert at the boundary" rule, taken all the way) |
 | Aggregates refer to each other only by id; operations record domain events instead of sending messages | in Rust, objects pointing at each other fight the borrow checker; events make the domain testable and deterministic |
 | The client is **presentation**, not DDD: visual mirrors, predicts with `rol-sim`, never decides rules | like the reference's client; authority belongs to the server |
+| `rol-client` in **layers of modules** (decided by the owner during milestone 3): `render` (platform: the GPU; later `input`, `net`, `audio`) < `debug` (tools) < `scene` (presentation; later `ui` with MVVM) < `app` (the program and the frame loop). A module uses only lower layers, peers are independent, `debug` and `scene` never name wgpu or winit; checked by `cargo xtask arch`. The renderer draws a `RenderFrame` of plain data extracted every frame and never reads game state; camera controllers produce a `Viewpoint` (`docs/CONVENTIONS.md`, section 7.1) | the client was a flat list of modules and only crate boundaries were checked; a renderer that knows the game cannot be tested, reused or moved to another thread, and every later milestone (terrain, character, network, UI) would add to the tangle. The same separation as Bevy's extract phase and Unreal's render proxies; the reference's client has the same spirit (views, view models, orchestrators, adapters), adapted to Rust modules |
 
 ### World and LOD
 
@@ -127,8 +130,8 @@ a loading screen, connected to the world through portals.
 | Crate | Role | Status |
 |---|---|---|
 | `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
-| `rol-client` | window, renderer, scene, input, camera, UI | milestone 2 |
-| `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules) | in use |
+| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 3 |
+| `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules), `cargo xtask accept` (GPU acceptance tests) | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)` query, streaming (no GPU) | planned (milestone 5) |
 | `rol-sim` | shared deterministic rules: fixed-step movement, collision with the terrain, formulas | planned (milestone 6) |
 | `rol-assets` | cooker (glTF to the game format, LODs, HLOD), registry by id | planned (milestone 9) |
@@ -318,10 +321,10 @@ and gets networking in phase 3.
 
 - [x] **1. Window and triangle** (winit, wgpu, WGSL shader, pipeline, render pass)
 - [x] **2. Mesh with camera, depth and simple lighting** (buffers, uniforms, bind groups, matrices; 15 GPU-less tests)
-- [ ] 3. **Groundwork tools** (spec approved: `docs/milestones/03-groundwork-tools.md`): debug drawing
-      (lines, boxes, axes), our own debug text, frame statistics on screen (CPU and GPU time), a profiler as an
-      optional feature, 4× MSAA, reversed-Z, camera-relative rendering, a far-origin test view and a verification
-      mode that renders frames to a file for agents
+- [x] **3. Groundwork tools** (`docs/milestones/03-groundwork-tools.md`): debug drawing (lines, boxes, axes,
+      spheres), our own debug text, frame statistics on screen (CPU and GPU time), a puffin profiler as an
+      optional feature, 4× MSAA, reversed-Z, camera-relative rendering, a far-origin test view (`F`) and a
+      verification mode that renders frames to a BMP file for agents; 6 GPU acceptance tests
 - [ ] 4. **Textures and materials**: image loading, sampler, mipmaps, sRGB, material as data
 - [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
       crate with `height(x, z)`; a ray from the mouse to the ground
@@ -443,10 +446,14 @@ only).
 - Apple Silicon Mac (M1 Pro); Rust through `brew install rustup` (keg-only); PATH set in `~/.zprofile`.
   The Rust version comes from `rust-toolchain.toml` (1.100.1); rustup installs it on the first build.
 - Pinned versions: Rust 1.100.1, `wgpu 31` (31.0.1), `winit 0.30` (0.30.13), `glam 0.34` (0.34.3),
-  `bytemuck 1` (1.25.2), `naga 31` (31.0.1, tests only).
+  `bytemuck 1` (1.25.2), `naga 31` (31.0.1, tests only), `font8x8 0.3.1`, `profiling 1.0.18`, and with the
+  `profile-with-puffin` feature only `puffin_http =0.17.0` (on `puffin 0.20`, the same as `puffin_viewer 0.23.0`).
 - CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows, **only when started by
   hand** (GitHub "Actions" tab, "Run workflow"). The targets for the other platforms are listed in
   `rust-toolchain.toml`, so rustup installs them automatically.
-- Run: `cargo xtask check` (the single gate) and `cargo run -p rol-client`; logs with `RUST_LOG=debug`.
+- Run: `cargo xtask check` (the single gate), `cargo xtask accept` (GPU acceptance tests) and
+  `cargo run -p rol-client`; logs with `RUST_LOG=debug`. Without a window:
+  `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--far]`. Profiler:
+  `cargo run -p rol-client --features profile-with-puffin`, then `puffin_viewer`.
 - Study material: `docs/vertex-matrix.html` (an interactive vertex × matrix page).
 - Repository: `git@github.com:daviarimateia93/rol-v2.git` (SSH, public), branch `main` protected by the ruleset "protect main"; commits use the GitHub noreply e-mail.

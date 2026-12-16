@@ -21,23 +21,30 @@ Platforms: macOS, Windows and Linux. Requirements: `rustup` (it installs the Rus
 git clone git@github.com:daviarimateia93/rol-v2.git
 cd rol-v2
 cargo xtask check        # formatting, clippy for macOS/Windows/Linux, tests and architecture rules (the gate)
+cargo xtask accept       # GPU acceptance tests: render offscreen and check pixels (needs a GPU)
 cargo run -p rol-client  # opens the client
 ```
 
 You should see a green ground with a spinning red cube, an orange block half buried in the ground and a gray
-pillar, lit by a sun.
+pillar, lit by a sun, with debug shapes (XYZ axes at the origin, a yellow box around each cube) and frame
+statistics in the top-left corner.
 
 - Drag with the left button: orbits the camera.
 - Scroll (wheel or trackpad): zooms in and out.
+- `F`: switches to the far view, a spinning cube 8 km from the origin, circled by the camera on its own (and back).
 - Detailed logs: `RUST_LOG=debug cargo run -p rol-client`.
+- Verification mode, no window: `cargo run -p rol-client -- --frames 60 --capture frame.bmp [--far]` renders 60
+  frames (1/60 s each), writes the last one to `frame.bmp` and exits.
+- Profiler: `cargo run -p rol-client --features profile-with-puffin`, then `puffin_viewer` (installed once with
+  `cargo install puffin_viewer --version 0.23.0`); it connects to `127.0.0.1:8585`.
 
 ## Layout
 
 | Path | Role |
 |---|---|
 | `crates/protocol` | Client/server messages. No network, no rendering, no rules. |
-| `crates/client` | Window (`winit`), renderer (`wgpu`), camera and input. WGSL shaders in `crates/client/shaders`. |
-| `crates/xtask` | Automation: `cargo xtask check` and the architecture rules between crates. |
+| `crates/client` | The game client, in layers: `render` (the GPU, `wgpu`), `debug` (debug lines, text, statistics), `scene` (what is shown, cameras), `app` (window with `winit`, frame loop, verification mode). WGSL shaders in `crates/client/shaders`. |
+| `crates/xtask` | Automation: `cargo xtask check`, `cargo xtask accept` and the architecture rules (between crates, and between the layers of the client's modules). |
 | `docs/PLAN.md` | Vision, decisions, architecture, roadmap and open questions. The project's source of truth. |
 | `docs/CONVENTIONS.md` | Rules for how to build: architecture, server DDD, determinism, tests, glossary. |
 | `docs/DESIGN.md` | Game design (classes, combat, economy, world), filled in over time. |
@@ -55,7 +62,9 @@ Planned: `rol-world` (map, cells, heights), `rol-sim` (shared rules), `rol-asset
 (the game domain, DDD) and `rol-infrastructure` (the server executable).
 
 Dependency rules (checked by `cargo xtask arch`): nothing but the client depends on the renderer, the client
-never depends on the server and the server's domain knows no network, database or protocol.
+never depends on the server and the server's domain knows no network, database or protocol. Inside the client,
+each layer of modules uses only the layers below it: `render` < `debug` < `scene` < `app`
+(`docs/CONVENTIONS.md`, section 7.1).
 
 ## Roadmap
 

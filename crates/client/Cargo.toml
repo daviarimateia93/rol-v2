@@ -8,6 +8,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# CPU profiler (docs/PLAN.md, milestone 3 D1): turns `profiling::scope!` (ours and wgpu's) into
+# puffin scopes and starts a puffin_http server on 127.0.0.1:8585 for `puffin_viewer`. Off by
+# default: normal builds contain no profiler and open no port.
+profile-with-puffin = ["profiling/profile-with-puffin", "dep:puffin_http"]
+
 [dependencies]
 rol-protocol.workspace = true
 wgpu.workspace = true
@@ -17,6 +23,9 @@ log.workspace = true
 env_logger.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
+font8x8.workspace = true
+profiling.workspace = true
+puffin_http = { workspace = true, optional = true }
 
 [dev-dependencies]
 naga.workspace = true

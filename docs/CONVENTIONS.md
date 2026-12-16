@@ -38,7 +38,7 @@ A milestone, or any task that touches code, is only done when:
 |---|---|
 | `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests and architecture rules; shows every failure at once |
 | `cargo xtask check --quick` | formatting, clippy for this machine only and architecture rules (no tests) |
-| `cargo xtask arch` | only the architecture rules |
+| `cargo xtask arch` | only the architecture rules: between crates (section 4) and between the layers of the client's modules (section 7.1) |
 | `cargo xtask accept` (from milestone 3) | the GPU acceptance tests (`acceptance_...`, `#[ignore]`d in the normal check): render offscreen and check pixels. Needs a GPU, so it runs on the owner's Mac and agents running on it, not in the Stop hook |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
 | Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
@@ -118,18 +118,69 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 - **The client does not decide rules.** It projects the state authorized by the server, predicts its own
   movement with `rol-sim` and accepts the server's correction.
 - Client entities are **visual mirrors** of the server's (interpolated position, animation, effects), not
-  domain contexts.
-- Interface: views draw, view models hold the presentation state; game rules never live in the UI.
+  domain contexts. Client types never use DDD vocabulary (aggregate, domain event, repository).
 - **Before writing `wgpu` or `winit` code, read the official example for the pinned version** (the API changes
   a lot between versions; old tutorials are wrong).
 - Every shader lives in `crates/client/shaders/*.wgsl` and is validated by the shader test. Every struct sent to
-  the GPU has a test comparing the Rust layout with the WGSL one.
+  the GPU has a test comparing the Rust layout with the WGSL one: uniforms with `assert_layout_matches`, vertex
+  and instance attributes with `assert_vertex_inputs_match`.
 - Colors in linear RGB; right-handed world, +Y up, 1 unit = 1 meter.
 - **Three platforms** (macOS, Windows, Linux): no file paths built by hand with `/` (use `std::path`), no
   single-OS API without an alternative for the others, and an optional GPU feature only after checking that
   the adapter supports it (Metal, DX12 and Vulkan do not support the same things).
 - Every text visible to the **player** is a localization key, never a string literal in the code. Developer-only
   text (debug overlays, logs, statistics) is plain English and needs no key.
+
+### 7.1 Layers of `rol-client`
+
+The client's top-level modules are **layers**. A module uses only modules of **lower** layers, and modules of the
+same layer are independent of each other (the layer above wires them together). This keeps the renderer
+reusable and testable, lets each part change without rippling upwards, and is how engines keep a game from
+leaking into its renderer. Checked by `cargo xtask arch` (`crates/xtask/src/module_layers.rs`), which also
+refuses a top-level module that belongs to no layer.
+
+| Layer | Modules | Role | May not name |
+|---|---|---|---|
+| 4. application | `app` | the program: command line, modes (window, capture), the frame loop, input handling, wiring, profiler | — |
+| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, later the visual mirrors and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 14) | `wgpu`, `winit` |
+| 2. tools | `debug` | developer tools on top of the renderer: debug lines, debug text, frame statistics | `wgpu`, `winit` |
+| 1. platform | `render`; later `input`, `net`, `audio` | the GPU (contexts, pipelines, shaders, readback); later raw input to actions, the network adapter (knows `rol-protocol`), sound | — |
+
+Planned modules are already listed in the check, so they land in the right layer the day they are created. A
+new top-level module is added to a layer here and in the check, in the same commit (section 15).
+
+Rules that go with the layers:
+
+1. **The renderer knows nothing about the game.** Every frame the layers above *extract* a `RenderFrame`: plain
+   data (a `Viewpoint`, the lighting, mesh instances, line vertices, glyphs) taken from the game's state. The
+   renderer draws only that and never reads game state; the game never touches wgpu. This is the "extract"
+   phase of Bevy and the render proxies of Unreal: either side can change, be tested or later run on another
+   thread without touching the other. While the scene is as simple as today it may hold render data directly
+   and extraction only borrows it; once scene objects carry more than what is drawn (mirrors with
+   interpolation, animation state), extraction converts them every frame into reused buffers of render data.
+   What the world looks like (objects, lighting) is the scene's choice, never a default inside `render`.
+2. **Camera control is not camera math.** `render::Viewpoint` is where a frame is seen from (eye, direction,
+   field of view) and owns the projection (reversed-Z, camera-relative). Controllers that move the camera (the
+   orbit camera, the chase camera of milestone 6) live in `scene` and produce a `Viewpoint`.
+3. **The phases of a frame**, in this order, driven by `app` (`app::session`): **input** (applied to
+   controllers), **update** (advance the world to a time; from milestone 6 the simulation runs in fixed ticks
+   of `rol-sim`, accumulating real time and stepping as many ticks as fit, and the renderer interpolates
+   between the last two states: "fix your timestep"), **extract** (build the `RenderFrame`), **prepare** (upload
+   to the GPU), **record and submit**, **present** (or read back). Nothing renders from inside an update and
+   nothing updates the world from inside rendering.
+4. **Reach other layers with `crate::<module>::` paths**; inside a layer, `super::` or `crate::<own module>::`.
+   No globs of the crate root (`crate::*`) and no aliases of it (`use crate as ...`). The check reads the code
+   without comments and strings: `crate::` paths, `super::` chains that climb to the crate root (inline `mod`
+   blocks counted), globs and aliases of the root, the names of forbidden crates as whole identifiers, and the
+   modules `main.rs` declares. What a text check cannot see (reaching wgpu through a lower layer's public
+   field, a module placed in a layer its role does not belong to) is the reviewer's job.
+5. **Debug tools are immediate mode** (collected during the frame, drawn once, cleared) and always compiled in;
+   they cost nothing when nothing is drawn.
+6. **Names by role**, so a type's job is clear from its name: `Renderer` (draws data that is already decided),
+   `Viewpoint`, `RenderFrame` and `*Instance`/`*Vertex` (render data), `Scene` (what is shown), `Mirror` (the
+   client's visual copy of a server entity, from milestone 12), `View` and `ViewModel` (UI, MVVM: views draw,
+   view models hold presentation state and never import wgpu or winit; game rules never live in the UI),
+   `Session` (one run of the frame loop).
 
 ## 8. Data, content and formats
 

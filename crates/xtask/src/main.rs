@@ -5,6 +5,9 @@
 //! target platforms), tests and the architecture rules. It runs every step and reports all
 //! failures at once, so one run shows everything to fix.
 //!
+//! `cargo xtask accept` runs the GPU acceptance tests of the milestones (`acceptance_...`, ignored by
+//! the normal test run because they need a GPU).
+//!
 //! `cargo xtask worktree <branch>` prepares a working copy for one more agent (docs/CONVENTIONS.md,
 //! section 13).
 
@@ -12,6 +15,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod architecture;
+mod module_layers;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -23,7 +27,10 @@ commands:
   check          format, clippy (warnings = errors) for every target platform, tests and
                  architecture rules
   check --quick  format, clippy for this machine only and architecture rules (no tests)
-  arch           only the architecture rules
+  accept         the GPU acceptance tests (acceptance_..., need a GPU): render offscreen and
+                 check pixels
+  arch           only the architecture rules (between crates, and between the layers of a
+                 crate's modules)
   worktree <branch>
                  git worktree in .claude/worktrees/<branch> of the main copy: resumes the
                  branch if it already exists (locally or on origin), otherwise creates it from
@@ -58,6 +65,10 @@ const PLATFORM_TARGETS: [&str; 3] = [
     "x86_64-unknown-linux-gnu",
 ];
 
+/// Optional Cargo features linted on this machine only, so their code never rots while off by
+/// default: (package, feature).
+const FEATURES_TO_LINT: [(&str, &str); 1] = [("rol-client", "profile-with-puffin")];
+
 const CLIPPY: [&str; 7] = [
     "clippy",
     "--workspace",
@@ -74,6 +85,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => check(quick),
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
+        Some("accept") => accept(),
         Some("worktree") => match args.get(1) {
             Some(branch) => create_worktree(branch),
             None => {
@@ -105,6 +117,15 @@ fn check(quick: bool) -> ExitCode {
             args.extend(rest);
             results.push((format!("clippy {target}"), cargo(&args)));
         }
+        for (package, feature) in FEATURES_TO_LINT {
+            let [subcommand, rest @ ..] = CLIPPY;
+            let mut args = vec![subcommand, "--package", package, "--features", feature];
+            args.extend(rest.iter().filter(|&&arg| arg != "--workspace"));
+            results.push((
+                format!("clippy {package} --features {feature}"),
+                cargo(&args),
+            ));
+        }
         results.push((
             "tests".to_string(),
             cargo(&["test", "--workspace", "--quiet"]),
@@ -113,6 +134,58 @@ fn check(quick: bool) -> ExitCode {
     results.push(("architecture".to_string(), run_architecture()));
     finish(&results)
 }
+
+/// `cargo xtask accept`: the GPU acceptance tests. They are `#[ignore]`d (the normal check may run
+/// without a GPU), named `acceptance_...`, and live in the packages listed here.
+fn accept() -> ExitCode {
+    let results: Vec<(String, bool)> = ACCEPTANCE_PACKAGES
+        .iter()
+        .map(|package| {
+            let filter = [
+                "test",
+                "--package",
+                package,
+                ACCEPTANCE_PREFIX,
+                "--",
+                "--ignored",
+            ];
+            // a renamed test would silently stop running: zero tests is a failure
+            let found = count_tests(&filter);
+            if found == Some(0) {
+                eprintln!("no {ACCEPTANCE_PREFIX}... test found in {package}");
+            }
+            let passed = found.is_some_and(|count| count > 0) && cargo(&filter);
+            (format!("acceptance {package}"), passed)
+        })
+        .collect();
+    finish(&results)
+}
+
+const ACCEPTANCE_PREFIX: &str = "acceptance_";
+
+/// How many tests `cargo <args> --list` names (`None` if it cannot even list them).
+fn count_tests(args: &[&str]) -> Option<usize> {
+    let output = Command::new(cargo_program())
+        .args(args)
+        .args(["--list", "--format", "terse"])
+        .current_dir(workspace_root())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    Some(count_listed_tests(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Counts the `name: test` lines of a `cargo test -- --list --format terse` listing.
+fn count_listed_tests(listing: &str) -> usize {
+    listing
+        .lines()
+        .filter(|line| line.ends_with(": test"))
+        .count()
+}
+
+/// The packages with GPU acceptance tests.
+const ACCEPTANCE_PACKAGES: [&str; 1] = ["rol-client"];
 
 /// `cargo xtask worktree <branch>`: a working copy for one more agent, inside the main copy.
 fn create_worktree(branch: &str) -> ExitCode {
@@ -246,7 +319,10 @@ fn host_target() -> Option<String> {
 
 fn run_architecture() -> bool {
     println!("==> architecture rules");
-    let violations = architecture::check(&workspace_root());
+    let root = workspace_root();
+    let mut violations = architecture::check(&root);
+    // inside crates: the layers between a crate's modules
+    violations.extend(module_layers::check(&root));
     for violation in &violations {
         eprintln!("{violation}");
     }
@@ -306,6 +382,16 @@ mod tests {
         assert!(manifest.contains("[workspace]"));
         let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
         assert_eq!(here, root.join("crates").join("xtask"));
+    }
+
+    #[test]
+    fn listed_tests_are_counted() {
+        let listing =
+            "acceptance_tests::acceptance_a: test\nacceptance_tests::acceptance_b: test\n";
+        assert_eq!(count_listed_tests(listing), 2);
+        assert_eq!(count_listed_tests(""), 0);
+        // benchmarks are not tests
+        assert_eq!(count_listed_tests("bench_x: bench\n"), 0);
     }
 
     #[test]

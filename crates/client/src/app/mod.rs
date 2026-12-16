@@ -1,0 +1,49 @@
+//! Layer 4, application: the program itself (docs/CONVENTIONS.md, section 7.1).
+//!
+//! The command line, the two modes (the interactive window and the verification
+//! mode that captures frames offscreen), the frame loop that runs the phases of a
+//! frame in order, input handling and the optional profiler. It wires the layers
+//! below together and is the only layer above `render` that may use wgpu and
+//! winit types.
+
+pub mod capture;
+pub mod cli;
+#[cfg(feature = "profile-with-puffin")]
+mod profiler;
+pub mod session;
+mod window;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use winit::event_loop::EventLoop;
+
+/// Runs the client with the command-line arguments that follow the program name.
+pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    let mode = match cli::parse(args) {
+        Ok(mode) => mode,
+        Err(error) => {
+            log::error!("{error}\n{}", cli::USAGE);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    log::info!(
+        "rol client starting, protocol v{}",
+        rol_protocol::PROTOCOL_VERSION
+    );
+
+    // kept alive until the program ends
+    #[cfg(feature = "profile-with-puffin")]
+    let _profiler = profiler::start();
+
+    match mode {
+        cli::Mode::Window => {
+            let event_loop = EventLoop::new().expect("failed to create the event loop");
+            let mut app = window::App::default();
+            event_loop.run_app(&mut app).expect("the event loop failed");
+            ExitCode::SUCCESS
+        }
+        cli::Mode::Capture(options) => capture::run_capture(&options),
+    }
+}
