@@ -18,12 +18,15 @@ touch the same files, so a milestone is not split across agents (docs/CONVENTION
    - with no spec and no draft in progress, use the `draft-spec` skill first.
 2. **Never start from a draft, and never approve for the owner.** Unless an `Approved` spec is on `origin/main`:
    - show the owner the scope (what the milestone delivers and leaves out) and every `[open]` decision, with
-     its options and the recommendation, and wait. Never assume an answer;
+     its options, the recommendation and the expert view, and wait. The owner may choose either, or answer
+     otherwise. Never assume an answer;
    - only after the owner answers every decision **and says the spec is approved**, record it on the spec's
      branch: work in `.claude/worktrees/docs-mNN-spec` if it exists (`git pull` first); otherwise
      `cargo xtask worktree docs-mNN-spec`, which resumes the pushed branch, or starts a new one from
-     `origin/main` if the draft was already merged. Each `[open]` becomes `(answered <date>)` with the choice
-     and its reason, and the status `Approved (<date>)`. Then `git fetch origin`, `git merge origin/main`,
+     `origin/main` if the draft was already merged. Each `[open]` becomes `(answered <date>)`, each
+     `Owner's choice: pending.` becomes the owner's answer and its reason, the scope, criteria and tests follow
+     any answer that differs from the recommendation they were written for, and the status becomes
+     `Approved (<date>)`. Then `git fetch origin`, `git merge origin/main`,
      `cargo xtask check`, commit and push (a new pull request if the branch had none);
    - ask the owner to merge the spec's pull request, and continue only once the approved spec is on
      `origin/main`. The decisions reach `docs/PLAN.md` with the milestone's own pull request

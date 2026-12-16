@@ -44,11 +44,20 @@ As a subagent, your shell returns to the project root after every command: prefi
 6. **Review**: run the `planner` agent on the draft, giving it the worktree's absolute path and the branch.
    Apply the findings that are right (check and commit again); keep the others for the owner. A subagent that
    cannot launch agents reads `.claude/agents/planner.md` and goes through its checklist itself, and says so.
-7. **Pull request**: `git fetch origin`, `git merge origin/main`, `cargo xtask check`, then
+7. **Expert view**, when the spec has `[open]` decisions: run the `game-architect` agent on the spec (worktree
+   path and spec file), giving it the spec and the plan, not your opinion of the options, so its reading is
+   independent. Then, under each decision, after your recommendation, add its verdict and reasons as an
+   `- **Expert view**: ...` item and an `- **Owner's choice**: pending.` item. Never rewrite your recommendation
+   to match it: the owner sees both and decides. Choices it raises that this milestone must make become new
+   `[open]` decisions (marked as raised by the expert review); open questions for later milestones and notes for
+   later specs go to a "Notes for the plan" section, which the milestone's own pull request moves into
+   `docs/PLAN.md`. Fix plain factual errors it finds (and say so in the commit). Check and commit again. A
+   subagent that cannot launch agents says so in its report, so the agent that launched it runs the review.
+8. **Pull request**: `git fetch origin`, `git merge origin/main`, `cargo xtask check`, then
    `git push -u origin docs-mNN-spec` and `gh pr create --title "Milestone N spec (draft): <title>"`. The body
-   says what the milestone delivers, lists every `[open]` decision with its options and the recommendation, and
-   ends with how approval works: the owner answers the decisions and approves the spec, an agent
+   says what the milestone delivers, lists every `[open]` decision with the recommendation and the expert view
+   side by side, and ends with how approval works: the owner answers the decisions and approves the spec, an agent
    (`start-milestone`) records the answers and sets `Approved`, and the owner merges.
-8. **Report**, in Portuguese: the pull request link and each open decision in a sentence or two, with the
-   recommendation. Running in the background, this report goes to the agent that launched you, which passes
+9. **Report**, in Portuguese: the pull request link and each open decision in a sentence or two, with the
+   recommendation and the expert view. Running in the background, this report goes to the agent that launched you, which passes
    it on to the owner.

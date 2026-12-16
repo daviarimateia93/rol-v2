@@ -8,7 +8,8 @@ Lifecycle, written in the spec's `Status` line:
    branch `docs-mNN-spec`; may contain open decisions. Drafts are written **one milestone ahead**: when
    milestone N finishes, `finish-milestone` launches the draft of N+1, so a spec is waiting for the owner's
    answers by the time N is merged. Not further ahead: a spec written long before its turn describes code that
-   will have changed. The `planner` agent reviews each draft.
+   will have changed. The `planner` agent reviews each draft, and the `game-architect` agent adds an
+   independent expert view to every open decision.
 2. **Approved** (`Approved (<date>)`): the owner answered every open decision and said the spec is approved;
    only then does `start-milestone` record the answers and the status, and the owner merges the spec's pull
    request. Only now can work start.
@@ -41,8 +42,12 @@ items. A criterion without a tag is incomplete: `cargo xtask check` reports it.
 ## Open decisions
 
 Each decision the owner must take is its own list item in "Decisions needed before starting", marked `[open]`,
-with the options, the facts behind each one and a recommendation. When the owner answers, `[open]` becomes
-`(answered <date>)` with the choice and its reason. An approved spec has no `[open]` left.
+with the options, the facts behind each one and the drafter's recommendation, then an `Expert view` item (the
+`game-architect` agent's verdict and reasons, judged against the plan's long-term goals) and an
+`Owner's choice: pending.` item. The owner decides: the recommendation, the expert's view or another answer.
+When the owner answers, `[open]` becomes `(answered <date>)` and the owner's choice is written with its reason.
+An approved spec has no `[open]` and no pending choice left. Open questions the expert raises for later
+milestones go to a "Notes for the plan" section, which the milestone's pull request moves into `docs/PLAN.md`.
 
 ## Checked by a machine
 
@@ -52,7 +57,7 @@ with the options, the facts behind each one and a recommendation. When the owner
 - every section of the template is present (the decisions section may be renamed once answered, as long as it
   starts with "Decisions");
 - every acceptance criterion carries a tag, and `acceptance_...` names are not repeated;
-- an `Approved` or `Done` spec has no `[open]` decision;
+- an `Approved` or `Done` spec has no `[open]` decision and no pending owner's choice;
 - the milestone is in the roadmap of `docs/PLAN.md`, ticked exactly when the spec is `Done`;
 - every acceptance test named by a `Done` spec still exists in the code.
 
@@ -74,7 +79,9 @@ What this milestone deliberately does not do (and which later milestone does it)
 
 ## Decisions needed before starting
 - **D1. Short name** [open]: the question, the options with the facts behind each one (versions checked,
-  platform support), and the recommendation. Becomes `(answered <date>)` with the choice once the owner answers.
+  platform support), and the recommendation. Becomes `(answered <date>)` once the owner answers.
+  - **Expert view**: the `game-architect` agent's verdict (keep, change, reframe or defer) and reasons.
+  - **Owner's choice**: pending. (Then the owner's answer and its reason.)
 
 ## Acceptance criteria
 Observable checks: what is seen on screen, what a test proves, what a number must be. Each one tagged

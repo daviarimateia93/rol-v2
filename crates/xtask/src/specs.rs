@@ -27,6 +27,8 @@ const REQUIRED_SECTIONS: [&str; 7] = [
     "New concepts",
 ];
 pub const OPEN_DECISION: &str = "[open]";
+/// The line where the owner's answer to a decision is written (lowercase, for matching).
+const OWNER_CHOICE: &str = "owner's choice";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -248,14 +250,26 @@ pub fn check_spec(
         }
     }
 
-    let open_left = sections
+    let decisions: Vec<String> = sections
         .iter()
         .filter(|(heading, _)| heading.starts_with("Decisions"))
-        .any(|(_, body)| body.to_lowercase().contains(OPEN_DECISION));
-    if matches!(status, Some(Status::Approved | Status::Done)) && open_left {
+        .map(|(_, body)| body.to_lowercase())
+        .collect();
+    let approved = matches!(status, Some(Status::Approved | Status::Done));
+    if approved && decisions.iter().any(|body| body.contains(OPEN_DECISION)) {
         problem(format!(
             "an approved spec has no {OPEN_DECISION} decision left: record the owner's answer"
         ));
+    }
+    let pending_choice = decisions.iter().any(|body| {
+        body.lines()
+            .any(|line| line.contains(OWNER_CHOICE) && line.contains("pending"))
+    });
+    if approved && pending_choice {
+        problem(
+            "an approved spec has no \"Owner's choice: pending\" left: write the owner's answer"
+                .to_string(),
+        );
     }
 
     match roadmap.iter().find(|(n, _)| *n == number) {
@@ -475,6 +489,28 @@ mod tests {
         assert!(found[0].contains("[open]"));
         let answered = approved.replace("[open]", "(answered 2026-12-20)");
         assert!(problems("04-textures.md", &answered).is_empty());
+    }
+
+    #[test]
+    fn an_approved_spec_has_no_pending_owner_choice() {
+        let decision = "- **D1** (answered 2026-12-20): `png`.\n  - **Expert view**: keep.\n  - **Owner's choice**: pending.";
+        let found = problems(
+            "04-textures.md",
+            &spec("Approved (2026-12-20)", decision, GOOD_CRITERIA),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("pending"));
+        let answered = decision.replace("pending.", "`png`, as recommended.");
+        assert!(
+            problems(
+                "04-textures.md",
+                &spec("Approved (2026-12-20)", &answered, GOOD_CRITERIA)
+            )
+            .is_empty()
+        );
+        // a draft waits for the owner, so pending is expected there
+        let draft = decision.replace("(answered 2026-12-20)", "[open]");
+        assert!(problems("04-textures.md", &spec("Draft", &draft, GOOD_CRITERIA)).is_empty());
     }
 
     #[test]
