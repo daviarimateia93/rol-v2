@@ -4,10 +4,20 @@ Every milestone of the roadmap (`docs/PLAN.md`, section 4) gets a spec here **be
 what lets an agent work alone: it says what to build, what not to build and how to know it is done.
 
 Lifecycle, written in the spec's `Status` line:
-1. **Draft**: written by an agent or the owner; may contain open questions.
-2. **Approved**: the owner answered the open questions and approved the scope. Only now can work start.
-3. **Done**: set in the pull request as `Done (<date>, PR #<number>)`, so it reaches `main` exactly when the
-   owner merges; `docs/PLAN.md` updated in the same pull request.
+1. **Draft**: written by an agent (the `draft-spec` skill) or the owner, in a pull request of its own from the
+   branch `docs-mNN-spec`; may contain open decisions. Drafts are written **one milestone ahead**: when
+   milestone N finishes, `finish-milestone` launches the draft of N+1, so a spec is waiting for the owner's
+   answers by the time N is merged. Not further ahead: a spec written long before its turn describes code that
+   will have changed. The `planner` agent reviews each draft.
+2. **Approved** (`Approved (<date>)`): the owner answered every open decision and said the spec is approved;
+   only then does `start-milestone` record the answers and the status, and the owner merges the spec's pull
+   request. Only now can work start.
+3. **Done** (`Done (<date>, PR #<number>)`): set in the milestone's pull request, so it reaches `main` exactly
+   when the owner merges; `docs/PLAN.md` updated in the same pull request, including the decisions the spec
+   recorded.
+
+The spec's pull request changes only the spec file: the plan is updated by the milestone's own pull request,
+so two pull requests never edit `docs/PLAN.md` at the same time.
 
 File name: `NN-short-slug.md` (for example `03-groundwork-tools.md`). The task branch uses the same number:
 `m03-<slug>`.
@@ -26,12 +36,30 @@ is tagged** with how it is verified, and nothing is left in between:
   These become the "Owner checks" of the pull request, and an agent never claims them as verified.
 
 A milestone is done when `cargo xtask check` and `cargo xtask accept` pass and the owner ticked the `[owner]`
-items. A criterion without a tag is incomplete: the reviewer reports it.
+items. A criterion without a tag is incomplete: `cargo xtask check` reports it.
+
+## Open decisions
+
+Each decision the owner must take is its own list item in "Decisions needed before starting", marked `[open]`,
+with the options, the facts behind each one and a recommendation. When the owner answers, `[open]` becomes
+`(answered <date>)` with the choice and its reason. An approved spec has no `[open]` left.
+
+## Checked by a machine
+
+`cargo xtask check` (and `cargo xtask specs` alone) checks every spec here:
+
+- the file is `NN-slug.md` and starts with `# Milestone N: title`, then the `Status` line;
+- every section of the template is present (the decisions section may be renamed once answered, as long as it
+  starts with "Decisions");
+- every acceptance criterion carries a tag, and `acceptance_...` names are not repeated;
+- an `Approved` or `Done` spec has no `[open]` decision;
+- the milestone is in the roadmap of `docs/PLAN.md`, ticked exactly when the spec is `Done`;
+- every acceptance test named by a `Done` spec still exists in the code.
 
 ## Template
 
 ```markdown
-# Milestone NN: title
+# Milestone N: title
 
 Status: Draft | Approved (date) | Done (date, PR #number)
 
@@ -45,7 +73,8 @@ The parts to build, each small enough to be reviewed on its own.
 What this milestone deliberately does not do (and which later milestone does it).
 
 ## Decisions needed before starting
-Open questions for the owner, each with the options and a recommendation. Empty when approved.
+- **D1. Short name** [open]: the question, the options with the facts behind each one (versions checked,
+  platform support), and the recommendation. Becomes `(answered <date>)` with the choice once the owner answers.
 
 ## Acceptance criteria
 Observable checks: what is seen on screen, what a test proves, what a number must be. Each one tagged

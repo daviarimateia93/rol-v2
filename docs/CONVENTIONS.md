@@ -20,7 +20,7 @@ review and by behavior tests.
 
 A milestone, or any task that touches code, is only done when:
 
-1. `cargo xtask check` passes (formatting, clippy without warnings, tests, architecture rules), and
+1. `cargo xtask check` passes (formatting, clippy without warnings, tests, architecture rules, spec rules), and
    `cargo xtask accept` passes when the milestone has GPU acceptance tests;
 2. all new rule, protocol, world or format code has tests; every new shader is validated by the shader test;
 3. the result was **seen working** (`cargo run -p rol-client`, or the end-to-end test once there is a server),
@@ -36,12 +36,13 @@ A milestone, or any task that touches code, is only done when:
 
 | Where | What |
 |---|---|
-| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests and architecture rules; shows every failure at once |
-| `cargo xtask check --quick` | formatting, clippy for this machine only and architecture rules (no tests) |
+| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests, architecture rules and milestone spec rules; shows every failure at once |
+| `cargo xtask check --quick` | formatting, clippy for this machine only, architecture rules and milestone spec rules (no tests) |
+| `cargo xtask specs` | only the milestone spec rules (section 13a, `docs/milestones/README.md`) |
 | `cargo xtask arch` | only the architecture rules: between crates (section 4) and between the layers of the client's modules (section 7.1) |
 | `cargo xtask accept` (from milestone 3) | the GPU acceptance tests (`acceptance_...`, `#[ignore]`d in the normal check): render offscreen and check pixels. Needs a GPU, so it runs on the owner's Mac and agents running on it, not in the Stop hook |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
-| Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
+| Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files, the milestone specs or `docs/PLAN.md` changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
 | CI (`.github/workflows/check.yml`) | **manual only** ("Run workflow" in the GitHub Actions tab): `cargo xtask check` natively on Linux, macOS and Windows, when the owner wants the tests run on the other platforms too (for example before a release) |
 | GitHub ruleset "protect main" | on the server, for everyone (no bypass, since agents push with the owner's credentials): `main` cannot be deleted or force-pushed and changes only through a pull request, merged by squash (section 13) |
 | permissions (`.claude/settings.json`) | `rm -rf`, `git reset --hard`, `git clean -f` and force push are denied to agents; `git switch` and `gh pr merge` always ask |
@@ -291,8 +292,26 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
 
 A milestone starts only from an approved spec in `docs/milestones/` (format in `docs/milestones/README.md`):
 scope, what is out of scope, acceptance criteria (each one a test or an owner check), expected tests and the
-decisions it depends on. An agent
-does not widen the scope; anything new becomes a note in the pull request or a question to the owner.
+decisions it depends on. An agent does not widen the scope; anything new becomes a note in the pull request or
+a question to the owner.
+
+Specs flow through a pipeline, one milestone ahead, so the owner never has to ask for one:
+
+1. **Draft**: when milestone N finishes, `finish-milestone` launches an agent that follows the `draft-spec`
+   skill for N+1, in its own branch (`docs-mNN-spec`) and pull request. It changes only the spec file, so it
+   never conflicts with the milestone in progress. The `planner` agent reviews the draft (roadmap fit, no
+   invented design, small visible scope, testable criteria). Not further ahead: a spec written long before its
+   turn describes code that will have changed.
+2. **Approve**: every choice that is design, a new dependency or a trade-off the plan does not settle is an
+   `[open]` decision in the draft, with options and a recommendation. Agents never decide them. The owner
+   answers; `start-milestone` records the answers, sets `Approved`, and the owner merges the spec's pull
+   request.
+3. **Build**: `start-milestone` starts only from the approved spec on `main`; `finish-milestone` records the
+   spec's decisions in `docs/PLAN.md` and sets `Done`.
+
+The shape of every spec is checked by `cargo xtask check` (`crates/xtask/src/specs.rs`, rules in
+`docs/milestones/README.md`): sections, status, tagged criteria, no open decision in an approved spec, the
+roadmap of the plan ticked exactly for done specs, and the acceptance tests of done specs still in the code.
 
 ## 14. Glossary (ubiquitous language)
 

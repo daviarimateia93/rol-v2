@@ -29,8 +29,11 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 ## Workflow with several agents
 
 - A milestone starts only from an **approved spec** in `docs/milestones/`. Use the `start-milestone` skill to
-  begin (it refuses drafts) and the `finish-milestone` skill to end (see it working, plan update, pull request,
-  `reviewer` agent; `main` merged in and the check passing before every push).
+  begin (it never starts from a draft: it records the owner's answers to the open decisions first) and the
+  `finish-milestone` skill to end (see it working, plan update, pull request, `reviewer` agent; `main` merged in
+  and the check passing before every push). Finishing milestone N launches the draft of N+1 (`draft-spec`
+  skill, reviewed by the `planner` agent), so specs stay one milestone ahead (`docs/CONVENTIONS.md`, 13a).
+  Agents never decide design or dependencies in a spec: they are `[open]` decisions for the owner.
 - **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
   to `main`, never merge. The owner reviews and merges. GitHub enforces this on `main` (a ruleset with no
   bypass: no direct push, no force push, pull requests only, squash merge).
@@ -43,13 +46,13 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 
 ## Definition of done
 
-Nothing is done without `cargo xtask check` passing (formatting, clippy without warnings, tests, architecture),
-`cargo xtask accept` passing when the milestone has GPU acceptance tests, tests for the new code, the result
-seen working, the plan updated and the new concepts explained. Every acceptance criterion of a spec is an
+Nothing is done without `cargo xtask check` passing (formatting, clippy without warnings, tests, architecture,
+spec rules), `cargo xtask accept` passing when the milestone has GPU acceptance tests, tests for the new code,
+the result seen working, the plan updated and the new concepts explained. Every acceptance criterion of a spec is an
 automated test or an explicit owner check. Details in `docs/CONVENTIONS.md`, sections 2 and 11.
 
 A Claude Code hook (`.claude/settings.json`) runs `cargo xtask check` when you finish, if Rust, Cargo or
-`.claude/` files changed in the working copy you were in; for subagents, only when they end inside their own
+`.claude/` files, the milestone specs or `docs/PLAN.md` changed in the working copy you were in; for subagents, only when they end inside their own
 worktree. If it blocks you, fix the cause; never disable or weaken a test, lint or rule to get through.
 
 ## Limits of the agent's environment

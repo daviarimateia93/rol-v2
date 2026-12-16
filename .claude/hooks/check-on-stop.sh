@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Claude Code "Stop" and "SubagentStop" hook: when an agent says it is done, run `cargo xtask check` if
-# Rust/Cargo files (or the agent tooling in .claude/) changed since the last passing run. On failure the agent
+# Rust/Cargo files, the agent tooling in .claude/, the milestone specs or the plan (the spec rules read both)
+# changed since the last passing run. On failure the agent
 # is told to keep working (decision "block") with the tail of the output; see docs/CONVENTIONS.md,
 # "Automated checks".
 set -u
@@ -37,7 +38,7 @@ cd "$root" || exit 0
 command -v cargo >/dev/null 2>&1 || PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null 2>&1 || exit 0
 
-watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml .claude)
+watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml .claude docs/milestones docs/PLAN.md)
 changes=$(
   git diff HEAD -- "${watched[@]}" 2>/dev/null
   git ls-files --others --exclude-standard -- "${watched[@]}" 2>/dev/null | while IFS= read -r file; do
