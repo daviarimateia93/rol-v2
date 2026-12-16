@@ -44,7 +44,8 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
 6. **Materials as data** (D3): `render::Material` holds a base color texture (by id), a linear RGB tint that
    multiplies it, and a UV scale (how many times the texture repeats across a face). A material without a
    texture uses a built-in 1 × 1 white texture, so a flat color is just a tint. This maps onto glTF's base color
-   (`baseColorTexture` × `baseColorFactor`) and texture scale, so the cooker of milestone 9 can fill it in. The
+   (`baseColorTexture` × `baseColorFactor`) and the `scale` of the `KHR_texture_transform` extension (core glTF
+   has no UV scale), so the cooker of milestone 9 can fill it in. The
    mesh shader samples the texture with the scaled UVs, multiplies by the tint and lights the result as today.
    Bind groups: group 0 per frame (the globals as today, plus the sampler; the line pipeline shares this
    layout and simply does not use the sampler), group 1 per object (the model and normal matrices; the color
@@ -88,18 +89,26 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
 
 ## Out of scope
 
-- GPU-compressed texture formats (BC, ASTC, ETC2), KTX2 and mip levels computed offline: the cooker, milestone 9.
+- GPU-compressed texture formats (BC, ASTC, ETC2), KTX2 and mip levels computed offline: the cooker, milestone 9
+  (D8 decides only whether this milestone prepares for them).
 - Loading on a thread pool, asset handles, a GPU memory budget and loading mip levels by distance: milestone 7.
 - Texture blending on the terrain (splat maps): milestone 5.
 - Transparency and alpha testing (alpha is decoded but ignored): alpha-tested foliage in milestone 10,
   transparent effects in milestone 16.
 - Normal maps, metallic/roughness and other PBR inputs: not in the roadmap yet; the stylized look may never need
-  them. To be raised when a milestone needs them.
+  them. Whether the game has normal maps is an open question to settle before milestone 9 (see "Notes for the
+  plan").
 - Texture formats other than PNG (JPEG, which glTF also allows, is the cooker's concern in milestone 9).
 - Material files on disk unless D3 chooses them; a material editor (milestone 19).
 - Golden-image tests (first stable renderer milestones: terrain, shadows).
 
 ## Decisions needed before starting
+
+Each decision lists the draft's options and recommendation, then the **expert view** from an independent review
+by a game-engine specialist against the plan's long-term goals (the `game-architect` review, 2026-12-16), then
+the **owner's choice**. The owner decides: the draft's recommendation, the expert's, or another answer. The scope,
+criteria and tests below are written for the draft's recommendations; where the owner chooses otherwise, they are
+updated together with the answers when the spec is approved.
 
 - **D1. Crate for reading images** [open] (PLAN 5, due at milestone 4). Versions checked in the crates.io index
   on 2026-12-16; none of them depends on wgpu, so they do not tie us to its version.
@@ -127,6 +136,18 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
   - **Recommendation: `png` 0.18.1.** It reads exactly the format we need with the smallest chain; `image`
     adds a color-management crate we would not use, and its extra formats only matter to the offline cooker
     (milestone 9), which can decide again with its own needs. Record it in PLAN 2 and the pinned versions.
+  - **Expert view** (`game-architect` review, 2026-12-16): **keep `png` 0.18.1**, with two adjustments. (1) Keep
+    "decode a PNG" separate from "turn it into an RGBA8 color `TextureData`": milestone 5 will likely read 16-bit
+    grayscale heightmaps, the usual export of terrain tools, which `png` returns untransformed. (2) Refuse an image
+    whose header declares a side above a limit (for example 4096) **before** allocating anything: the decoder's own
+    64 MiB limit does not cover our RGBA expansion and mip chain (CONVENTIONS 10). Also say that decoding PNG at run
+    time is temporary: after milestone 9 the client reads cooked textures, and `png` serves the cooker, the tests
+    and a development mode; cheap to swap because the CPU-side texture code has no wgpu. A texture's color space
+    comes from its use (base color is sRGB; normals and masks are linear), not from the file's metadata (gAMA,
+    iCCP chunks): that is why `image`'s color management is dead weight. Verified: `png` 0.18.1 needs Rust 1.73;
+    `image` 0.25.10 always pulls `moxcms`; `flate2` 1.1.10 and later need `miniz_oxide ^0.9`, so the duplicate
+    is real, and accepting it is right (holding `flate2` back is debt that returns at the next `cargo update`).
+  - **Owner's choice**: pending.
 - **D2. Where mipmaps are generated** [open].
   - **On the CPU when a texture is loaded**: a 2 × 2 box filter in linear space, in plain Rust. Testable without
     a GPU (exact numbers: a black and white sRGB checker averages to sRGB 188, not 128), deterministic, and it
@@ -138,6 +159,16 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
     shader, every texture needs `RENDER_ATTACHMENT` usage, and it can only be tested with a GPU.
   - **Recommendation: on the CPU.** Testable, simple, and it moves to the cooker later; once textures arrive
     cooked with their mips, runtime generation disappears either way.
+  - **Expert view**: **keep the CPU.** In a pipeline with a cooker, the mips of authored textures are always
+    generated offline; generating them on the GPU at load only pays off without a cooker or for textures made at
+    run time, which this project does not have. The function moves as it is to `rol-assets`, and the exact test
+    (the sRGB checker giving 188) is only possible on the CPU. Two implementation notes, no new decision: carry
+    the chain in **f32 linear** from level to level and quantize to 8 bits only when writing each level
+    (re-quantizing at each of the 9 to 11 levels accumulates rounding error); decode sRGB with a 256-entry table,
+    since our own code builds with `opt-level = 1` and a `powf` per channel on a 2048² texture is slow. A 2 × 2
+    box on power-of-two sizes never crosses an edge, so it already respects repeat addressing; better filters,
+    alpha coverage and normal map renormalization belong to the cooker.
+  - **Owner's choice**: pending.
 - **D3. How materials are described** [open].
   - **As Rust values in the scene** (a table in `scene` of materials: texture file, tint, UV scale), registered
     with the renderer at startup. No new dependency and no new file format to version.
@@ -149,6 +180,21 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
   - **Recommendation: Rust values in the scene.** "As data" here means one shader and plain values per
     material, never a code path per material. Material files arrive with the cooker (milestone 9, materials
     read from glTF) and the data tables (milestone 14).
+  - **Expert view**: **keep Rust values for the format, but the question that matters is another one: separate
+    the material's data from how it is bound.** Bind groups per material will be replaced when indirect draws and
+    GPU culling arrive (PLAN 2, "World and LOD"): an indirect draw cannot switch bind groups between instances,
+    so a material must become an index (parameters in a storage buffer, textures in a texture array or a binding
+    array, "bindless"). That move is cheap **if** this milestone does three small things: (1) `MaterialId` and
+    `TextureId` as opaque newtypes, not bare indices spread around, so milestone 7 turns them into handles
+    without touching their users; (2) the bind group order frame = 0, **material = 1, object = 2**, from what
+    changes least to what changes most when draws are sorted by material, so that when per-object data moves to
+    an instance buffer (milestone 9) group 2 simply disappears with no renumbering (in wgpu the speed gain is
+    small; the gain is a clean migration); (3) the material uniform laid out in 16-byte blocks (tint `vec4`, UV
+    scale, padding), so it can later become an element of an array in a storage buffer with the same layout.
+    Correction to the draft: a UV scale is not part of core glTF; it comes from the extension
+    `KHR_texture_transform` (which adds `offset`, `rotation` and `scale` to a texture reference, and is what
+    Blender exports); verified in the extension's specification.
+  - **Owner's choice**: pending.
 - **D4. Where the first textures come from** [open] (CONVENTIONS 8: original content, source and license of
   every asset recorded; PLAN 6: avoid building on third-party assets).
   - **(a) Generated by code in the repository**: a deterministic generator (in `rol-client`'s tests) draws small
@@ -165,6 +211,10 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
   - **Recommendation: (a)**, recorded in `assets/README.md` as "generated by `<test name>`, license: the
     project's". The look of the game is decided later (PLAN 5, "art style and source of assets", before
     milestone 15); these are test patterns, not the game's art.
+  - **Expert view**: **keep (a).** Original and reproducible, and it exercises the real file loading path. These
+    are test patterns, not the game's art, and the art style is rightly left for before milestone 15. Keep the
+    sizes powers of two and at least 4 × 4: that already matches the 4 × 4 blocks of GPU-compressed formats (D8).
+  - **Owner's choice**: pending.
 - **D5. How the client finds asset files** [open] (three platforms: paths built with `std::path`).
   - **A path fixed at compile time**: `assets/` at the workspace root, found from `CARGO_MANIFEST_DIR`. Works
     with `cargo run` and `cargo test` from any directory, on every platform; a moved binary would not find
@@ -175,6 +225,17 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
     rebuilds the client, the binary grows with the content, and the loading path a real game needs (and its
     errors, scope item 8) is never exercised.
   - **Recommendation: the compile-time path** for now, revisited at milestone 24.
+  - **Expert view**: **reframe.** The compile-time path is fine as a fallback, but the decision that matters is
+    **what the scene stores to name an asset**. If the material table stores file paths, every later milestone
+    touches it (milestone 7: handles and a loader; milestone 9: cooked data by id; milestone 24: versioned
+    packages, where an asset is a package entry, not a file). Proposal, about 20 lines: the scene data holds a
+    **logical asset key**, a relative string such as `"textures/ground.png"`; **one** function in `app` resolves
+    a key against an **asset root**, taken from `--assets <dir>` or an environment variable, and falling back to
+    `assets/` at the workspace root (from `CARGO_MANIFEST_DIR`). At milestone 24 only that function changes, to
+    read from a package; no loader changes. A logical key is not a file system path: it is resolved by splitting
+    it into components and joining them with `Path::join`, which keeps CONVENTIONS 7 ("no paths built by hand
+    with `/`"). Agrees with dropping `include_bytes!`, for the reason given (the error path would never run).
+  - **Owner's choice**: pending.
 - **D6. Anisotropic filtering** [open]. Mipmaps alone blur surfaces seen at a grazing angle (the far ground)
   more than needed, because a pixel there covers a long, thin area of the texture; anisotropic filtering takes
   several samples along that area. In wgpu 31 it is `SamplerDescriptor::anisotropy_clamp` (1 to 16; anything
@@ -185,6 +246,14 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
   - **Recommendation: 16**, the usual choice on desktop GPUs; the mipmap toggle still shows mipmaps' effect
     (its sampler turns anisotropy off, scope item 5), and a later graphics-quality setting (PLAN 4, "research
     and polish") can lower it.
+  - **Expert view**: **keep 16, but as a parameter**, passed when the renderer is created (the seed of a future
+    graphics setting), not a literal. The cost grows with the number of samples per pixel, which matters on the
+    weakest machine (an integrated M1): textures stay uncompressed RGBA8 (4 bytes per texel) until milestone 9,
+    and in milestone 5 every terrain layer multiplies the cost; measure it in the stress scene when it exists.
+    The debug sampler with `anisotropy_clamp = 1` is right. Verified in wgpu 31: a value above 1 requires linear
+    min, mag and mipmap filters (an error otherwise); `wgpu-core` silently uses 1 without the
+    `ANISOTROPIC_FILTERING` downlevel flag; Metal applies up to 16 always.
+  - **Owner's choice**: pending.
 - **D7. Reading the texture files before the first frame** [open]. CONVENTIONS 9 says "no disk or network reads
   on the frame thread; loading happens on another thread", with no exception. In the window, the session (and
   so the renderer) is created inside winit's `resumed` callback on the main thread, which is the frame thread.
@@ -198,6 +267,70 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
     a "not loaded yet" state and a pop-in on screen, and makes captures depend on timing unless they wait.
   - **Recommendation: (a)**; milestone 7 brings the thread pool, asset handles and the loading states that make
     (b) worthwhile.
+  - **Expert view**: **keep (a), with a permanent rule instead of a temporary exception.** (b) now would be
+    complexity with no return (pop-in, loading states, captures that depend on timing). But loading before the
+    first frame does **not** disappear at milestone 7: the configuration file and graphics options (PLAN 3, "Game
+    interface"), the fonts and first UI, the minimum fallback assets all load at startup. A temporary exception in
+    a normative document rots. Suggested permanent, narrow wording for CONVENTIONS 9: "Blocking on disk is allowed
+    only before the first frame (startup). Once frames are running, no frame waits for disk or network;
+    streaming and loading screens load on another thread." Read the files in `app`, in one place used by both the
+    window and the capture mode, so captures stay deterministic.
+  - **Owner's choice**: pending.
+- **D8. Prepare for GPU-compressed textures now** [open] (not in the first draft; raised by the expert review).
+  Textures that stay compressed in GPU memory are what makes a big streamed world fit a memory budget: a
+  2048 × 2048 texture with its mips takes about 21 MiB as RGBA8 and about 5.3 MiB as BC7. Verified in wgpu 31:
+  Metal enables `TEXTURE_COMPRESSION_BC` on every macOS machine (Apple Silicon and Intel), and desktop DX12 and
+  Vulkan have it too, so one family of formats (BC) serves all three platforms; ASTC would only matter for iOS,
+  and Basis Universal (one file for web, mobile and desktop) brings a C++ crate. The formats themselves are
+  encoded offline by the cooker (milestone 9). The question here is only whether this milestone prepares for
+  them.
+  - **(a) Prepare now** (expert): `TextureData` carries a format enum (`Rgba8Srgb`, `Rgba8Linear`; BC formats added
+    in milestone 9), the upload computes bytes per row from the format's block size, and the material bind group
+    is created by a reusable function (streaming mips in milestone 7 recreates textures and rebinds them: wgpu 31
+    has no sparse textures). A few dozen lines; BC then arrives without rewriting the upload.
+  - **(b) Nothing now**: milestone 9 adds formats and changes the upload when it needs to.
+  - **Expert view**: **(a)**; the cost is small now and the rewrite later touches code that will have grown.
+  - **Owner's choice**: pending.
+- **D9. Texture memory in the statistics overlay** [open] (raised by the expert review). A line such as
+  "textures: 5, 1.4 MiB", about 10 lines and a test.
+  - **(a) Yes**: the visible precursor of milestone 7's GPU memory budget, in line with the project's habit of
+    measuring before optimizing.
+  - **(b) Not now**: keep the milestone minimal; the budget and its display arrive with milestone 7.
+  - **Expert view**: optional, the owner's call.
+  - **Owner's choice**: pending.
+
+## Notes for the plan
+
+Raised by the expert review; not decisions of this milestone. The milestone's pull request adds the open
+questions to `docs/PLAN.md`, section 5 (this spec's pull request only changes the spec), and the notes go to the
+specs of the milestones named.
+
+- **Open question for milestone 9: GPU-compressed formats and their container.** Leaning: BC7 for colors (sRGB),
+  BC5 for normal maps, BC4 for masks and heights, encoded offline by the cooker, in KTX2 or a container of our
+  own. Candidate encoders seen in the crates.io index (not evaluated): `intel_tex_2` 0.5.0, `texpresso` 2.0.2;
+  `basis-universal` 0.3.1 brings a C++ build.
+- **Open question for milestone 9: where the cooked format's types live.** `rol-client` may not depend on
+  `rol-assets` (CONVENTIONS 4), yet the client reads what the cooker writes: either the client depends on
+  `rol-assets` with the heavy encoders behind a feature, or a small crate holds only the format, the way
+  `rol-protocol` does for the network. Moving the mip generator to the cooker is a cut and paste; the
+  `TextureData` type is needed by both sides.
+- **Open question, before milestone 9: normal maps and the material model.** Having normal maps changes the
+  cooked vertex format (tangents, MikkTSpace in the cooker) and the cooked material, both defined in milestone 9;
+  deciding after the cooker means re-cooking everything.
+- **Open question for milestones 9 and 10: how materials are bound for GPU-driven rendering.** Texture arrays
+  (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal
+  with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has.
+- **Note for milestone 5 (terrain)**: the terrain gets its own shader (layers in a `texture_2d_array` of equal size
+  and format, a linear splat map, UVs from world position, perhaps triplanar on slopes); do not stretch this
+  milestone's `Material` to cover it, which is for props.
+- **Note for milestone 7 (streaming)**: wgpu 31 has no sparse textures, so streaming a mip means recreating the
+  texture with more (or fewer) levels and copying the existing ones (`copy_texture_to_texture`), or only
+  limiting sampling with a view's `base_mip_level`; either way the material's bind group is rebuilt. Cooked
+  storage should make each level addressable on its own, smallest first, as KTX2 does.
+- **Note for milestone 10 (foliage)**: with the 4× MSAA already in place, alpha-to-coverage is the way to draw
+  alpha-tested foliage; its mips must preserve alpha coverage, which is the cooker's job.
+- Virtual texturing: ignored, research only; the color of distant terrain (milestone 8) is solved with a
+  low-resolution color texture per cell, baked offline.
 
 ## Acceptance criteria
 
