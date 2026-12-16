@@ -20,7 +20,7 @@ review and by behavior tests.
 
 A milestone, or any task that touches code, is only done when:
 
-1. `cargo xtask check` passes (formatting, clippy without warnings, tests, architecture rules), and
+1. `cargo xtask check` passes (formatting, clippy without warnings, tests, architecture rules, spec rules), and
    `cargo xtask accept` passes when the milestone has GPU acceptance tests;
 2. all new rule, protocol, world or format code has tests; every new shader is validated by the shader test;
 3. the result was **seen working** (`cargo run -p rol-client`, or the end-to-end test once there is a server),
@@ -37,7 +37,7 @@ A milestone, or any task that touches code, is only done when:
 | Where | What |
 |---|---|
 | `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests, architecture rules and milestone spec rules; shows every failure at once |
-| `cargo xtask check --quick` | formatting, clippy for this machine only and architecture rules (no tests) |
+| `cargo xtask check --quick` | formatting, clippy for this machine only, architecture rules and milestone spec rules (no tests) |
 | `cargo xtask specs` | only the milestone spec rules (section 13a, `docs/milestones/README.md`) |
 | `cargo xtask arch` | only the architecture rules: between crates (section 4) and between the layers of the client's modules (section 7.1) |
 | `cargo xtask accept` (from milestone 3) | the GPU acceptance tests (`acceptance_...`, `#[ignore]`d in the normal check): render offscreen and check pixels. Needs a GPU, so it runs on the owner's Mac and agents running on it, not in the Stop hook |

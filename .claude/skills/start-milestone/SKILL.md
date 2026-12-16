@@ -9,15 +9,22 @@ The argument is the milestone number (for example `3`). One agent works on one m
 touch the same files, so a milestone is not split across agents (docs/CONVENTIONS.md, section 13).
 
 1. Read `CLAUDE.md`, `docs/PLAN.md` and `docs/CONVENTIONS.md`, then `git fetch origin` and find the spec
-   `docs/milestones/NN-*.md` (NN with two digits) on `origin/main`, or as a draft in the open pull request
-   from `docs-mNN-spec` (`gh pr list --head docs-mNN-spec`; read the file from `origin/docs-mNN-spec`). With no
-   spec at all, use the `draft-spec` skill first.
-2. **Never start from a draft.** If the spec on `origin/main` is not `Approved`:
-   - show the owner every `[open]` decision, with its options and the recommendation, and wait for the
-     answers. Never assume one;
-   - record the answers on the spec's branch (`cargo xtask worktree docs-mNN-spec` resumes it): each `[open]`
-     becomes `(answered <date>)` with the choice and its reason; then `Status: Approved (<date>)`,
-     `cargo xtask check`, commit and push;
+   `docs/milestones/NN-*.md` (NN with two digits):
+   - on `origin/main`;
+   - or as a draft on the branch `docs-mNN-spec`: an open pull request (`gh pr list --head docs-mNN-spec`;
+     read the file from `origin/docs-mNN-spec`), or a draft still being written (the worktree
+     `.claude/worktrees/docs-mNN-spec` or the local branch exists, nothing pushed yet). Then wait for the
+     drafter to open its pull request; never start a second draft;
+   - with no spec and no draft in progress, use the `draft-spec` skill first.
+2. **Never start from a draft, and never approve for the owner.** Unless an `Approved` spec is on `origin/main`:
+   - show the owner the scope (what the milestone delivers and leaves out) and every `[open]` decision, with
+     its options and the recommendation, and wait. Never assume an answer;
+   - only after the owner answers every decision **and says the spec is approved**, record it on the spec's
+     branch: work in `.claude/worktrees/docs-mNN-spec` if it exists (`git pull` first); otherwise
+     `cargo xtask worktree docs-mNN-spec`, which resumes the pushed branch, or starts a new one from
+     `origin/main` if the draft was already merged. Each `[open]` becomes `(answered <date>)` with the choice
+     and its reason, and the status `Approved (<date>)`. Then `git fetch origin`, `git merge origin/main`,
+     `cargo xtask check`, commit and push (a new pull request if the branch had none);
    - ask the owner to merge the spec's pull request, and continue only once the approved spec is on
      `origin/main`. The decisions reach `docs/PLAN.md` with the milestone's own pull request
      (`finish-milestone`, step 2).

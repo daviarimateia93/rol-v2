@@ -13,9 +13,11 @@ further: a spec written long before its turn describes code that will have chang
 As a subagent, your shell returns to the project root after every command: prefix every command with
 `cd <worktree> &&` and use absolute paths for files.
 
-1. **Stop if the spec already exists**: a `docs/milestones/NN-*.md` on `origin/main` (after `git fetch origin`),
-   or an open pull request from the branch `docs-mNN-spec` (`gh pr list --head docs-mNN-spec`). Tell the owner
-   where it is instead.
+1. **Stop if the spec already exists or is being drafted**, and tell the owner where it is: after
+   `git fetch origin`, a `docs/milestones/NN-*.md` on `origin/main`, an open pull request from the branch
+   `docs-mNN-spec` (`gh pr list --head docs-mNN-spec`), the remote branch `origin/docs-mNN-spec`, the local
+   branch `docs-mNN-spec` or the worktree `.claude/worktrees/docs-mNN-spec` (another agent may be writing it).
+   Two writers of one spec would conflict.
 2. **Read** `CLAUDE.md`, `docs/PLAN.md` (the roadmap entry of milestone N, the decisions, the open questions of
    section 5 due at N, the lessons), `docs/CONVENTIONS.md`, `docs/DESIGN.md`, `docs/milestones/README.md` (the
    template and the rules) and the latest specs (format and lessons). Read the code the milestone builds on. If
@@ -36,13 +38,17 @@ As a subagent, your shell returns to the project root after every command: prefi
    - **Tests** and **New concepts**: complete enough for the owner, who is learning.
    - **Only the spec file changes.** No edit to `docs/PLAN.md`: the milestone's own pull request records its
      decisions there, and a second writer of the plan would conflict with the milestone in progress.
-5. **Check**: `cargo xtask specs`, then `cargo xtask check`, in the worktree. Fix what fails.
+5. **Check and commit**: `cargo xtask specs`, then `cargo xtask check`, in the worktree; fix what fails, then
+   commit (English message). Committing before the review keeps the reviewer from finding uncommitted work
+   that is not its own.
 6. **Review**: run the `planner` agent on the draft, giving it the worktree's absolute path and the branch.
-   Apply the findings that are right; keep the others for the owner. A subagent that cannot launch agents
-   reads `.claude/agents/planner.md` and goes through its checklist itself, and says so.
-7. **Pull request**: commit (English message), `git push -u origin docs-mNN-spec`, and
-   `gh pr create --title "Milestone N spec (draft): <title>"`. The body says what the milestone delivers, lists
-   every `[open]` decision with its options and the recommendation, and ends with how approval works: the owner
-   answers the decisions, an agent records the answers and sets `Approved`, and the owner merges.
-8. **Tell the owner**, in Portuguese: the pull request link and each open decision in a sentence or two, with
-   the recommendation.
+   Apply the findings that are right (check and commit again); keep the others for the owner. A subagent that
+   cannot launch agents reads `.claude/agents/planner.md` and goes through its checklist itself, and says so.
+7. **Pull request**: `git fetch origin`, `git merge origin/main`, `cargo xtask check`, then
+   `git push -u origin docs-mNN-spec` and `gh pr create --title "Milestone N spec (draft): <title>"`. The body
+   says what the milestone delivers, lists every `[open]` decision with its options and the recommendation, and
+   ends with how approval works: the owner answers the decisions and approves the spec, an agent
+   (`start-milestone`) records the answers and sets `Approved`, and the owner merges.
+8. **Report**, in Portuguese: the pull request link and each open decision in a sentence or two, with the
+   recommendation. Running in the background, this report goes to the agent that launched you, which passes
+   it on to the owner.

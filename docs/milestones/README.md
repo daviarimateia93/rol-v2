@@ -9,8 +9,9 @@ Lifecycle, written in the spec's `Status` line:
    milestone N finishes, `finish-milestone` launches the draft of N+1, so a spec is waiting for the owner's
    answers by the time N is merged. Not further ahead: a spec written long before its turn describes code that
    will have changed. The `planner` agent reviews each draft.
-2. **Approved** (`Approved (<date>)`): the owner answered every open decision and approved the scope;
-   `start-milestone` records the answers and the owner merges the spec's pull request. Only now can work start.
+2. **Approved** (`Approved (<date>)`): the owner answered every open decision and said the spec is approved;
+   only then does `start-milestone` record the answers and the status, and the owner merges the spec's pull
+   request. Only now can work start.
 3. **Done** (`Done (<date>, PR #<number>)`): set in the milestone's pull request, so it reaches `main` exactly
    when the owner merges; `docs/PLAN.md` updated in the same pull request, including the decisions the spec
    recorded.
@@ -35,7 +36,7 @@ is tagged** with how it is verified, and nothing is left in between:
   These become the "Owner checks" of the pull request, and an agent never claims them as verified.
 
 A milestone is done when `cargo xtask check` and `cargo xtask accept` pass and the owner ticked the `[owner]`
-items. A criterion without a tag is incomplete: the reviewer reports it.
+items. A criterion without a tag is incomplete: `cargo xtask check` reports it.
 
 ## Open decisions
 
@@ -58,7 +59,7 @@ with the options, the facts behind each one and a recommendation. When the owner
 ## Template
 
 ```markdown
-# Milestone NN: title
+# Milestone N: title
 
 Status: Draft | Approved (date) | Done (date, PR #number)
 

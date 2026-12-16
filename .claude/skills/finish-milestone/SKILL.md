@@ -26,12 +26,13 @@ must pass. Fix failures; never weaken a test, lint or rule.
    request number (its shell starts at the project root, not in your worktree).
 7. Fix the findings that apply, commit and push again; report the ones you disagree with to the owner instead
    of silently ignoring them. If the pull request text changed, update it with `gh pr edit`.
-8. **Start the next spec**, so the owner never waits for one: unless milestone N+1 already has a spec (on
-   `origin/main`, or an open pull request from `docs-mNN-spec`), launch an agent in the background that follows
-   the `draft-spec` skill for N+1. It works in its own worktree and only touches the spec, so it does not
-   conflict with this pull request. If you cannot launch agents (for example, as a subagent), tell the owner to
-   run `/draft-spec <N+1>`.
-9. Give the owner the pull request link, the owner checks and a short summary in Portuguese, and say that the
-   next spec is being drafted.
+8. **Start the next spec** (milestone branches `mNN-*` only), so the owner never waits for one: unless
+   milestone N+1 already has a spec or a draft in progress (the `draft-spec` skill's step 1 says where to look),
+   launch an agent in the background that follows the `draft-spec` skill for N+1. It works in its own worktree
+   and only touches the spec, so it does not conflict with this pull request. When it reports back, pass its
+   pull request link and open decisions on to the owner. If you cannot launch agents (for example, as a
+   subagent), tell the owner to run `/draft-spec <N+1>`.
+9. Give the owner the pull request link, the owner checks and a short summary in Portuguese, and, on a
+   milestone branch, say that the next spec is being drafted.
    **Do not merge**: the owner merges. The spec's `Done` status reaches `main` exactly with the merge.
    After the merge, the worktree can be removed with `git worktree remove .claude/worktrees/<branch>`.

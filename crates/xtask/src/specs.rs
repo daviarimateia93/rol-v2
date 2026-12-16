@@ -26,7 +26,6 @@ const REQUIRED_SECTIONS: [&str; 7] = [
     "Tests",
     "New concepts",
 ];
-const TAGS: [&str; 3] = ["[check", "[accept:", "[owner]"];
 pub const OPEN_DECISION: &str = "[open]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,15 +60,20 @@ fn parse_status(line: &str) -> Option<Status> {
     let value = line.strip_prefix("Status:")?.trim();
     let dated = |rest: &str| {
         let date = rest.strip_prefix('(')?;
-        let is_date = date.len() >= 10
-            && date.chars().take(10).enumerate().all(|(index, c)| {
-                if index == 4 || index == 7 {
-                    c == '-'
-                } else {
-                    c.is_ascii_digit()
-                }
-            });
-        (is_date && rest.contains(')')).then_some(())
+        let digits = |range: std::ops::Range<usize>| -> Option<u32> {
+            let text = date.get(range)?;
+            text.chars()
+                .all(|c| c.is_ascii_digit())
+                .then(|| text.parse().ok())
+                .flatten()
+        };
+        let year = digits(0..4)?;
+        let month = digits(5..7)?;
+        let day = digits(8..10)?;
+        let separators = date.get(4..5) == Some("-") && date.get(7..8) == Some("-");
+        let valid =
+            separators && year >= 2000 && (1..=12).contains(&month) && (1..=31).contains(&day);
+        (valid && rest.contains(')')).then_some(())
     };
     if value == "Draft" {
         Some(Status::Draft)
@@ -96,16 +100,29 @@ fn sections(spec: &str) -> Vec<(&str, String)> {
     found
 }
 
-/// The top-level list items of a section body ("- " at the start of a line, with
-/// their indented continuation lines).
+/// Whether a line starts a list item (`- `, `* `, `+ ` or `1. `), at any depth.
+fn is_list_item(line: &str) -> bool {
+    let line = line.trim_start();
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+    {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && line[digits..].starts_with(". ")
+}
+
+/// Every list item of a section body, nested ones included, each with its indented
+/// continuation lines (not with its children: each item stands on its own).
 fn list_items(body: &str) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     let mut in_item = false;
     for line in body.lines() {
-        if let Some(item) = line.strip_prefix("- ") {
-            items.push(item.to_string());
+        if is_list_item(line) {
+            items.push(line.trim().to_string());
             in_item = true;
-        } else if in_item && line.starts_with(' ') {
+        } else if in_item && line.starts_with(char::is_whitespace) && !line.trim().is_empty() {
             let last = items.last_mut().expect("in an item");
             last.push(' ');
             last.push_str(line.trim());
@@ -114,6 +131,15 @@ fn list_items(body: &str) -> Vec<String> {
         }
     }
     items
+}
+
+/// Whether an item carries a verification tag: `[check]`, `[check: ...]`,
+/// `[accept: ...]` or `[owner]` (exactly, so `[checkbox]` is not a tag).
+fn has_tag(item: &str) -> bool {
+    item.contains("[check]")
+        || item.contains("[check:")
+        || item.contains("[accept:")
+        || item.contains("[owner]")
 }
 
 /// The acceptance test names in a text: `[accept: name]`.
@@ -160,7 +186,7 @@ pub fn check_spec(
         .next()
         .and_then(|line| line.strip_prefix("# Milestone "))
         .and_then(|rest| rest.split_once(':'))
-        .is_some_and(|(n, title)| n.trim() == number.to_string() && !title.trim().is_empty());
+        .is_some_and(|(n, title)| n.trim().parse() == Ok(number) && !title.trim().is_empty());
     if !heading_ok {
         problem(format!(
             "the first line must be `# Milestone {number}: <title>`"
@@ -194,7 +220,7 @@ pub fn check_spec(
             problem("the acceptance criteria have no items".to_string());
         }
         for item in &items {
-            if !TAGS.iter().any(|tag| item.contains(tag)) {
+            if !has_tag(item) {
                 let start: String = item.chars().take(60).collect();
                 problem(format!(
                     "the acceptance criterion \"{start}...\" has no [check], [accept: ...] or [owner] tag"
@@ -222,7 +248,11 @@ pub fn check_spec(
         }
     }
 
-    if matches!(status, Some(Status::Approved | Status::Done)) && spec.contains(OPEN_DECISION) {
+    let open_left = sections
+        .iter()
+        .filter(|(heading, _)| heading.starts_with("Decisions"))
+        .any(|(_, body)| body.to_lowercase().contains(OPEN_DECISION));
+    if matches!(status, Some(Status::Approved | Status::Done)) && open_left {
         problem(format!(
             "an approved spec has no {OPEN_DECISION} decision left: record the owner's answer"
         ));
@@ -274,6 +304,7 @@ pub fn check(root: &Path) -> Vec<String> {
         .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
         .collect();
     files.sort();
+    let mut numbers: Vec<(String, String)> = Vec::new();
     for path in files {
         let file_name = path
             .file_name()
@@ -282,6 +313,16 @@ pub fn check(root: &Path) -> Vec<String> {
         if file_name == "README.md" {
             continue;
         }
+        let number: String = file_name.chars().take_while(char::is_ascii_digit).collect();
+        if let Some((_, other)) = numbers
+            .iter()
+            .find(|(n, _)| !number.is_empty() && *n == number)
+        {
+            problems.push(format!(
+                "spec {file_name}: milestone {number} already has the spec {other}"
+            ));
+        }
+        numbers.push((number, file_name.clone()));
         match std::fs::read_to_string(&path) {
             Ok(spec) => problems.extend(check_spec(&file_name, &spec, &roadmap, &test_exists)),
             Err(error) => problems.push(format!("spec {file_name}: cannot read it: {error}")),
@@ -370,6 +411,9 @@ mod tests {
             "Approved 2026-12-20",
             "draft",
             "Doing",
+            "Approved (2026-99-99)",
+            "Approved (2026-12-00)",
+            "Done (2026-13-01)",
         ] {
             assert!(parse_status(&format!("Status: {bad}")).is_none(), "{bad}");
         }
@@ -404,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn acceptance_test_names_are_checked() {
+    fn accept_tag_names_are_prefixed_and_unique() {
         let criteria = "\
 - A. `[accept: acceptance_same]`
 - B. `[accept: acceptance_same]`
@@ -463,6 +507,105 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("acceptance_texture_is_drawn"));
         assert!(check_spec("03-textures.md", &done, &roadmap(PLAN), &|_| true).is_empty());
+    }
+
+    #[test]
+    fn every_kind_of_list_item_needs_a_tag() {
+        for untagged in [
+            "* b untagged",
+            "+ b untagged",
+            "1. b untagged",
+            "  - b nested untagged",
+        ] {
+            let criteria = format!("- a `[owner]`\n{untagged}");
+            let found = problems("04-textures.md", &spec("Draft", "", &criteria));
+            assert_eq!(found.len(), 1, "{untagged}: {found:?}");
+        }
+        // a parent does not borrow its child's tag
+        let criteria = "- a parent\n  - a child `[owner]`";
+        assert_eq!(
+            problems("04-textures.md", &spec("Draft", "", criteria)).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn tags_are_matched_exactly() {
+        for fake in ["[checkbox is ticked]", "[owners]", "[acceptance]"] {
+            let criteria = format!("- a {fake}");
+            let found = problems("04-textures.md", &spec("Draft", "", &criteria));
+            assert_eq!(found.len(), 1, "{fake}: {found:?}");
+        }
+        for real in [
+            "[check]",
+            "[check: unit tests]",
+            "[accept: acceptance_x]",
+            "[owner]",
+        ] {
+            let criteria = format!("- a `{real}`");
+            let found = problems("04-textures.md", &spec("Draft", "", &criteria));
+            assert!(found.is_empty(), "{real}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn the_heading_may_pad_the_number() {
+        let draft = spec("Draft", "", GOOD_CRITERIA).replace("# Milestone 4:", "# Milestone 04:");
+        assert!(problems("04-textures.md", &draft).is_empty());
+    }
+
+    #[test]
+    fn a_criteria_section_without_items_is_reported() {
+        let found = problems("04-textures.md", &spec("Draft", "", "Nothing yet."));
+        assert!(found.iter().any(|p| p.contains("no items")), "{found:?}");
+    }
+
+    #[test]
+    fn a_missing_status_line_is_reported() {
+        let draft =
+            spec("Draft", "", GOOD_CRITERIA).replace("Status: Draft", "Draft, more or less");
+        let found = problems("04-textures.md", &draft);
+        assert!(found.iter().any(|p| p.contains("Status:")), "{found:?}");
+    }
+
+    #[test]
+    fn open_decisions_are_found_in_any_case_and_only_among_the_decisions() {
+        let approved = |decisions: &str| spec("Approved (2026-12-20)", decisions, GOOD_CRITERIA);
+        let found = problems("04-textures.md", &approved("- **D1** [Open]: which crate"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        // a done spec cannot have one either
+        let done = spec(
+            "Done (2026-12-20, PR #9)",
+            "- **D1** [OPEN]: x",
+            GOOD_CRITERIA,
+        )
+        .replace("Milestone 4", "Milestone 3");
+        let found = problems("03-textures.md", &done);
+        assert!(found.iter().any(|p| p.contains("[open]")), "{found:?}");
+        // mentioning the marker elsewhere is fine
+        let prose = approved("- **D1** (answered 2026-12-20): `image`.")
+            .replace("Mipmaps.", "Mipmaps. No `[open]` decision is left.");
+        assert!(problems("04-textures.md", &prose).is_empty());
+    }
+
+    #[test]
+    fn the_repository_check_skips_the_readme_and_finds_repeated_numbers() {
+        let root = std::env::temp_dir().join(format!("rol-specs-test-{}", std::process::id()));
+        let milestones = root.join("docs").join("milestones");
+        std::fs::create_dir_all(&milestones).expect("temporary directory");
+        std::fs::write(root.join("docs").join("PLAN.md"), PLAN).expect("plan");
+        std::fs::write(milestones.join("README.md"), "not a spec").expect("readme");
+        std::fs::write(milestones.join("notes.txt"), "not a spec").expect("notes");
+        let draft = spec("Draft", "", GOOD_CRITERIA);
+        std::fs::write(milestones.join("04-textures.md"), &draft).expect("spec");
+        let first = check(&root);
+
+        std::fs::write(milestones.join("04-textures-materials.md"), &draft).expect("spec");
+        let second = check(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(first, Vec::<String>::new());
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert!(second[0].contains("already has the spec"));
     }
 
     /// The repository's own specs follow the rules (the same check `cargo xtask check` runs).
