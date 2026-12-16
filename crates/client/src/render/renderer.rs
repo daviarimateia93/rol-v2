@@ -4,7 +4,7 @@
 //! The renderer draws a [`RenderFrame`]: plain data built fresh every frame by the
 //! layers above (a viewpoint, mesh instances, line vertices, glyphs). It never
 //! reads game state and the game never touches wgpu (docs/CONVENTIONS.md,
-//! section 7).
+//! section 7.1).
 //!
 //! How the data reaches the shader:
 //! - a *uniform buffer* is a small block of GPU memory with values that are the
@@ -87,24 +87,14 @@ impl ObjectUniform {
     }
 }
 
-/// Scene lighting: one sun plus ambient light. Colors are linear RGB.
-#[derive(Debug, Clone, Copy)]
+/// Lighting: one sun plus ambient light. Colors are linear RGB. The values are the
+/// scene's choice (`scene::Scene::lighting`); the renderer only applies them.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lighting {
     pub direction_to_sun: Vec3,
     pub sun_color: Vec3,
     pub ambient_sky: Vec3,
     pub ambient_ground: Vec3,
-}
-
-impl Default for Lighting {
-    fn default() -> Self {
-        Self {
-            direction_to_sun: Vec3::new(0.5, 1.0, 0.35).normalize(),
-            sun_color: Vec3::new(1.0, 0.95, 0.85),
-            ambient_sky: Vec3::new(0.22, 0.26, 0.34),
-            ambient_ground: Vec3::new(0.10, 0.08, 0.06),
-        }
-    }
 }
 
 /// One mesh to draw: the 2 m cube (the only mesh until the asset milestones)

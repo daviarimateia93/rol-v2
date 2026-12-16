@@ -202,6 +202,39 @@ mod tests {
         assert_eq!(camera.distance, MAX_DISTANCE);
     }
 
+    /// 8 km from the origin the eye is rounded to about half a millimeter. The
+    /// view direction must come from the angles, or that rounding would tilt the
+    /// view a little every frame (the renderer's precision tests take a correct
+    /// `Viewpoint` for granted; this checks the camera gives one).
+    #[test]
+    fn viewpoint_direction_comes_from_the_angles_not_the_rounded_eye() {
+        let (mut worst_viewpoint, mut worst_naive) = (0.0_f64, 0.0_f64);
+        for step in 0..360 {
+            let camera = OrbitCamera {
+                target: FAR_CUBE_CENTER,
+                yaw: step as f32 * TAU / 360.0,
+                ..OrbitCamera::default()
+            };
+            let viewpoint = camera.viewpoint();
+            assert_eq!(viewpoint.eye, camera.eye());
+
+            let (sin_yaw, cos_yaw) = f64::from(camera.yaw).sin_cos();
+            let (sin_pitch, cos_pitch) = f64::from(camera.pitch).sin_cos();
+            let exact = -glam::DVec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw);
+            let naive = (camera.target - camera.eye()).normalize();
+            worst_viewpoint = worst_viewpoint.max(viewpoint.forward.as_dvec3().distance(exact));
+            worst_naive = worst_naive.max(naive.as_dvec3().distance(exact));
+        }
+        assert!(
+            worst_viewpoint < 3e-7,
+            "viewpoint direction off by {worst_viewpoint}"
+        );
+        assert!(
+            worst_naive > 10.0 * worst_viewpoint,
+            "the naive direction was expected to be worse: {worst_naive} vs {worst_viewpoint}"
+        );
+    }
+
     #[test]
     fn view_proj_stays_finite_at_extreme_pitch() {
         let mut camera = OrbitCamera::default();

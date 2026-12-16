@@ -152,10 +152,13 @@ new top-level module is added to a layer here and in the check, in the same comm
 Rules that go with the layers:
 
 1. **The renderer knows nothing about the game.** Every frame the layers above *extract* a `RenderFrame`: plain
-   data (a `Viewpoint`, mesh instances, line vertices, glyphs) built fresh from the game's state. The renderer
-   draws only that and never reads game state; the game never touches wgpu. This is the "extract" phase of
-   Bevy and the render proxies of Unreal: either side can change, be tested or later run on another thread
-   without touching the other.
+   data (a `Viewpoint`, the lighting, mesh instances, line vertices, glyphs) taken from the game's state. The
+   renderer draws only that and never reads game state; the game never touches wgpu. This is the "extract"
+   phase of Bevy and the render proxies of Unreal: either side can change, be tested or later run on another
+   thread without touching the other. While the scene is as simple as today it may hold render data directly
+   and extraction only borrows it; once scene objects carry more than what is drawn (mirrors with
+   interpolation, animation state), extraction converts them every frame into reused buffers of render data.
+   What the world looks like (objects, lighting) is the scene's choice, never a default inside `render`.
 2. **Camera control is not camera math.** `render::Viewpoint` is where a frame is seen from (eye, direction,
    field of view) and owns the projection (reversed-Z, camera-relative). Controllers that move the camera (the
    orbit camera, the chase camera of milestone 6) live in `scene` and produce a `Viewpoint`.
@@ -166,13 +169,18 @@ Rules that go with the layers:
    to the GPU), **record and submit**, **present** (or read back). Nothing renders from inside an update and
    nothing updates the world from inside rendering.
 4. **Reach other layers with `crate::<module>::` paths**; inside a layer, `super::` or `crate::<own module>::`.
-   (The check reads `crate::` paths and `super::` chains that climb to the crate root.)
+   No globs of the crate root (`crate::*`) and no aliases of it (`use crate as ...`). The check reads the code
+   without comments and strings: `crate::` paths, `super::` chains that climb to the crate root (inline `mod`
+   blocks counted), globs and aliases of the root, the names of forbidden crates as whole identifiers, and the
+   modules `main.rs` declares. What a text check cannot see (reaching wgpu through a lower layer's public
+   field, a module placed in a layer its role does not belong to) is the reviewer's job.
 5. **Debug tools are immediate mode** (collected during the frame, drawn once, cleared) and always compiled in;
    they cost nothing when nothing is drawn.
 6. **Names by role**, so a type's job is clear from its name: `Renderer` (draws data that is already decided),
    `Viewpoint`, `RenderFrame` and `*Instance`/`*Vertex` (render data), `Scene` (what is shown), `Mirror` (the
    client's visual copy of a server entity, from milestone 12), `View` and `ViewModel` (UI, MVVM: views draw,
-   view models hold presentation state and never import wgpu or winit), `Session` (one run of the frame loop).
+   view models hold presentation state and never import wgpu or winit; game rules never live in the UI),
+   `Session` (one run of the frame loop).
 
 ## 8. Data, content and formats
 

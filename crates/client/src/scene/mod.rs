@@ -1,4 +1,4 @@
-//! Layer 3, presentation: what the world looks like (docs/CONVENTIONS.md, section 7).
+//! Layer 3, presentation: what the world looks like (docs/CONVENTIONS.md, section 7.1).
 //!
 //! For now the test scene: the cubes of milestone 2, a spinning cube 8 km from the
 //! origin (the far-origin view), their debug shapes, and the cameras that look at
@@ -17,7 +17,7 @@ use glam::{Mat4, Vec3};
 pub use camera::{Cameras, OrbitCamera, ViewMode};
 
 use crate::debug::DebugLines;
-use crate::render::MeshInstance;
+use crate::render::{Lighting, MeshInstance};
 
 // Indices into `Scene::objects`.
 pub const GROUND: usize = 0;
@@ -44,7 +44,10 @@ pub const FAR_CUBE_COLOR: Vec3 = Vec3::new(0.15, 0.65, 0.70);
 /// Every object is the 2 m cube reshaped by its model matrix (world space).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
+    /// While the scene is this simple it holds render data directly, and the
+    /// frame's extract step only borrows it (docs/CONVENTIONS.md, section 7.1).
     pub objects: Vec<MeshInstance>,
+    pub lighting: Lighting,
 }
 
 impl Default for Scene {
@@ -79,6 +82,13 @@ impl Default for Scene {
 
         let mut scene = Self {
             objects: objects.to_vec(),
+            // a warm sun from above, a cool sky and a dark ground bounce
+            lighting: Lighting {
+                direction_to_sun: Vec3::new(0.5, 1.0, 0.35).normalize(),
+                sun_color: Vec3::new(1.0, 0.95, 0.85),
+                ambient_sky: Vec3::new(0.22, 0.26, 0.34),
+                ambient_ground: Vec3::new(0.10, 0.08, 0.06),
+            },
         };
         scene.set_time(0.0);
         scene

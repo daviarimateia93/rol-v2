@@ -1,5 +1,5 @@
 //! The game client. Its modules are layers, each using only the ones below it
-//! (docs/CONVENTIONS.md, section 7; checked by `cargo xtask arch`):
+//! (docs/CONVENTIONS.md, section 7.1; checked by `cargo xtask arch`):
 //!
 //! 4. `app`: the program, its modes and the frame loop;
 //! 3. `scene`: what the world looks like (presentation, no GPU types);

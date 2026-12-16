@@ -1,4 +1,4 @@
-//! Layer 1, platform: the GPU (docs/CONVENTIONS.md, section 7).
+//! Layer 1, platform: the GPU (docs/CONVENTIONS.md, section 7.1).
 //!
 //! The connection to the GPU, the pipelines and their shaders, the precision
 //! techniques of a large world (camera-relative rendering, reversed-Z), the frame

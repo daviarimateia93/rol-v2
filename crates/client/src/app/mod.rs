@@ -1,4 +1,4 @@
-//! Layer 4, application: the program itself (docs/CONVENTIONS.md, section 7).
+//! Layer 4, application: the program itself (docs/CONVENTIONS.md, section 7.1).
 //!
 //! The command line, the two modes (the interactive window and the verification
 //! mode that captures frames offscreen), the frame loop that runs the phases of a

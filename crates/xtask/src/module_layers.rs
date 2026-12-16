@@ -1,4 +1,4 @@
-//! Layer rules between the modules inside a crate (docs/CONVENTIONS.md, section 7).
+//! Layer rules between the modules inside a crate (docs/CONVENTIONS.md, section 7.1).
 //!
 //! Cargo checks dependencies between crates; inside a crate any module can use any
 //! other. These rules give a crate's top-level modules an order: a module may use
@@ -7,10 +7,13 @@
 //! no wgpu outside the renderer and the application). Every top-level module must
 //! belong to a layer, so a new module cannot slip past the rules.
 //!
-//! The check reads the sources: it looks for `crate::<module>` paths (including
-//! grouped `crate::{a, b}` imports) and for `super::` chains that climb to the
-//! crate root. Comment lines are skipped. It is a text check, so it stays simple:
-//! reach other layers with `crate::` paths.
+//! The check reads the sources, with comments and string contents removed: it
+//! looks for `crate::<module>` paths (grouped `crate::{a, b}` imports included),
+//! `super::` chains that climb to the crate root (inline `mod` blocks counted),
+//! globs of the crate root and aliases of it, and the names of forbidden crates as
+//! whole identifiers. It is a text check, so it stays simple: reach other layers
+//! with `crate::` paths. What it cannot see (a forbidden crate reached through a
+//! lower layer's public field) is the reviewer's job.
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +24,10 @@ pub struct ModuleRule {
     /// Lowest layer first. Modules that do not exist yet are allowed: the rule
     /// already knows where they go.
     pub layers: &'static [&'static [&'static str]],
-    /// Top-level modules outside the layers: the entry point and test-only modules.
+    /// The crate root's file (`main` for `main.rs`): it may declare only modules
+    /// that belong to a layer or are listed in `outside_layers`.
+    pub entry: &'static str,
+    /// Top-level modules outside the layers: test-only modules.
     pub outside_layers: &'static [&'static str],
     /// External crates a module may not name: (module, crates).
     pub forbidden_crates: &'static [(&'static str, &'static [&'static str])],
@@ -42,7 +48,8 @@ pub const MODULE_RULES: &[ModuleRule] = &[ModuleRule {
         // 4. application: modes, the frame loop, wiring
         &["app"],
     ],
-    outside_layers: &["main", "acceptance_tests", "shader_tests"],
+    entry: "main",
+    outside_layers: &["acceptance_tests", "shader_tests"],
     forbidden_crates: &[
         ("debug", NO_GPU_OR_WINDOW),
         ("scene", NO_GPU_OR_WINDOW),
@@ -74,6 +81,14 @@ pub fn check(root: &Path) -> Vec<String> {
     violations
 }
 
+fn no_layer_message(rule: &ModuleRule, module: &str) -> String {
+    format!(
+        "architecture: {} module `{module}` belongs to no layer; add it to a layer in \
+         crates/xtask/src/module_layers.rs and docs/CONVENTIONS.md, section 7.1",
+        rule.krate
+    )
+}
+
 fn layer_of(rule: &ModuleRule, module: &str) -> Option<usize> {
     rule.layers.iter().position(|layer| layer.contains(&module))
 }
@@ -84,15 +99,20 @@ fn check_module(
     module: &str,
     files: &[PathBuf],
 ) -> Vec<String> {
+    if module == rule.entry {
+        // the crate root: every module it declares must belong to a layer
+        return files
+            .iter()
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+            .flat_map(|source| unlayered_root_modules(rule, &source))
+            .map(|name| no_layer_message(rule, &name))
+            .collect();
+    }
     if rule.outside_layers.contains(&module) {
         return Vec::new();
     }
     if layer_of(rule, module).is_none() {
-        return vec![format!(
-            "architecture: {} module `{module}` belongs to no layer; add it to a layer in \
-             crates/xtask/src/module_layers.rs and docs/CONVENTIONS.md, section 7",
-            rule.krate
-        )];
+        return vec![no_layer_message(rule, module)];
     }
     let mut violations = Vec::new();
     for file in files {
@@ -122,9 +142,30 @@ pub fn violations_in_source(
     label: &str,
 ) -> Vec<String> {
     let own_layer = layer_of(rule, module).expect("checked by the caller");
-    let code = without_comment_lines(source);
+    let code = code_only(source);
     let mut violations = Vec::new();
-    for target in referenced_top_level_modules(&code, depth) {
+    for reference in references(&code, depth) {
+        let target = match reference {
+            Reference::Module(target) => target,
+            Reference::Everything => {
+                violations.push(format!(
+                    "architecture: {} `{label}` imports everything from the crate root, which \
+                     includes the layers above `{module}`; import the lower layers by name \
+                     (docs/CONVENTIONS.md, section 7.1)",
+                    rule.krate
+                ));
+                continue;
+            }
+            Reference::RootAlias => {
+                violations.push(format!(
+                    "architecture: {} `{label}` gives the crate root another name, which hides \
+                     the paths the layer check reads; use `crate::` (docs/CONVENTIONS.md, \
+                     section 7.1)",
+                    rule.krate
+                ));
+                continue;
+            }
+        };
         let Some(target_layer) = layer_of(rule, &target) else {
             continue; // the entry point, a test module, or not a module at all
         };
@@ -133,7 +174,7 @@ pub fn violations_in_source(
             violations.push(format!(
                 "architecture: {} `{label}` (layer {}, `{module}`) uses `{target}` (layer {}): a \
                  module may only use lower layers, and modules of one layer are independent \
-                 (docs/CONVENTIONS.md, section 7)",
+                 (docs/CONVENTIONS.md, section 7.1)",
                 rule.krate,
                 own_layer + 1,
                 target_layer + 1
@@ -145,10 +186,10 @@ pub fn violations_in_source(
         .iter()
         .find(|(forbidden_for, _)| *forbidden_for == module)
     {
-        for krate in crates.iter().filter(|krate| names_crate(&code, krate)) {
+        for krate in crates.iter().filter(|krate| names_word(&code, krate)) {
             violations.push(format!(
                 "architecture: {} `{label}` uses `{krate}`, which `{module}` may not name \
-                 (docs/CONVENTIONS.md, section 7)",
+                 (docs/CONVENTIONS.md, section 7.1)",
                 rule.krate
             ));
         }
@@ -156,25 +197,143 @@ pub fn violations_in_source(
     violations
 }
 
-fn without_comment_lines(source: &str) -> String {
-    source
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The modules the crate root (`main.rs`) declares, inline or from a file, that
+/// belong to no layer: a module written inside `main.rs` must not escape the rules.
+pub fn unlayered_root_modules(rule: &ModuleRule, source: &str) -> Vec<String> {
+    let code = code_only(source);
+    let depths = inline_depths(&code);
+    word_indices(&code, "mod")
+        .filter(|&index| depths[index] == 0)
+        .map(|index| leading_identifier(&code[index + "mod".len()..]).to_string())
+        .filter(|name| {
+            !name.is_empty()
+                && layer_of(rule, name).is_none()
+                && !rule.outside_layers.contains(&name.as_str())
+        })
+        .collect()
+}
+
+/// What a path from the crate root refers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reference {
+    /// A top-level module, by name.
+    Module(String),
+    /// A glob of the crate root (`crate::*`): every top-level module at once.
+    Everything,
+    /// `use crate as other;`: later paths through `other` cannot be read.
+    RootAlias,
+}
+
+/// The source with comments removed and the contents of string and character
+/// literals blanked, so a path written in a comment or a message is not code.
+pub fn code_only(source: &str) -> String {
+    let chars: Vec<char> = source.chars().collect();
+    let blank = |character: char| if character == '\n' { '\n' } else { ' ' };
+    let mut code = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let character = chars[i];
+        let next = chars.get(i + 1).copied();
+        let previous = i.checked_sub(1).map(|p| chars[p]);
+        if character == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                code.push(' ');
+                i += 1;
+            }
+        } else if character == '/' && next == Some('*') {
+            // block comments nest in Rust
+            let mut nesting = 0;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    nesting += 1;
+                    code.push_str("  ");
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    nesting -= 1;
+                    code.push_str("  ");
+                    i += 2;
+                    if nesting == 0 {
+                        break;
+                    }
+                } else {
+                    code.push(blank(chars[i]));
+                    i += 1;
+                }
+            }
+        } else if character == 'r'
+            && matches!(next, Some('"' | '#'))
+            && !previous.is_some_and(|p| is_identifier_char(p) && p != 'b')
+            && chars[i + 1..].iter().find(|&&c| c != '#') == Some(&'"')
+        {
+            // raw string: r"...", r#"..."#, br"..."
+            let hashes = chars[i + 1..].iter().take_while(|&&c| c == '#').count();
+            let closing: Vec<char> = std::iter::once('"')
+                .chain(std::iter::repeat_n('#', hashes))
+                .collect();
+            code.push(' ');
+            i += 2 + hashes;
+            code.push_str(&" ".repeat(1 + hashes));
+            while i < chars.len() && !chars[i..].starts_with(&closing) {
+                code.push(blank(chars[i]));
+                i += 1;
+            }
+            code.push_str(&" ".repeat(closing.len()));
+            i += closing.len();
+        } else if character == '"' {
+            code.push('"');
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' {
+                    code.push(' ');
+                    i += 1;
+                }
+                if i < chars.len() {
+                    code.push(blank(chars[i]));
+                    i += 1;
+                }
+            }
+            code.push('"');
+            i += 1;
+        } else if character == '\'' && next == Some('\\') {
+            // an escaped character literal: '\n', '\'', '\u{7F}'
+            code.push('\'');
+            i += 3;
+            while i < chars.len() && chars[i] != '\'' {
+                i += 1;
+            }
+            code.push_str("  '");
+            i += 1;
+        } else if character == '\'' && chars.get(i + 2) == Some(&'\'') {
+            code.push_str("' '");
+            i += 3;
+        } else {
+            // anything else, a lifetime ('a) included
+            code.push(character);
+            i += 1;
+        }
+    }
+    code
 }
 
 fn is_identifier_char(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// Whether `path` starts at `index` of `code` as a whole path segment (not the end
-/// of a longer name such as `my_crate::`).
-fn starts_segment(code: &str, index: usize) -> bool {
-    !code[..index]
-        .chars()
-        .next_back()
-        .is_some_and(is_identifier_char)
+/// The byte indices where `word` appears as a whole identifier.
+fn word_indices<'a>(code: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    code.match_indices(word)
+        .map(|(index, _)| index)
+        .filter(move |&index| {
+            let before = code[..index].chars().next_back();
+            let after = code[index + word.len()..].chars().next();
+            !before.is_some_and(is_identifier_char) && !after.is_some_and(is_identifier_char)
+        })
+}
+
+/// Whether `word` appears as a whole identifier (an external crate's name, used
+/// in a path, an import, an alias or `extern crate`).
+fn names_word(code: &str, word: &str) -> bool {
+    word_indices(code, word).next().is_some()
 }
 
 fn leading_identifier(text: &str) -> &str {
@@ -185,45 +344,103 @@ fn leading_identifier(text: &str) -> &str {
     &text[..end]
 }
 
-/// The top-level modules named after the crate root: `crate::a::...`, the items of
-/// `crate::{a::x, b}`, and `super::` chains long enough to climb from a file of
-/// this `depth` to the crate root (`super::super::a` in `render/lines.rs`).
-pub fn referenced_top_level_modules(code: &str, depth: usize) -> Vec<String> {
-    let mut names = Vec::new();
-    for (index, _) in code.match_indices("crate::") {
-        if !starts_segment(code, index) {
-            continue;
-        }
-        let rest = &code[index + "crate::".len()..];
-        if let Some(group) = rest.strip_prefix('{') {
-            names.extend(grouped_items(group).into_iter().map(str::to_string));
-        } else {
-            names.push(leading_identifier(rest).to_string());
+/// How many inline `mod name { ... }` blocks enclose each byte of `code` (they
+/// make a `super::` chain need one more step to reach the crate root).
+fn inline_depths(code: &str) -> Vec<usize> {
+    let mut depths = vec![0; code.len() + 1];
+    let mut open: Vec<bool> = Vec::new();
+    let mut inside = 0;
+    for (index, character) in code.char_indices() {
+        depths[index] = inside;
+        match character {
+            '{' => {
+                let before = code[..index].trim_end();
+                let name = before
+                    .rsplit(|c: char| !is_identifier_char(c))
+                    .next()
+                    .unwrap_or("");
+                let before_name = before[..before.len() - name.len()].trim_end();
+                let is_module = !name.is_empty()
+                    && before_name.ends_with("mod")
+                    && !before_name[..before_name.len() - 3]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_identifier_char);
+                open.push(is_module);
+                inside += usize::from(is_module);
+            }
+            // closing a module block leaves one level of inline modules
+            '}' => inside -= usize::from(open.pop() == Some(true)),
+            _ => {}
         }
     }
-    for (index, _) in code.match_indices("super::") {
-        if !starts_segment(code, index) {
+    depths[code.len()] = inside;
+    depths
+}
+
+/// What the paths from the crate root name: `crate::a::...`, the items of
+/// `crate::{a::x, b}`, globs, `use crate as`, and `super::` chains long enough to
+/// climb to the crate root from a file of this `depth` (inline modules count).
+pub fn references(code: &str, depth: usize) -> Vec<Reference> {
+    let mut found = Vec::new();
+    let classify = |rest: &str, found: &mut Vec<Reference>| {
+        let rest = rest.trim_start();
+        if rest.starts_with('*') {
+            found.push(Reference::Everything);
+        } else if let Some(group) = rest.strip_prefix('{') {
+            for item in grouped_items(group) {
+                if item.trim_start().starts_with('*') {
+                    found.push(Reference::Everything);
+                } else {
+                    found.push(Reference::Module(leading_identifier(item).to_string()));
+                }
+            }
+        } else {
+            found.push(Reference::Module(leading_identifier(rest).to_string()));
+        }
+    };
+    for index in word_indices(code, "crate") {
+        let rest = code[index + "crate".len()..].trim_start();
+        if let Some(path) = rest.strip_prefix("::") {
+            classify(path, &mut found);
+        } else if rest
+            .strip_prefix("as")
+            .is_some_and(|after| !after.chars().next().is_some_and(is_identifier_char))
+        {
+            found.push(Reference::RootAlias);
+        }
+    }
+    let depths = inline_depths(code);
+    for index in word_indices(code, "super") {
+        // only the start of a chain
+        if code[..index].trim_end().ends_with("::") {
             continue;
         }
         let mut rest = &code[index..];
         let mut climbs = 0;
-        while let Some(next) = rest.strip_prefix("super::") {
+        while let Some(next) = rest.strip_prefix("super") {
+            let Some(next) = next.trim_start().strip_prefix("::") else {
+                break;
+            };
             climbs += 1;
-            rest = next;
+            rest = next.trim_start();
         }
-        // a chain that reaches the crate root names a top-level module next
-        if climbs >= depth {
-            names.push(leading_identifier(rest).to_string());
+        // a chain that reaches the crate root names top-level modules next
+        if climbs >= depth + depths[index] {
+            classify(rest, &mut found);
         }
     }
-    names.retain(|name| !name.is_empty() && name != "self");
-    names.sort();
-    names.dedup();
-    names
+    found.retain(|reference| match reference {
+        Reference::Module(name) => !name.is_empty() && name != "self",
+        _ => true,
+    });
+    found.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    found.dedup();
+    found
 }
 
-/// The leading identifier of each top-level item of a `{...}` group (the text
-/// after the opening brace).
+/// The text of each top-level item of a `{...}` group (the text after the opening
+/// brace).
 fn grouped_items(group: &str) -> Vec<&str> {
     let mut items = Vec::new();
     let mut nesting = 0;
@@ -232,27 +449,19 @@ fn grouped_items(group: &str) -> Vec<&str> {
         match character {
             '{' => nesting += 1,
             '}' if nesting == 0 => {
-                items.push(leading_identifier(&group[item_start..index]));
+                items.push(&group[item_start..index]);
                 break;
             }
             '}' => nesting -= 1,
             ',' if nesting == 0 => {
-                items.push(leading_identifier(&group[item_start..index]));
+                items.push(&group[item_start..index]);
                 item_start = index + 1;
             }
             _ => {}
         }
     }
-    items.retain(|item| !item.is_empty());
+    items.retain(|item| !item.trim().is_empty());
     items
-}
-
-/// Whether the code names an external crate: `krate::...` or `use krate;`.
-fn names_crate(code: &str, krate: &str) -> bool {
-    let path = format!("{krate}::");
-    code.match_indices(&path)
-        .any(|(index, _)| starts_segment(code, index))
-        || code.contains(&format!("use {krate};"))
 }
 
 /// Module depth of a file, from its path inside the source directory.
@@ -312,35 +521,73 @@ mod tests {
         violations_in_source(RULE, module, depth, source, "file.rs")
     }
 
+    fn modules(names: &[&str]) -> Vec<Reference> {
+        names
+            .iter()
+            .map(|name| Reference::Module(name.to_string()))
+            .collect()
+    }
+
     #[test]
     fn plain_and_grouped_crate_paths_are_found() {
         let code = "use crate::render::Viewpoint;\nuse crate::{debug::DebugLines, scene};\n\
                     let x = crate::app::run();";
         assert_eq!(
-            referenced_top_level_modules(code, 1),
-            ["app", "debug", "render", "scene"]
+            references(code, 1),
+            modules(&["app", "debug", "render", "scene"])
         );
     }
 
     #[test]
     fn grouped_imports_over_several_lines_are_found() {
         let code = "use crate::{\n    render::{GpuContext, Renderer},\n    scene::Scene,\n};";
-        assert_eq!(referenced_top_level_modules(code, 1), ["render", "scene"]);
+        assert_eq!(references(code, 1), modules(&["render", "scene"]));
     }
 
     #[test]
     fn longer_names_ending_in_crate_are_not_paths() {
-        assert!(referenced_top_level_modules("my_crate::scene::x", 1).is_empty());
+        assert!(references("my_crate::scene::x", 1).is_empty());
+        assert!(references("pub(crate) fn f() {}", 1).is_empty());
     }
 
     #[test]
     fn super_chains_that_reach_the_root_count() {
         // in render/lines.rs (depth 2) `super::` is render, `super::super::` the root
-        assert!(referenced_top_level_modules("use super::renderer::X;", 2).is_empty());
+        assert!(references("use super::renderer::X;", 2).is_empty());
         assert_eq!(
-            referenced_top_level_modules("use super::super::scene::X;", 2),
-            ["scene"]
+            references("use super::super::scene::X;", 2),
+            modules(&["scene"])
         );
+    }
+
+    #[test]
+    fn inline_modules_add_a_level() {
+        // in render/mod.rs, inside `mod tests`, `super::` is render: not the root
+        let code = "mod tests {\n    use super::ui::X;\n}";
+        assert!(references(code, 1).is_empty());
+        // two steps from inside `mod tests` of render/mod.rs reach the root
+        let code = "mod tests {\n    use super::super::scene::X;\n}";
+        assert_eq!(references(code, 1), modules(&["scene"]));
+        // outside the block the depth is back to the file's
+        let code = "mod tests { }\nuse super::scene::X;";
+        assert_eq!(references(code, 1), modules(&["scene"]));
+    }
+
+    #[test]
+    fn globs_and_aliases_of_the_root_are_reported() {
+        assert_eq!(references("use crate::*;", 2), [Reference::Everything]);
+        assert_eq!(
+            references("use super::super::*;", 2),
+            [Reference::Everything]
+        );
+        assert_eq!(references("use crate::{render, *};", 2).len(), 2);
+        assert_eq!(references("use crate as root;", 2), [Reference::RootAlias]);
+        // a glob of the own module is fine
+        assert!(references("mod tests {\n    use super::*;\n}", 1).is_empty());
+        assert!(references("use super::*;", 2).is_empty());
+
+        assert_eq!(violations("render", 2, "use super::super::*;").len(), 1);
+        assert_eq!(violations("render", 2, "use crate as root;").len(), 1);
     }
 
     #[test]
@@ -371,25 +618,44 @@ mod tests {
     }
 
     #[test]
-    fn comment_lines_are_ignored() {
+    fn comments_and_strings_are_not_code() {
         let source = "//! The renderer knows nothing of `crate::scene::Scene`.\n\
-                      // crate::app::run\nfn f() {}";
+                      let x = 1; // crate::app::run\n\
+                      /* crate::app /* nested crate::scene */ still a comment wgpu:: */\n\
+                      let message = \"crate::app::run and wgpu::Device\";\n\
+                      let raw = r#\"crate::scene \"quoted\" wgpu\"#;\n\
+                      let quote = '\"'; let lifetime: &'static str = \"\";\n\
+                      fn f() {}";
         assert!(violations("render", 1, source).is_empty());
+        assert!(
+            violations("scene", 1, source).is_empty(),
+            "wgpu in text is not code"
+        );
+        // and code after all of it is still read
+        let source = format!("{source}\nuse crate::app::X;");
+        assert_eq!(violations("render", 1, &source).len(), 1);
     }
 
     #[test]
     fn presentation_and_tools_may_not_name_wgpu_or_winit() {
-        let found = violations("scene", 1, "fn f(device: &wgpu::Device) {}");
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("`wgpu`"));
+        let cases = [
+            "fn f(device: &wgpu::Device) {}",
+            "use wgpu as gpu;",
+            "extern crate wgpu;",
+            "use {wgpu};",
+            "use winit::event::WindowEvent;",
+        ];
+        for source in cases {
+            assert_eq!(violations("scene", 1, source).len(), 1, "{source}");
+        }
         assert_eq!(
             violations("debug", 1, "use winit::event::WindowEvent;").len(),
             1
         );
         assert!(violations("render", 1, "fn f(device: &wgpu::Device) {}").is_empty());
         assert!(violations("app", 1, "use winit::event_loop::EventLoop;").is_empty());
-        // a longer name that ends in wgpu is another crate
-        assert!(violations("scene", 1, "use my_wgpu::X;").is_empty());
+        // a longer name that contains wgpu is another crate
+        assert!(violations("scene", 1, "use my_wgpu::X; use wgpu_types::Y;").is_empty());
     }
 
     #[test]
@@ -405,7 +671,19 @@ mod tests {
         let found = check_module(RULE, Path::new("src"), "physics", &[]);
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("belongs to no layer"));
-        assert!(check_module(RULE, Path::new("src"), "main", &[]).is_empty());
+        assert!(check_module(RULE, Path::new("src"), "shader_tests", &[]).is_empty());
+    }
+
+    #[test]
+    fn the_crate_root_declares_only_layered_modules() {
+        let source = "mod app;\nmod render;\n#[cfg(test)]\nmod shader_tests;\n\
+                      mod physics { pub fn step() {} }\nmod audio_mixer;\nfn main() {}";
+        assert_eq!(
+            unlayered_root_modules(RULE, source),
+            ["physics", "audio_mixer"]
+        );
+        // modules nested inside a layered inline module are that module's business
+        assert!(unlayered_root_modules(RULE, "mod app { mod helpers {} }").is_empty());
     }
 
     #[test]
@@ -422,6 +700,7 @@ mod tests {
         assert!(
             RULE.outside_layers
                 .iter()
+                .chain([&RULE.entry])
                 .all(|module| !all.contains(module))
         );
     }

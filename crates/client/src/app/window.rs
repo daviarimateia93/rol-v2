@@ -1,5 +1,5 @@
 //! The interactive mode: a window, mouse and keyboard, time from the clock.
-//! Input is applied here, before the frame's update (docs/CONVENTIONS.md, section 7).
+//! Input is applied here, before the frame's update (docs/CONVENTIONS.md, section 7.1).
 
 use std::sync::Arc;
 use std::time::Instant;

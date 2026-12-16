@@ -3,7 +3,7 @@
 //! (verification mode, acceptance tests) both use it, so they draw exactly the
 //! same thing; they only differ in where the image goes and where time comes from.
 //!
-//! The phases of a frame (docs/CONVENTIONS.md, section 7), in order:
+//! The phases of a frame (docs/CONVENTIONS.md, section 7.1, rule 3), in order:
 //! 1. **input**: applied to the cameras by the caller (the window);
 //! 2. **update**: [`Session::update`] advances the world to a time;
 //! 3. **extract**: [`Session::render`] builds the frame's plain render data (a
@@ -19,7 +19,7 @@ use glam::{Vec2, Vec3};
 use crate::debug::stats::{FrameReport, FrameTimes, write_overlay};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::text::GLYPH_SIZE;
-use crate::render::{GpuContext, Lighting, RenderFrame, Renderer};
+use crate::render::{GpuContext, RenderFrame, Renderer};
 use crate::scene::{Cameras, Scene};
 
 /// Debug text color, linear RGB.
@@ -31,7 +31,6 @@ pub struct Session {
     renderer: Renderer,
     pub scene: Scene,
     pub cameras: Cameras,
-    lighting: Lighting,
     lines: DebugLines,
     text: DebugText,
     text_scale: u32,
@@ -53,7 +52,6 @@ impl Session {
             renderer: Renderer::new(&context.device, &context.queue, color_format, width, height),
             scene: Scene::default(),
             cameras: Cameras::default(),
-            lighting: Lighting::default(),
             lines: DebugLines::default(),
             text: DebugText::default(),
             text_scale,
@@ -142,7 +140,7 @@ impl Session {
             queue,
             &RenderFrame {
                 viewpoint: self.cameras.active().viewpoint(),
-                lighting: &self.lighting,
+                lighting: &self.scene.lighting,
                 meshes: &self.scene.objects,
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),

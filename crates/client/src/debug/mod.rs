@@ -1,5 +1,5 @@
 //! Layer 2, tools: developer debug tools built on the renderer (docs/CONVENTIONS.md,
-//! section 7). Debug lines, debug text and frame statistics.
+//! section 7.1). Debug lines, debug text and frame statistics.
 //!
 //! Everything here is *immediate mode*: any code adds shapes or text during a
 //! frame, the renderer draws them, and the collectors are cleared for the next
