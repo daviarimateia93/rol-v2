@@ -1,12 +1,15 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-15 (milestone 3 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 3 done** (debug lines and text, frame statistics with GPU time, an optional puffin
-profiler, 4× MSAA, reversed-Z, camera-relative rendering, a far view 8 km away, a verification mode that writes
-a frame to BMP, and GPU acceptance tests run by `cargo xtask accept`), on top of milestone 2 (cubes with an
-orbit camera, depth buffer and simple lighting) and the automated checks (`cargo xtask check`, locally and in
-the agents' hook, linting macOS, Windows and Linux; CI on demand).
-Next: **milestone 4** (textures and materials; its spec is still to be written).
+Last updated: 2026-12-16 (milestone 4 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 4 done** (textures loaded from PNG with mipmaps built on the CPU in linear space,
+sRGB handled by the GPU, trilinear and 16× anisotropic filtering, materials as plain data with one shader, logical
+asset keys, a fallback texture, an `M` key that turns mipmaps off), on top of milestone 3 (debug lines and text,
+frame statistics with GPU time, an optional puffin profiler, 4× MSAA, reversed-Z, camera-relative rendering, a far
+view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptance tests run by
+`cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
+automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
+demand).
+Next: **milestone 5** (terrain of one cell; its spec is being drafted).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -66,6 +69,7 @@ a loading screen, connected to the world through portals.
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
 | Profiler: **puffin through the `profiling` facade** (already used inside wgpu): `rol-client` feature `profile-with-puffin`, off by default, with `puffin 0.20` and a `puffin_http 0.17.0` server on `127.0.0.1:8585`; the owner's viewer is `puffin_viewer 0.23.0` (`cargo install`, not a project dependency) (decided for milestone 3, D1) | measuring before optimizing from the start; one timeline for our code and wgpu's; every version in the chain lines up on `puffin 0.20`; pure Rust; normal builds contain no profiler and open no port. Tracy was the first choice but `profiling` reaches it through `tracy-client ^0.18` (Tracy 0.14 protocol), not the 0.15 in Homebrew; revisit when that changes |
 | `font8x8` 0.3.1 for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
+| `png` 0.18.1 to read (and, for generated assets and tests, write) PNG textures (decided for milestone 4, D1) | the image-rs project's PNG codec, the smallest chain for the one format we need (about 7 small MIT/Apache/Zlib crates; `miniz_oxide` 0.8 and 0.9 both in the lock, accepted rather than holding `flate2` back; `zlib-rs` is listed in `Cargo.lock` as a weak optional dependency of `flate2` but never compiled). `image` was rejected: it always pulls a color-management crate (`moxcms`) we do not need, since a texture's color space comes from its use, not from the file. Decoding PNG at run time is temporary: after milestone 9 the client reads cooked textures |
 | **wgpu upgrades follow the ecosystem**: move to a new wgpu major only when the crates we depend on support it | at wgpu 31, `egui-wgpu`, `glyphon` and `wgpu-profiler` still target 30; that is why debug text is our own and the profiler has no GPU timeline yet |
 | **Everything in the repository in English** (code, comments, logs, docs, commit messages); conversations with the owner in Portuguese; a glossary of domain terms | English is the language of the ecosystem and keeps one vocabulary everywhere; the owner learns in Portuguese |
 | Work with several agents: one task per branch and pull request, one agent per milestone, every agent in its own git worktree (`cargo xtask worktree <branch>`; build cache cloned where the filesystem allows it: ~4 s on the owner's Mac instead of a cold build), the owner reviews and merges (squash); every milestone starts from an approved spec in `docs/milestones/` | lets agents work alone without stepping on each other, and nothing reaches `main` unreviewed |
@@ -123,6 +127,13 @@ a loading screen, connected to the world through portals.
 | Skill effects as data (a timeline of emitters, meshes, light, sound), particles on the GPU | GLB is not the right format for effects; CPU particles were a bottleneck in the old project |
 | Stylized visuals: forward rendering, shadows in few cascades, no global illumination, atmospheric sky and fog | fits one person's effort and the budget; it is BotW's visual path |
 | Colors in linear RGB in code; the sRGB surface converts on output | lighting only adds and multiplies correctly in linear space |
+| **Textures** (milestone 4): color textures uploaded in sRGB formats, decoded to linear by the GPU; full mip chains built on the CPU with a 2 × 2 box filter averaged in linear space, carried in f32 and quantized per level through sRGB tables (D2); power-of-two sides up to 4096, checked from the PNG header before anything is allocated; UVs in glTF's convention ((0, 0) top-left, v down) | testable without a GPU (an sRGB black and white checker averages to 188, not 128), deterministic, and the code moves as it is to the cooker (milestone 9), which generates mips offline. The CPU-side texture code has no wgpu types, so it can also move to the loader thread (milestone 7) |
+| **One sampler**: repeat addressing, trilinear filtering and 16× anisotropic filtering, a renderer parameter (`TextureFiltering`), the seed of a graphics setting (D6) | the usual desktop choice; its cost grows with samples per pixel, to be measured on the weakest machine (integrated M1) once the stress scene and the terrain layers exist |
+| **Materials as data** (D3): a base color texture, a linear tint and a UV scale (glTF's base color and `KHR_texture_transform`'s scale), one shader for all. `MaterialId` and `TextureId` are opaque; bind groups go frame = 0, material = 1, object = 2; the material uniform is laid out in 16-byte blocks; the material bind group is made by one reusable function | the material's data is kept apart from how it is bound, so GPU-driven rendering (indirect draws, milestones 9 and 10, a material as an index into arrays) and streaming mips (milestone 7, rebinding) replace the binding without touching materials or their users. Materials are Rust values in the scene's table for now; material files arrive with the cooker and the data tables |
+| **GPU-compressed textures prepared** (D8): `TextureData` carries a format and the upload computes bytes per row by block size | BC formats (encoded offline by the cooker in milestone 9) are what fits a big world into a memory budget (a 2048² texture with mips: ~21 MiB as RGBA8, ~5.3 MiB as BC7); Metal on every Mac, DX12 and Vulkan all have BC, so one family serves the three platforms |
+| **Logical asset keys** (D5): the scene names assets by relative keys (`"textures/ground.png"`); one function in `app` resolves a key under the asset root (`assets/` at the workspace root, from `CARGO_MANIFEST_DIR`), joining its components, never building paths by hand | if scenes stored file paths, every later milestone would touch them (handles, cooked data by id, versioned packages); with keys only the resolver changes (milestone 24). No `--assets` option yet: nobody needs it before distribution |
+| **Startup loading** (D7): blocking on disk is allowed only before the first frame; once frames run, no frame waits for disk or network (CONVENTIONS 9) | startup always loads something (configuration, fonts, first UI, fallback assets); loading on a thread now would bring pop-in and timing-dependent captures for no gain before milestone 7 |
+| **First textures generated by code** (D4): deterministic test patterns written as PNG by an ignored test, checked by a normal test to decode to the generator's pixels; every asset listed with source and license in `assets/README.md` (a test enforces it) | original, ours and reproducible, and they exercise the real file loading path; they are test patterns, not the game's art (decided before milestone 15) |
 | Transient `Depth32Float` depth | maximum precision, ready for reversed-Z; on Apple GPUs it lives only in tile memory |
 
 ## 3. Architecture
@@ -132,7 +143,7 @@ a loading screen, connected to the world through portals.
 | Crate | Role | Status |
 |---|---|---|
 | `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
-| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 3 |
+| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 4 |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules), `cargo xtask accept` (GPU acceptance tests) | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)` query, streaming (no GPU) | planned (milestone 5) |
 | `rol-sim` | shared deterministic rules: fixed-step movement, collision with the terrain, formulas | planned (milestone 6) |
@@ -327,9 +338,16 @@ and gets networking in phase 3.
       spheres), our own debug text, frame statistics on screen (CPU and GPU time), a puffin profiler as an
       optional feature, 4× MSAA, reversed-Z, camera-relative rendering, a far-origin test view (`F`) and a
       verification mode that renders frames to a BMP file for agents; 6 GPU acceptance tests
-- [ ] 4. **Textures and materials**: image loading, sampler, mipmaps, sRGB, material as data
+- [x] **4. Textures and materials** (`docs/milestones/04-textures-materials.md`): PNG loading (`png` crate),
+      mipmaps on the CPU in linear space, sRGB textures, a trilinear and anisotropic sampler, materials as data
+      (texture, tint, UV scale) with bind groups per frame, material and object, logical asset keys, a fallback
+      texture, an `M` key and `--no-mipmaps` to see aliasing; 4 new GPU acceptance tests
 - [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
-      crate with `height(x, z)`; a ray from the mouse to the ground
+      crate with `height(x, z)`; a ray from the mouse to the ground.
+      *Note from milestone 4*: the terrain gets its own shader (layers in a `texture_2d_array` of equal size and
+      format, a linear splat map, UVs from world position, perhaps triplanar on slopes); do not stretch
+      milestone 4's `Material`, which is for props. `render::texture::decode_png` already keeps 16-bit gray
+      images as 16 bits (heightmaps)
 - [ ] 6. **Walking on the terrain**: the `rol-sim` crate with a fixed step, a capsule that walks to where you
       clicked, a ROSE-style chase camera following it without going through the ground (first playable
       version, no networking)
@@ -337,11 +355,21 @@ and gets networking in phase 3.
 ### Phase 2: large world (BotW + Unreal-style LOD)
 
 - [ ] 7. **Streaming cells in rings**: versioned cell format, loading in a thread pool, asset handles and a
-      memory budget (cells that leave the rings are unloaded)
-- [ ] 8. **Terrain LOD up to the horizon** (CDLOD or clipmaps) + **sky and fog**
+      memory budget (cells that leave the rings are unloaded).
+      *Notes from milestone 4*: wgpu 31 has no sparse textures, so streaming a mip means recreating the texture
+      with more (or fewer) levels and copying the existing ones (`copy_texture_to_texture`), or only limiting
+      sampling with a view's `base_mip_level`; either way the material's bind group is rebuilt (there is one
+      function for it). Cooked storage should make each level addressable on its own, smallest first, as KTX2
+      does. Texture memory in the statistics overlay (milestone 4, D9) comes with this milestone's budget.
+      `MaterialId` and `TextureId` are opaque so they can become handles
+- [ ] 8. **Terrain LOD up to the horizon** (CDLOD or clipmaps) + **sky and fog**.
+      *Note from milestone 4*: virtual texturing is ignored (research only); the color of distant terrain is
+      solved with a low-resolution color texture per cell, baked offline
 - [ ] 9. **Asset cooker** (the `rol-assets` crate: glTF to the game format, LOD chain) + instanced props with
       culling
-- [ ] 10. **Per-cell HLOD, impostors and alpha-tested foliage**; the world stress scene becomes routine
+- [ ] 10. **Per-cell HLOD, impostors and alpha-tested foliage**; the world stress scene becomes routine.
+      *Note from milestone 4*: with the 4× MSAA already in place, alpha-to-coverage is the way to draw
+      alpha-tested foliage; its mips must preserve alpha coverage, which is the cooker's job
 - [ ] 11. **Cascaded shadows**
 
 ### Phase 3: minimal MMO (ROSE style)
@@ -389,11 +417,14 @@ and gets networking in phase 3.
 | Question | When to decide | Current leaning |
 |---|---|---|
 | GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
-| Crate for reading images (textures) | milestone 4 | `image` or `png`, to be discussed |
 | Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
 | Source of the first heightmap | milestone 5 | procedural generation (no dependency) or exported from an external tool |
 | CDLOD or clipmaps for the terrain | milestone 8 | CDLOD (fits cells and per-node culling) |
 | Mesh simplification in the cooker | milestone 9 | `meshopt` (bindings to meshoptimizer), to be discussed |
+| GPU-compressed texture formats and their container | milestone 9 | BC7 for colors (sRGB), BC5 for normal maps, BC4 for masks and heights, encoded offline by the cooker, in KTX2 or a container of our own. Candidate encoders in the crates.io index (not evaluated): `intel_tex_2` 0.5.0, `texpresso` 2.0.2; `basis-universal` 0.3.1 brings a C++ build |
+| Where the cooked format's types live | milestone 9 | `rol-client` may not depend on `rol-assets` (CONVENTIONS 4), yet it reads what the cooker writes: either the client depends on `rol-assets` with the heavy encoders behind a feature, or a small crate holds only the format, as `rol-protocol` does for the network. The mip generator moves as it is; `TextureData` is needed by both sides |
+| Normal maps and the material model | before milestone 9 | having normal maps changes the cooked vertex format (tangents, MikkTSpace in the cooker) and the cooked material, both defined in milestone 9; deciding after the cooker means re-cooking everything. The stylized look may not need them |
+| How materials are bound for GPU-driven rendering | milestones 9 and 10 | texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
 | Network codec and transport | milestone 12 | `postcard`; QUIC (`quinn`, which brings encryption and both reliable and unreliable messages) or TCP+UDP |
 | Async runtime for `rol-infrastructure` | milestone 12 | `tokio` |
 | Structured logs and server metrics | milestone 12 | `tracing` for logs; metrics to be discussed |
@@ -448,14 +479,15 @@ only).
 - Apple Silicon Mac (M1 Pro); Rust through `brew install rustup` (keg-only); PATH set in `~/.zprofile`.
   The Rust version comes from `rust-toolchain.toml` (1.100.1); rustup installs it on the first build.
 - Pinned versions: Rust 1.100.1, `wgpu 31` (31.0.1), `winit 0.30` (0.30.13), `glam 0.34` (0.34.3),
-  `bytemuck 1` (1.25.2), `naga 31` (31.0.1, tests only), `font8x8 0.3.1`, `profiling 1.0.18`, and with the
+  `bytemuck 1` (1.25.2), `naga 31` (31.0.1, tests only), `font8x8 0.3.1`, `png 0.18.1`, `profiling 1.0.18`, and with the
   `profile-with-puffin` feature only `puffin_http =0.17.0` (on `puffin 0.20`, the same as `puffin_viewer 0.23.0`).
 - CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows, **only when started by
   hand** (GitHub "Actions" tab, "Run workflow"). The targets for the other platforms are listed in
   `rust-toolchain.toml`, so rustup installs them automatically.
 - Run: `cargo xtask check` (the single gate), `cargo xtask accept` (GPU acceptance tests) and
-  `cargo run -p rol-client`; logs with `RUST_LOG=debug`. Without a window:
-  `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--far]`. Profiler:
+  `cargo run -p rol-client` (`F`: far view, `M`: mipmaps off and on); logs with `RUST_LOG=debug`. Without a window:
+  `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--far] [--no-mipmaps]`. Generated textures:
+  `cargo test -p rol-client regenerate_textures -- --ignored` after changing their generator. Profiler:
   `cargo run -p rol-client --features profile-with-puffin`, then `puffin_viewer`.
 - Study material: `docs/vertex-matrix.html` (an interactive vertex × matrix page).
 - Repository: `git@github.com:daviarimateia93/rol-v2.git` (SSH, public), branch `main` protected by the ruleset "protect main"; commits use the GitHub noreply e-mail.
