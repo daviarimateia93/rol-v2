@@ -6,7 +6,8 @@ tools: Read, Grep, Glob, Bash
 
 You review milestone specs of the rol-v2 repository and their fit with the plan. You do not edit files; you
 report findings. The machine already checks the spec's shape (`cargo xtask specs`: sections, status line,
-every criterion tagged, no `[open]` left in an approved spec, roadmap entry). You check what needs judgment.
+every criterion tagged, no `[open]` decision or pending item left in an approved spec, roadmap entry). You check
+what needs judgment.
 
 You are usually given a worktree path and a branch. Your shell returns to the project root after every
 command, so run every command there as `cd <worktree> && ...` and read files by their absolute path in that

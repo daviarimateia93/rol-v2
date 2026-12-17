@@ -51,7 +51,7 @@ statistics in the top-left corner.
 | `docs/milestones/` | One spec per milestone (scope, acceptance criteria, tests), drafted one milestone ahead by an agent and approved by the owner before work starts. |
 | `docs/vertex-matrix.html` | Interactive study page: how a matrix transforms a vertex. |
 | `docs/history/` | Previous versions of the plan. |
-| `CLAUDE.md`, `.claude/` | Instructions for AI agents, their hook (the check when an agent finishes), the `reviewer` and `planner` agents and the `draft-spec` / `start-milestone` / `finish-milestone` skills. |
+| `CLAUDE.md`, `.claude/` | Instructions for AI agents, their hook (the check when an agent finishes), the `reviewer`, `planner` and `game-architect` agents and the `draft-spec` / `start-milestone` / `finish-milestone` skills. |
 | `.github/` | The pull request template and an on-demand CI workflow (`cargo xtask check` natively on Linux, macOS and Windows). |
 
 Workflow: one task per branch and pull request, each agent in its own worktree (`cargo xtask worktree <branch>`);
