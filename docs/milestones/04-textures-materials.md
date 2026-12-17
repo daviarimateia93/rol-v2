@@ -18,11 +18,17 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
    from outside. The UV convention is glTF's (the same as wgpu's texture coordinates): (0, 0) is the top-left of
    the image, `u` grows to the right and `v` downwards, so images load without flipping (the same reason the
    plan chose glTF's axes).
-2. **Image loading** (D1): `render::texture` decodes PNG bytes into a CPU-side `TextureData` (width, height,
-   color space, RGBA8 pixels per mip level), the texture's counterpart of `MeshData`: plain data, testable
-   without a GPU. Any PNG color type (gray, gray with alpha, RGB, RGBA, palette; 8 or 16 bits) is normalized to
-   RGBA8. Bad data (not a PNG, truncated, unsupported) becomes a `Result` with a descriptive error, never a
-   panic (CONVENTIONS 10). Textures have power-of-two sides for now (any other size is refused with a clear
+2. **Image loading** (D1, D8): `render::texture` turns PNG bytes into a CPU-side `TextureData` (width, height,
+   format, pixels per mip level), the texture's counterpart of `MeshData`: plain data, testable without a GPU.
+   Two separate steps: *decoding* a PNG (any color type, 8 or 16 bits, as the file has it; milestone 5 will
+   want 16-bit gray heightmaps) and *turning it into a color texture* (normalized to RGBA8). The image's size
+   is read from its header and a side above 4096 is refused **before** anything is allocated: the decoder's own
+   limit does not cover our RGBA expansion and mip chain. Bad data (not a PNG, truncated, unsupported, too
+   large) becomes a `Result` with a descriptive error, never a panic (CONVENTIONS 10). `TextureData` carries a
+   **format** (`Rgba8Srgb` or `Rgba8Linear` for now; GPU-compressed BC formats are added by the cooker in
+   milestone 9), and the upload computes the bytes per row from the format's block size, so compressed formats
+   arrive without rewriting it (D8). Decoding PNG at run time is temporary: after milestone 9 the client reads
+   cooked textures, and the PNG code serves the cooker, the tests and development. Textures have power-of-two sides for now (any other size is refused with a clear
    error): halving them for mipmaps is then always exact. Alpha is decoded but not used (everything is opaque).
    `TextureData`, decoding and mipmap generation live in their own file with no wgpu types, so moving them to
    milestone 7's loader thread or milestone 9's cooker (`rol-assets`, which may never depend on the renderer) is
@@ -32,32 +38,49 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
    to linear RGB when sampling and the lighting keeps working in linear space (PLAN 2: colors in linear RGB). A
    texture that holds data rather than colors (none yet; normal maps or masks later) is marked linear and
    uploaded as `Rgba8Unorm`.
-4. **Mipmaps** (D2): every texture gets its full mip chain (each level half the size of the previous one, down
-   to 1 × 1). For sRGB textures the averaging is done in **linear** space (decode, average, encode again);
-   averaging the sRGB bytes directly would make distant textures too dark.
+4. **Mipmaps** (D2): every texture gets its full mip chain on the CPU (each level half the size of the previous
+   one, down to 1 × 1, with a 2 × 2 box filter). For sRGB textures the averaging is done in **linear** space;
+   averaging the sRGB bytes directly would make distant textures too dark. The chain is carried in f32 linear
+   from level to level and quantized to 8 bits only when each level is written (re-quantizing at every level
+   accumulates rounding error), and sRGB is decoded through a 256-entry table (a `powf` per channel is slow at
+   our `opt-level = 1`).
 5. **Sampler** (D6): one shared sampler with repeat addressing (so a texture can tile), linear filtering within
-   and between mip levels (trilinear), and the anisotropic filtering chosen in D6. A second sampler, used only
+   and between mip levels (trilinear), and 16× anisotropic filtering (D6), a **parameter** given to the renderer
+   when it is created (the seed of a future graphics setting), not a literal in the code. A second sampler, used only
    while the debug toggle below is on, reads level 0 only (mipmaps off): `lod_max_clamp = 0` and
    `anisotropy_clamp = 1`, because anisotropic filtering at level 0 would still average up to 16 texels and
    partly hide the shimmering the toggle is meant to show. The sampler is bound per frame in group 0 (below), so
    the toggle swaps one binding instead of every material's.
-6. **Materials as data** (D3): `render::Material` holds a base color texture (by id), a linear RGB tint that
+6. **Materials as data** (D3): `render::Material` holds a base color texture (by `TextureId`), a linear RGB tint that
    multiplies it, and a UV scale (how many times the texture repeats across a face). A material without a
    texture uses a built-in 1 × 1 white texture, so a flat color is just a tint. This maps onto glTF's base color
    (`baseColorTexture` × `baseColorFactor`) and the `scale` of the `KHR_texture_transform` extension (core glTF
    has no UV scale), so the cooker of milestone 9 can fill it in. The
    mesh shader samples the texture with the scaled UVs, multiplies by the tint and lights the result as today.
-   Bind groups: group 0 per frame (the globals as today, plus the sampler; the line pipeline shares this
-   layout and simply does not use the sampler), group 1 per object (the model and normal matrices; the color
-   moves to the material), group 2 per material (texture view and a small uniform with tint and UV scale).
-   `MeshInstance` names its material by id instead of carrying a color.
+   The material's **data is kept apart from how it is bound**, so GPU-driven rendering (indirect draws, milestones
+   9 and 10, where a material becomes an index into arrays) can replace the binding without touching materials:
+   `MaterialId` and `TextureId` are opaque newtypes, not bare indices (milestone 7 turns them into handles
+   without changing their users); bind groups go from what changes least to what changes most when draws are
+   sorted by material: group 0 per frame (the globals as today, plus the sampler; the line pipeline shares this
+   layout and simply does not use the sampler), **group 1 per material** (texture view and a small uniform with
+   tint and UV scale) and **group 2 per object** (the model and normal matrices; the color moves to the
+   material), so that when per-object data moves to an instance buffer group 2 simply disappears; and the
+   material uniform is laid out in 16-byte blocks (tint `vec4`, UV scale, padding), so it can later become an
+   element of an array in a storage buffer with the same layout. The material bind group is created by one
+   reusable function, since streaming mips (milestone 7) recreates textures and rebinds them (D8).
+   `MeshInstance` names its material by `MaterialId` instead of carrying a color.
 7. **Registering textures and materials**: the scene holds a **material table** (a list of material
-   descriptions: texture file, tint, UV scale), and a `MaterialId` is simply an index into that table, so the
+   descriptions: texture asset key, tint, UV scale), and a `MaterialId` wraps an index into that table, so the
    scene builds its `MeshInstance`s with no renderer present (as `Scene::default()` does today) and extraction
-   keeps only borrowing them (CONVENTIONS 7.1, rule 1). At startup, before the first frame, the `app` layer
-   reads the texture files (D5), decodes them, and registers the textures and then the materials with the
-   renderer in table order; the renderer's ids must equal the table indices (a test asserts it). The renderer
-   never sees file names; the scene never touches wgpu. When and on which thread the files are read is D7.
+   keeps only borrowing them (CONVENTIONS 7.1, rule 1). Textures are named by
+   **logical asset keys** (D5): relative strings such as `"textures/ground.png"`, not file system paths. One
+   function in `app` resolves a key against the asset root (`assets/` at the workspace root, found from
+   `CARGO_MANIFEST_DIR`), by splitting the key into its components and joining them with `Path::join`
+   (CONVENTIONS 7: no paths built by hand); at milestone 24 only this function changes, to read from packages.
+   At startup, before the first frame (D7), the `app` layer reads the texture files, decodes them, and
+   registers the textures and then the materials with the renderer in table order, in one place used by both
+   the window and the capture mode, so captures stay deterministic; the renderer's ids must equal the table
+   indices (a test asserts it). The renderer never sees asset keys or file names; the scene never touches wgpu.
 8. **Fallback texture**: a texture that fails to load (missing file, bad data) logs an error with the file name
    and the reason, and the material uses a built-in magenta and black checkerboard instead, so the problem is
    visible on screen and the client keeps running.
@@ -83,9 +106,15 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
     still only draws data; the session and the capture path (`render_frames`) take it too, so the acceptance
     test can render both ways, and the verification mode gets a `--no-mipmaps` flag. This lets the owner see
     the shimmering (aliasing) of the distant ground without mipmaps.
-11. **Assets and their licenses** (D4, D5): the texture files live in `assets/textures/` at the workspace root;
+11. **Assets and their licenses** (D4, D5): the texture files live in `assets/textures/` at the workspace root
+    (the patterns generated by code, D4);
     `assets/README.md` lists every asset file with its source and license (CONVENTIONS 8), and a test fails when
     a file in `assets/` is missing from that list.
+
+12. **Startup loading rule** (D7): the milestone's pull request rewrites CONVENTIONS 9 as a permanent, narrow
+    rule, in the same commit as the code (CONVENTIONS 15): "Blocking on disk is allowed only before the first
+    frame (startup). Once frames are running, no frame waits for disk or network; streaming and loading screens
+    load on another thread."
 
 ## Out of scope
 
@@ -101,16 +130,19 @@ them. A missing or broken texture file shows a visible fallback pattern instead 
 - Texture formats other than PNG (JPEG, which glTF also allows, is the cooker's concern in milestone 9).
 - Material files on disk unless D3 chooses them; a material editor (milestone 19).
 - Golden-image tests (first stable renderer milestones: terrain, shadows).
+- Texture memory in the statistics overlay (D9): with milestone 7's GPU memory budget.
+- An `--assets` option or environment variable for the asset root (D5): when distribution needs it (milestone 24).
 
 ## Decisions needed before starting
 
 Each decision lists the draft's options and recommendation, then the **expert view** from an independent review
 by a game-engine specialist against the plan's long-term goals (the `game-architect` review, 2026-12-16), then
-the **owner's choice**. The owner decides: the draft's recommendation, the expert's, or another answer. The scope,
-criteria and tests below are written for the draft's recommendations; where the owner chooses otherwise, they are
-updated together with the answers when the spec is approved.
+the **synthesis**: the recommendation of the agent working with the owner, which weighs the two with the context
+of the conversation (the owner's preferences, keeping the milestone small), and finally the **owner's choice**.
+The owner answered on 2026-12-16 by following the synthesis; the scope, criteria and tests are written for those
+answers.
 
-- **D1. Crate for reading images** [open] (PLAN 5, due at milestone 4). Versions checked in the crates.io index
+- **D1. Crate for reading images** (answered 2026-12-16) (PLAN 5, due at milestone 4). Versions checked in the crates.io index
   on 2026-12-16; none of them depends on wgpu, so they do not tie us to its version.
   - **`png` 0.18.1** (MIT OR Apache-2.0, `rust-version` 1.73): the PNG decoder of the image-rs project, the one
     `image` uses inside. Its chain: `bitflags ^2.0` (2.13.2 is already in our lock), `crc32fast ^1.2.0`
@@ -147,8 +179,9 @@ updated together with the answers when the spec is approved.
     iCCP chunks): that is why `image`'s color management is dead weight. Verified: `png` 0.18.1 needs Rust 1.73;
     `image` 0.25.10 always pulls `moxcms`; `flate2` 1.1.10 and later need `miniz_oxide ^0.9`, so the duplicate
     is real, and accepting it is right (holding `flate2` back is debt that returns at the next `cargo update`).
-  - **Owner's choice**: pending.
-- **D2. Where mipmaps are generated** [open].
+  - **Synthesis**: follow the expert: `png` 0.18.1, the size limit before allocating, decoding separate from the RGBA8 conversion.
+  - **Owner's choice** (2026-12-16): the synthesis (the expert's version).
+- **D2. Where mipmaps are generated** (answered 2026-12-16).
   - **On the CPU when a texture is loaded**: a 2 × 2 box filter in linear space, in plain Rust. Testable without
     a GPU (exact numbers: a black and white sRGB checker averages to sRGB 188, not 128), deterministic, and it
     can move as it is to the cooker (milestone 9), which will run it offline. Costs CPU time at load:
@@ -168,8 +201,9 @@ updated together with the answers when the spec is approved.
     since our own code builds with `opt-level = 1` and a `powf` per channel on a 2048² texture is slow. A 2 × 2
     box on power-of-two sizes never crosses an edge, so it already respects repeat addressing; better filters,
     alpha coverage and normal map renormalization belong to the cooker.
-  - **Owner's choice**: pending.
-- **D3. How materials are described** [open].
+  - **Synthesis**: follow the expert: the CPU, with the f32 chain and the sRGB table; it is the draft's choice with better details.
+  - **Owner's choice** (2026-12-16): the synthesis (CPU, f32 chain, sRGB table).
+- **D3. How materials are described** (answered 2026-12-16).
   - **As Rust values in the scene** (a table in `scene` of materials: texture file, tint, UV scale), registered
     with the renderer at startup. No new dependency and no new file format to version.
   - **As a file on disk** (for example RON, `ron` 0.12.3, `rust-version` 1.64, needing `serde ^1.0.193` (1.0.230
@@ -194,8 +228,9 @@ updated together with the answers when the spec is approved.
     Correction to the draft: a UV scale is not part of core glTF; it comes from the extension
     `KHR_texture_transform` (which adds `offset`, `rotation` and `scale` to a texture reference, and is what
     Blender exports); verified in the extension's specification.
-  - **Owner's choice**: pending.
-- **D4. Where the first textures come from** [open] (CONVENTIONS 8: original content, source and license of
+  - **Synthesis**: follow the expert: Rust values for the format, plus opaque ids, the material bind group before the object's, and a 16-byte uniform. The most valuable adjustment of the review: it prepares GPU-driven rendering at no cost now.
+  - **Owner's choice** (2026-12-16): the synthesis (the expert's version).
+- **D4. Where the first textures come from** (answered 2026-12-16) (CONVENTIONS 8: original content, source and license of
   every asset recorded; PLAN 6: avoid building on third-party assets).
   - **(a) Generated by code in the repository**: a deterministic generator (in `rol-client`'s tests) draws small
     stylized patterns (256 × 256: the four-quadrant test texture, a ground pattern, a pattern for the spinning
@@ -214,8 +249,9 @@ updated together with the answers when the spec is approved.
   - **Expert view**: **keep (a).** Original and reproducible, and it exercises the real file loading path. These
     are test patterns, not the game's art, and the art style is rightly left for before milestone 15. Keep the
     sizes powers of two and at least 4 × 4: that already matches the 4 × 4 blocks of GPU-compressed formats (D8).
-  - **Owner's choice**: pending.
-- **D5. How the client finds asset files** [open] (three platforms: paths built with `std::path`).
+  - **Synthesis**: (a); the draft and the expert agree.
+  - **Owner's choice** (2026-12-16): (a).
+- **D5. How the client finds asset files** (answered 2026-12-16) (three platforms: paths built with `std::path`).
   - **A path fixed at compile time**: `assets/` at the workspace root, found from `CARGO_MANIFEST_DIR`. Works
     with `cargo run` and `cargo test` from any directory, on every platform; a moved binary would not find
     them, which only matters for distribution (milestone 24, the launcher).
@@ -235,8 +271,9 @@ updated together with the answers when the spec is approved.
     read from a package; no loader changes. A logical key is not a file system path: it is resolved by splitting
     it into components and joining them with `Path::join`, which keeps CONVENTIONS 7 ("no paths built by hand
     with `/`"). Agrees with dropping `include_bytes!`, for the reason given (the error path would never run).
-  - **Owner's choice**: pending.
-- **D6. Anisotropic filtering** [open]. Mipmaps alone blur surfaces seen at a grazing angle (the far ground)
+  - **Synthesis**: follow the expert's reframing in a leaner form: logical asset keys resolved by one function, but with the root fixed for now (no `--assets` option and no environment variable: nobody needs them yet; they arrive when distribution does, milestone 24). The part that matters, the logical key, is in place.
+  - **Owner's choice** (2026-12-16): the synthesis (logical keys, fixed root for now).
+- **D6. Anisotropic filtering** (answered 2026-12-16). Mipmaps alone blur surfaces seen at a grazing angle (the far ground)
   more than needed, because a pixel there covers a long, thin area of the texture; anisotropic filtering takes
   several samples along that area. In wgpu 31 it is `SamplerDescriptor::anisotropy_clamp` (1 to 16; anything
   above 1 requires linear filters everywhere). wgpu enables it on Metal and DX12, and on Vulkan when the device
@@ -253,8 +290,9 @@ updated together with the answers when the spec is approved.
     The debug sampler with `anisotropy_clamp = 1` is right. Verified in wgpu 31: a value above 1 requires linear
     min, mag and mipmap filters (an error otherwise); `wgpu-core` silently uses 1 without the
     `ANISOTROPIC_FILTERING` downlevel flag; Metal applies up to 16 always.
-  - **Owner's choice**: pending.
-- **D7. Reading the texture files before the first frame** [open]. CONVENTIONS 9 says "no disk or network reads
+  - **Synthesis**: follow the expert: 16, as a renderer parameter.
+  - **Owner's choice** (2026-12-16): the synthesis (16, as a parameter).
+- **D7. Reading the texture files before the first frame** (answered 2026-12-16). CONVENTIONS 9 says "no disk or network reads
   on the frame thread; loading happens on another thread", with no exception. In the window, the session (and
   so the renderer) is created inside winit's `resumed` callback on the main thread, which is the frame thread.
   - **(a) Allow a one-time load before the first frame until milestone 7**: the files are read and decoded once
@@ -275,8 +313,9 @@ updated together with the answers when the spec is approved.
     only before the first frame (startup). Once frames are running, no frame waits for disk or network;
     streaming and loading screens load on another thread." Read the files in `app`, in one place used by both the
     window and the capture mode, so captures stay deterministic.
-  - **Owner's choice**: pending.
-- **D8. Prepare for GPU-compressed textures now** [open] (not in the first draft; raised by the expert review).
+  - **Synthesis**: follow the expert: (a) with a permanent, narrow rule instead of a temporary exception; startup loading does not disappear at milestone 7.
+  - **Owner's choice** (2026-12-16): the synthesis ((a), permanent rule; scope item 12).
+- **D8. Prepare for GPU-compressed textures now** (answered 2026-12-16) (not in the first draft; raised by the expert review).
   Textures that stay compressed in GPU memory are what makes a big streamed world fit a memory budget: a
   2048 × 2048 texture with its mips takes about 21 MiB as RGBA8 and about 5.3 MiB as BC7. Verified in wgpu 31:
   Metal enables `TEXTURE_COMPRESSION_BC` on every macOS machine (Apple Silicon and Intel), and desktop DX12 and
@@ -290,14 +329,16 @@ updated together with the answers when the spec is approved.
     has no sparse textures). A few dozen lines; BC then arrives without rewriting the upload.
   - **(b) Nothing now**: milestone 9 adds formats and changes the upload when it needs to.
   - **Expert view**: **(a)**; the cost is small now and the rewrite later touches code that will have grown.
-  - **Owner's choice**: pending.
-- **D9. Texture memory in the statistics overlay** [open] (raised by the expert review). A line such as
+  - **Synthesis**: follow the expert: (a), prepare now; a format enum and the upload by block size are cheap, and BC works on all three targets.
+  - **Owner's choice** (2026-12-16): the synthesis ((a)).
+- **D9. Texture memory in the statistics overlay** (answered 2026-12-16) (raised by the expert review). A line such as
   "textures: 5, 1.4 MiB", about 10 lines and a test.
   - **(a) Yes**: the visible precursor of milestone 7's GPU memory budget, in line with the project's habit of
     measuring before optimizing.
   - **(b) Not now**: keep the milestone minimal; the budget and its display arrive with milestone 7.
   - **Expert view**: optional, the owner's call.
-  - **Owner's choice**: pending.
+  - **Synthesis**: (b), not now: useful, but not this milestone's goal, and the expert called it optional; it comes naturally with milestone 7's memory budget. Keeping the milestone focused.
+  - **Owner's choice** (2026-12-16): the synthesis ((b)).
 
 ## Notes for the plan
 
@@ -350,8 +391,12 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 - The buried cube and the far cube keep their flat colors, so milestone 3's MSAA and far-view acceptance tests
   still pass unchanged. `[accept: acceptance_msaa_smooths_edges]`,
   `[accept: acceptance_far_view_renders_the_far_cube]`
-- PNG files of every color type decode to the expected RGBA8 pixels; bad data returns a descriptive error.
+- PNG files of every color type decode to the expected RGBA8 pixels; bad data, and an image whose header
+  declares a side above 4096, return a descriptive error before anything large is allocated.
   `[check: texture decoding tests]`
+- A texture's format gives the upload its bytes per row (by block size). `[check: texture format tests]`
+- Asset keys resolve to paths under the asset root, built from their components; a key that tries to leave the
+  root (`..`) or is absolute is refused. `[check: asset key tests]`
 - Mipmaps are averaged in linear space and the chain has the right sizes. `[check: mipmap tests]`
 - A texture that cannot be loaded is replaced by the fallback checkerboard, with an error in the log.
   `[check: fallback texture tests]`
@@ -377,12 +422,17 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 
 `cargo xtask check` (no GPU):
 
-- Decoding: small PNGs built in the test (with the D1 crate's encoder) in RGBA, RGB, gray, gray with alpha,
-  palette and 16-bit decode to the expected RGBA8 pixels; empty, truncated or non-PNG bytes and
-  non-power-of-two sizes return errors that name the problem.
+- Decoding: small PNGs built in the test (with the `png` encoder) in RGBA, RGB, gray, gray with alpha, palette
+  and 16-bit decode to the expected pixels, and turn into the expected RGBA8 color texture; empty, truncated or
+  non-PNG bytes, non-power-of-two sizes and a header declaring a side above 4096 return errors that name the
+  problem (the last one without decoding the pixels).
+- Formats: `Rgba8Srgb` and `Rgba8Linear` give 4 bytes per texel and the right bytes per row for each mip level.
+- Asset keys: `"textures/ground.png"` resolves to `<root>/textures/ground.png` on every platform; keys with `..`,
+  an absolute path or an empty component are refused.
 - Mipmaps: a 256 × 256 texture has 9 levels, the last 1 × 1; a uniform texture keeps its color at every level;
   a black and white sRGB checker gives sRGB 188 (linear 0.5) at the next level, not 128; a linear texture is
-  averaged directly.
+  averaged directly; the sRGB table matches the exact sRGB decode for all 256 values; carrying the chain in f32
+  keeps a slow gradient within one step of the exact average at the last levels.
 - Fallback: loading a missing file or bad bytes yields the fallback checkerboard and an error that names the
   file.
 - Cube UVs: every face's UVs span 0 to 1; on each face, `u` grows along the face's right and `v` along its
@@ -405,7 +455,8 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 - **Changed by design**: `vertex_is_tightly_packed` (`render/mesh.rs`) now expects 32 bytes with the UV at
   offset 24, because the vertex gains a UV. `object_layout_matches_wgsl` and
   `normal_matrix_keeps_normals_perpendicular_under_non_uniform_scale` (`render/renderer.rs`) follow the color
-  leaving the object uniform (a mechanical change, same behavior).
+  leaving the object uniform (a mechanical change, same behavior). The mesh pipeline's bind groups are
+  renumbered (material 1, object 2, D3); the layout tests compare structs by name, so they are not affected.
 
 `cargo xtask accept` (GPU; each renders the scene offscreen at a fixed frame and size and checks pixels at
 projected world points, like milestone 3's):
