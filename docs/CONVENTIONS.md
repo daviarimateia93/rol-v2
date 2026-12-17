@@ -197,7 +197,9 @@ Rules that go with the layers:
 
 ## 9. Performance and the frame
 
-- No disk or network reads on the frame thread; loading happens on another thread.
+- Blocking on disk is allowed only before the first frame (startup). Once frames are running, no frame waits for
+  disk or network; streaming and loading screens load on another thread. (Startup always loads something: the
+  configuration, fonts, the first UI, fallback assets; today, the test scene's textures.)
 - Avoid allocating memory every frame in hot loops (reuse buffers).
 - Every feature with a frame cost runs in the stress scene and respects the plan's budget.
 - Optimization comes with measurements before and after.

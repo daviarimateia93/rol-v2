@@ -12,10 +12,11 @@ use crate::scene::ViewMode;
 
 pub const USAGE: &str = "\
 usage: rol-client                                  open the window
-       rol-client --frames <N> --capture <file.bmp> [--far]
+       rol-client --frames <N> --capture <file.bmp> [--far] [--no-mipmaps]
                                                    render N frames offscreen (1/60 s each),
                                                    write the last one as BMP and exit;
-                                                   --far looks at the cube 8 km away";
+                                                   --far looks at the cube 8 km away,
+                                                   --no-mipmaps turns mipmaps off";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -28,6 +29,8 @@ pub struct CaptureOptions {
     pub frames: u32,
     pub path: PathBuf,
     pub view: ViewMode,
+    /// `false` with `--no-mipmaps`: the mipmaps debug toggle off.
+    pub mipmaps: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +57,10 @@ impl fmt::Display for CliError {
             }
             Self::NotBmp(path) => write!(f, "--capture writes a .bmp file, got {path:?}"),
             Self::Repeated(option) => write!(f, "{option} was given twice"),
-            Self::Incomplete => write!(f, "--frames, --capture and --far go together"),
+            Self::Incomplete => write!(
+                f,
+                "--far and --no-mipmaps need --frames and --capture, which go together"
+            ),
         }
     }
 }
@@ -66,6 +72,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut frames = None;
     let mut path = None;
     let mut far = false;
+    let mut no_mipmaps = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str().unwrap_or_default() {
@@ -98,15 +105,22 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                 }
                 far = true;
             }
+            "--no-mipmaps" => {
+                if no_mipmaps {
+                    return Err(CliError::Repeated("--no-mipmaps"));
+                }
+                no_mipmaps = true;
+            }
             _ => return Err(CliError::UnknownOption(arg.to_string_lossy().into_owned())),
         }
     }
     match (frames, path) {
-        (None, None) if !far => Ok(Mode::Window),
+        (None, None) if !far && !no_mipmaps => Ok(Mode::Window),
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
             frames,
             path,
             view: if far { ViewMode::Far } else { ViewMode::Main },
+            mipmaps: !no_mipmaps,
         })),
         _ => Err(CliError::Incomplete),
     }
@@ -165,6 +179,7 @@ mod tests {
             frames: 120,
             path: PathBuf::from("out.bmp"),
             view: ViewMode::Main,
+            mipmaps: true,
         });
         assert_eq!(
             parse_str("--frames 120 --capture out.bmp"),
@@ -180,6 +195,17 @@ mod tests {
         };
         assert_eq!(options.view, ViewMode::Far);
         assert_eq!(options.frames, 1);
+        assert!(options.mipmaps);
+    }
+
+    #[test]
+    fn no_mipmaps_turns_mipmaps_off() {
+        let Ok(Mode::Capture(options)) = parse_str("--frames 1 --no-mipmaps --capture a.bmp")
+        else {
+            panic!("expected a capture");
+        };
+        assert!(!options.mipmaps);
+        assert_eq!(options.view, ViewMode::Main);
     }
 
     #[test]
@@ -215,6 +241,11 @@ mod tests {
             ("--frames 2", CliError::Incomplete),
             ("--capture a.bmp", CliError::Incomplete),
             ("--far", CliError::Incomplete),
+            ("--no-mipmaps", CliError::Incomplete),
+            (
+                "--frames 2 --no-mipmaps --no-mipmaps --capture a.bmp",
+                CliError::Repeated("--no-mipmaps"),
+            ),
             ("--fast", CliError::UnknownOption("--fast".into())),
         ];
         for (args, expected) in cases {

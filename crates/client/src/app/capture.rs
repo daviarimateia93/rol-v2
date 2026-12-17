@@ -33,11 +33,13 @@ pub struct Capture {
 }
 
 /// Renders frames `0..frames` of `view` at `width` x `height` and returns the last.
+/// `mipmaps: false` renders with the mipmaps debug toggle off.
 pub fn render_frames(
     frames: u32,
     width: u32,
     height: u32,
     view: ViewMode,
+    mipmaps: bool,
 ) -> Result<Capture, String> {
     let context = GpuContext::headless()?;
     let target = OffscreenTarget::new(&context, width, height);
@@ -49,6 +51,7 @@ pub fn render_frames(
         CAPTURE_TEXT_SCALE,
     );
     session.cameras.view = view;
+    session.mipmaps = mipmaps;
     session.make_reproducible();
     for frame in 0..frames {
         let dt = if frame == 0 { 0.0 } else { FIXED_STEP };
@@ -72,11 +75,19 @@ pub fn render_frames(
 /// The verification mode: renders, writes the BMP, reports the result.
 pub fn run_capture(options: &CaptureOptions) -> ExitCode {
     log::info!(
-        "rendering {} frame(s) of the {:?} view offscreen at {CAPTURE_WIDTH}x{CAPTURE_HEIGHT}",
+        "rendering {} frame(s) of the {:?} view offscreen at {CAPTURE_WIDTH}x{CAPTURE_HEIGHT}, \
+         mipmaps {}",
         options.frames,
-        options.view
+        options.view,
+        if options.mipmaps { "on" } else { "off" }
     );
-    let capture = match render_frames(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, options.view) {
+    let capture = match render_frames(
+        options.frames,
+        CAPTURE_WIDTH,
+        CAPTURE_HEIGHT,
+        options.view,
+        options.mipmaps,
+    ) {
         Ok(capture) => capture,
         Err(error) => {
             log::error!("{error}");

@@ -6,8 +6,11 @@
 //! below together and is the only layer above `render` that may use wgpu and
 //! winit types.
 
+pub mod assets;
 pub mod capture;
 pub mod cli;
+#[cfg(test)]
+pub mod generated_textures;
 #[cfg(feature = "profile-with-puffin")]
 mod profiler;
 pub mod session;
