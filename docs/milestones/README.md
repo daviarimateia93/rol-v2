@@ -42,12 +42,25 @@ items. A criterion without a tag is incomplete: `cargo xtask check` reports it.
 ## Open decisions
 
 Each decision the owner must take is its own list item in "Decisions needed before starting", marked `[open]`,
-with the options, the facts behind each one and the drafter's recommendation, then an `Expert view` item (the
-`game-architect` agent's verdict and reasons, judged against the plan's long-term goals) and an
-`Owner's choice: pending.` item. The owner decides: the recommendation, the expert's view or another answer.
-When the owner answers, `[open]` becomes `(answered <date>)` and the owner's choice is written with its reason.
-An approved spec has no `[open]` and no pending choice left. Open questions the expert raises for later
-milestones go to a "Notes for the plan" section, which the milestone's pull request moves into `docs/PLAN.md`.
+with the options, the facts behind each one and up to three views, each written by a different agent, none
+editing another's:
+
+1. the **drafter's recommendation** (`draft-spec`), which looks at the milestone;
+2. the **expert view** (the `game-architect` agent), judged against where the game must end up; a drafter
+   running in the background, which cannot launch agents, writes `Expert view: pending` and the agent that
+   launched it fills it in;
+3. the **synthesis** (the agent working with the owner, in `start-milestone`), which weighs the two with what the
+   conversation knows: the owner's preferences, the size of the milestone, work in progress elsewhere.
+
+Then comes the `Owner's choice` item, pending until the owner answers. The owner may follow any view or answer
+otherwise. A decision raised by the expert may carry only its view and the later ones. When the owner answers,
+`[open]` becomes `(answered <date>)` and the choice is written with its reason; the agent rewrites the scope for
+the answers, and the owner approves that text before the status becomes `Approved`. An approved spec has no
+`[open]` and no pending item left.
+
+Open questions for later milestones and notes for later specs go to the spec's optional "Notes for the plan"
+section; the milestone's pull request moves them into `docs/PLAN.md` (open questions into section 5, notes into
+the later milestone's roadmap entry, where its drafter reads them).
 
 ## Checked by a machine
 
@@ -57,7 +70,8 @@ milestones go to a "Notes for the plan" section, which the milestone's pull requ
 - every section of the template is present (the decisions section may be renamed once answered, as long as it
   starts with "Decisions");
 - every acceptance criterion carries a tag, and `acceptance_...` names are not repeated;
-- an `Approved` or `Done` spec has no `[open]` decision and no pending owner's choice;
+- an `Approved` or `Done` spec has no `[open]` decision and no pending expert view, synthesis or owner's choice,
+  each named by its decision;
 - the milestone is in the roadmap of `docs/PLAN.md`, ticked exactly when the spec is `Done`;
 - every acceptance test named by a `Done` spec still exists in the code.
 
@@ -79,8 +93,9 @@ What this milestone deliberately does not do (and which later milestone does it)
 
 ## Decisions needed before starting
 - **D1. Short name** [open]: the question, the options with the facts behind each one (versions checked,
-  platform support), and the recommendation. Becomes `(answered <date>)` once the owner answers.
+  platform support), and the drafter's recommendation. Becomes `(answered <date>)` once the owner answers.
   - **Expert view**: the `game-architect` agent's verdict (keep, change, reframe or defer) and reasons.
+  - **Synthesis**: added by the agent working with the owner when the decisions are presented.
   - **Owner's choice**: pending. (Then the owner's answer and its reason.)
 
 ## Acceptance criteria
@@ -93,4 +108,8 @@ The automated tests this milestone adds, split into `cargo xtask check` tests (n
 
 ## New concepts
 The concepts the owner will learn here, to be explained in Portuguese in the pull request.
+
+## Notes for the plan
+Optional: open questions for later milestones and notes for later specs, moved into `docs/PLAN.md` by the
+milestone's pull request.
 ```

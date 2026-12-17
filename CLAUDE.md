@@ -34,7 +34,8 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
   and the check passing before every push). Finishing milestone N launches the draft of N+1 (`draft-spec`
   skill, reviewed by the `planner` agent, with an independent expert view from the `game-architect` agent on
   every open decision), so specs stay one milestone ahead (`docs/CONVENTIONS.md`, 13a). Agents never decide
-  design or dependencies in a spec: they are `[open]` decisions for the owner, who chooses.
+  design or dependencies in a spec: they are `[open]` decisions for the owner, who chooses among the drafter's
+  recommendation, the expert view and the synthesis of the agent working with them, or answers otherwise.
 - **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
   to `main`, never merge. The owner reviews and merges. GitHub enforces this on `main` (a ruleset with no
   bypass: no direct push, no force push, pull requests only, squash merge).
