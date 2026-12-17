@@ -11,26 +11,36 @@
 //! 4. **prepare**: the renderer uploads it to the GPU;
 //! 5. **record**: the renderer records the main pass; the caller submits it
 //!    and presents (or reads the image back).
+//!
+//! Before the first frame, [`Session::new`] loads the scene's textures from disk and
+//! registers its materials with the renderer: the only time a frame thread may wait
+//! for the disk (docs/CONVENTIONS.md, section 9).
 
 use std::time::Duration;
 
 use glam::{Vec2, Vec3};
 
+use super::assets::{asset_root, load_texture, or_fallback, register_materials};
 use crate::debug::stats::{FrameReport, FrameTimes, write_overlay};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::text::GLYPH_SIZE;
-use crate::render::{GpuContext, RenderFrame, Renderer};
+use crate::render::{GpuContext, RenderFrame, Renderer, TextureFiltering};
 use crate::scene::{Cameras, Scene};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
 /// Distance of the overlay from the top-left corner, in font pixels.
 pub const TEXT_MARGIN: u32 = 4;
+/// Texture filtering (milestone 4, D6): 16x anisotropic filtering, the usual choice
+/// on desktop GPUs. The seed of a graphics quality setting.
+pub const TEXTURE_FILTERING: TextureFiltering = TextureFiltering { anisotropy: 16 };
 
 pub struct Session {
     renderer: Renderer,
     pub scene: Scene,
     pub cameras: Cameras,
+    /// Debug setting (`M` in the window): `false` turns mipmaps off.
+    pub mipmaps: bool,
     lines: DebugLines,
     text: DebugText,
     text_scale: u32,
@@ -48,10 +58,27 @@ impl Session {
         height: u32,
         text_scale: u32,
     ) -> Self {
+        let (device, queue) = (&context.device, &context.queue);
+        let mut renderer = Renderer::new(
+            device,
+            queue,
+            color_format,
+            width,
+            height,
+            TEXTURE_FILTERING,
+        );
+        let scene = Scene::default();
+        let root = asset_root();
+        register_materials(
+            &scene.materials,
+            |key| or_fallback(load_texture(&root, key)),
+            &mut renderer.registrar(device, queue),
+        );
         Self {
-            renderer: Renderer::new(&context.device, &context.queue, color_format, width, height),
-            scene: Scene::default(),
+            renderer,
+            scene,
             cameras: Cameras::default(),
+            mipmaps: true,
             lines: DebugLines::default(),
             text: DebugText::default(),
             text_scale,
@@ -122,6 +149,7 @@ impl Session {
         self.report.average = self.frame_times.average();
         self.report.worst = self.frame_times.worst();
         self.report.gpu = self.renderer.gpu_time(device);
+        self.report.mipmaps = self.mipmaps;
         write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
         self.lines.clear();
@@ -144,6 +172,7 @@ impl Session {
                 meshes: &self.scene.objects,
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
+                mipmaps: self.mipmaps,
             },
         );
 

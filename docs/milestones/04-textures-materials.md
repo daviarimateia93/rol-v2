@@ -1,6 +1,6 @@
 # Milestone 4: textures and materials
 
-Status: Approved (2026-12-16)
+Status: Done (2026-12-16, PR #8)
 
 ## Goal
 

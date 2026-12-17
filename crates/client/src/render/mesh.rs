@@ -16,15 +16,21 @@ pub struct Vertex {
     pub position: [f32; 3],
     /// Unit vector perpendicular to the surface, pointing outwards. Lighting uses it.
     pub normal: [f32; 3],
+    /// Texture coordinates (UV): where on the texture this vertex is, from (0, 0) at
+    /// the image's top-left corner to (1, 1) at its bottom-right, `u` to the right and
+    /// `v` downwards (glTF's convention, also wgpu's: images load without flipping).
+    /// Values outside 0..1 repeat the texture.
+    pub uv: [f32; 2],
 }
 
 impl Vertex {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
 
     /// Tells the pipeline how to cut the vertex buffer into vertices: every
     /// `array_stride` bytes starts a new vertex; `@location(0)` is the position
-    /// at byte 0 and `@location(1)` is the normal at byte 12.
+    /// at byte 0, `@location(1)` the normal at byte 12 and `@location(2)` the UV at
+    /// byte 24.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -46,9 +52,13 @@ impl MeshData {
     /// needs its own normal there, so every face gets its own 4 vertices.
     /// Triangles are wound counter-clockwise when seen from outside, which is
     /// what the pipeline treats as the front face (back faces get culled).
+    ///
+    /// Every face shows the whole texture once, as seen from outside: upright on
+    /// the side faces (the texture's top towards +Y) and not mirrored.
     pub fn cube() -> Self {
-        // (outward normal, u, v) with u × v = normal, so going
-        // (-u-v) → (+u-v) → (+u+v) → (-u+v) is counter-clockwise from outside.
+        // (outward normal, right, up) as seen from outside the face, with
+        // right × up = normal, so going (-right-up) → (+right-up) → (+right+up) →
+        // (-right+up) is counter-clockwise from outside.
         let faces = [
             (Vec3::X, Vec3::NEG_Z, Vec3::Y),
             (Vec3::NEG_X, Vec3::Z, Vec3::Y),
@@ -60,12 +70,20 @@ impl MeshData {
 
         let mut vertices = Vec::with_capacity(24);
         let mut indices = Vec::with_capacity(36);
-        for (normal, u, v) in faces {
+        for (normal, right, up) in faces {
             let first = vertices.len() as u16;
-            for corner in [-u - v, u - v, u + v, -u + v] {
+            // texture u grows to the right, v grows downwards (from the top edge)
+            let corners = [
+                (-right - up, [0.0, 1.0]),
+                (right - up, [1.0, 1.0]),
+                (right + up, [1.0, 0.0]),
+                (-right + up, [0.0, 0.0]),
+            ];
+            for (corner, uv) in corners {
                 vertices.push(Vertex {
                     position: (normal + corner).to_array(),
                     normal: normal.to_array(),
+                    uv,
                 });
             }
             indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
@@ -107,9 +125,65 @@ mod tests {
 
     #[test]
     fn vertex_is_tightly_packed() {
-        assert_eq!(size_of::<Vertex>(), 24);
-        assert_eq!(Vertex::LAYOUT.array_stride, 24);
+        assert_eq!(size_of::<Vertex>(), 32);
+        assert_eq!(Vertex::LAYOUT.array_stride, 32);
         assert_eq!(Vertex::ATTRIBUTES[1].offset, 12);
+        assert_eq!(Vertex::ATTRIBUTES[2].offset, 24);
+    }
+
+    /// Each face's 4 vertices, with the face's outward normal.
+    fn faces(cube: &MeshData) -> impl Iterator<Item = (Vec3, &[Vertex])> {
+        cube.vertices
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|face| (Vec3::from(face[0].normal), face.as_slice()))
+    }
+
+    /// Where `u` and `v` grow on a face, in world space: the change of position per
+    /// unit of u (holding v) and per unit of v (holding u).
+    fn uv_directions(face: &[Vertex]) -> (Vec3, Vec3) {
+        let at = |u: f32, v: f32| {
+            let vertex = face
+                .iter()
+                .find(|vertex| vertex.uv == [u, v])
+                .unwrap_or_else(|| panic!("no corner with uv ({u}, {v})"));
+            Vec3::from(vertex.position)
+        };
+        (at(1.0, 0.0) - at(0.0, 0.0), at(0.0, 1.0) - at(0.0, 0.0))
+    }
+
+    #[test]
+    fn every_face_covers_the_whole_texture() {
+        let cube = MeshData::cube();
+        for (normal, face) in faces(&cube) {
+            let mut corners: Vec<[f32; 2]> = face.iter().map(|vertex| vertex.uv).collect();
+            corners.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+            assert_eq!(
+                corners,
+                [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
+                "face {normal}"
+            );
+        }
+    }
+
+    /// Seen from outside, `u` grows to the right and `v` downwards: the texture is
+    /// not mirrored, and on the side faces its top is up.
+    #[test]
+    fn texture_is_upright_and_not_mirrored_from_outside() {
+        let cube = MeshData::cube();
+        for (normal, face) in faces(&cube) {
+            let (right, down) = uv_directions(face);
+            // right × up points out of the face, towards the viewer: not mirrored
+            let up = -down;
+            assert!(
+                right.cross(up).normalize().dot(normal) > 0.999,
+                "face {normal} is mirrored"
+            );
+            if normal.y == 0.0 {
+                assert!(down.normalize().dot(Vec3::NEG_Y) > 0.999, "face {normal}");
+            }
+        }
     }
 
     #[test]

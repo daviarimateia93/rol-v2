@@ -68,6 +68,8 @@ pub struct FrameReport {
     pub gpu: Option<Duration>,
     pub draw_calls: u32,
     pub triangles: u32,
+    /// Whether textures are sampled with mipmaps (a debug toggle).
+    pub mipmaps: bool,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -108,6 +110,15 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
         out,
         "{} draw calls, {} triangles",
         report.draw_calls, report.triangles
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        if report.mipmaps {
+            "mipmaps: on (M: off)"
+        } else {
+            "mipmaps: off (M: on)"
+        }
     );
     let _ = writeln!(out, "{context}");
     let _ = write!(out, "Café naïve: Latin-1 accents");
@@ -151,6 +162,7 @@ mod tests {
             gpu: Some(MS * 2),
             draw_calls: 7,
             triangles: 120,
+            mipmaps: true,
             reproducible: false,
         };
         let mut out = String::new();
@@ -161,7 +173,20 @@ mod tests {
         );
         assert!(out.contains("cpu 1.00 ms, gpu 2.00 ms"), "{out}");
         assert!(out.contains("7 draw calls, 120 triangles"), "{out}");
+        assert!(out.contains("mipmaps: on"), "{out}");
         assert!(out.contains("Café naïve"), "{out}");
+    }
+
+    #[test]
+    fn overlay_shows_whether_mipmaps_are_on() {
+        let mut out = String::new();
+        let off = FrameReport {
+            mipmaps: false,
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &off, "main scene");
+        assert!(out.contains("mipmaps: off"), "{out}");
+        assert!(!out.contains("mipmaps: on"), "{out}");
     }
 
     #[test]
