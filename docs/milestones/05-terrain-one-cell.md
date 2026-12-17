@@ -16,8 +16,10 @@ mouse to the ground, which live in the new `rol-world` crate and which the chara
 
 Where the code goes: the heights and their queries in the new crate **`rol-world`** (CONVENTIONS 4: map data and
 queries, depending on no project crate, never on the renderer); in `rol-client`, turning a heightmap into a mesh
-and describing the terrain in `scene` (presentation, no wgpu), the terrain pipeline, its shader and the texture
-array in `render`, loading the files in `app` (CONVENTIONS 7.1).
+and describing the terrain in `scene` (presentation, no wgpu), the camera's movement and the overview view in
+`scene::camera`, the terrain pipeline, its shader, the texture array and unprojection in `render`, loading the
+files, the generator of the test cell (`app::generated_terrain`, next to milestone 4's `app::generated_textures`)
+and the per-frame mouse ray and marker in `app` (CONVENTIONS 7.1).
 
 1. **The `rol-world` crate** (D4): a new workspace member with `[lints] workspace = true`, already guarded by
    `cargo xtask arch` (its rule in `crates/xtask/src/architecture.rs` starts applying when the crate exists). It
@@ -29,7 +31,12 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
    runs along +x and the rows follow each other along +z; an image (heightmap or splat map) maps the same way,
    its columns along +x and its rows, top to bottom, along +z (so a rule tested on the image lands where the
    test expects it on the ground). The milestone's pull request adds "heightmap" to the glossary (CONVENTIONS 1),
-   since the server will use the type too.
+   since the server will use the type too. If D4 gives `rol-world` the `glam` dependency, the same pull request
+   amends its row of CONVENTIONS 4 ("may depend on: —" reads as no dependency at all, since the `rol-protocol` row
+   names `serde`) in the same commit (CONVENTIONS 15), and adds `png` and `rol-assets` to the `rol-world` rule of
+   `crates/xtask/src/architecture.rs`, so that the check enforces what the scope says (no file decoding, no
+   cooker). A heightmap that is not square, smaller than 2 × 2 samples, or whose sample count does not match its
+   size is refused with a descriptive error.
 2. **`height(x, z)`**: the height of the ground at a world point, or `None` outside the heightmap. It returns the
    height of the **triangle the mesh draws** there, not a bilinear blend of the four samples around it: a quad
    split into two triangles is not the same surface as a bilinear patch, and a character standing on the query
@@ -43,7 +50,8 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
    the rasterizer and the fragment shader's `normalize` do, so the lighting test can predict the pixel. (The
    flat normal of the triangle itself, which matches `height(x, z)`, is what gameplay may want for walkable
    slopes; milestone 6 can add it.)
-4. **A ray against the ground**: `raycast(origin, direction, max_distance)` returns the first point where a ray
+4. **A ray against the ground** (D11): `raycast(origin, direction, t_min, t_max)` (the interval lets milestone 7's
+   region-level raycast drive each cell's, at no cost now) returns the first point where a ray
    meets the terrain (position, distance and normal), or `None`. It is exact, not a fixed-step march: it walks
    the grid squares the ray crosses, in order (a 2D *DDA*, the same walk as a line drawn on a grid), and
    intersects each square's two triangles, so it never skips a thin ridge. It is **watertight** (raised by the
@@ -51,7 +59,8 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
    or the diagonal, inside each triangle the ray crosses it looks for the change of sign of "the ray's height
    minus the triangle's plane" between where the ray enters and leaves the triangle; since `height(x, z)` is
    continuous, no ray can pass through. A ray starting outside the cell enters it first; vertical and grazing
-   rays work. The server will use the same query for line of sight (milestone 14).
+   rays work. The ray is first clipped to the cell's range of heights, so a ray passing above the terrain ends at
+   once. The server will use the same query for line of sight (milestone 14).
 5. **The terrain mesh** (D5): `scene::terrain` turns a `Heightmap` into plain render data: one vertex per sample
    (position relative to the cell's corner, and the normal of item 3) and two triangles per grid square,
    counter-clockwise seen from above, with **32-bit indices** (a 257 × 257 grid has 66 049 vertices, more than the
@@ -65,7 +74,9 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
    (256 × 256, RGBA, one channel per layer, D6) says how much of each layer covers each point of the cell. It is a
    data texture, not a color, so it is uploaded **linear** (`Rgba8Unorm`, milestone 4's `Rgba8Linear`, its first
    use) and sampled with **clamp-to-edge** addressing: the shared sampler repeats (milestone 4, D6), which would
-   blend the cell's last texels with its first ones at the edges. The terrain shader blends the layers linearly
+   blend the cell's last texels with its first ones at the edges. That is a second sampler next to PLAN 2's "one
+   sampler" (clamping the coordinates in the shader would avoid it, but the hardware's clamp is exact at the
+   texel edge and free); the pull request records it in PLAN 2. The terrain shader blends the layers linearly
    by the splat weights (normalized so they sum to 1; weights that sum to 0, a badly painted map, give everything
    to layer 0 instead of dividing by zero).
 7. **The terrain shader** (`crates/client/shaders/terrain.wgsl`, its own pipeline, as milestone 4 asked: the
@@ -74,7 +85,8 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
    length in meters, not from vertex UVs. Cell-local and not world: 8 km from the origin an `f32` world
    coordinate keeps only about 0.5 mm, an eighth of a texel of a texture repeating every meter, so textures
    would swim as the camera moves; across cells (milestone 7) the tiling stays seamless as long as the cell size
-   is a multiple of every layer's repeat length. Projection only from above (planar) unless D8 chooses triplanar.
+   is a multiple of every layer's repeat length. This refines milestone 4's note ("UVs from world position"); the
+   pull request records it in PLAN 2. Projection only from above (planar) unless D8 chooses triplanar.
    The lighting is the mesh shader's (Lambert sun plus hemisphere ambient), from the same globals. Bind groups
    follow milestone 4's order: group 0 per frame (shared with the mesh and line pipelines, so the `M` mipmap
    toggle applies to the terrain too), group 1 the terrain's textures (layer array, splat map, its clamping
@@ -87,8 +99,9 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
    the cell's corner), `app` loads the files before the first frame (CONVENTIONS 9) in the one place used by the
    window and the capture mode, and registers the terrain with the renderer, which returns an opaque id. The
    `RenderFrame` gains the terrains to draw, a slice of (id, corner in world space) holding one cell for now, so
-   milestone 7's many cells do not change the API (raised by the expert review); the renderer never reads the
-   scene. The statistics overlay counts its draw call and triangles.
+   milestone 7's many cells do not change the API (raised by the expert review). The registered terrain holds
+   only what is uploaded (mesh, layers, splat map); where it is drawn is the frame's data, extracted from the
+   scene every frame, as objects' matrices are. The renderer never reads the scene. The statistics overlay counts its draw call and triangles.
 9. **Files and fallbacks**: the heightmap is a **16-bit grayscale PNG** (`render::texture::decode_png` already
    keeps 16 bits), turned into meters as `base + sample × step`, with the base and step given by the scene (D2).
    The step is a power of two (for the test cell, for example, 1/256 m, about 4 mm, over a 256 m range) and the
@@ -108,19 +121,24 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
     (so the layers and the lighting have something to show) around a **flat area at height 0** under the test
     objects (D9), large enough for the milestone 3 and 4 checks (the test grid of
     `acceptance_mipmaps_smooth_the_distant_ground` spans ±8.5 m; the flat area spans at least ±12 m, blending
-    into the hills beyond it).
+    into the hills beyond it). So the terrain acceptance tests have something to check, the generator guarantees
+    (and a test asserts) a minimum number of samples where layer 0 and the rock layer each have at least 95% of
+    the weight, and of single-layer slopes facing towards and away from the sun. Every layer stays about as bright
+    as milestone 3's ground: the main view sees hills behind the cubes' debug boxes (the pillar box's top edge
+    projects onto ground about 25 m away, beyond the flat area), and the box test's tolerance depends on that
+    brightness (milestone 4's pull request).
 11. **The test scene on the terrain** (D9): the terrain replaces the 20 m slab; the cell is placed so the origin
     is its center (corner at (-128, 0, -128) with D1's recommendation) and the test objects keep their positions.
     The ground was object 0 of `Scene::objects` and of the material table; both lose it, and the slab's debug box
     goes with it. The far-origin view (8 km away) is unchanged: there is no terrain there.
 12. **Looking around the cell** (D10): the owner can see the whole cell and move over it, and the acceptance tests
-    can capture a known view of its slopes. With D10's recommendation: `W`, `A`, `S`, `D` move the orbit camera's
-    target over the ground, horizontally relative to the view, at a speed proportional to the zoom distance, its
+    can capture a known view of its slopes. With D10's recommendation: in the main view only (the far view and the
+    overview ignore them), `W`, `A`, `S`, `D` move the orbit camera's target over the ground, horizontally relative to the view, at a speed proportional to the zoom distance, its
     height following `height(x, z)` (the visible use of the query) and kept inside the cell (outside it the query
     has no answer); the camera itself may go through a hill (keeping it above the ground is milestone 6's chase
     camera); the zoom reaches far enough to see the whole cell; and the `F` key cycles through a third
     view, a fixed **overview** of the cell from above at an angle, used by the terrain acceptance tests and the
-    verification mode (`--view overview`, next to `--far`).
+    verification mode (an `--overview` flag, in the same style as the existing `--far`).
 13. **The mouse ray** (item 4): `render::Viewpoint` gains the inverse of its projection: the ray from the eye
     through a pixel (*unprojection*), so that projecting any point of that ray lands back on the pixel (a test
     checks the round trip). With reversed-Z and an infinite far plane, depth 0 is infinitely far and cannot be
@@ -129,8 +147,17 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
     the hit is drawn as a debug marker (a small cross a few centimeters above the ground, since straight lines
     over uneven ground would sink under the mesh between vertices, and a short vertical line, with milestone 3's
     debug lines, depth-tested) and the overlay shows "ground: x, y, z" (or "ground: none" when the cursor points
-    at the sky). Developer text, plain English (CONVENTIONS 7). No clicking yet: walking to the clicked point is
-    milestone 6.
+    at the sky, or when there is no cursor, as in captures, which stay deterministic). Developer text, plain
+    English (CONVENTIONS 7). No clicking yet: walking to the clicked point is milestone 6.
+14. **A backdrop for the debug text** (raised by the planner review: milestone 3's follow-up, repeated by milestone
+    4): the overlay had none because the top-left corner showed the background; now the main view shows hills
+    there (its top edge looks about 3.5° below the horizon and meets the ground about 100 m away, inside the
+    cell). A dark opaque rectangle is drawn behind the text, before it, in the text pipeline (no blending needed).
+15. **A first measurement** (raised by the expert review): the pull request records the GPU time shown in the
+    window's overlay in the overview, with mipmaps on (16× anisotropic filtering) and off (`M`) (captures hide
+    measured times), and the terrain's GPU memory computed from its sizes (mesh, layers, splat map), not measured
+    (texture memory in the overlay stays milestone 7's, milestone 4's D9): the first real numbers for D6, D8 and
+    milestone 7's memory budget.
 
 ## Out of scope
 
@@ -140,8 +167,9 @@ array in `render`, loading the files in `app` (CONVENTIONS 7.1).
   from D1 and D6.
 - Terrain LOD (CDLOD or clipmaps), skirts, culling, sky and fog, distant terrain color: milestone 8.
 - Walking, collision against the terrain and the `rol-sim` crate: milestone 6. `rol-world` only answers queries.
-- Shadows (milestone 11), water, grass, decals, normal maps and detail textures, height-based layer blending
-  (a polish item when the art style is chosen, before milestone 15).
+- Shadows (milestone 11); water and dense grass ("Research and polish"); decals (milestones 14 and 16); normal
+  maps and detail textures (PLAN 5's question, before milestone 9); height-based layer blending (polish, once the
+  art style is chosen, before milestone 15).
 - Procedural generation of real terrain and biomes, painting the splat map, an editor: milestone 19. The
   generated cell here is a test cell, like milestone 4's textures are test patterns.
 - GPU-compressed formats for the layers and the splat map: the cooker, milestone 9.
@@ -395,7 +423,7 @@ crates.io index).
   30 m away, which shows a small part of a 256 m cell.
   - **(a) Move and zoom**: `W`, `A`, `S`, `D` move the camera's target over the ground, its height following
     `height(x, z)`; the zoom reaches about 300 m.
-  - **(b) A fixed overview** of the cell, a third view in the `F` cycle (and `--view overview` in the
+  - **(b) A fixed overview** of the cell, a third view in the `F` cycle (and `--overview` in the
     verification mode): a known camera for the acceptance tests and a quick look for the owner.
   - **(c) Both.**
   - **(d) A free-flying debug camera** (move in any direction, no target): flexible, but another controller, and
@@ -408,7 +436,60 @@ crates.io index).
     movement speed should be proportional to the zoom distance, or at 300 m it is far too slow; (3) do not stop
     the camera from entering a hill: that is milestone 6's chase camera (PLAN 2), and doing it now duplicates
     work; accept that the debug camera goes through the ground. (All three now in scope item 12.) `F` cycling
-    through three views and `--view overview` next to `--far` are fine.
+    through three views and `--view overview` next to `--far` are fine. (The planner review then asked for one
+    flag style: `--overview`, like `--far`.)
+  - **Owner's choice**: pending.
+- **D11. How exact the ground raycast must be now** [open] (raised by the planner review: the first draft settled
+  it in the scope). The roadmap asks for "a ray from the mouse to the ground"; the same query will serve milestone
+  6's chase camera if it needs it, milestone 7's region-level raycast and the server's line of sight (milestone
+  14).
+  - **(a) Exact and watertight** (scope item 4): a 2D DDA over the grid squares and a sign test per triangle,
+    cross-checked by a seeded brute-force test. About a hundred pure, testable lines; one answer per ray, so tests
+    check exact points and distances.
+  - **(b) A fixed-step march plus binary refinement** once the ray goes below the ground: enough to pick the
+    ground under the mouse, but it can skip a ridge thinner than the step, and its precision and every test
+    tolerance depend on the step.
+  - **(c) (b) now, (a) when the server needs line of sight**: the smallest start, the same work twice later.
+  - **Recommendation: (a).** `rol-world` is shared with the server, and an exact query is easier to test than a
+    tuned step.
+  - **Expert view** (asked after the planner review): **keep (a).** The cost is small (the DDA and the sign test
+    are about a hundred pure lines, and (b) is not much shorter, since it also needs the refinement and a tuned
+    step). The spec's own tests depend on exactness: `acceptance_terrain_matches_the_ground_query` compares the
+    GPU image with the raycast pixel by pixel, and with a march thin ridges and grazing rays would disagree with
+    the step, needing hand-tuned tolerances; `occluded` in the box test now asks the terrain; and the `[owner]`
+    check "behind a ridge, the marker lands on the near slope" tests exactly the case (b) gets wrong. (a) has a
+    unique answer, so tests are simple; (b)'s depends on the step, and every tolerance becomes a decision to
+    defend. (c) does the work twice, and milestones 6, 7 and 14 would inherit the approximate version until
+    someone remembers to swap it. Line of sight is the same function limited to a segment, hence the [t_min,
+    t_max] interval (now in the signature). A trivial optimization worth including: clip the ray to the cell's
+    height range before walking the grid, so a ray above the terrain ends at once (now in scope item 4).
+  - **Owner's choice**: pending.
+- **D12. Trimming the scope** [open] (raised by the planner review). With fifteen scope items (a new crate, a
+  second pipeline and shader, a texture array, two generated files, the raycast, unprojection, camera movement,
+  an overview, the mouse marker, a text backdrop, a measurement, three new and five rewritten acceptance tests)
+  the milestone is at or above one pull request (milestone 4 had twelve items and about 2 900 added lines).
+  Beyond the roadmap entry are the `W`, `A`, `S`, `D` movement, the overview, the watertight raycast (D11), the
+  text backdrop and the measurement.
+  - **(a) Keep the whole scope.**
+  - **(b) Drop `W`, `A`, `S`, `D`** (D10 (b) only): the zoom and the overview already show the whole cell, and the
+    mouse marker is already the visible use of the height and ray queries; moving over the ground is what
+    milestone 6 really does (click to walk, the chase camera).
+  - **(c) Move layer blending and the splat map to milestone 6**: the cell is lit with a single planar layer and
+    the milestone still ends in something visible; a real reduction, but the roadmap names "texture blending"
+    here, and the splat map is the first use of a data texture (`Rgba8Unorm`).
+  - **Recommendation: (a)**, with (b) as the trim if the owner wants a smaller milestone: the overview is needed by
+    the three new acceptance tests, the measurement costs minutes, and the text backdrop is a few lines that keep
+    the overlay readable.
+  - **Expert view** (asked after the planner review): agrees the scope is at the limit of one pull request, but
+    the three candidates the planner named are the cheapest items, so cutting them barely helps. **Keep** the GPU
+    measurement (minutes of work, the first real data for D6, D8 and milestone 7's memory budget) and the
+    overview (the three new acceptance tests need a fixed, known camera; a few lines with the existing orbit
+    camera). **`W`, `A`, `S`, `D` is the legitimate cut**, if the owner wants one, for the reasons in (b). The
+    real weight is elsewhere: `rol-world` (heights, normals, raycast), the texture array with the splat map and
+    the shader, the terrain generator, and rewriting milestones 3 and 4's tests. A real cut would be (c); the
+    expert does not recommend it, since the roadmap names texture blending here and the splat map exercises the
+    first data texture, but it is the option that exists for a clearly smaller milestone. Its recommendation:
+    keep the scope, and offer only `W`, `A`, `S`, `D` as an optional cut.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -447,16 +528,18 @@ drafter's recommendations; `start-milestone` rewrites them for the owner's answe
   agrees with a fine brute-force march on random heightmaps, rays through vertices and along the diagonal
   included (no ray slips through). `[check: rol-world raycast tests]`
 - 16-bit samples become `base + sample × step` meters, and the flat area decodes to exactly 0.
-  `[check: rol-world height tests]`
-- A heightmap with the wrong number of samples, or a heightmap file that cannot be read, gives a descriptive
-  error; in the client the cell is then flat, with the error in the log. `[check: heightmap error tests]`
+  `[check: heights-from-samples tests]`
+- A heightmap with the wrong number of samples, not square or smaller than 2 × 2, or a heightmap file that cannot
+  be read, gives a descriptive error; in the client the cell is then flat, with the error in the log; a splat map
+  that cannot be read gives the whole cell to layer 0. `[check: heightmap error tests]`
 - The terrain mesh has one vertex per sample at the query's height, two counter-clockwise triangles per square
   split along the query's diagonal, 32-bit indices and the normals of `normal(x, z)`.
   `[check: terrain mesh tests]`
 - The terrain's vertex, uniforms and bind groups match their WGSL twins, and `terrain.wgsl` passes the naga
   validation. `[check: layout and shader tests]`
 - The layer array refuses layers of different sizes or formats with a descriptive error; a layer that fails to
-  load becomes the fallback pattern at the layers' size; the splat map is uploaded linear.
+  load becomes the fallback pattern at the layers' size; the splat map is uploaded linear; weights summing to 0
+  give everything to layer 0.
   `[check: terrain texture tests]`
 - The ray through a pixel, projected back, lands on that pixel, for the center and the corners of the image.
   `[check: unprojection tests]`
@@ -464,23 +547,25 @@ drafter's recommendations; `start-milestone` rewrites them for the owner's answe
   limit (D8), and its splat weights sum to 255 and follow its rules; the committed heightmap and splat map decode
   to the generator's samples. `[check: generated terrain tests]`
 - Every layer of the terrain keeps milestone 3's color checks meaningful: no texel is "mostly" one channel or near
-  the box or text color, and the layers stay about as bright as milestone 3's ground.
+  the box or text color, and every layer's average stays about as bright as milestone 3's ground.
   `[check: ground palette test]`
-- Moving the camera's target keeps it on the ground: after a move, its height is `height(x, z)` there.
-  `[check: camera target tests]`
+- Moving the camera's target keeps it on the ground and inside the cell: after a move, its height is
+  `height(x, z)` there, and a move past an edge stops at the edge; the keys move only the main view's target; `F`
+  cycles through the three views and `--overview` selects the overview. `[check: camera target tests]`
 - The overlay shows the ground point under the cursor, or "none". `[check: overlay text test]`
 - Every new file in `assets/` is listed in `assets/README.md` with its source and license.
   `[check: asset list test]`
-- `rol-world` depends on no project crate and on neither wgpu nor winit. `[check: cargo xtask arch]`
+- `rol-world` depends on none of the crates its rule in `crates/xtask/src/architecture.rs` forbids (wgpu, winit,
+  the client, the protocol, the simulation, the server crates and, added by this milestone, `rol-assets` and
+  `png`). `[check: cargo xtask arch]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
 - In the window, the terrain looks like hills: lit slopes, layers blending smoothly into each other, no visible
   seams or cracks in the mesh, and textures that do not swim as the camera moves. `[owner]`
 - The marker follows the mouse over the hills and sits on the ground, also behind a ridge (it lands on the near
-  slope, not the far one), and moving with `W`, `A`, `S`, `D` keeps the camera's target on the ground and inside
-  the cell. `[owner]`
-- A first measurement (raised by the expert review): the pull request records the GPU time of the overlay in the
-  overview with 16× anisotropic filtering and with mipmaps off (`M`), and the terrain's GPU memory (mesh, layers,
-  splat map), the first real numbers for D6, D8 and milestone 7's memory budget. `[owner]`
+  slope, not the far one), and moving with `W`, `A`, `S`, `D` feels right at every zoom. `[owner]`
+- The debug text stays readable over the terrain. `[owner]`
+- The pull request records the measurement of scope item 15 (GPU time with mipmaps on and off, terrain memory
+  computed from its sizes), and the owner confirms the numbers are there. `[owner]`
 
 ## Tests
 
@@ -488,7 +573,8 @@ drafter's recommendations; `start-milestone` rewrites them for the owner's answe
 
 - `rol-world`, heights: a heightmap of known samples returns them at the sample points; inside a square, the
   height lies on the plane of the triangle containing the point (both triangles, and points on the diagonal);
-  outside the cell, `None`; building from the wrong number of samples is an error naming both counts.
+  outside the cell, `None`; building from the wrong number of samples is an error naming both counts, and a grid
+  that is not square or smaller than 2 × 2 is refused.
 - `rol-world`, normals: a flat heightmap gives +Y; a plane tilted along x and z gives its exact normal; the
   normals at the edge use one-sided differences and still match a plane exactly; between samples, the normal is
   the normalized barycentric blend of the triangle's vertex normals.
@@ -500,7 +586,8 @@ drafter's recommendations; `start-milestone` rewrites them for the owner's answe
 - Heights from samples (where D4 puts the conversion): `base + sample × step` gives exact `f32` meters, and the test cell's base
   and step give exactly 0 for the flat area's sample.
 - Heightmap loading (client): a 16-bit gray PNG decodes to the samples the file holds; an 8-bit or
-  color PNG, a missing file or bad bytes give an error naming the file; on error the cell is flat at height 0.
+  color PNG, a missing file or bad bytes give an error naming the file; on error the cell is flat at height 0; a
+  splat map that fails gives every texel to layer 0.
 - Terrain mesh: (N + 1)² vertices and 2N² triangles; every vertex's height equals `height(x, z)` at its position;
   triangles are counter-clockwise seen from above and split along the query's diagonal (the center of every
   triangle has `height(x, z)` equal to the triangle's plane); normals equal `normal(x, z)`; indices are 32-bit.
@@ -508,19 +595,23 @@ drafter's recommendations; `start-milestone` rewrites them for the owner's answe
   uniform and the cell's object uniform match their WGSL structs (`assert_layout_matches`); `terrain.wgsl` passes
   the shader validation test.
 - Terrain textures: building the array from layers of equal size works and of different sizes or formats is
-  refused with an error; the fallback for a failed layer has the layers' size; the splat map's format is linear.
+  refused with an error; the fallback for a failed layer has the layers' size; the splat map's format is linear;
+  a CPU twin of the shader's weight normalization gives everything to layer 0 when the weights sum to 0.
 - Unprojection: for the image center and its four corners, the ray from `Viewpoint` projects back to the same
   pixel (within a hundredth of a pixel), also 8 km from the origin.
 - Generated terrain: the same seed gives the same samples; the flat area is exactly 0 over ±12 m; no slope above
   the limit; splat weights sum to 255 everywhere, the flat area is all layer 0 and steep squares favor the rock
-  layer; the committed PNGs decode to the generator's output.
+  layer; at least a minimum number of samples give layer 0 and the rock layer 95% of the weight each, and of
+  single-layer slopes face towards and away from the sun; the committed PNGs decode to the generator's output.
 - Camera: moving the target horizontally sets its height to `height(x, z)` (plus the target's offset above the
-  ground); the overview camera sees the whole cell (its corners project inside the image).
-- Overlay: `write_overlay` includes "ground: x, y, z" for a hit and "ground: none" for a miss.
+  ground); a move past the cell's edge stops at the edge; in the far view and the overview the keys change
+  nothing; `F` cycles main, overview, far; `--overview` is parsed like `--far`; the overview camera sees the whole
+  cell (its corners project inside the image).
+- Overlay: `write_overlay` includes "ground: x, y, z" for a hit and "ground: none" for a miss or no cursor.
 - Assets: the new files are listed in `assets/README.md`.
 - **Changed by design**: `ground_palette_keeps_the_color_checks_meaningful` checks every texel of every layer
-  (it checked the slab's one texture) and keeps its brightness check for layer 0 and the flat area (the box test
-  depends on it, milestone 4's pull request); the scene tests that counted the material table's textures
+  (it checked the slab's one texture), and its brightness check (the box test depends on it, milestone 4's pull
+  request) applies to every layer's average, since hills of every layer lie behind the boxes in the main view; the scene tests that counted the material table's textures
   (`textures_are_named_by_relative_keys_under_textures`) and named the ground object follow the slab leaving the
   objects and the table.
 
@@ -540,11 +631,13 @@ drafter's recommendations; `start-milestone` rewrites them for the owner's answe
   ground texture, repeating every meter), so the expected average is layer 0's instead of the slab material's.
   `acceptance_boxes_surround_the_cubes` keeps its tolerance and checks every cube in view, expecting 3 instead of
   4 boxes (the slab and its box are gone): not weaker, since every box that exists is still checked. Its
-  occlusion test (`occluded`) also asks the terrain (raycast) whether a hill hides a point.
+  occlusion test (`occluded`) also asks the terrain (raycast) whether a hill hides a point, keeping its 2 cm
+  tolerance, since many checked points (the axes, the mipmap grid) lie on the ground itself.
 
 ## New concepts
 
-Heightmaps (a grid of heights) and why they are 16-bit grayscale images; grid meshes from a heightmap: vertices,
+Heightmaps (a grid of heights) and why they are 16-bit grayscale images; why 257 = 2^8 + 1 samples (a grid that
+halves exactly, for LOD); grid meshes from a heightmap: vertices,
 two triangles per square, the diagonal, and why the ground query must follow the same triangles as the mesh;
 32-bit index buffers and the 65 536-vertex limit of 16-bit ones; normals from heights by central differences, and
 why a cell's edges need its neighbors' samples; terrain texturing by layers and splat maps (blending weights);
@@ -555,7 +648,8 @@ the origin; procedural noise (value noise, octaves, fBm) and seeds; why floating
 platforms and which operations are correctly rounded, hence identical, everywhere; why a power-of-two step
 makes every 16-bit height an exact `f32`; barycentric interpolation of normals; a watertight ray against a
 height field; ray casting: unprojection (from a pixel to a ray through the
-inverse of the projection) and walking a grid with a DDA; the `rol-world` crate and why the map's queries live
+inverse of the projection), mouse picking, and walking a grid with a DDA; camera movement relative to the view,
+with a speed scaled by the zoom; the `rol-world` crate and why the map's queries live
 apart from the renderer (shared later with the simulation and the server).
 
 ## Notes for the plan
@@ -565,7 +659,9 @@ request.
 
 - **Open question for milestone 13 (raised by the expert review): the granularity of the area of interest.** With
   256 m cells, an AoI made of the 3 × 3 cells around a player covers 768 × 768 m, about 8 times the area of the
-  ~150 m circle, so about 8 times more replicated entities, which threatens the ~10 KB/s per player target. Leaning:
+  ~150 m circle, so about 8 times more replicated entities, which threatens the ~10 KB/s per player target. It
+  reopens recorded text: PLAN 2 ("Authoritative server, AoI by cells"), PLAN 3 ("the same cell serves the server
+  (AoI)") and the glossary's "area of interest" ("the nearby cells whose events a player receives"). Leaning:
   the AoI has its own granularity (a 32 to 64 m grid, or a distance filter after finding the cell), so PLAN 3's
   "the same cell serves the server (AoI)" becomes "the same grid of cells for content; the AoI uses a finer grid
   or a distance filter".
