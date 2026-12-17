@@ -9,21 +9,29 @@
 //! loop.
 
 mod context;
+mod gpu_texture;
 mod gpu_timer;
 mod image;
 pub mod lines;
+mod material;
 mod mesh;
 mod readback;
 mod renderer;
 mod stream_buffer;
 pub mod text;
+pub mod texture;
 mod viewpoint;
 
 pub use context::{GpuContext, WindowSurface};
 pub use image::Image;
 pub use lines::LineVertex;
+pub use material::{Material, MaterialId, Registrar, TextureId};
+// the plain-data id bookkeeping, a `Registrar` for tests without a GPU
+#[cfg(test)]
+pub use material::Registry;
 pub use readback::OffscreenTarget;
-pub use renderer::{Lighting, MeshInstance, RenderFrame, Renderer};
+pub use renderer::{Lighting, MeshInstance, RenderFrame, Renderer, TextureFiltering};
+pub use texture::TextureData;
 // the background color, which the acceptance tests compare pixels against
 #[cfg(test)]
 pub use renderer::CLEAR_COLOR;

@@ -1,4 +1,5 @@
-//! GPU acceptance tests of milestone 3 (docs/milestones/03-groundwork-tools.md).
+//! GPU acceptance tests of milestones 3 and 4 (docs/milestones/03-groundwork-tools.md,
+//! docs/milestones/04-textures-materials.md).
 //!
 //! Each test renders the scene offscreen at a fixed frame and size (the same
 //! function as the verification mode), then checks pixels at positions found by
@@ -7,24 +8,30 @@
 //!
 //! They need a GPU, so they are `#[ignore]`d: `cargo xtask check` skips them and
 //! `cargo xtask accept` runs them (`cargo test -p rol-client acceptance_ -- --ignored`).
+//! The ground palette test at the end needs no GPU and runs in the normal check.
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, render_frames};
+use crate::app::generated_textures::{QUADRANT_COLORS, ground};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
-use crate::render::CLEAR_COLOR;
 use crate::render::text::LINE_HEIGHT;
+use crate::render::{CLEAR_COLOR, Lighting};
 use crate::scene::{
-    AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, FAR_CUBE, FAR_CUBE_COLOR, GROUND_COLOR,
-    ViewMode, cube_bounds, cube_corners,
+    AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, FAR_CUBE, FAR_CUBE_COLOR, GROUND,
+    PILLAR, Scene, ViewMode, cube_bounds, cube_corners,
 };
 
 /// One second in, at the fixed step of 1/60 s.
 const FRAMES: u32 = 61;
 
 fn capture(view: ViewMode) -> Capture {
-    render_frames(FRAMES, CAPTURE_WIDTH, CAPTURE_HEIGHT, view)
+    capture_with(view, true)
+}
+
+fn capture_with(view: ViewMode, mipmaps: bool) -> Capture {
+    render_frames(FRAMES, CAPTURE_WIDTH, CAPTURE_HEIGHT, view, mipmaps)
         .expect("the acceptance tests need a GPU")
 }
 
@@ -46,10 +53,76 @@ fn srgb_to_linear(byte: u8) -> f32 {
     }
 }
 
+/// sRGB bytes (as an image file stores them) to linear RGB.
+fn srgb_color_to_linear([r, g, b]: [u8; 3]) -> Vec3 {
+    Vec3::new(srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
+}
+
+/// The color the mesh shader gives a surface of color `base` facing `normal`
+/// (mesh.wgsl: Lambert sun plus hemisphere ambient).
+fn lit(base: Vec3, normal: Vec3, lighting: &Lighting) -> Vec3 {
+    let sun_amount = normal.dot(lighting.direction_to_sun.normalize()).max(0.0);
+    let up_amount = normal.y * 0.5 + 0.5;
+    let ambient = lighting
+        .ambient_ground
+        .lerp(lighting.ambient_sky, up_amount);
+    base * (lighting.sun_color * sun_amount + ambient)
+}
+
+/// The ground texture's texels in linear RGB.
+fn ground_texels() -> Vec<Vec3> {
+    ground()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, _]| srgb_color_to_linear([r, g, b]))
+        .collect()
+}
+
+/// The average of the ground's color (texture times tint), in linear RGB: what a
+/// mip-filtered pixel of the ground tends to.
+fn ground_average(scene: &Scene) -> Vec3 {
+    let texels = ground_texels();
+    let sum: Vec3 = texels.iter().sum();
+    sum / texels.len() as f32 * scene.materials[GROUND].tint
+}
+
+/// A side face of a box, in world space, as seen from outside: its center, its
+/// outward normal and its right and up directions (half the face's width and
+/// height), so `center + right * a + up * b` with `a, b` in -1..1 covers it.
+struct SideFace {
+    center: Vec3,
+    normal: Vec3,
+    right: Vec3,
+    up: Vec3,
+}
+
+/// The side face of the cube transformed by `model` (turned only around Y, scaled
+/// along the axes) that looks most towards `eye`.
+fn side_face_towards(model: Mat4, eye: Vec3) -> SideFace {
+    let normal_matrix = model.inverse().transpose();
+    [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+        .map(|normal| {
+            // seen from outside, a side face's right is up × normal
+            let right = Vec3::Y.cross(normal);
+            SideFace {
+                center: model.transform_point3(normal),
+                normal: normal_matrix.transform_vector3(normal).normalize(),
+                right: model.transform_vector3(right),
+                up: model.transform_vector3(Vec3::Y),
+            }
+        })
+        .into_iter()
+        .max_by(|a, b| {
+            let facing = |face: &SideFace| face.normal.dot((eye - face.center).normalize());
+            facing(a).total_cmp(&facing(b))
+        })
+        .expect("four faces")
+}
+
 impl Capture {
-    /// The pixel where a world point lands, or `None` if it is behind the camera
-    /// or off screen (with a margin, so neighbors can be read).
-    fn project(&self, world: Vec3) -> Option<Vec2> {
+    /// The pixel where a world point lands, or `None` if it is behind the camera.
+    fn project_anywhere(&self, world: Vec3) -> Option<Vec2> {
         let (width, height) = (self.image.width as f32, self.image.height as f32);
         let viewpoint = self.camera.viewpoint();
         let relative = world - viewpoint.eye;
@@ -58,7 +131,17 @@ impl Capture {
             return None;
         }
         let ndc = clip.truncate() / clip.w;
-        let pixel = Vec2::new((ndc.x + 1.0) / 2.0 * width, (1.0 - ndc.y) / 2.0 * height);
+        Some(Vec2::new(
+            (ndc.x + 1.0) / 2.0 * width,
+            (1.0 - ndc.y) / 2.0 * height,
+        ))
+    }
+
+    /// The pixel where a world point lands, or `None` if it is behind the camera
+    /// or off screen (with a margin, so neighbors can be read).
+    fn project(&self, world: Vec3) -> Option<Vec2> {
+        let (width, height) = (self.image.width as f32, self.image.height as f32);
+        let pixel = self.project_anywhere(world)?;
         let margin = 4.0;
         let inside = pixel.x >= margin
             && pixel.y >= margin
@@ -409,28 +492,211 @@ fn acceptance_far_view_renders_the_far_cube() {
 fn acceptance_depth_cuts_at_the_ground() {
     let capture = capture(ViewMode::Main);
     let model = capture.scene.objects[BURIED_CUBE].model;
-    let eye = capture.camera.eye();
     // the side face that looks most towards the camera (the cube only turns around Y)
-    let center = model.transform_point3(Vec3::ZERO);
-    let face_center = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
-        .map(|normal| model.transform_point3(normal))
-        .into_iter()
-        .max_by(|a, b| {
-            let facing = |point: Vec3| (point - center).normalize().dot((eye - point).normalize());
-            facing(*a).total_cmp(&facing(*b))
-        })
-        .expect("four faces");
+    let face = side_face_towards(model, capture.camera.eye());
 
-    let above = Vec3::new(face_center.x, 0.15, face_center.z);
-    let below = Vec3::new(face_center.x, -0.15, face_center.z);
+    let above = Vec3::new(face.center.x, 0.15, face.center.z);
+    let below = Vec3::new(face.center.x, -0.15, face.center.z);
     let above_color = capture.color_at(capture.project(above).expect("on screen"));
     let below_color = capture.color_at(capture.project(below).expect("on screen"));
     assert!(
         looks_like(above_color, BURIED_CUBE_COLOR),
         "just above the ground the cube should show, found {above_color}"
     );
+    // changed by design (milestone 4): the ground is textured; that far away the
+    // texture is mip-filtered, so the pixel is close to its average color
+    let ground = ground_average(&capture.scene);
     assert!(
-        looks_like(below_color, GROUND_COLOR),
-        "just below the ground the ground should hide the cube, found {below_color}"
+        looks_like(below_color, ground),
+        "just below the ground the ground ({ground}) should hide the cube, found {below_color}"
+    );
+}
+
+/// Milestone 4: the pillar's test texture shows each quadrant where it belongs on
+/// the face that looks most towards the camera: upright and not mirrored.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_texture_is_upright() {
+    let capture = capture(ViewMode::Main);
+    let face = side_face_towards(capture.scene.objects[PILLAR].model, capture.camera.eye());
+    let lighting = &capture.scene.lighting;
+    // what each quadrant's color looks like lit on this face
+    let expected =
+        QUADRANT_COLORS.map(|color| lit(srgb_color_to_linear(color), face.normal, lighting));
+    // quadrant centers as seen from outside: top-left, top-right, bottom-left, bottom-right
+    let centers = [(-0.5, 0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)];
+    let names = ["top-left", "top-right", "bottom-left", "bottom-right"];
+
+    for (quadrant, (right, up)) in centers.into_iter().enumerate() {
+        let world = face.center + face.right * right + face.up * up;
+        let pixel = capture
+            .visible_pixel(world)
+            .unwrap_or_else(|| panic!("the {} quadrant is not visible", names[quadrant]));
+        let color = capture.color_at(pixel);
+        let nearest = (0..4)
+            .min_by(|&a, &b| {
+                color
+                    .distance(expected[a])
+                    .total_cmp(&color.distance(expected[b]))
+            })
+            .expect("four quadrants");
+        assert_eq!(
+            nearest, quadrant,
+            "the {} quadrant shows {color}, the color of the {} one",
+            names[quadrant], names[nearest]
+        );
+        assert!(
+            color.distance(expected[quadrant]) < 0.05,
+            "the {} quadrant shows {color}, expected {}",
+            names[quadrant],
+            expected[quadrant]
+        );
+    }
+}
+
+/// Milestone 4: the orange quadrant (sRGB 255, 128, 0) renders as linear (1.0,
+/// 0.216, 0.0), the correct sRGB decode, and not as (1.0, 0.5, 0.0), which is what
+/// a texture uploaded without its sRGB format would give.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_srgb_texture_is_decoded() {
+    let capture = capture(ViewMode::Main);
+    let face = side_face_towards(capture.scene.objects[PILLAR].model, capture.camera.eye());
+    let lighting = &capture.scene.lighting;
+    let orange = srgb_color_to_linear(QUADRANT_COLORS[0]);
+    assert!((orange - Vec3::new(1.0, 0.216, 0.0)).length() < 0.001);
+    let correct = lit(orange, face.normal, lighting);
+    let wrong = lit(Vec3::new(1.0, 0.5, 0.0), face.normal, lighting);
+
+    // a 3 x 3 grid inside the top-left quadrant
+    let mut checked = 0;
+    for right in [-0.75, -0.5, -0.25] {
+        for up in [0.25, 0.5, 0.75] {
+            let world = face.center + face.right * right + face.up * up;
+            let Some(pixel) = capture.visible_pixel(world) else {
+                continue;
+            };
+            let color = capture.color_at(pixel);
+            let (to_correct, to_wrong) = (color.distance(correct), color.distance(wrong));
+            assert!(
+                to_correct < 0.04 && to_correct * 2.0 < to_wrong,
+                "orange shows {color}: expected the hue of linear (1.0, 0.216, 0.0) lit, \
+                 {correct}, not that of (1.0, 0.5, 0.0) lit, {wrong}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 6, "only {checked} orange points were visible");
+}
+
+/// Milestone 4: far away, the ground's fine texture is averaged by mipmaps; with
+/// them off, every pixel picks an unrelated texel and neighbors differ a lot (the
+/// noise that shimmers when the camera moves).
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_mipmaps_smooth_the_distant_ground() {
+    let with = capture_with(ViewMode::Main, true);
+    let without = capture_with(ViewMode::Main, false);
+    let eye = with.camera.eye();
+
+    // the screen rectangles of every other object, its debug box and a margin
+    let excluded: Vec<(Vec2, Vec2)> = with
+        .scene
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| index != GROUND)
+        .filter_map(|(_, object)| {
+            let (min, max) = cube_bounds(object.model);
+            let (min, max) = (min - 0.5, max + 0.5);
+            let corners: Option<Vec<Vec2>> = (0..8)
+                .map(|i| {
+                    with.project_anywhere(Vec3::new(
+                        if i & 1 == 0 { min.x } else { max.x },
+                        if i & 2 == 0 { min.y } else { max.y },
+                        if i & 4 == 0 { min.z } else { max.z },
+                    ))
+                })
+                .collect();
+            let corners = corners?;
+            let low = corners.iter().fold(Vec2::MAX, |a, &b| a.min(b));
+            let high = corners.iter().fold(Vec2::MIN, |a, &b| a.max(b));
+            Some((low - 3.0, high + 3.0))
+        })
+        .collect();
+    let is_excluded = |pixel: Vec2| {
+        excluded
+            .iter()
+            .any(|&(low, high)| pixel.cmpge(low).all() && pixel.cmple(high).all())
+    };
+
+    // a grid on the ground's top face, away from its edges (and its debug box)
+    let points = (0..=68).flat_map(|i| {
+        (0..=68).map(move |j| Vec3::new(-8.5 + i as f32 * 0.25, 0.0, -8.5 + j as f32 * 0.25))
+    });
+    let pixels: Vec<Vec2> = points
+        .filter(|point| point.distance(eye) > 15.0)
+        .filter_map(|point| with.visible_pixel(point))
+        .filter(|&pixel| !is_excluded(pixel))
+        .collect();
+    assert!(
+        pixels.len() >= 200,
+        "only {} distant ground points to compare",
+        pixels.len()
+    );
+
+    // the average difference between a pixel and its right and lower neighbors
+    let roughness = |capture: &Capture| {
+        let total: f32 = pixels
+            .iter()
+            .map(|pixel| {
+                let (x, y) = (pixel.x as u32, pixel.y as u32);
+                let center = capture.color(x, y);
+                center.distance(capture.color(x + 1, y)) + center.distance(capture.color(x, y + 1))
+            })
+            .sum();
+        total / pixels.len() as f32
+    };
+    let (smooth, noisy) = (roughness(&with), roughness(&without));
+    assert!(
+        noisy >= 3.0 * smooth,
+        "neighboring pixels of the distant ground differ by {smooth:.4} with mipmaps and \
+         {noisy:.4} without: expected at least 3 times less with them"
+    );
+}
+
+/// Milestone 4 (no GPU): the ground texture keeps milestone 3's color checks
+/// meaningful. No texel can pass for an axis line ("mostly" one channel), the box
+/// color or the white text, and the ground's average lit color has a hue clearly
+/// different from the buried cube's.
+#[test]
+fn ground_palette_keeps_the_color_checks_meaningful() {
+    let scene = Scene::default();
+    let tint = scene.materials[GROUND].tint;
+    let lit_on_top = |color: Vec3| lit(color, Vec3::Y, &scene.lighting);
+    for texel in ground_texels() {
+        let color = texel * tint;
+        for shown in [color, lit_on_top(color)] {
+            for axis in [AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR] {
+                assert!(
+                    !mostly(shown, axis),
+                    "ground color {shown} is mostly {axis}"
+                );
+            }
+            assert!(
+                shown.distance(BOX_COLOR) > 0.3,
+                "ground color {shown} is near the box color"
+            );
+            assert!(
+                shown.distance(TEXT_COLOR) > 0.3,
+                "ground color {shown} is near the text color"
+            );
+        }
+    }
+    let average = lit_on_top(ground_average(&scene));
+    assert!(
+        !looks_like(average, BURIED_CUBE_COLOR)
+            && average.normalize().dot(BURIED_CUBE_COLOR.normalize()) < 0.95,
+        "the ground's average {average} has the buried cube's hue"
     );
 }

@@ -24,6 +24,8 @@ bytemuck = { version = "1", features = ["derive"] }
 naga = { version = "31", features = ["wgsl-in"] }
 # debug text glyphs (milestone 3, D2); only the `legacy` byte arrays are used, no std needed
 font8x8 = { version = "0.3.1", default-features = false }
+# PNG decoding (textures) and encoding (generated textures, tests); milestone 4, D1
+png = "0.18.1"
 # profiling scopes; the backend is chosen by a feature (milestone 3, D1). No proc macros: wgpu
 # uses it the same way
 profiling = { version = "1.0.18", default-features = false }

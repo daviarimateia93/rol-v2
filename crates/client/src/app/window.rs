@@ -101,9 +101,17 @@ impl Running {
     }
 
     fn key_pressed(&mut self, key: KeyCode) {
-        if key == KeyCode::KeyF {
-            self.session.cameras.toggle();
-            log::info!("view: {:?}", self.session.cameras.view);
+        match key {
+            KeyCode::KeyF => {
+                self.session.cameras.toggle();
+                log::info!("view: {:?}", self.session.cameras.view);
+            }
+            // debug: shows the shimmering (aliasing) mipmaps prevent
+            KeyCode::KeyM => {
+                self.session.mipmaps = !self.session.mipmaps;
+                log::info!("mipmaps: {}", self.session.mipmaps);
+            }
+            _ => {}
         }
     }
 

@@ -14,6 +14,21 @@
 //!   which shader stages see them). The pipeline is built against layouts, so any
 //!   bind group with the same layout can be swapped in between draws.
 //!
+//! The mesh pipeline has three bind groups, from what changes least to what changes
+//! most when draws are sorted by material: group 0 per frame (globals and the
+//! texture sampler), group 1 per material (texture and material uniform), group 2
+//! per object (its matrices). Switching a bind group between draws costs the driver
+//! some work, so a material's group is only set again when the material changes;
+//! when per-object data moves to an instance buffer (milestone 9), group 2 simply
+//! disappears.
+//!
+//! A *sampler* says how a shader reads a texture: *filtering* blends the nearest
+//! texels (linear) instead of taking the closest one (nearest), within a mip level
+//! and between two levels (*trilinear*); *anisotropic* filtering takes several
+//! samples along the long footprint of a pixel on a surface seen at a grazing angle;
+//! *repeat* addressing tiles the texture outside 0..1. The mipmaps-off debug
+//! sampler reads level 0 only, to show the shimmering mipmaps prevent.
+//!
 //! Anti-aliasing (MSAA): the pass draws into a color texture with [`SAMPLE_COUNT`]
 //! samples per pixel. Coverage and depth are tested at every sample, but the
 //! fragment shader still runs once per pixel. At the end of the pass the samples
@@ -27,10 +42,15 @@ use std::time::Duration;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
+use wgpu::util::DeviceExt;
+
+use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
 use super::lines::{LineRenderer, LineVertex};
+use super::material::{Material, MaterialId, MaterialUniform, Registrar, Registry, TextureId};
 use super::mesh::{GpuMesh, MeshData, Vertex};
 use super::text::{GlyphInstance, TextRenderer};
+use super::texture::TextureData;
 use super::viewpoint::{Viewpoint, relative_to_eye};
 
 pub const MESH_SHADER: &str = include_str!("../../shaders/mesh.wgsl");
@@ -68,21 +88,19 @@ pub struct GlobalsUniform {
     pub ambient_ground: [f32; 4],
 }
 
-/// Rust twin of `Object` in mesh.wgsl.
+/// Rust twin of `Object` in mesh.wgsl. The color is the material's now.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ObjectUniform {
     pub model: [[f32; 4]; 4],
     pub normal_matrix: [[f32; 4]; 4],
-    pub color: [f32; 4],
 }
 
 impl ObjectUniform {
-    pub fn new(model: Mat4, color: Vec3) -> Self {
+    pub fn new(model: Mat4) -> Self {
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix: model.inverse().transpose().to_cols_array_2d(),
-            color: color.extend(1.0).to_array(),
         }
     }
 }
@@ -102,8 +120,8 @@ pub struct Lighting {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshInstance {
     pub model: Mat4,
-    /// Linear RGB.
-    pub color: Vec3,
+    /// What its surface looks like; registered with the renderer before drawing.
+    pub material: MaterialId,
 }
 
 /// Everything one frame draws, extracted from the game's state by the layers
@@ -116,6 +134,17 @@ pub struct RenderFrame<'a> {
     pub lines: &'a [LineVertex],
     /// In pixels from the top-left corner of the image.
     pub glyphs: &'a [GlyphInstance],
+    /// Debug setting: `false` samples textures from level 0 only (no mipmaps, no
+    /// anisotropic filtering), to show the aliasing mipmaps prevent.
+    pub mipmaps: bool,
+}
+
+/// How textures are filtered: the seed of a graphics quality setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureFiltering {
+    /// Samples taken along the footprint of a pixel at grazing angles, 1 (off) to 16.
+    /// Where the GPU does not support it, wgpu silently uses 1.
+    pub anisotropy: u16,
 }
 
 /// How much work a frame sent to the GPU.
@@ -128,6 +157,13 @@ pub struct DrawCounts {
 /// One drawable thing: its own uniform buffer and the bind group pointing at it.
 struct DrawObject {
     uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// A material on the GPU: its uniform (written once) and its bind group.
+struct GpuMaterial {
+    // kept alive by the bind group too; held here so its lifetime is explicit
+    _uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
 
@@ -183,11 +219,20 @@ pub struct Renderer {
     targets: RenderTargets,
     mesh_pipeline: wgpu::RenderPipeline,
     globals_buffer: wgpu::Buffer,
+    /// The globals with the normal sampler, and with the mipmaps-off debug sampler.
     globals_bind_group: wgpu::BindGroup,
+    globals_bind_group_without_mipmaps: wgpu::BindGroup,
+    material_layout: wgpu::BindGroupLayout,
     object_layout: wgpu::BindGroupLayout,
     cube: GpuMesh,
+    /// Which id is what; `textures` and `materials` are indexed by those ids.
+    registry: Registry,
+    textures: Vec<GpuTexture>,
+    materials: Vec<GpuMaterial>,
     objects: Vec<DrawObject>,
-    object_count: usize,
+    /// The material of each object of the current frame, reused between frames.
+    object_materials: Vec<MaterialId>,
+    mipmaps: bool,
     lines: LineRenderer,
     text: TextRenderer,
     timer: Option<GpuTimer>,
@@ -200,13 +245,29 @@ impl Renderer {
         color_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
+        filtering: TextureFiltering,
     ) -> Self {
-        let globals_layout = uniform_layout::<GlobalsUniform>(device, "globals layout");
+        let globals_layout = globals_layout(device);
+        let material_layout = material_layout(device);
         let object_layout = uniform_layout::<ObjectUniform>(device, "object layout");
 
         let globals_buffer = uniform_buffer::<GlobalsUniform>(device, "globals");
-        let globals_bind_group =
-            uniform_bind_group(device, "globals", &globals_layout, &globals_buffer);
+        let sampler = texture_sampler(device, "texture sampler", filtering.anisotropy, true);
+        let sampler_without_mipmaps = texture_sampler(device, "level 0 sampler", 1, false);
+        let globals_bind_group = create_globals_bind_group(
+            device,
+            "globals",
+            &globals_layout,
+            &globals_buffer,
+            &sampler,
+        );
+        let globals_bind_group_without_mipmaps = create_globals_bind_group(
+            device,
+            "globals without mipmaps",
+            &globals_layout,
+            &globals_buffer,
+            &sampler_without_mipmaps,
+        );
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh shader"),
@@ -216,7 +277,11 @@ impl Renderer {
         // index in this list = the `@group(N)` number in the shader
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh pipeline layout"),
-            bind_group_layouts: &[Some(&globals_layout), Some(&object_layout)],
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&material_layout),
+                Some(&object_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -261,19 +326,84 @@ impl Renderer {
             cache: None,
         });
 
+        let registry = Registry::default();
+        // the registry's built-in white texture is the first one
+        let white = GpuTexture::upload(device, queue, "white texture", &TextureData::white());
+        debug_assert_eq!(registry.white().index(), 0);
+
         Self {
             color_format,
             targets: RenderTargets::new(device, color_format, width, height),
             mesh_pipeline,
             globals_buffer,
             globals_bind_group,
+            globals_bind_group_without_mipmaps,
+            material_layout,
+            object_layout,
             cube: GpuMesh::upload(device, "cube", &MeshData::cube()),
+            registry,
+            textures: vec![white],
+            materials: Vec::new(),
             objects: Vec::new(),
-            object_count: 0,
+            object_materials: Vec::new(),
+            mipmaps: true,
             lines: LineRenderer::new(device, color_format, &globals_layout),
             text: TextRenderer::new(device, color_format),
             timer: GpuTimer::new(device, queue),
-            object_layout,
+        }
+    }
+
+    /// Uploads a texture (with its mip levels) and gives its id.
+    pub fn add_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &TextureData,
+    ) -> TextureId {
+        let id = self.registry.add_texture();
+        let label = format!("texture {}", id.index());
+        self.textures
+            .push(GpuTexture::upload(device, queue, &label, texture));
+        debug_assert_eq!(self.textures.len() - 1, id.index());
+        id
+    }
+
+    /// Creates a material's uniform and bind group and gives its id.
+    pub fn add_material(&mut self, device: &wgpu::Device, material: Material) -> MaterialId {
+        let id = self.registry.add_material(material);
+        let label = format!("material {}", id.index());
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&label),
+            contents: bytemuck::bytes_of(&MaterialUniform::new(&material)),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let texture = &self.textures[self.registry.bound_texture(&material).index()];
+        let bind_group = material_bind_group(
+            device,
+            &label,
+            &self.material_layout,
+            &texture.view,
+            &uniform_buffer,
+        );
+        self.materials.push(GpuMaterial {
+            _uniform_buffer: uniform_buffer,
+            bind_group,
+        });
+        debug_assert_eq!(self.materials.len() - 1, id.index());
+        id
+    }
+
+    /// Registration through the [`Registrar`] trait, for code that also runs
+    /// without a GPU.
+    pub fn registrar<'a>(
+        &'a mut self,
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+    ) -> RendererRegistrar<'a> {
+        RendererRegistrar {
+            renderer: self,
+            device,
+            queue,
         }
     }
 
@@ -314,11 +444,21 @@ impl Renderer {
         }
         // the camera moves every frame, so every camera-relative matrix changes too
         for (mesh, gpu) in frame.meshes.iter().zip(&self.objects) {
-            let uniform = ObjectUniform::new(relative_to_eye(mesh.model, eye), mesh.color);
+            let uniform = ObjectUniform::new(relative_to_eye(mesh.model, eye));
             // the copy is queued and happens before the next submitted commands run
             queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         }
-        self.object_count = frame.meshes.len();
+        self.object_materials.clear();
+        for mesh in frame.meshes {
+            // ids only come from `add_material`, so an unknown one is a bug
+            assert!(
+                self.registry.material(mesh.material).is_some(),
+                "mesh instance with an unregistered material {:?}",
+                mesh.material
+            );
+            self.object_materials.push(mesh.material);
+        }
+        self.mipmaps = frame.mipmaps;
 
         self.lines.prepare(device, queue, frame.lines, eye);
         self.text.prepare(
@@ -369,17 +509,29 @@ impl Renderer {
         let mut counts = DrawCounts::default();
 
         pass.set_pipeline(&self.mesh_pipeline);
-        pass.set_bind_group(0, &self.globals_bind_group, &[]);
+        let globals = if self.mipmaps {
+            &self.globals_bind_group
+        } else {
+            &self.globals_bind_group_without_mipmaps
+        };
+        pass.set_bind_group(0, globals, &[]);
         pass.set_vertex_buffer(0, self.cube.vertex_buffer.slice(..));
         pass.set_index_buffer(self.cube.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        for object in &self.objects[..self.object_count] {
-            pass.set_bind_group(1, &object.bind_group, &[]);
+        let mut bound_material = None;
+        for (object, &material) in self.objects.iter().zip(&self.object_materials) {
+            // switching bind groups has a cost: only when the material changes
+            if bound_material != Some(material) {
+                pass.set_bind_group(1, &self.materials[material.index()].bind_group, &[]);
+                bound_material = Some(material);
+            }
+            pass.set_bind_group(2, &object.bind_group, &[]);
             pass.draw_indexed(0..self.cube.index_count, 0, 0..1);
             counts.draw_calls += 1;
             counts.triangles += self.cube.index_count / 3;
         }
 
-        // lines read the same globals (group 0), still bound
+        // lines read the same globals (group 0), still bound; their pipeline layout
+        // has only group 0, and their shader does not use the sampler
         counts.draw_calls += self.lines.draw(&mut pass);
 
         // last and not depth-tested: always on top
@@ -412,20 +564,25 @@ impl Renderer {
     }
 }
 
+/// A uniform buffer holding one `T`, seen by both shader stages.
+fn uniform_entry<T>(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            // lets wgpu check the buffer size once here instead of at every draw
+            min_binding_size: wgpu::BufferSize::new(size_of::<T>() as u64),
+        },
+        count: None,
+    }
+}
+
 fn uniform_layout<T>(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(label),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                // lets wgpu check the buffer size once here instead of at every draw
-                min_binding_size: wgpu::BufferSize::new(size_of::<T>() as u64),
-            },
-            count: None,
-        }],
+        entries: &[uniform_entry::<T>(0)],
     })
 }
 
@@ -453,6 +610,136 @@ fn uniform_bind_group(
             resource: buffer.as_entire_binding(),
         }],
     })
+}
+
+/// Group 0: the per-frame globals (binding 0) and the texture sampler (binding 1).
+/// The line pipeline shares this layout and does not use the sampler.
+fn globals_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("globals layout"),
+        entries: &[
+            uniform_entry::<GlobalsUniform>(0),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                // a sampler that blends texels (linear filtering)
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Group 1: a material's base color texture (binding 0) and uniform (binding 1).
+fn material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("material layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    // floats that may be filtered (blended)
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            uniform_entry::<MaterialUniform>(1),
+        ],
+    })
+}
+
+/// The sampler of every texture. With `mipmaps` off it reads level 0 only and
+/// without anisotropic filtering (which would still average several texels and
+/// partly hide the shimmering the debug toggle is meant to show).
+fn texture_sampler(
+    device: &wgpu::Device,
+    label: &str,
+    anisotropy: u16,
+    mipmaps: bool,
+) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label),
+        // tile the texture outside 0..1 (a UV scale above 1 repeats it)
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
+        // blend the 4 nearest texels, and the two nearest mip levels (trilinear);
+        // anisotropic filtering above 1 requires all three to be linear
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        lod_max_clamp: if mipmaps { 32.0 } else { 0.0 },
+        anisotropy_clamp: if mipmaps { anisotropy.clamp(1, 16) } else { 1 },
+        ..Default::default()
+    })
+}
+
+fn create_globals_bind_group(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    globals: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+/// A material's bind group. Its own function because streaming mips (milestone 7)
+/// recreates textures, and every material using one must be bound again.
+fn material_bind_group(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    texture: &wgpu::TextureView,
+    uniform: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(texture),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: uniform.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+/// The renderer seen as a [`Registrar`]: registers and uploads.
+pub struct RendererRegistrar<'a> {
+    renderer: &'a mut Renderer,
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+}
+
+impl Registrar for RendererRegistrar<'_> {
+    fn add_texture(&mut self, texture: &TextureData) -> TextureId {
+        self.renderer.add_texture(self.device, self.queue, texture)
+    }
+
+    fn add_material(&mut self, material: Material) -> MaterialId {
+        self.renderer.add_material(self.device, material)
+    }
 }
 
 /// Checks that a WGSL struct and its Rust twin have the same size and the same
@@ -633,7 +920,21 @@ mod tests {
             &[
                 ("model", offset_of!(ObjectUniform, model)),
                 ("normal_matrix", offset_of!(ObjectUniform, normal_matrix)),
-                ("color", offset_of!(ObjectUniform, color)),
+            ],
+        );
+    }
+
+    #[test]
+    fn material_layout_matches_wgsl() {
+        assert_layout_matches(
+            "mesh.wgsl",
+            MESH_SHADER,
+            "Material",
+            size_of::<MaterialUniform>(),
+            &[
+                ("tint", offset_of!(MaterialUniform, tint)),
+                ("uv_scale", offset_of!(MaterialUniform, uv_scale)),
+                ("unused", offset_of!(MaterialUniform, unused)),
             ],
         );
     }
@@ -667,7 +968,7 @@ mod tests {
     #[test]
     fn normal_matrix_keeps_normals_perpendicular_under_non_uniform_scale() {
         let model = Mat4::from_scale(Vec3::new(4.0, 0.25, 1.0)) * Mat4::from_rotation_z(0.3);
-        let uniform = ObjectUniform::new(model, Vec3::ONE);
+        let uniform = ObjectUniform::new(model);
         let normal_matrix = Mat4::from_cols_array_2d(&uniform.normal_matrix);
 
         // a surface along `tangent` with normal `normal` (perpendicular in object space)
