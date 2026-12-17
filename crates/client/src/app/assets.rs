@@ -330,10 +330,22 @@ mod tests {
         }
     }
 
-    /// Every file under `dir`, as `/`-separated paths relative to `root`.
+    /// Files the operating system leaves in folders (Finder's `.DS_Store`, Windows'
+    /// `Thumbs.db`): never assets. No asset may be a hidden file.
+    fn is_os_file(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with('.') || name.eq_ignore_ascii_case("Thumbs.db"))
+    }
+
+    /// Every file under `dir`, as `/`-separated paths relative to `root`, leaving
+    /// out the files the operating system writes there.
     fn files_under(root: &Path, dir: &Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).expect("readable directory") {
             let path = entry.expect("directory entry").path();
+            if is_os_file(&path) {
+                continue;
+            }
             if path.is_dir() {
                 files_under(root, &path, found);
             } else {

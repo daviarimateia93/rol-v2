@@ -699,4 +699,14 @@ fn ground_palette_keeps_the_color_checks_meaningful() {
             && average.normalize().dot(BURIED_CUBE_COLOR.normalize()) < 0.95,
         "the ground's average {average} has the buried cube's hue"
     );
+
+    // `acceptance_boxes_surround_the_cubes` reads debug-line pixels that MSAA mixes
+    // with the ground under them; its tolerance was set with milestone 3's flat
+    // ground, so the textured ground must stay about that bright
+    const MILESTONE_3_GROUND: Vec3 = Vec3::new(0.30, 0.45, 0.25);
+    let unlit = ground_average(&scene);
+    assert!(
+        (unlit - MILESTONE_3_GROUND).abs().max_element() < 0.05,
+        "the ground's average {unlit} drifted from milestone 3's {MILESTONE_3_GROUND}"
+    );
 }

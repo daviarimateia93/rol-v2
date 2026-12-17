@@ -39,8 +39,9 @@ pub enum TextureFormat {
     /// RGBA, 8 bits per channel, used as they are. For data that is not a color
     /// (normal maps, masks): none yet.
     // part of the format the upload is written for (milestone 4, D8); no texture
-    // holds data yet, so only the tests build one
-    #[cfg_attr(not(test), allow(dead_code))]
+    // holds data yet, so only the tests build one. `expect`: the check fails once
+    // real code builds one, so this exception removes itself
+    #[cfg_attr(not(test), expect(dead_code))]
     Rgba8Linear,
 }
 

@@ -360,7 +360,7 @@ impl Renderer {
         queue: &wgpu::Queue,
         texture: &TextureData,
     ) -> TextureId {
-        let id = self.registry.add_texture();
+        let id = self.registry.next_texture_id();
         let label = format!("texture {}", id.index());
         self.textures
             .push(GpuTexture::upload(device, queue, &label, texture));
@@ -370,7 +370,7 @@ impl Renderer {
 
     /// Creates a material's uniform and bind group and gives its id.
     pub fn add_material(&mut self, device: &wgpu::Device, material: Material) -> MaterialId {
-        let id = self.registry.add_material(material);
+        let id = self.registry.push_material(material);
         let label = format!("material {}", id.index());
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&label),

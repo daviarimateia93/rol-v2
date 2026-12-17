@@ -2,7 +2,8 @@
 
 Every file under `assets/` is listed here with its source and license (`docs/CONVENTIONS.md`, section 8). A test
 (`every_asset_is_listed_with_its_source_and_license` in `crates/client/src/app/assets.rs`) fails when a file is
-missing from this table. Content is original; no third-party or ROSE assets.
+missing from this table (hidden files and `Thumbs.db`, which the operating system writes, are ignored, so no
+asset may be a hidden file). Content is original; no third-party or ROSE assets.
 
 The game names assets by logical keys relative to this directory (for example `textures/ground.png`), never by
 file system paths.

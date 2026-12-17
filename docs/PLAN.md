@@ -341,7 +341,7 @@ and gets networking in phase 3.
 - [x] **4. Textures and materials** (`docs/milestones/04-textures-materials.md`): PNG loading (`png` crate),
       mipmaps on the CPU in linear space, sRGB textures, a trilinear and anisotropic sampler, materials as data
       (texture, tint, UV scale) with bind groups per frame, material and object, logical asset keys, a fallback
-      texture, an `M` key and `--no-mipmaps` to see aliasing; 4 new GPU acceptance tests
+      texture, an `M` key and `--no-mipmaps` to see aliasing; 3 new GPU acceptance tests (10 in total)
 - [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
       crate with `height(x, z)`; a ray from the mouse to the ground.
       *Note from milestone 4*: the terrain gets its own shader (layers in a `texture_2d_array` of equal size and

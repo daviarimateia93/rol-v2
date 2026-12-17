@@ -103,13 +103,13 @@ impl Registry {
         self.white
     }
 
-    pub fn add_texture(&mut self) -> TextureId {
+    pub fn next_texture_id(&mut self) -> TextureId {
         let id = TextureId(self.texture_count);
         self.texture_count += 1;
         id
     }
 
-    pub fn add_material(&mut self, material: Material) -> MaterialId {
+    pub fn push_material(&mut self, material: Material) -> MaterialId {
         if let Some(texture) = material.base_color {
             // ids only come from this registry, so an unknown one is a bug
             assert!(
@@ -147,11 +147,11 @@ pub trait Registrar {
 
 impl Registrar for Registry {
     fn add_texture(&mut self, _texture: &TextureData) -> TextureId {
-        Registry::add_texture(self)
+        self.next_texture_id()
     }
 
     fn add_material(&mut self, material: Material) -> MaterialId {
-        Registry::add_material(self, material)
+        self.push_material(material)
     }
 }
 
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn material_without_texture_binds_the_white_texture() {
         let mut registry = Registry::default();
-        let texture = registry.add_texture();
+        let texture = registry.next_texture_id();
         assert_ne!(texture, registry.white());
 
         let plain = flat(Vec3::ONE);
@@ -202,7 +202,7 @@ mod tests {
     fn material_ids_follow_registration_order() {
         let mut registry = Registry::default();
         for index in 0..3 {
-            let id = registry.add_material(flat(Vec3::splat(index as f32)));
+            let id = registry.push_material(flat(Vec3::splat(index as f32)));
             assert_eq!(id, MaterialId::from_index(index));
             assert_eq!(id.index(), index as usize);
         }
@@ -218,9 +218,9 @@ mod tests {
     #[should_panic(expected = "unregistered texture")]
     fn material_with_an_unknown_texture_is_a_bug() {
         let mut other = Registry::default();
-        let _ = other.add_texture();
-        let stray = other.add_texture();
-        Registry::default().add_material(Material {
+        let _ = other.next_texture_id();
+        let stray = other.next_texture_id();
+        Registry::default().push_material(Material {
             base_color: Some(stray),
             ..flat(Vec3::ONE)
         });
