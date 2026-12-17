@@ -9,7 +9,8 @@
 //! - every section of the template is there;
 //! - every acceptance criterion is tagged `[check...]`, `[accept: acceptance_...]` or
 //!   `[owner]`, and acceptance test names are not repeated;
-//! - an approved or done spec has no `[open]` decision left;
+//! - an approved or done spec has no `[open]` decision and no pending expert view, synthesis or
+//!   owner's choice left;
 //! - the milestone is in the roadmap of `docs/PLAN.md`, ticked exactly when the spec is
 //!   done;
 //! - every acceptance test named by a done spec still exists in the code, so renaming
@@ -27,6 +28,9 @@ const REQUIRED_SECTIONS: [&str; 7] = [
     "New concepts",
 ];
 pub const OPEN_DECISION: &str = "[open]";
+/// The items under a decision that are written in turn and must not be left pending in an
+/// approved spec: the expert's view, the synthesis and the owner's choice.
+const DECISION_ITEMS: [&str; 3] = ["expert view", "synthesis", "owner's choice"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -142,6 +146,47 @@ fn has_tag(item: &str) -> bool {
         || item.contains("[owner]")
 }
 
+/// The decision items still pending in a decisions section (lowercased text): (decision, item).
+/// An item is pending when its value starts with "pending", possibly on the next line; an answer
+/// that only mentions the word is not.
+fn pending_items(body: &str) -> Vec<(String, String)> {
+    let lines: Vec<String> = body
+        .lines()
+        .map(|line| line.replace('\u{2019}', "'"))
+        .collect();
+    let mut decision = String::from("a decision");
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.trim_start().trim_start_matches(['-', '*', ' ']);
+        if line.starts_with("- **d") {
+            decision = text.split(['.', ' ']).next().unwrap_or("").to_uppercase();
+            continue;
+        }
+        for item in DECISION_ITEMS {
+            let Some(rest) = text.strip_prefix(item) else {
+                continue;
+            };
+            // `**Owner's choice** (2026-12-20): ...`: skip the closing marks and a date
+            let rest = rest.trim_start_matches(['*', ' ']);
+            let rest = match rest.strip_prefix('(') {
+                Some(dated) => dated.split_once(')').map_or("", |(_, after)| after),
+                None => rest,
+            };
+            let Some(value) = rest.trim_start_matches(['*', ' ']).strip_prefix(':') else {
+                continue;
+            };
+            let value = match value.trim() {
+                "" => lines.get(index + 1).map_or("", |next| next.trim()),
+                value => value,
+            };
+            if value.trim_start_matches(['*', '_']).starts_with("pending") {
+                found.push((decision.clone(), item.to_string()));
+            }
+        }
+    }
+    found
+}
+
 /// The acceptance test names in a text: `[accept: name]`.
 pub fn accept_names(text: &str) -> Vec<String> {
     text.match_indices("[accept:")
@@ -248,14 +293,23 @@ pub fn check_spec(
         }
     }
 
-    let open_left = sections
+    let decisions: Vec<String> = sections
         .iter()
         .filter(|(heading, _)| heading.starts_with("Decisions"))
-        .any(|(_, body)| body.to_lowercase().contains(OPEN_DECISION));
-    if matches!(status, Some(Status::Approved | Status::Done)) && open_left {
+        .map(|(_, body)| body.to_lowercase())
+        .collect();
+    let approved = matches!(status, Some(Status::Approved | Status::Done));
+    if approved && decisions.iter().any(|body| body.contains(OPEN_DECISION)) {
         problem(format!(
             "an approved spec has no {OPEN_DECISION} decision left: record the owner's answer"
         ));
+    }
+    if approved {
+        for (decision, item) in decisions.iter().flat_map(|body| pending_items(body)) {
+            problem(format!(
+                "an approved spec has no pending item left, but {decision} has \"{item}: pending\""
+            ));
+        }
     }
 
     match roadmap.iter().find(|(n, _)| *n == number) {
@@ -475,6 +529,43 @@ mod tests {
         assert!(found[0].contains("[open]"));
         let answered = approved.replace("[open]", "(answered 2026-12-20)");
         assert!(problems("04-textures.md", &answered).is_empty());
+    }
+
+    #[test]
+    fn pending_items_are_found_exactly() {
+        let decisions = "- **d1. crate** (answered)\n  - **expert view**: pending (to be added).\n  \
+                         - **owner\u{2019}s choice**:\n    pending.\n- **d2. mips** (answered)\n  \
+                         - **synthesis**: keep.\n  - **owner's choice** (2026-12-20): (b); bc stays pending \
+                         until milestone 9.";
+        assert_eq!(
+            pending_items(decisions),
+            [
+                ("D1".to_string(), "expert view".to_string()),
+                ("D1".to_string(), "owner's choice".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_approved_spec_has_no_pending_owner_choice() {
+        let decision = "- **D1** (answered 2026-12-20): `png`.\n  - **Expert view**: keep.\n  - **Owner's choice**: pending.";
+        let found = problems(
+            "04-textures.md",
+            &spec("Approved (2026-12-20)", decision, GOOD_CRITERIA),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("pending"));
+        let answered = decision.replace("pending.", "`png`, as recommended.");
+        assert!(
+            problems(
+                "04-textures.md",
+                &spec("Approved (2026-12-20)", &answered, GOOD_CRITERIA)
+            )
+            .is_empty()
+        );
+        // a draft waits for the owner, so pending is expected there
+        let draft = decision.replace("(answered 2026-12-20)", "[open]");
+        assert!(problems("04-textures.md", &spec("Draft", &draft, GOOD_CRITERIA)).is_empty());
     }
 
     #[test]

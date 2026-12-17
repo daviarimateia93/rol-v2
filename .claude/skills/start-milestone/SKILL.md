@@ -16,18 +16,28 @@ touch the same files, so a milestone is not split across agents (docs/CONVENTION
      `.claude/worktrees/docs-mNN-spec` or the local branch exists, nothing pushed yet). Then wait for the
      drafter to open its pull request; never start a second draft;
    - with no spec and no draft in progress, use the `draft-spec` skill first.
-2. **Never start from a draft, and never approve for the owner.** Unless an `Approved` spec is on `origin/main`:
-   - show the owner the scope (what the milestone delivers and leaves out) and every `[open]` decision, with
-     its options and the recommendation, and wait. Never assume an answer;
-   - only after the owner answers every decision **and says the spec is approved**, record it on the spec's
-     branch: work in `.claude/worktrees/docs-mNN-spec` if it exists (`git pull` first); otherwise
-     `cargo xtask worktree docs-mNN-spec`, which resumes the pushed branch, or starts a new one from
-     `origin/main` if the draft was already merged. Each `[open]` becomes `(answered <date>)` with the choice
-     and its reason, and the status `Approved (<date>)`. Then `git fetch origin`, `git merge origin/main`,
-     `cargo xtask check`, commit and push (a new pull request if the branch had none);
-   - ask the owner to merge the spec's pull request, and continue only once the approved spec is on
-     `origin/main`. The decisions reach `docs/PLAN.md` with the milestone's own pull request
-     (`finish-milestone`, step 2).
+2. **Never start from a draft, and never approve for the owner.** Unless an `Approved` spec is on `origin/main`,
+   work on the spec's branch: in `.claude/worktrees/docs-mNN-spec` if it exists (`git pull` first); otherwise
+   `cargo xtask worktree docs-mNN-spec`, which resumes the pushed branch, or starts a new one from `origin/main`
+   if the draft was already merged. Then, in order:
+   1. **Expert view**: if a decision still has `Expert view: pending`, run the `game-architect` agent and add its
+      views as the `draft-spec` skill's step 6 says (if you cannot launch agents, tell the owner).
+   2. **Synthesis**: under each `[open]` decision, before the owner's choice, add your own recommendation as a
+      `- **Synthesis**:` item. Weigh the drafter's recommendation and the expert view with what you know from
+      working with the owner: their stated preferences, the size of the milestone, work in progress elsewhere.
+      Say which view you follow and where you depart from both, and why. Never edit the other two views.
+   3. **Ask**: show the owner the scope (what the milestone delivers and leaves out) and every decision with
+      its three views, and wait. The owner may follow any of them or answer otherwise. Never assume an answer.
+   4. **Record**: each `[open]` becomes `(answered <date>)` and each `Owner's choice: pending.` the owner's
+      answer and its reason; then rewrite the scope, criteria and tests for every answer that differs from the
+      recommendation they were written for. The status stays `Draft`. `git fetch origin`,
+      `git merge origin/main`, `cargo xtask check`, commit and push (a new pull request if the branch had none),
+      and update the pull request's description with the answers and **the list of scope changes**.
+   5. **Approve**: show the owner that list and ask whether they approve the spec as it now reads. Only after
+      they say so: `Status: Approved (<date>)`, check, commit, push.
+   6. Ask the owner to merge the spec's pull request, and continue only once the approved spec is on
+      `origin/main`. The decisions and the "Notes for the plan" reach `docs/PLAN.md` with the milestone's own
+      pull request (`finish-milestone`, step 2).
 3. Create your working copy, never touching the main copy's checkout (another agent may be using it):
    `cargo xtask worktree mNN-<slug>`, where `<slug>` is the spec's file name without the number
    (spec `03-groundwork-tools.md` → branch `m03-groundwork-tools`). It branches from `origin/main` into

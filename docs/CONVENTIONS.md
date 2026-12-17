@@ -300,17 +300,21 @@ Specs flow through a pipeline, one milestone ahead, so the owner never has to as
 1. **Draft**: when milestone N finishes, `finish-milestone` launches an agent that follows the `draft-spec`
    skill for N+1, in its own branch (`docs-mNN-spec`) and pull request. It changes only the spec file, so it
    never conflicts with the milestone in progress. The `planner` agent reviews the draft (roadmap fit, no
-   invented design, small visible scope, testable criteria). Not further ahead: a spec written long before its
+   invented design, small visible scope, testable criteria), and the `game-architect` agent gives an
+   independent expert view on every open decision against the plan's long-term goals (a large streamed world,
+   the cooker, the memory budget, the MMO, three platforms), verifying its facts. Not further ahead: a spec written long before its
    turn describes code that will have changed.
 2. **Approve**: every choice that is design, a new dependency or a trade-off the plan does not settle is an
-   `[open]` decision in the draft, with options and a recommendation. Agents never decide them. The owner
-   answers; `start-milestone` records the answers, sets `Approved`, and the owner merges the spec's pull
-   request.
+   `[open]` decision in the draft, with options and three views side by side: the drafter's recommendation, the
+   expert view and, when the decisions are presented, the synthesis of the agent working with the owner (which
+   weighs the two with the conversation's context). Agents never decide. The owner chooses (any view, or
+   another answer); `start-milestone` records the answers and rewrites the scope for them, the owner approves
+   that text, the agent sets `Approved`, and the owner merges the spec's pull request.
 3. **Build**: `start-milestone` starts only from the approved spec on `main`; `finish-milestone` records the
    spec's decisions in `docs/PLAN.md` and sets `Done`.
 
 The shape of every spec is checked by `cargo xtask check` (`crates/xtask/src/specs.rs`, rules in
-`docs/milestones/README.md`): sections, status, tagged criteria, no open decision in an approved spec, the
+`docs/milestones/README.md`): sections, status, tagged criteria, no open decision or pending view in an approved spec, the
 roadmap of the plan ticked exactly for done specs, and the acceptance tests of done specs still in the code.
 
 ## 14. Glossary (ubiquitous language)
