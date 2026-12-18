@@ -40,4 +40,11 @@ must pass. Fix failures; never weaken a test, lint or rule.
 9. Give the owner the pull request link, the owner checks and a short summary in Portuguese, and, on a
    milestone branch, say that the next spec is being drafted.
    **Do not merge**: the owner merges. The spec's `Done` status reaches `main` exactly with the merge.
-   After the merge, the worktree can be removed with `git worktree remove .claude/worktrees/<branch>`.
+   After the merge, the next `start-milestone` or `draft-spec` removes the worktree and its local branch
+   (`cargo xtask worktree --prune`).
+10. **End the session here** (milestone branches; CONVENTIONS 13, one session per milestone). Once the draft of
+    N+1 has its pull request (step 8) and you passed it on, tell the owner, in Portuguese, that this session's
+    work is done: they open a new Claude Code session in the main copy (or `/clear` this one) and run
+    `/start-milestone N+1` there, which adds the synthesis, asks the decisions and builds N+1. Do not start N+1's
+    decisions in this session. Until the draft reports back, keep this session open: closing it may stop the
+    background agent.

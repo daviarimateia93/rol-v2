@@ -269,13 +269,25 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
   clones instantly (APFS on macOS; btrfs or xfs on Linux) the build cache is cloned too, keeping file times:
   a worktree is ready in about 4 s and its first check takes about 15 s on the owner's Mac, instead of a cold
   build of several minutes and ~2 GB. On other filesystems (ext4, NTFS, a non-APFS Mac volume) the first build
-  starts cold or is a slow full copy. Nobody switches the main copy's checkout, which may be in use. Remove the
-  worktree after the merge: `git worktree remove .claude/worktrees/<branch>`.
+  starts cold or is a slow full copy. Nobody switches the main copy's checkout, which may be in use.
+- **Worktrees are pruned after the merge** by `cargo xtask worktree --prune`, which `start-milestone` and
+  `draft-spec` run first (anyone may run it by hand). It removes a worktree in `.claude/worktrees`, and its
+  local branch, only when GitHub says the branch's pull request is merged (asked with `gh`), the branch is at
+  exactly the merged commit (with squash merges git cannot tell a branch is merged, so nothing committed after
+  the merge is lost) and the worktree is clean; never the worktree it runs in or the current directory. Local
+  branches left behind without a worktree are pruned by the same rule. Everything else is kept, with the
+  reason; without `gh` or a network, nothing is removed.
 - **How to run agents in parallel**: one Claude Code session per worktree, started inside it (`cd
   .claude/worktrees/<branch>`, then `claude`), so its shell, the Stop hook and its permissions all work there.
   A subagent's shell returns to the project root after every command: a subagent given a worktree prefixes
   every command with `cd <worktree> &&` (or uses `git -C <worktree>`), and the Stop hook checks a subagent only
   when it ends inside its own worktree, so a subagent working that way runs `cargo xtask check` itself.
+- **One Claude Code session per milestone.** A long conversation carries the previous milestone's details into
+  the next one, and everything that matters is already in the repository (the spec with the owner's answers,
+  the plan, the pull requests). The session that finishes milestone N ends once the draft of N+1 has its pull
+  request (`finish-milestone`, last step); a background agent belongs to the session that launched it, so the
+  switch waits for the draft's report. The owner then opens a new session in the main copy (or `/clear`s this
+  one) and runs `/start-milestone N+1`, which records the answers and builds the milestone.
 - To bring `main` into a task branch, **merge** it (`git merge origin/main`); never rebase a branch that was
   pushed.
 - Never rewrite history that was already pushed (`--amend`, `rebase`, `push --force` on published commits).

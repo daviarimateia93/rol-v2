@@ -43,6 +43,13 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
   main copy's checkout. Run each parallel agent as its own Claude Code session started inside its worktree.
   A subagent's shell returns to the project root after every command, so a subagent given a worktree prefixes
   every command with `cd <worktree> &&`. Details in `docs/CONVENTIONS.md`, section 13.
+- **One Claude Code session per milestone.** The session that finishes milestone N ends once the draft of N+1
+  has its pull request: `finish-milestone` tells the owner to open a new session (or `/clear`) and run
+  `/start-milestone N+1` there, which answers the draft's decisions and builds the milestone. Everything that
+  matters is in the repository (spec, plan, pull requests), so nothing is lost.
+- **Worktrees of merged pull requests are pruned** by `cargo xtask worktree --prune`, which `start-milestone`
+  and `draft-spec` run first: it removes a worktree and its local branch only when clean and at exactly the
+  merged commit, and keeps anything else.
 - `rm -rf`, `git reset --hard`, `git clean -f` and force push are denied by the permissions. If something is
   refused, do not look for a way around it: change approach or ask the owner.
 
