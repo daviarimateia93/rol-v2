@@ -1,4 +1,5 @@
 // Debug text: one instanced quad per character, glyph bits read from a storage buffer.
+// The backdrop behind the text is one more quad, the solid glyph stretched over it.
 //
 // `Screen` has a Rust twin in src/render/text.rs; a test checks that their byte
 // layouts match. The glyph packing is described there (`glyph_words`).
@@ -19,9 +20,9 @@ const GLYPH_SIZE: f32 = 8.0;
 struct Character {
     // top-left corner, in pixels from the top-left corner of the image
     @location(0) position: vec2<f32>,
-    @location(1) glyph: u32,
-    // screen pixels per font pixel
-    @location(2) scale: u32,
+    // width and height on screen, in pixels: the 8 x 8 font pixels stretched over it
+    @location(1) size: vec2<f32>,
+    @location(2) glyph: u32,
     @location(3) color: vec3<f32>,
 };
 
@@ -42,7 +43,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, character: Character) -> Ve
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
     );
     let corner = corners[vertex_index];
-    let pixel = character.position + corner * GLYPH_SIZE * f32(character.scale);
+    let pixel = character.position + corner * character.size;
 
     // Orthographic mapping from pixels to clip space: x from [0, width] to [-1, 1],
     // y from [0, height] to [1, -1] (pixels grow downwards, clip space y grows up).

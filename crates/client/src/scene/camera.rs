@@ -13,7 +13,21 @@ use super::FAR_CUBE_CENTER;
 use crate::render::Viewpoint;
 
 pub const MIN_DISTANCE: f32 = 2.0;
-pub const MAX_DISTANCE: f32 = 30.0;
+/// How far the main and far views zoom out: about 300 m, enough to look over the
+/// cell of terrain around the origin (milestone 5).
+pub const MAX_DISTANCE: f32 = 300.0;
+/// The overview of the cell: from above at an angle, far enough that the whole 256 m
+/// cell, hills included, fits in a 16:9 image, with the background visible above its far
+/// edge. It looks across the sunlight (the sun shines from its right), so slopes facing
+/// the sun and slopes facing away are both in view. Fixed, so the acceptance tests know
+/// what it shows.
+pub const OVERVIEW: OrbitCamera = OrbitCamera {
+    target: Vec3::ZERO,
+    yaw: -0.6,
+    pitch: 0.55,
+    distance: 450.0,
+    max_distance: 600.0,
+};
 /// Just short of straight up/down: at exactly ±90° the view direction would be
 /// parallel to the up vector and the view rotation has no defined "right" direction.
 pub const MAX_PITCH: f32 = 1.45;
@@ -31,6 +45,8 @@ pub struct OrbitCamera {
     /// Angle above the horizon, in radians. Positive = looking down at the target.
     pub pitch: f32,
     pub distance: f32,
+    /// How far zooming out goes.
+    pub max_distance: f32,
 }
 
 impl Default for OrbitCamera {
@@ -40,6 +56,7 @@ impl Default for OrbitCamera {
             yaw: 0.6,
             pitch: 0.45,
             distance: 12.0,
+            max_distance: MAX_DISTANCE,
         }
     }
 }
@@ -78,14 +95,19 @@ impl OrbitCamera {
     /// Scroll wheel in "lines". Positive = zoom in. Multiplicative, so zoom feels
     /// the same near and far.
     pub fn zoom(&mut self, lines: f32) {
-        self.distance = (self.distance * 0.9_f32.powf(lines)).clamp(MIN_DISTANCE, MAX_DISTANCE);
+        self.distance =
+            (self.distance * 0.9_f32.powf(lines)).clamp(MIN_DISTANCE, self.max_distance);
     }
 }
 
-/// Which object the camera looks at.
+/// What the camera looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
+    /// The test objects on the terrain's flat area.
     Main,
+    /// The whole cell of terrain, from above at an angle.
+    Overview,
+    /// The cube 8 km from the origin.
     Far,
 }
 
@@ -93,16 +115,27 @@ impl ViewMode {
     /// How the statistics overlay names this view and the `F` key's effect.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Main => "main scene (F: far view)",
+            Self::Main => "main scene (F: overview)",
+            Self::Overview => "overview of the cell (F: far view)",
             Self::Far => "far view, 8 km from the origin (F: main scene)",
+        }
+    }
+
+    /// The view `F` switches to.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Main => Self::Overview,
+            Self::Overview => Self::Far,
+            Self::Far => Self::Main,
         }
     }
 }
 
-/// One orbit camera per view; `F` switches between them.
+/// One orbit camera per view; `F` cycles through them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cameras {
     pub main: OrbitCamera,
+    pub overview: OrbitCamera,
     pub far: OrbitCamera,
     pub view: ViewMode,
 }
@@ -111,6 +144,7 @@ impl Default for Cameras {
     fn default() -> Self {
         Self {
             main: OrbitCamera::default(),
+            overview: OVERVIEW,
             far: OrbitCamera {
                 target: FAR_CUBE_CENTER,
                 ..OrbitCamera::default()
@@ -124,6 +158,7 @@ impl Cameras {
     pub fn active(&self) -> &OrbitCamera {
         match self.view {
             ViewMode::Main => &self.main,
+            ViewMode::Overview => &self.overview,
             ViewMode::Far => &self.far,
         }
     }
@@ -131,15 +166,14 @@ impl Cameras {
     pub fn active_mut(&mut self) -> &mut OrbitCamera {
         match self.view {
             ViewMode::Main => &mut self.main,
+            ViewMode::Overview => &mut self.overview,
             ViewMode::Far => &mut self.far,
         }
     }
 
-    pub fn toggle(&mut self) {
-        self.view = match self.view {
-            ViewMode::Main => ViewMode::Far,
-            ViewMode::Far => ViewMode::Main,
-        };
+    /// The `F` key: main, overview, far, main...
+    pub fn cycle(&mut self) {
+        self.view = self.view.next();
     }
 
     /// Advances the camera motion that depends on time: in the far view the
@@ -202,6 +236,74 @@ mod tests {
         assert_eq!(camera.distance, MAX_DISTANCE);
     }
 
+    /// Milestone 5: the main view zooms out to about 300 m, enough to look over the cell.
+    #[test]
+    fn main_view_zooms_out_to_about_300_m() {
+        let mut cameras = Cameras::default();
+        cameras.active_mut().zoom(-1000.0);
+        assert_eq!(cameras.view, ViewMode::Main);
+        assert!(
+            (280.0..=320.0).contains(&cameras.main.distance),
+            "{}",
+            cameras.main.distance
+        );
+        // and the overview, already further away, zooms on from where it is
+        cameras.view = ViewMode::Overview;
+        cameras.active_mut().zoom(1.0);
+        assert!((cameras.overview.distance - OVERVIEW.distance * 0.9).abs() < 1e-3);
+    }
+
+    #[test]
+    fn f_cycles_main_overview_far() {
+        let mut cameras = Cameras::default();
+        let mut seen = vec![cameras.view];
+        for _ in 0..3 {
+            cameras.cycle();
+            seen.push(cameras.view);
+        }
+        assert_eq!(
+            seen,
+            [
+                ViewMode::Main,
+                ViewMode::Overview,
+                ViewMode::Far,
+                ViewMode::Main
+            ]
+        );
+        for view in [ViewMode::Main, ViewMode::Overview, ViewMode::Far] {
+            assert!(view.label().contains("F: "), "{view:?}");
+        }
+    }
+
+    /// The overview sees the whole cell: its corners, at the lowest and highest heights
+    /// the test cell may have, project inside the image (16:9, the capture's shape).
+    #[test]
+    fn overview_sees_the_whole_cell() {
+        let camera = Cameras::default().overview;
+        for x in [-128.0, 128.0] {
+            for z in [-128.0, 128.0] {
+                for y in [-20.0, 60.0] {
+                    let ndc = project(&camera, 16.0 / 9.0, Vec3::new(x, y, z));
+                    assert!(
+                        ndc.x.abs() < 0.95 && ndc.y.abs() < 0.95,
+                        "corner ({x}, {y}, {z}) projects to {ndc}"
+                    );
+                }
+            }
+        }
+        // and the top of the image looks beyond the cell, at the background: its ray
+        // reaches the ground plane farther than the cell's far corner
+        let top_pitch = camera.pitch - VERTICAL_FOV / 2.0;
+        assert!(top_pitch > 0.0);
+        let eye = camera.eye();
+        let reach = eye.y / top_pitch.tan();
+        let farthest_corner = eye.x.hypot(eye.z) + 128.0 * 2.0_f32.sqrt();
+        assert!(
+            reach > farthest_corner,
+            "the top of the image meets the ground {reach} m away, inside the cell"
+        );
+    }
+
     /// 8 km from the origin the eye is rounded to about half a millimeter. The
     /// view direction must come from the angles, or that rounding would tilt the
     /// view a little every frame (the renderer's precision tests take a correct
@@ -248,8 +350,7 @@ mod tests {
         cameras.advance(1.0);
         assert_eq!(cameras, Cameras::default());
 
-        cameras.toggle();
-        assert_eq!(cameras.view, ViewMode::Far);
+        cameras.view = ViewMode::Far;
         assert_eq!(cameras.active().target, FAR_CUBE_CENTER);
         let yaw = cameras.far.yaw;
         cameras.advance(1.0);

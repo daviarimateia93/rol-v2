@@ -6,7 +6,7 @@
 //!   row is its leftmost pixel. All glyphs go into one *storage buffer*, an array
 //!   the shader can index like any other array.
 //! - **Instancing**: one quad, drawn once per character. The quad's corners come
-//!   from the vertex index; what differs per character (position, glyph, scale,
+//!   from the vertex index; what differs per character (position, size, glyph,
 //!   color) comes from an *instance buffer*, which advances once per instance
 //!   instead of once per vertex.
 //! - **Screen space**: positions are in pixels from the top-left corner of the
@@ -15,8 +15,11 @@
 //!
 //! The fragment shader finds which glyph cell the pixel falls in and discards it
 //! when that bit is 0. Text is drawn last and is not depth-tested, so it is always
-//! on top. Laying out strings into glyphs is done by the debug tools
-//! (`debug::DebugText`). Developer-only text: plain English, never player-facing.
+//! on top. A **backdrop** behind it is one more quad with the [`SOLID_GLYPH`] (every
+//! pixel set) stretched over the text, placed first in the instance buffer: instances
+//! are drawn in order, so the text covers it, and no blending is needed. Laying out
+//! strings into glyphs is done by the debug tools (`debug::DebugText`). Developer-only
+//! text: plain English, never player-facing.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -35,11 +38,13 @@ const BASIC_GLYPHS: usize = 128;
 const LATIN1_GLYPHS: usize = 96;
 /// The first code point of the Latin-1 supplement table (no-break space).
 const LATIN1_FIRST: u32 = 0xA0;
-/// ASCII, the Latin-1 supplement and the fallback glyph.
-pub const GLYPH_COUNT: usize = BASIC_GLYPHS + LATIN1_GLYPHS + 1;
+/// ASCII, the Latin-1 supplement, the fallback glyph and the solid one.
+pub const GLYPH_COUNT: usize = BASIC_GLYPHS + LATIN1_GLYPHS + 2;
 /// Drawn for any character without a glyph: a hollow box, so it is visible.
 pub const FALLBACK_GLYPH: u32 = (BASIC_GLYPHS + LATIN1_GLYPHS) as u32;
 const FALLBACK_BITMAP: [u8; 8] = [0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0x00];
+/// Every pixel set: a filled rectangle (the text's backdrop). No character maps to it.
+pub const SOLID_GLYPH: u32 = FALLBACK_GLYPH + 1;
 /// Characters reserved up front: a full statistics overlay fits without growing.
 pub const INITIAL_CHARACTERS: usize = 1024;
 
@@ -60,6 +65,8 @@ fn glyph_bitmap(glyph: u32) -> [u8; 8] {
         font8x8::legacy::BASIC_LEGACY[glyph]
     } else if glyph < BASIC_GLYPHS + LATIN1_GLYPHS {
         font8x8::legacy::LATIN_LEGACY[glyph - BASIC_GLYPHS]
+    } else if glyph == SOLID_GLYPH as usize {
+        [0xFF; 8]
     } else {
         FALLBACK_BITMAP
     }
@@ -100,16 +107,17 @@ pub fn glyph_pixel(words: &[u32], glyph: u32, column: u32, row: u32) -> bool {
 pub struct GlyphInstance {
     /// Top-left corner, in pixels from the top-left corner of the image.
     pub position: [f32; 2],
+    /// Width and height on screen, in pixels: the glyph's 8 x 8 font pixels stretched
+    /// over it (a character at scale 2 is 16 x 16; the backdrop covers the whole text).
+    pub size: [f32; 2],
     pub glyph: u32,
-    /// Screen pixels per font pixel.
-    pub scale: u32,
     /// Linear RGB.
     pub color: [f32; 3],
 }
 
 impl GlyphInstance {
     const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        0 => Float32x2, 1 => Uint32, 2 => Uint32, 3 => Float32x3
+        0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32x3
     ];
 
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -292,10 +300,10 @@ mod tests {
 
     #[test]
     fn glyph_instance_is_tightly_packed() {
-        assert_eq!(size_of::<GlyphInstance>(), 28);
-        assert_eq!(GlyphInstance::LAYOUT.array_stride, 28);
+        assert_eq!(size_of::<GlyphInstance>(), 32);
+        assert_eq!(GlyphInstance::LAYOUT.array_stride, 32);
         let offsets: Vec<u64> = GlyphInstance::ATTRIBUTES.iter().map(|a| a.offset).collect();
-        assert_eq!(offsets, [0, 8, 12, 16]);
+        assert_eq!(offsets, [0, 8, 16, 20]);
     }
 
     #[test]
@@ -336,7 +344,14 @@ mod tests {
     fn glyph_buffer_has_two_words_per_glyph() {
         let words = glyph_words();
         assert_eq!(words.len(), GLYPH_COUNT * 2);
-        assert_eq!(size_of_val(words.as_slice()), 225 * 8);
+        assert_eq!(size_of_val(words.as_slice()), 226 * 8);
+        // the solid glyph has every pixel set, and no character maps to it
+        assert_eq!(words[SOLID_GLYPH as usize * 2..], [u32::MAX, u32::MAX]);
+        assert!(
+            (0..=0x10FFFF_u32)
+                .filter_map(char::from_u32)
+                .all(|character| glyph_index(character) != SOLID_GLYPH)
+        );
     }
 
     #[test]

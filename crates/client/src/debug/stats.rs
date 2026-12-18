@@ -7,10 +7,13 @@
 //! - **CPU time**: how long our code took to prepare and submit the frame.
 //! - **GPU time**: how long the GPU took to run the main pass (see `render::gpu_timer`).
 //! - **Draw calls and triangles**: how much work was sent to the GPU.
+//! - **Ground**: the point of the ground under the mouse (milestone 5), or "none".
 
 use std::collections::VecDeque;
 use std::fmt::Write;
 use std::time::Duration;
+
+use glam::Vec3;
 
 /// How far back the average and the worst frame time look.
 pub const WINDOW: Duration = Duration::from_secs(1);
@@ -70,6 +73,9 @@ pub struct FrameReport {
     pub triangles: u32,
     /// Whether textures are sampled with mipmaps (a debug toggle).
     pub mipmaps: bool,
+    /// Where the ray through the mouse cursor meets the ground; `None` when it points
+    /// at the sky or there is no cursor (captures).
+    pub ground: Option<Vec3>,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -120,6 +126,14 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             "mipmaps: off (M: on)"
         }
     );
+    let _ = match report.ground {
+        Some(point) => writeln!(
+            out,
+            "ground: {:.2}, {:.2}, {:.2}",
+            point.x, point.y, point.z
+        ),
+        None => writeln!(out, "ground: none"),
+    };
     let _ = writeln!(out, "{context}");
     let _ = write!(out, "Café naïve: Latin-1 accents");
 }
@@ -163,6 +177,7 @@ mod tests {
             draw_calls: 7,
             triangles: 120,
             mipmaps: true,
+            ground: None,
             reproducible: false,
         };
         let mut out = String::new();
@@ -175,6 +190,21 @@ mod tests {
         assert!(out.contains("7 draw calls, 120 triangles"), "{out}");
         assert!(out.contains("mipmaps: on"), "{out}");
         assert!(out.contains("Café naïve"), "{out}");
+    }
+
+    /// Milestone 5: the ground point under the cursor, or "none" when there is no hit.
+    #[test]
+    fn overlay_shows_the_ground_point_under_the_cursor() {
+        let mut out = String::new();
+        let pointed = FrameReport {
+            ground: Some(Vec3::new(12.345, -0.5, 100.0)),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &pointed, "main scene");
+        assert!(out.contains("ground: 12.35, -0.50, 100.00"), "{out}");
+        write_overlay(&mut out, &FrameReport::default(), "main scene");
+        assert!(out.contains("ground: none"), "{out}");
+        assert!(!out.contains("12.35"), "{out}");
     }
 
     #[test]
