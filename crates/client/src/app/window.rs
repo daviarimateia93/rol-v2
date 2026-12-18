@@ -103,7 +103,7 @@ impl Running {
     fn key_pressed(&mut self, key: KeyCode) {
         match key {
             KeyCode::KeyF => {
-                self.session.cameras.toggle();
+                self.session.cameras.cycle();
                 log::info!("view: {:?}", self.session.cameras.view);
             }
             // debug: shows the shimmering (aliasing) mipmaps prevent
@@ -125,6 +125,13 @@ impl Running {
                 .orbit((position.x - last.x) as f32, (position.y - last.y) as f32);
         }
         self.last_cursor = Some(position);
+        // the surface is sized in physical pixels, like the cursor's position
+        self.session.cursor = Some(glam::Vec2::new(position.x as f32, position.y as f32));
+    }
+
+    fn cursor_left(&mut self) {
+        self.last_cursor = None;
+        self.session.cursor = None;
     }
 
     fn scrolled(&mut self, delta: MouseScrollDelta) {
@@ -194,7 +201,7 @@ impl ApplicationHandler for App {
                 ..
             } => state.dragging = button_state == ElementState::Pressed,
             WindowEvent::CursorMoved { position, .. } => state.cursor_moved(position),
-            WindowEvent::CursorLeft { .. } => state.last_cursor = None,
+            WindowEvent::CursorLeft { .. } => state.cursor_left(),
             WindowEvent::MouseWheel { delta, .. } => state.scrolled(delta),
             _ => {}
         }

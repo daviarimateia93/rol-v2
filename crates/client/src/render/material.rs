@@ -16,6 +16,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
+use super::terrain::{TerrainData, TerrainId};
 use super::texture::TextureData;
 
 /// A texture registered with the renderer.
@@ -84,6 +85,7 @@ pub struct Registry {
     texture_count: u32,
     white: TextureId,
     materials: Vec<Material>,
+    terrain_count: u32,
 }
 
 impl Default for Registry {
@@ -93,6 +95,7 @@ impl Default for Registry {
             texture_count: 1,
             white: TextureId(0),
             materials: Vec::new(),
+            terrain_count: 0,
         }
     }
 }
@@ -106,6 +109,12 @@ impl Registry {
     pub fn next_texture_id(&mut self) -> TextureId {
         let id = TextureId(self.texture_count);
         self.texture_count += 1;
+        id
+    }
+
+    pub fn next_terrain_id(&mut self) -> TerrainId {
+        let id = TerrainId::from_index(self.terrain_count);
+        self.terrain_count += 1;
         id
     }
 
@@ -137,12 +146,13 @@ impl Registry {
     }
 }
 
-/// Takes textures and materials and gives their ids back: the renderer, which also
-/// uploads them to the GPU, or a bare [`Registry`], which only counts. Code that
+/// Takes textures, materials and terrains and gives their ids back: the renderer, which
+/// also uploads them to the GPU, or a bare [`Registry`], which only counts. Code that
 /// registers through this trait can be tested without a GPU.
 pub trait Registrar {
     fn add_texture(&mut self, texture: &TextureData) -> TextureId;
     fn add_material(&mut self, material: Material) -> MaterialId;
+    fn add_terrain(&mut self, terrain: &TerrainData) -> TerrainId;
 }
 
 impl Registrar for Registry {
@@ -152,6 +162,10 @@ impl Registrar for Registry {
 
     fn add_material(&mut self, material: Material) -> MaterialId {
         self.push_material(material)
+    }
+
+    fn add_terrain(&mut self, _terrain: &TerrainData) -> TerrainId {
+        self.next_terrain_id()
     }
 }
 

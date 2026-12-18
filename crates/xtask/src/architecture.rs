@@ -41,10 +41,14 @@ pub const RULES: &[Rule] = &[
             RENDER[2],
             "rol-protocol",
             "rol-sim",
+            "rol-assets",
             "rol-server",
             "rol-infrastructure",
+            // it interprets bytes but never opens or decodes files (milestone 5, D4): the
+            // server depends on it and must not carry an image decoder
+            "png",
         ],
-        reason: "world is map data and queries (heights, cells), used by everyone, depending on no one",
+        reason: "world is map data and queries (heights, cells), used by everyone, depending on no project crate",
     },
     Rule {
         krate: "rol-sim",

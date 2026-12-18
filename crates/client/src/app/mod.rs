@@ -10,6 +10,8 @@ pub mod assets;
 pub mod capture;
 pub mod cli;
 #[cfg(test)]
+pub mod generated_terrain;
+#[cfg(test)]
 pub mod generated_textures;
 #[cfg(feature = "profile-with-puffin")]
 mod profiler;

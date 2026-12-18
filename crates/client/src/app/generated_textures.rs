@@ -1,6 +1,7 @@
 //! The generator of the first textures (milestone 4, D4): small stylized test
 //! patterns drawn by code, so they are original, ours and reproducible. They are
-//! not the game's art (the art style is decided before milestone 15).
+//! not the game's art (the art style is decided before milestone 15). Milestone 5 adds
+//! the terrain's other layers (dirt, rock, moss), drawn the same way as the ground.
 //!
 //! The PNG files are committed in `assets/textures/`. When this generator changes,
 //! rewrite them by hand with
@@ -10,6 +11,7 @@
 //! same pixels).
 
 use crate::render::texture::{decode_png, encode_png};
+use crate::scene::terrain::{DIRT_TEXTURE, MOSS_TEXTURE, ROCK_TEXTURE};
 use crate::scene::{GROUND_TEXTURE, TEST_TEXTURE, TILES_TEXTURE};
 
 use super::assets::{asset_root, resolve};
@@ -29,7 +31,7 @@ pub const QUADRANT_COLORS: [[u8; 3]; 4] = [
 ];
 
 /// A well-mixed integer hash: the same inputs always give the same "random" bits.
-fn hash(x: u32, y: u32, seed: u32) -> u32 {
+pub(super) fn hash(x: u32, y: u32, seed: u32) -> u32 {
     let mut h = x.wrapping_mul(0x8DA6_B343) ^ y.wrapping_mul(0xD816_3841) ^ seed;
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);
@@ -39,25 +41,35 @@ fn hash(x: u32, y: u32, seed: u32) -> u32 {
     h
 }
 
-/// A hash as a number in 0..1.
-fn unit(h: u32) -> f32 {
+/// A hash as a number in 0..1 (24 bits, exact in an `f32`).
+pub(super) fn unit(h: u32) -> f32 {
     (h >> 8) as f32 / (1 << 24) as f32
 }
 
-/// Smooth random blotches `cell` texels wide that tile across the texture's edges:
-/// random values on a lattice that wraps around, blended smoothly between them.
-fn value_noise(x: u32, y: u32, cell: u32, seed: u32) -> f32 {
-    let cells = SIDE / cell;
+/// The smoothstep curve, 3t^2 - 2t^3: 0 at 0, 1 at 1, flat at both ends.
+pub(super) fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// **Value noise**: random values (from [`hash`]) on a lattice of points `cell` units
+/// apart, blended smoothly between the four around `(x, y)`. The lattice wraps around
+/// every `period` cells, so a texture of `period * cell` texels tiles. Only `+`, `-`,
+/// `*` and `/`, which IEEE 754 rounds correctly: the same result on every platform.
+pub(super) fn lattice_noise(x: u32, y: u32, cell: u32, period: u32, seed: u32) -> f32 {
     let (cx, cy) = (x / cell, y / cell);
-    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
     let (fx, fy) = (
         smooth((x % cell) as f32 / cell as f32),
         smooth((y % cell) as f32 / cell as f32),
     );
-    let corner = |dx: u32, dy: u32| unit(hash((cx + dx) % cells, (cy + dy) % cells, seed));
+    let corner = |dx: u32, dy: u32| unit(hash((cx + dx) % period, (cy + dy) % period, seed));
     let top = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * fx;
     let bottom = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * fx;
     top + (bottom - top) * fy
+}
+
+/// Smooth random blotches `cell` texels wide that tile across the texture's edges.
+fn value_noise(x: u32, y: u32, cell: u32, seed: u32) -> f32 {
+    lattice_noise(x, y, cell, SIDE / cell, seed)
 }
 
 fn mix(from: [u8; 3], to: [u8; 3], t: f32) -> [u8; 4] {
@@ -94,6 +106,35 @@ pub fn ground() -> Vec<u8> {
     })
 }
 
+/// Shades of one color between `dark` and `light` (sRGB, chosen with the same hue so
+/// only the brightness changes), with soft blotches `blotch` texels wide and a per-texel
+/// grain, tiling seamlessly. How the terrain's dirt, rock and moss layers are drawn.
+fn speckled(dark: [u8; 3], light: [u8; 3], blotch: u32, seed: u32) -> Vec<u8> {
+    image(|x, y| {
+        let brightness = 0.3 * value_noise(x, y, blotch, seed)
+            + 0.2 * value_noise(x, y, blotch / 4, seed + 1)
+            + 0.5 * unit(hash(x, y, seed + 2));
+        mix(dark, light, brightness)
+    })
+}
+
+/// The terrain's dirt layer (moderate slopes): warm browns, fine blotches. Like every
+/// layer, on average about as bright as milestone 3's ground (the debug boxes' test
+/// reads lines over it), and never "mostly" one channel.
+pub fn dirt() -> Vec<u8> {
+    speckled([176, 142, 104], [226, 186, 140], 16, 10)
+}
+
+/// The terrain's rock layer (steep slopes): cool blue grays, large blotches.
+pub fn rock() -> Vec<u8> {
+    speckled([140, 148, 160], [192, 200, 214], 64, 20)
+}
+
+/// The terrain's moss layer (the lowest areas): teal greens.
+pub fn moss() -> Vec<u8> {
+    speckled([106, 160, 140], [148, 208, 186], 32, 30)
+}
+
 /// The test texture: four quadrants of known colors (`QUADRANT_COLORS`), so a
 /// test can tell whether a texture shows upright, not mirrored and in its colors.
 pub fn test_quadrants() -> Vec<u8> {
@@ -124,11 +165,14 @@ pub fn tiles() -> Vec<u8> {
 }
 
 /// Every generated texture: its asset key and RGBA pixels (sRGB, top row first).
-pub fn generated() -> [(&'static str, Vec<u8>); 3] {
+pub fn generated() -> [(&'static str, Vec<u8>); 6] {
     [
         (GROUND_TEXTURE, ground()),
         (TEST_TEXTURE, test_quadrants()),
         (TILES_TEXTURE, tiles()),
+        (DIRT_TEXTURE, dirt()),
+        (ROCK_TEXTURE, rock()),
+        (MOSS_TEXTURE, moss()),
     ]
 }
 
@@ -181,6 +225,7 @@ fn committed_textures_decode_to_the_generator_pixels() {
 #[test]
 fn generated_textures_tile_and_are_deterministic() {
     assert_eq!(ground(), ground());
+    assert_eq!(rock(), rock());
     // the blotches wrap around: the lattice value at the right edge is the left one's
     for y in [0, 17, 200] {
         let left = value_noise(0, y, 32, 1);

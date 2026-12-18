@@ -1,5 +1,5 @@
-//! Draws the frame: lit meshes, then lines, then text, all in one render pass
-//! ("the main pass").
+//! Draws the frame: the terrain, lit meshes, then lines, then text, all in one render
+//! pass ("the main pass").
 //!
 //! The renderer draws a [`RenderFrame`]: plain data built fresh every frame by the
 //! layers above (a viewpoint, mesh instances, line vertices, glyphs). It never
@@ -44,11 +44,13 @@ use glam::{Mat4, Vec3};
 
 use wgpu::util::DeviceExt;
 
+use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
 use super::lines::{LineRenderer, LineVertex};
 use super::material::{Material, MaterialId, MaterialUniform, Registrar, Registry, TextureId};
 use super::mesh::{GpuMesh, MeshData, Vertex};
+use super::terrain::{TerrainData, TerrainId};
 use super::text::{GlyphInstance, TextRenderer};
 use super::texture::TextureData;
 use super::viewpoint::{Viewpoint, relative_to_eye};
@@ -124,11 +126,22 @@ pub struct MeshInstance {
     pub material: MaterialId,
 }
 
+/// One terrain to draw: a registered terrain placed with its corner at `corner`, in
+/// world space. Where it is drawn is the frame's data, as an object's matrix is; the
+/// registered terrain holds only what is uploaded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerrainInstance {
+    pub terrain: TerrainId,
+    pub corner: Vec3,
+}
+
 /// Everything one frame draws, extracted from the game's state by the layers
 /// above. Plain data: the renderer needs nothing else.
 pub struct RenderFrame<'a> {
     pub viewpoint: Viewpoint,
     pub lighting: &'a Lighting,
+    /// One cell for now; milestone 7 streams many without changing this.
+    pub terrains: &'a [TerrainInstance],
     pub meshes: &'a [MeshInstance],
     /// In world space; made camera-relative on upload.
     pub lines: &'a [LineVertex],
@@ -233,6 +246,7 @@ pub struct Renderer {
     /// The material of each object of the current frame, reused between frames.
     object_materials: Vec<MaterialId>,
     mipmaps: bool,
+    terrain: TerrainRenderer,
     lines: LineRenderer,
     text: TextRenderer,
     timer: Option<GpuTimer>,
@@ -326,6 +340,7 @@ impl Renderer {
             cache: None,
         });
 
+        let terrain = TerrainRenderer::new(device, color_format, &globals_layout, &object_layout);
         let registry = Registry::default();
         // the registry's built-in white texture is the first one
         let white = GpuTexture::upload(device, queue, "white texture", &TextureData::white());
@@ -347,6 +362,7 @@ impl Renderer {
             objects: Vec::new(),
             object_materials: Vec::new(),
             mipmaps: true,
+            terrain,
             lines: LineRenderer::new(device, color_format, &globals_layout),
             text: TextRenderer::new(device, color_format),
             timer: GpuTimer::new(device, queue),
@@ -390,6 +406,19 @@ impl Renderer {
             bind_group,
         });
         debug_assert_eq!(self.materials.len() - 1, id.index());
+        id
+    }
+
+    /// Uploads a terrain (mesh, layers, splat map) and gives its id.
+    pub fn add_terrain(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        terrain: &TerrainData,
+    ) -> TerrainId {
+        let id = self.registry.next_terrain_id();
+        self.terrain.add(device, queue, terrain);
+        debug_assert_eq!(self.terrain.count() - 1, id.index());
         id
     }
 
@@ -460,6 +489,18 @@ impl Renderer {
         }
         self.mipmaps = frame.mipmaps;
 
+        self.terrain.prepare(
+            device,
+            queue,
+            &self.object_layout,
+            frame.terrains.iter().map(|instance| {
+                (
+                    instance.terrain.index(),
+                    Mat4::from_translation(instance.corner),
+                )
+            }),
+            eye,
+        );
         self.lines.prepare(device, queue, frame.lines, eye);
         self.text.prepare(
             device,
@@ -507,13 +548,19 @@ impl Renderer {
         });
 
         let mut counts = DrawCounts::default();
-
-        pass.set_pipeline(&self.mesh_pipeline);
         let globals = if self.mipmaps {
             &self.globals_bind_group
         } else {
             &self.globals_bind_group_without_mipmaps
         };
+
+        // the terrain first: it covers most of the image, and whatever it hides fails
+        // the depth test before its fragment shader runs
+        let (terrain_draws, terrain_triangles) = self.terrain.draw(&mut pass, globals);
+        counts.draw_calls += terrain_draws;
+        counts.triangles += terrain_triangles;
+
+        pass.set_pipeline(&self.mesh_pipeline);
         pass.set_bind_group(0, globals, &[]);
         pass.set_vertex_buffer(0, self.cube.vertex_buffer.slice(..));
         pass.set_index_buffer(self.cube.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
@@ -565,7 +612,7 @@ impl Renderer {
 }
 
 /// A uniform buffer holding one `T`, seen by both shader stages.
-fn uniform_entry<T>(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn uniform_entry<T>(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -586,7 +633,7 @@ fn uniform_layout<T>(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayou
     })
 }
 
-fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+pub(super) fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: size_of::<T>() as u64,
@@ -739,6 +786,10 @@ impl Registrar for RendererRegistrar<'_> {
 
     fn add_material(&mut self, material: Material) -> MaterialId {
         self.renderer.add_material(self.device, material)
+    }
+
+    fn add_terrain(&mut self, terrain: &TerrainData) -> TerrainId {
+        self.renderer.add_terrain(self.device, self.queue, terrain)
     }
 }
 

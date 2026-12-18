@@ -26,8 +26,12 @@
 //!
 //! The projection matches what wgpu (like DirectX, Metal and Vulkan) expects:
 //! clip-space depth in [0, 1].
+//!
+//! **Unprojection** goes the other way: from a pixel back to the 3D ray of points that
+//! land on it (what the mouse points at), through the *inverse* of the projection
+//! ([`Viewpoint::ray_through_pixel`]).
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 
 /// The near plane, in meters. Depth is exactly 1 here.
 pub const NEAR: f32 = 0.1;
@@ -63,6 +67,28 @@ impl Viewpoint {
     /// position) to clip space. Read right to left: rotate, then project.
     pub fn view_proj_relative(&self, aspect_ratio: f32) -> Mat4 {
         self.projection(aspect_ratio) * self.rotation()
+    }
+
+    /// The direction (world space, unit length) of the ray from the eye through `pixel`
+    /// (in pixels from the image's top-left corner) of an image of `image_size` pixels:
+    /// every point `eye + direction * t`, `t > 0`, projects onto that pixel.
+    ///
+    /// The pixel becomes normalized device coordinates, and the inverse of the
+    /// view-projection takes that point back to camera-relative space. With reversed-Z and
+    /// an infinite far plane, depth 0 is infinitely far and cannot be unprojected (its w is
+    /// 0), so the point taken is the one on the near plane, depth 1.
+    pub fn ray_through_pixel(&self, pixel: Vec2, image_size: Vec2) -> Vec3 {
+        let ndc = Vec2::new(
+            pixel.x / image_size.x * 2.0 - 1.0,
+            // pixels grow downwards, NDC y grows upwards
+            1.0 - pixel.y / image_size.y * 2.0,
+        );
+        let inverse = self
+            .view_proj_relative(image_size.x / image_size.y)
+            .inverse();
+        let on_near_plane = inverse * Vec4::new(ndc.x, ndc.y, 1.0, 1.0);
+        // camera-relative: the eye is at the origin, so the point is also the direction
+        (on_near_plane.truncate() / on_near_plane.w).normalize()
     }
 }
 
@@ -248,6 +274,50 @@ mod tests {
             worst_absolute > 0.001,
             "the absolute path was expected to lose precision, worst error {worst_absolute} m"
         );
+    }
+
+    /// The pixel a camera-relative point lands on, in an image of `size` pixels.
+    fn pixel_of(viewpoint: &Viewpoint, size: Vec2, relative: Vec3) -> Vec2 {
+        let clip = viewpoint.view_proj_relative(size.x / size.y) * relative.extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        Vec2::new((ndc.x + 1.0) / 2.0 * size.x, (1.0 - ndc.y) / 2.0 * size.y)
+    }
+
+    /// The ray through a pixel, projected back at any distance, lands on that pixel: for
+    /// the image's center and corners, near the origin and 8 km away.
+    #[test]
+    fn ray_through_a_pixel_projects_back_onto_it() {
+        let size = Vec2::new(1280.0, 720.0);
+        let viewpoints = [
+            orbiting(Vec3::Y, 0.6, 0.45, 12.0),
+            orbiting(Vec3::new(5000.0, 2.0, -6245.0), 2.3, 1.2, 300.0),
+            orbiting(Vec3::new(5000.0, 2.0, -6245.0), 4.0, -0.3, 2.0),
+        ];
+        let pixels = [
+            size / 2.0,
+            Vec2::ZERO,
+            Vec2::new(size.x, 0.0),
+            Vec2::new(0.0, size.y),
+            size,
+            Vec2::new(123.4, 567.8),
+        ];
+        for viewpoint in &viewpoints {
+            for pixel in pixels {
+                let direction = viewpoint.ray_through_pixel(pixel, size);
+                assert!((direction.length() - 1.0).abs() < 1e-5);
+                for distance in [NEAR, 1.0, 37.0, 1000.0] {
+                    let found = pixel_of(viewpoint, size, direction * distance);
+                    assert!(
+                        found.distance(pixel) < 0.01,
+                        "{pixel} at {distance} m projects to {found} (eye {})",
+                        viewpoint.eye
+                    );
+                }
+            }
+            // the center of the image looks straight ahead
+            let center = viewpoint.ray_through_pixel(size / 2.0, size);
+            assert!(center.distance(viewpoint.forward) < 1e-5);
+        }
     }
 
     #[test]

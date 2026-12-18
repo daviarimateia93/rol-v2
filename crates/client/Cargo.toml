@@ -16,6 +16,7 @@ profile-with-puffin = ["profiling/profile-with-puffin", "dep:puffin_http"]
 
 [dependencies]
 rol-protocol.workspace = true
+rol-world.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 pollster.workspace = true
