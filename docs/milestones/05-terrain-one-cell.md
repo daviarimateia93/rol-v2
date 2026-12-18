@@ -180,7 +180,7 @@ and the per-frame mouse ray and marker in `app` (CONVENTIONS 7.1).
 ## Decisions needed before starting
 
 Each decision lists the options with the facts behind them and the drafter's recommendation, then the views of
-the later agents and the owner's choice. Versions and wgpu facts checked on 2026-12-16 (wgpu-types 31.0.1 source,
+the later agents (the expert view and the synthesis) and the owner's choice. Versions and wgpu facts checked on 2026-12-16 (wgpu-types 31.0.1 source,
 crates.io index).
 
 - **D1. Cell size, sample spacing and edges** [open] (PLAN 5, due at milestone 5; the plan's starting point is
@@ -219,6 +219,7 @@ crates.io index).
     which threatens the ~10 KB/s per player target. The server's AoI should have its own granularity (a 32 to 64 m
     grid, or a distance filter after finding the cell), which frees D1 from any pressure from the network (an open
     question in "Notes for the plan"; the sentence was removed from the options).
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow the drafter and the expert, who agree: 256 m, 1 m spacing, edges duplicated (257 × 257). The grid that halves exactly is what milestone 8 needs, and the edge question is truly milestone 7's and 8's, with real neighbors to test against. Agreed also on keeping the area of interest out of this decision (the note for milestone 13).
   - **Owner's choice**: pending.
 - **D2. How heights are stored in `rol-world`** [open]. The heightmap file holds 16-bit samples (scope item 9);
   the question is what `rol-world` keeps in memory, which shapes `height(x, z)` and, later, the cell format.
@@ -244,6 +245,7 @@ crates.io index).
     milestone 7: the cell format must use **one global step with an integer base per cell**, never a (min, max)
     range per cell remapped; with different ranges per cell, the duplicated edge samples (D1 (a)) decode to
     different heights in the two cells and open cracks. (The scope now uses base and step.)
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow the expert: `f32` in memory, with `base + sample × step`, a power-of-two step and a base that is a multiple of it. It fixes a real error of the first draft (the flat area could not be exactly 0) at no cost, and leaves the compact encoding to milestone 7.
   - **Owner's choice**: pending.
 - **D3. Where the first heightmap comes from** [open] (PLAN 5, due at milestone 5; leaning: procedural generation
   with no dependency, or exported from an external tool).
@@ -277,6 +279,7 @@ crates.io index).
     generation, 16-bit output, the test compares committed files). (Both corrected in the option above.) Optional:
     gradient (Perlin) noise gives less "blocky" hills than value noise at the same cost and with only basic
     operations, since its smoothing curve is a polynomial; for a test cell value noise is enough.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), our own generator, reusing milestone 4's `hash` and `value_noise`. The owner is learning by building, and a few dozen lines of fBm teach how procedural terrain works with no new dependency. Gradient noise (the expert's optional note) is not needed for a test cell; it can come with milestone 19's real generation.
   - **Owner's choice**: pending.
 - **D4. What `rol-world` holds and depends on at this milestone** [open]. CONVENTIONS 4: `rol-world` depends on no
   project crate and is used by the client, the cooker, the simulation and the server.
@@ -303,6 +306,7 @@ crates.io index).
     bytes, it never opens files". Detail: the criterion "`rol-world` depends on no project crate" is only partly
     guaranteed by `cargo xtask arch`: its rule does not list `rol-assets` (although Cargo already prevents the
     cycle) and does not forbid `png`; not serious.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow the expert's reframing: (a) with `glam`, and the conversion from 16-bit samples to meters inside `rol-world` (a pure constructor), so the client, the cooker and the server share one formula. This is the reason `rol-world` is a crate of its own, which the owner asked about: the server will need the same heights without the client.
   - **Owner's choice**: pending.
 - **D5. How the terrain becomes triangles** [open]. The roadmap says "heightmap to mesh, normals from heights";
   milestone 8 then replaces the geometry with a continuous LOD (CDLOD or clipmaps).
@@ -330,6 +334,7 @@ crates.io index).
     stage; (2) record which diagonal was chosen, since milestone 8's GPU mesh must use the same one. (Both are
     now in the scope.) Note for milestone 7: the topology is the same for every cell, so one index buffer serves
     them all.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), one CPU mesh per cell. Everything testable without a GPU, and milestone 8 replaces the geometry anyway; the two notes that keep that swap cheap (texturing in functions of position and normal, the diagonal recorded) are already in the scope.
   - **Owner's choice**: pending.
 - **D6. The layers and the splat map's layout** [open].
   - **(a) Four layers, one RGBA8 splat map with a weight per channel** (scope item 6), 256 × 256 for the 256 m
@@ -361,6 +366,7 @@ crates.io index).
     if the owner prefers milestone 4's path, provided milestone 7 gets an explicit note that it must solve the
     seam. Missing detail: four weights summing to 0 (a badly painted map) make the shader divide by zero; a
     `max(sum, ε)` or giving everything to layer 0 is enough (now in the scope).
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow the expert: four RGBA8 layers of 256 × 256, and the splat map **257 × 257 aligned with the height samples** instead of 256 × 256. It removes, by construction, a seam milestone 7 would otherwise have to undo, it matches D7 (rules evaluated at each sample, where the normal exists) and D1's duplicated edges, and its extra cost is small: a data texture uploaded with its single level, without milestone 4's power-of-two and mipmap path. Departs from the drafter, whose scope item 6 must then be rewritten for 257 × 257.
   - **Owner's choice**: pending.
 - **D7. Where the splat weights come from** [open].
   - **(a) Rules applied by the generator**, written as a PNG next to the heightmap (scope item 10): for example
@@ -377,6 +383,7 @@ crates.io index).
     offline and the client a reader of data.
   - **Expert view**: **keep (a).** It is the "data read by the client" path milestone 19 will use. The rules
     should be evaluated at each sample (see D6).
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), rules in the generator written as a PNG, evaluated at each sample (D6). The client stays a reader of data, the path a painted map will take in milestone 19.
   - **Owner's choice**: pending.
 - **D8. Triplanar texturing on slopes** [open] (milestone 4's note: "perhaps triplanar on slopes"). Projecting
   textures only from above stretches them on slopes: by 1.4 times at 45°, 2 times at 60°, and into streaks on
@@ -396,6 +403,7 @@ crates.io index).
     (`derivative_uniformity` has Error severity by default); that optimization needs `textureSampleGrad` or
     `textureSampleLevel`. Biplanar mapping (two projections) is a cheaper alternative to triplanar to consider
     later.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), planar only. Triplanar triples the texture samples on the weakest machine before anything measures it; this milestone's measurement (scope item 15) gives the first numbers to decide it later. The maximum walkable slope is a design question for milestone 6.
   - **Owner's choice**: pending.
 - **D9. Does the terrain replace the test ground?** [open] Milestones 3 and 4's acceptance tests read the 20 m
   slab: `acceptance_depth_cuts_at_the_ground` (the buried cube is cut at y = 0), `acceptance_mipmaps_smooth_the_distant_ground`
@@ -418,6 +426,7 @@ crates.io index).
     getting weaker. Checked: the point grid of `acceptance_mipmaps_smooth_the_distant_ground` spans -8.5 to +8.5 m,
     so a ±12 m flat area is enough; the MSAA test uses the far view, where there is no terrain, and does not
     change. Agrees that `occluded` should ask the terrain's raycast too.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), the terrain replaces the slab, with a flat area at height 0 under the test objects. The owner sees the world, not a test bench, and the rewritten tests keep checking everything that still exists.
   - **Owner's choice**: pending.
 - **D10. How the owner and the tests look at the cell** [open]. Today the orbit camera circles (0, 1, 0) at most
   30 m away, which shows a small part of a 256 m cell.
@@ -438,6 +447,7 @@ crates.io index).
     work; accept that the debug camera goes through the ground. (All three now in scope item 12.) `F` cycling
     through three views and `--view overview` next to `--far` are fine. (The planner review then asked for one
     flag style: `--overview`, like `--far`.)
+  - **Synthesis** (the agent working with the owner, 2026-12-18): (b) plus the longer zoom, without `W`, `A`, `S`, `D`: see D12. The overview is what the acceptance tests need; the main view's zoom reaching about 300 m already shows the whole cell around the origin, and the mouse marker is the visible use of the ground queries. Moving over the ground is milestone 6's job (click to walk, the chase camera, which also follows `height(x, z)`).
   - **Owner's choice**: pending.
 - **D11. How exact the ground raycast must be now** [open] (raised by the planner review: the first draft settled
   it in the scope). The roadmap asks for "a ray from the mouse to the ground"; the same query will serve milestone
@@ -463,6 +473,7 @@ crates.io index).
     someone remembers to swap it. Line of sight is the same function limited to a segment, hence the [t_min,
     t_max] interval (now in the signature). A trivial optimization worth including: clip the ray to the cell's
     height range before walking the grid, so a ray above the terrain ends at once (now in scope item 4).
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), exact and watertight. `rol-world` is shared with the server, the spec's own acceptance tests compare the GPU image with the raycast pixel by pixel, and a stepped march would turn every tolerance into a decision to defend.
   - **Owner's choice**: pending.
 - **D12. Trimming the scope** [open] (raised by the planner review). With fifteen scope items (a new crate, a
   second pipeline and shader, a texture array, two generated files, the raycast, unprojection, camera movement,
@@ -490,6 +501,7 @@ crates.io index).
     expert does not recommend it, since the roadmap names texture blending here and the splat map exercises the
     first data texture, but it is the option that exists for a clearly smaller milestone. Its recommendation:
     keep the scope, and offer only `W`, `A`, `S`, `D` as an optional cut.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): **(b), drop `W`, `A`, `S`, `D`**, departing from the drafter's and the expert's recommendation (keep everything) but taking the cut both name as the legitimate one. The milestone is at the limit of one pull request (fifteen items, a new crate, a second pipeline, five rewritten acceptance tests), and on milestone 4 the owner chose to keep the milestone focused (its D9). This cut removes code that milestone 6 replaces (its chase camera and click to walk move over the ground with the real controls), one `[owner]` check and the camera target tests, while keeping everything the roadmap names and everything the acceptance tests need (the overview, the measurement, the text backdrop). Not (c): the roadmap names texture blending here, and the splat map is the first data texture.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
