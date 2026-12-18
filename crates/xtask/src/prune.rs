@@ -7,49 +7,73 @@
 //!   request, or an open one, is kept (a draft still being written has none yet);
 //! - the local branch is at **exactly the commit** that was merged, so no commit made after the
 //!   merge is lost (with squash merges git cannot tell a branch is merged, so this is the check);
-//! - the worktree is **clean**: nothing modified or untracked (`git worktree remove`, without
-//!   `--force`, refuses otherwise too); ignored files such as the build cache go with it;
+//! - the worktree is **clean**, untracked files included whatever git's configuration says;
 //! - it is not the worktree this command runs in, nor the current directory.
 //!
-//! When GitHub cannot be asked (no `gh`, offline), nothing is removed.
+//! Its state is read right before acting on it, and the branch is deleted only if it still points
+//! at the commit that was checked (`git update-ref -d <ref> <commit>`): a commit another session
+//! makes meanwhile keeps its branch. Files ignored by git (the build cache, editor settings, a
+//! session's local permissions) go with the worktree, and a session still open in a merged, clean
+//! worktree loses its directory. When GitHub cannot be asked (no `gh`, offline), nothing is removed.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use super::{WORKTREES_DIR, main_copy_root, workspace_root};
 
-/// One entry of `git worktree list --porcelain`.
+/// One entry of `git worktree list --porcelain -z`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
     pub path: PathBuf,
-    pub head: String,
     /// `None` for a detached HEAD.
     pub branch: Option<String>,
 }
 
-/// Parses `git worktree list --porcelain`: blocks separated by blank lines, each with
-/// `worktree <path>`, `HEAD <sha>` and `branch refs/heads/<name>` (or `detached`).
+/// Parses `git worktree list --porcelain -z`: fields ended by NUL, each entry starting with
+/// `worktree <path>` and ended by an empty field; the branch is `branch refs/heads/<name>`.
+/// NUL separators keep paths with any character intact.
 pub fn parse_worktrees(porcelain: &str) -> Vec<Worktree> {
     let mut worktrees = Vec::new();
     let mut current: Option<Worktree> = None;
-    for line in porcelain.lines().chain(std::iter::once("")) {
-        if let Some(path) = line.strip_prefix("worktree ") {
+    for field in porcelain.split('\0').chain(std::iter::once("")) {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            worktrees.extend(current.take());
             current = Some(Worktree {
                 path: PathBuf::from(path),
-                head: String::new(),
                 branch: None,
             });
         } else if let Some(worktree) = current.as_mut() {
-            if let Some(head) = line.strip_prefix("HEAD ") {
-                worktree.head = head.to_string();
-            } else if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+            if let Some(branch) = field.strip_prefix("branch refs/heads/") {
                 worktree.branch = Some(branch.to_string());
-            } else if line.is_empty() {
+            } else if field.is_empty() {
                 worktrees.extend(current.take());
             }
         }
     }
     worktrees
+}
+
+/// A worktree's state from `git status --porcelain=v2 --branch`: the commit it is at, and whether
+/// anything is modified or untracked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub commit: Option<String>,
+    pub clean: bool,
+}
+
+/// Parses `git status --porcelain=v2 --branch`: `# branch.oid <commit>` among the `#` headers;
+/// any other line is a change (`1`, `2`, `u`) or an untracked file (`?`).
+pub fn parse_status(porcelain: &str) -> Status {
+    let mut commit = None;
+    let mut clean = true;
+    for line in porcelain.lines().filter(|line| !line.is_empty()) {
+        if let Some(oid) = line.strip_prefix("# branch.oid ") {
+            commit = (oid != "(initial)").then(|| oid.to_string());
+        } else if !line.starts_with('#') {
+            clean = false;
+        }
+    }
+    Status { commit, clean }
 }
 
 /// A merged pull request of a branch: its number and the commit that was merged.
@@ -59,7 +83,7 @@ pub struct MergedPullRequest {
     pub head: String,
 }
 
-/// Parses the `<number> <head sha>` lines this module asks `gh` for.
+/// Parses the `<number> <head commit>` lines this module asks `gh` for.
 pub fn parse_merged(output: &str) -> Vec<MergedPullRequest> {
     output
         .lines()
@@ -100,13 +124,13 @@ pub fn decide(
     let Some(pull_request) = merged.iter().find(|pr| pr.head == tip) else {
         let numbers: Vec<String> = merged.iter().map(|pr| format!("#{}", pr.number)).collect();
         return Verdict::Keep(format!(
-            "has commits that {} did not merge",
+            "not at the commit {} merged (ahead or behind it)",
             numbers.join(", ")
         ));
     };
     if !clean {
         return Verdict::Keep(format!(
-            "merged in #{}, but has uncommitted or untracked files",
+            "merged in #{}, but has modified or untracked files",
             pull_request.number
         ));
     }
@@ -132,6 +156,23 @@ fn run(program: &str, args: &[&str], directory: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Git commands that must see untracked files whatever the configuration says
+/// (`status.showUntrackedFiles=no` would hide them, and `git worktree remove` would delete them).
+const SHOW_UNTRACKED: [&str; 2] = ["-c", "status.showUntrackedFiles=all"];
+
+/// The worktree's state right now, or `None` if git cannot read it.
+fn status(worktree: &Path) -> Option<Status> {
+    let mut args = SHOW_UNTRACKED.to_vec();
+    args.extend([
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ]);
+    output("git", &args, worktree).map(|porcelain| parse_status(&porcelain))
+}
+
 /// The merged pull requests whose head is `branch`, or `None` if `gh` cannot be asked.
 fn merged_pull_requests(branch: &str, directory: &Path) -> Option<Vec<MergedPullRequest>> {
     let listing = output(
@@ -153,11 +194,19 @@ fn merged_pull_requests(branch: &str, directory: &Path) -> Option<Vec<MergedPull
     Some(parse_merged(&listing))
 }
 
-fn same_place(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b || b.starts_with(&a),
-        _ => false,
+/// Whether `place` is `worktree` or inside it. When either path cannot be resolved, assume it is:
+/// keeping a worktree is the safe mistake.
+fn inside(worktree: &Path, place: &Path) -> bool {
+    match (worktree.canonicalize(), place.canonicalize()) {
+        (Ok(worktree), Ok(place)) => place.starts_with(&worktree),
+        _ => true,
     }
+}
+
+/// Deletes `branch` only if it still points at `commit`.
+fn delete_branch(branch: &str, commit: &str, main_copy: &Path) -> bool {
+    let reference = format!("refs/heads/{branch}");
+    run("git", &["update-ref", "-d", &reference, commit], main_copy)
 }
 
 /// `cargo xtask worktree --prune`.
@@ -168,64 +217,86 @@ pub fn prune() -> ExitCode {
         .fold(main_copy.clone(), |path, part| path.join(part));
     let here = std::env::current_dir().unwrap_or_else(|_| workspace_root());
     let running_in = workspace_root();
+    let mut removed = 0;
+    let mut failures = 0;
 
-    if !run("git", &["fetch", "--quiet", "origin"], &main_copy) {
-        eprintln!("cannot fetch origin: nothing removed");
-        return ExitCode::FAILURE;
+    // forget the records of worktrees whose directory was deleted by hand (only those), so their
+    // branches can be pruned below like any other
+    if !run("git", &["worktree", "prune"], &main_copy) {
+        eprintln!("cannot clean the records of missing worktrees");
+        failures += 1;
     }
-    let Some(listing) = output("git", &["worktree", "list", "--porcelain"], &main_copy) else {
+    let list = || {
+        output(
+            "git",
+            &["worktree", "list", "--porcelain", "-z"],
+            &main_copy,
+        )
+    };
+    let Some(listing) = list() else {
         eprintln!("cannot list the worktrees: nothing removed");
         return ExitCode::FAILURE;
     };
-    let worktrees = parse_worktrees(&listing);
-    let mut removed = 0;
 
     // the agents' worktrees, with their branches
-    for worktree in worktrees
+    for worktree in parse_worktrees(&listing)
         .iter()
         .filter(|w| w.path.starts_with(&worktrees_dir))
     {
         let name = worktree.path.display();
         let Some(branch) = &worktree.branch else {
-            println!("kept   {name}: detached HEAD");
+            println!("kept    {name}: detached HEAD");
             continue;
         };
-        let in_use = same_place(&worktree.path, &here) || same_place(&worktree.path, &running_in);
-        let clean = output("git", &["status", "--porcelain"], &worktree.path)
-            .is_some_and(|status| status.trim().is_empty());
-        let merged = if in_use {
-            None
-        } else {
-            merged_pull_requests(branch, &main_copy)
+        if inside(&worktree.path, &here) || inside(&worktree.path, &running_in) {
+            println!("kept    {name}: in use by this command or the current directory");
+            continue;
+        }
+        let Some(merged) = merged_pull_requests(branch, &main_copy) else {
+            println!("kept    {name}: cannot ask GitHub whether it was merged");
+            continue;
         };
-        match decide(&worktree.head, merged.as_deref(), clean, in_use) {
-            Verdict::Keep(reason) => println!("kept   {name}: {reason}"),
+        // read right before deciding: another session may have committed meanwhile
+        let Some(state) = status(&worktree.path) else {
+            println!("kept    {name}: git cannot read its status");
+            continue;
+        };
+        let Some(commit) = state.commit else {
+            println!("kept    {name}: no commit");
+            continue;
+        };
+        match decide(&commit, Some(&merged), state.clean, false) {
+            Verdict::Keep(reason) => println!("kept    {name}: {reason}"),
             Verdict::Remove(number) => {
                 let path = worktree.path.to_string_lossy();
-                if run("git", &["worktree", "remove", &path], &main_copy)
-                    && run("git", &["branch", "-D", branch], &main_copy)
-                {
+                let mut args = SHOW_UNTRACKED.to_vec();
+                args.extend(["worktree", "remove", &path]);
+                if !run("git", &args, &main_copy) {
+                    eprintln!("could not remove {name}: kept, with its branch {branch}");
+                    failures += 1;
+                } else if !delete_branch(branch, &commit, &main_copy) {
+                    eprintln!(
+                        "removed {name}, but kept its branch {branch}: it moved after the check"
+                    );
+                    failures += 1;
+                } else {
                     println!("removed {name} and its branch {branch} (merged in #{number})");
                     removed += 1;
-                } else {
-                    eprintln!("could not remove {name}");
                 }
             }
         }
     }
 
-    // local branches left behind by worktrees removed earlier by hand
-    let checked_out: Vec<String> = parse_worktrees(
-        &output("git", &["worktree", "list", "--porcelain"], &main_copy).unwrap_or_default(),
-    )
-    .into_iter()
-    .filter_map(|worktree| worktree.branch)
-    .collect();
+    // local branches without a worktree (left behind by worktrees removed earlier)
+    let checked_out: Vec<String> = parse_worktrees(&list().unwrap_or_default())
+        .into_iter()
+        .filter_map(|worktree| worktree.branch)
+        .collect();
     let branches = output(
         "git",
         &[
             "for-each-ref",
-            "--format=%(refname:short) %(objectname)",
+            "--format=%(refname:lstrip=2) %(objectname)",
             "refs/heads",
         ],
         &main_copy,
@@ -240,19 +311,26 @@ pub fn prune() -> ExitCode {
         }
         let merged = merged_pull_requests(branch, &main_copy);
         match decide(tip, merged.as_deref(), true, false) {
-            Verdict::Keep(reason) => println!("kept   branch {branch}: {reason}"),
+            Verdict::Keep(reason) => println!("kept    branch {branch}: {reason}"),
             Verdict::Remove(number) => {
-                if run("git", &["branch", "-D", branch], &main_copy) {
+                if delete_branch(branch, tip, &main_copy) {
                     println!("removed branch {branch} (merged in #{number})");
                     removed += 1;
+                } else {
+                    eprintln!("kept    branch {branch}: it moved after the check");
+                    failures += 1;
                 }
             }
         }
     }
 
     println!();
-    println!("{removed} removed");
-    ExitCode::SUCCESS
+    println!("{removed} removed, {failures} failed");
+    if failures == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 #[cfg(test)]
@@ -268,23 +346,54 @@ mod tests {
 
     #[test]
     fn worktree_list_is_parsed() {
-        let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
-                         worktree /repo/.claude/worktrees/m05-terrain\nHEAD bbb\n\
-                         branch refs/heads/m05-terrain\n\n\
-                         worktree /repo/.claude/worktrees/loose\nHEAD ccc\ndetached\n";
+        let porcelain = "worktree /repo\0HEAD aaa\0branch refs/heads/main\0\0\
+                         worktree /repo/.claude/worktrees/m05-terrain\0HEAD bbb\0\
+                         branch refs/heads/m05-terrain\0\0\
+                         worktree /repo/.claude/worktrees/odd\nname\0HEAD ccc\0detached\0\0\
+                         worktree /repo/.claude/worktrees/gone\0HEAD ddd\0\
+                         branch refs/heads/feature/x\0prunable gitdir file points to non-existent \
+                         location\0\0";
         let worktrees = parse_worktrees(porcelain);
-        assert_eq!(worktrees.len(), 3);
+        assert_eq!(worktrees.len(), 4);
         assert_eq!(worktrees[0].branch.as_deref(), Some("main"));
         assert_eq!(
             worktrees[1],
             Worktree {
                 path: PathBuf::from("/repo/.claude/worktrees/m05-terrain"),
-                head: "bbb".into(),
                 branch: Some("m05-terrain".into()),
             }
         );
+        // NUL separators keep a path with a newline whole
+        assert_eq!(
+            worktrees[2].path,
+            PathBuf::from("/repo/.claude/worktrees/odd\nname")
+        );
         assert_eq!(worktrees[2].branch, None);
-        assert_eq!(worktrees[2].head, "ccc");
+        // slashes in branch names
+        assert_eq!(worktrees[3].branch.as_deref(), Some("feature/x"));
+    }
+
+    #[test]
+    fn status_gives_the_commit_and_whether_anything_changed() {
+        let clean = "# branch.oid abc\n# branch.head m05\n";
+        assert_eq!(
+            parse_status(clean),
+            Status {
+                commit: Some("abc".into()),
+                clean: true
+            }
+        );
+        for change in [
+            "1 .M N... 100644 100644 100644 a b src/lib.rs",
+            "2 R. N... 100644 100644 100644 a b R100 new\told",
+            "u UU N... 100644 100644 100644 100644 a b c conflict.rs",
+            "? notes.txt",
+        ] {
+            let status = parse_status(&format!("# branch.oid abc\n{change}\n"));
+            assert!(!status.clean, "{change}");
+            assert_eq!(status.commit.as_deref(), Some("abc"));
+        }
+        assert_eq!(parse_status("# branch.oid (initial)\n").commit, None);
     }
 
     #[test]
@@ -311,9 +420,9 @@ mod tests {
         let kept = |verdict: Verdict| matches!(verdict, Verdict::Keep(_));
         // no pull request, or not merged (a draft not pushed yet, an open pull request)
         assert!(kept(decide("abc", Some(&[]), true, false)));
-        // commits after the merge
-        assert!(kept(decide("later", Some(&prs), true, false)));
-        // uncommitted or untracked files
+        // commits after the merge, or behind it ("Update branch" on GitHub before merging)
+        assert!(kept(decide("other", Some(&prs), true, false)));
+        // modified or untracked files
         assert!(kept(decide("abc", Some(&prs), false, false)));
         // this command's own worktree, or the current directory
         assert!(kept(decide("abc", Some(&prs), true, true)));
@@ -324,13 +433,25 @@ mod tests {
     #[test]
     fn reasons_say_why_a_branch_is_kept() {
         let prs = [merged(8, "abc")];
-        let Verdict::Keep(reason) = decide("later", Some(&prs), true, false) else {
+        let Verdict::Keep(reason) = decide("other", Some(&prs), true, false) else {
             panic!("kept");
         };
-        assert!(reason.contains("#8"), "{reason}");
+        assert!(
+            reason.contains("#8") && reason.contains("ahead or behind"),
+            "{reason}"
+        );
         let Verdict::Keep(reason) = decide("abc", Some(&prs), false, false) else {
             panic!("kept");
         };
-        assert!(reason.contains("uncommitted"), "{reason}");
+        assert!(reason.contains("untracked"), "{reason}");
+    }
+
+    #[test]
+    fn an_unresolvable_path_counts_as_in_use() {
+        let missing = Path::new("/no/such/worktree/here");
+        assert!(inside(missing, Path::new(".")));
+        let root = workspace_root();
+        assert!(inside(&root, &root.join("crates")));
+        assert!(!inside(&root.join("crates"), &root));
     }
 }

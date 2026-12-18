@@ -274,9 +274,14 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
   `draft-spec` run first (anyone may run it by hand). It removes a worktree in `.claude/worktrees`, and its
   local branch, only when GitHub says the branch's pull request is merged (asked with `gh`), the branch is at
   exactly the merged commit (with squash merges git cannot tell a branch is merged, so nothing committed after
-  the merge is lost) and the worktree is clean; never the worktree it runs in or the current directory. Local
-  branches left behind without a worktree are pruned by the same rule. Everything else is kept, with the
-  reason; without `gh` or a network, nothing is removed.
+  the merge is lost) and the worktree is clean, untracked files included whatever git's configuration says;
+  never the worktree it runs in or the current directory. The state is read right before acting, and the branch
+  is deleted only if it still points at the checked commit, so a commit made meanwhile keeps it. Local branches
+  left behind without a worktree are pruned by the same rule. Everything else is kept, with the reason; without
+  `gh` or a network, nothing is removed. What it does not protect: files ignored by git (the build cache, editor
+  settings, `.claude/settings.local.json`) go with the worktree, and a session still open in a merged, clean
+  worktree loses its directory, so the finished milestone's session is closed (or `/clear`ed and moved back to
+  the main copy) before the next one starts.
 - **How to run agents in parallel**: one Claude Code session per worktree, started inside it (`cd
   .claude/worktrees/<branch>`, then `claude`), so its shell, the Stop hook and its permissions all work there.
   A subagent's shell returns to the project root after every command: a subagent given a worktree prefixes
