@@ -1,6 +1,6 @@
 # Milestone 5: terrain of one cell
 
-Status: Done (2026-12-18)
+Status: Done (2026-12-18, PR #12)
 
 ## Goal
 
