@@ -44,7 +44,8 @@ must pass. Fix failures; never weaken a test, lint or rule.
    (`cargo xtask worktree --prune`).
 10. **End the session here** (milestone branches; CONVENTIONS 13, one session per milestone). Once the draft of
     N+1 has its pull request (step 8) and you passed it on, tell the owner, in Portuguese, that this session's
-    work is done: they open a new Claude Code session in the main copy (or `/clear` this one) and run
+    work is done: they close this session and open a new one in the main copy (or `/clear` this one and `cd`
+    back to the main copy, since this session's shell is still in the finished worktree) and run
     `/start-milestone N+1` there, which adds the synthesis, asks the decisions and builds N+1. Do not start N+1's
     decisions in this session. Until the draft reports back, keep this session open: closing it may stop the
     background agent.

@@ -10,7 +10,9 @@ touch the same files, so a milestone is not split across agents (docs/CONVENTION
 
 0. From the main copy, run `cargo xtask worktree --prune`: it removes the worktrees and local branches of merged
    pull requests (usually the previous milestone's and its spec's) and lists what it keeps, with the reason.
-   It never removes anything that could hold work; if it cannot ask GitHub, it removes nothing and you go on.
+   It never removes anything that could hold work; if it fails or cannot ask GitHub, go on. It also matters for
+   step 2: `cargo xtask worktree docs-mNN-spec` resumes a local branch if one is left, so a merged draft's
+   leftover branch would start the spec from its old commit instead of `origin/main`.
 1. Read `CLAUDE.md`, `docs/PLAN.md` and `docs/CONVENTIONS.md`, then `git fetch origin` and find the spec
    `docs/milestones/NN-*.md` (NN with two digits):
    - on `origin/main`;

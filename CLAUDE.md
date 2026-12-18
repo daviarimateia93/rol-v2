@@ -49,7 +49,8 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
   matters is in the repository (spec, plan, pull requests), so nothing is lost.
 - **Worktrees of merged pull requests are pruned** by `cargo xtask worktree --prune`, which `start-milestone`
   and `draft-spec` run first: it removes a worktree and its local branch only when clean and at exactly the
-  merged commit, and keeps anything else.
+  merged commit, and keeps anything else. Files ignored by git go with the worktree, and a session still open in
+  a merged worktree loses its directory: close the finished milestone's session first.
 - `rm -rf`, `git reset --hard`, `git clean -f` and force push are denied by the permissions. If something is
   refused, do not look for a way around it: change approach or ask the owner.
 
