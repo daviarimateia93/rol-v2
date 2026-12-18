@@ -8,6 +8,9 @@ description: Start working on a rol-v2 milestone from its approved spec, in its 
 The argument is the milestone number (for example `3`). One agent works on one milestone: its scope items
 touch the same files, so a milestone is not split across agents (docs/CONVENTIONS.md, section 13).
 
+0. From the main copy, run `cargo xtask worktree --prune`: it removes the worktrees and local branches of merged
+   pull requests (usually the previous milestone's and its spec's) and lists what it keeps, with the reason.
+   It never removes anything that could hold work; if it cannot ask GitHub, it removes nothing and you go on.
 1. Read `CLAUDE.md`, `docs/PLAN.md` and `docs/CONVENTIONS.md`, then `git fetch origin` and find the spec
    `docs/milestones/NN-*.md` (NN with two digits):
    - on `origin/main`;

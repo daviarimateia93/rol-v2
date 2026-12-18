@@ -8,7 +8,8 @@
 //! `cargo xtask accept` runs the GPU acceptance tests of the milestones (`acceptance_...`, ignored by
 //! the normal test run because they need a GPU).
 //!
-//! `cargo xtask worktree <branch>` prepares a working copy for one more agent (docs/CONVENTIONS.md,
+//! `cargo xtask worktree <branch>` prepares a working copy for one more agent, and
+//! `cargo xtask worktree --prune` removes the copies of merged pull requests (docs/CONVENTIONS.md,
 //! section 13).
 
 // this crate is a command-line tool: printing is its job
@@ -16,6 +17,7 @@
 
 mod architecture;
 mod module_layers;
+mod prune;
 mod specs;
 
 use std::path::{Path, PathBuf};
@@ -37,7 +39,11 @@ commands:
                  git worktree in .claude/worktrees/<branch> of the main copy: resumes the
                  branch if it already exists (locally or on origin), otherwise creates it from
                  origin/main; clones the build cache where the filesystem can do it instantly
-                 (macOS APFS; Linux btrfs or xfs)";
+                 (macOS APFS; Linux btrfs or xfs)
+  worktree --prune
+                 removes the worktrees in .claude/worktrees, and the local branches, of merged
+                 pull requests (asked with gh): only a clean branch at exactly the merged commit,
+                 never the worktree it runs in; anything else is kept and listed with the reason";
 
 /// Where agents' worktrees live, as path components, inside the main copy (never inside another
 /// worktree). Ignored by git.
@@ -89,7 +95,8 @@ fn main() -> ExitCode {
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
         Some("accept") => accept(),
         Some("specs") => finish(&[("specs".to_string(), run_specs())]),
-        Some("worktree") => match args.get(1) {
+        Some("worktree") => match args.get(1).map(String::as_str) {
+            Some("--prune") => prune::prune(),
             Some(branch) => create_worktree(branch),
             None => {
                 eprintln!("{USAGE}");
@@ -304,6 +311,7 @@ fn worktree_ready(path: &Path) -> ExitCode {
         "agent that prefixes its commands with `cd <path> &&`; remove it after the merge with:"
     );
     println!("  git worktree remove {}", path.display());
+    println!("(or let `cargo xtask worktree --prune` do it once the pull request is merged)");
     ExitCode::SUCCESS
 }
 

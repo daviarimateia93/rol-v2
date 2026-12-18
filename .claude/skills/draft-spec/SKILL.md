@@ -13,6 +13,9 @@ further: a spec written long before its turn describes code that will have chang
 As a subagent, your shell returns to the project root after every command: prefix every command with
 `cd <worktree> &&` and use absolute paths for files.
 
+0. Run `cargo xtask worktree --prune` (from the main copy, or as a subagent with
+   `cd <main copy> &&`): it removes the worktrees and local branches of merged pull requests, so a merged
+   draft's leftover `docs-mNN-spec` branch does not stop step 1. It keeps anything that could hold work.
 1. **Stop if the spec already exists or is being drafted**, and tell the owner where it is: after
    `git fetch origin`, a `docs/milestones/NN-*.md` on `origin/main`, an open pull request from the branch
    `docs-mNN-spec` (`gh pr list --head docs-mNN-spec`), the remote branch `origin/docs-mNN-spec`, the local
