@@ -13,9 +13,12 @@ use super::FAR_CUBE_CENTER;
 use crate::render::Viewpoint;
 
 pub const MIN_DISTANCE: f32 = 2.0;
-/// How far the main and far views zoom out: about 300 m, enough to look over the
-/// cell of terrain around the origin (milestone 5).
+/// How far the main view zooms out: about 300 m, enough to look over the cell of
+/// terrain around the origin (milestone 5).
 pub const MAX_DISTANCE: f32 = 300.0;
+/// How far the far view zooms out (unchanged since milestone 3: there is only the far
+/// cube to look at there).
+pub const FAR_MAX_DISTANCE: f32 = 30.0;
 /// The overview of the cell: from above at an angle, far enough that the whole 256 m
 /// cell, hills included, fits in a 16:9 image, with the background visible above its far
 /// edge. It looks across the sunlight (the sun shines from its right), so slopes facing
@@ -147,6 +150,7 @@ impl Default for Cameras {
             overview: OVERVIEW,
             far: OrbitCamera {
                 target: FAR_CUBE_CENTER,
+                max_distance: FAR_MAX_DISTANCE,
                 ..OrbitCamera::default()
             },
             view: ViewMode::Main,
@@ -247,6 +251,10 @@ mod tests {
             "{}",
             cameras.main.distance
         );
+        // the far view keeps its milestone 3 limit
+        cameras.view = ViewMode::Far;
+        cameras.active_mut().zoom(-1000.0);
+        assert_eq!(cameras.far.distance, FAR_MAX_DISTANCE);
         // and the overview, already further away, zooms on from where it is
         cameras.view = ViewMode::Overview;
         cameras.active_mut().zoom(1.0);
