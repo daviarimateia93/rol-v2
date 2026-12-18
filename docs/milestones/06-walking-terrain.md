@@ -53,7 +53,7 @@ in `app::session`.
    between x and z by the angle and walked about 29% slower diagonally, found by the expert review), and its
    height is the ground's,
    `height(x, z)`, the plane of the drawn triangle; no gravity, no falling, no jumping. It stops exactly on the goal
-   when the remaining distance is shorter than one tick's move. A new goal replaces the previous one; a goal equal
+   when the remaining distance is no longer than one tick's move. A new goal replaces the previous one; a goal equal
    to the position is no movement. A tick that would end outside the heightmap, or on ground steeper than the limit
    of D1 (measured as D2 says), does not move the character and clears the `move_goal`: it stops where it is (D1
    says whether it stops or slides; D8 says what happens when it already stands on steep ground). The speed is
@@ -61,24 +61,31 @@ in `app::session`.
    milestone 7 swaps them for a region-level query in one place. Nothing here is DDD (the server's aggregates are milestone 12's); the rules
    are functions the server's `Player` will call.
 4. **The slope of the ground in `rol-world`** (D2): a query for how steep the ground is at a point, from the normal
-   D2 chooses; with D2's recommendation, the **flat normal of the drawn triangle** containing the point
-   (`Heightmap::face_normal(x, z)` or a `slope(x, z)` returning the angle; the name is the implementer's), which is
-   exactly the plane `height(x, z)` lies on. On a sample or an edge shared by two triangles, the same tie rule as
+   D2 chooses; with D2's recommendation, the **gradient of the drawn triangle** containing the point (dh/dx, dh/dz,
+   from which its flat normal follows; the name is the implementer's), which is exactly the plane `height(x, z)`
+   lies on. No angle is computed: `rol-sim`'s walkable test compares `(dh/dx)² + (dh/dz)²` with the square of the
+   limit's tangent, written as a literal (`acos` or `atan` would break item 1's floating-point practice; raised by
+   the expert review, made consistent by the planner review). The generator's formula for a triangle's slope
+   (`app::generated_terrain::steepest_triangle`) can move into `rol-world` to share one definition, as long as the
+   committed heightmap stays byte-identical. On a sample or an edge shared by two triangles, the same tie rule as
    `height` (the triangle `locate` picks), so the query has one answer everywhere. `normal(x, z)` stays what the
    GPU shows (lighting); the two are documented side by side.
 5. **The fixed-step loop in the client** ("fix your timestep"; CONVENTIONS 7.1, rule 3): in the update phase,
-   `app::session` adds the frame's real time to an **accumulator**, kept as an integer `Duration` and not as
-   `f32` seconds (raised by the expert review: an `f32` time loses resolution as it grows, 7.8 ms near 2^16 s,
-   about 18 hours), and steps as many ticks of `rol-sim` as fit,
+   `app::session` adds the frame's real time to an **accumulator**, kept as an integer `Duration` (raised by the
+   expert review: integer time does not drift; the absolute `seconds: f32` `Session::update` takes today loses
+   resolution as it grows, 7.8 ms near 2^16 s, about 18 hours, so time enters as a `Duration` too), and steps as many ticks of `rol-sim` as fit,
    keeping the previous and the current state; at most a few ticks per frame (a cap, for example 5, with the excess
-   time dropped and logged), so a long stall (a breakpoint, a window drag on some platforms) does not make the
+   time dropped and logged; a technical bound, not a design number), so a long stall (a breakpoint, a window drag on some platforms) does not make the
    next frame try to catch up for seconds (the "spiral of death"). The extract phase draws the character **between
    the last two states**, at the fraction of a tick left in the accumulator (`alpha`): x and z interpolated
    linearly, and the drawn height the ground's at that point, so the capsule never floats above or sinks into a
    fold of the ground between ticks. The interpolation is presentation, not a rule: it changes nothing in the
-   state. Captures keep their fixed frame step (1/60 s), so a tick is exactly three frames and every capture is
-   the same every run (a test pins it: the expert review checked that both an `f32` and a `Duration` accumulator
-   tick at frames 3, 6, 9... over 600 frames, but the `Duration` one does not depend on luck).
+   state. The accumulator and the interpolation are a pure type outside `Session` (which owns a `Renderer` and needs
+   a GPU), so they are tested without one. Captures keep a fixed frame step of 1/60 s, now a `Duration` **rounded
+   up to 16 666 667 ns**, so three frames are at least one tick (50 000 001 ns) and ticks fall exactly on frames 3,
+   6, 9...; a test pins it (found by the planner review: 1/60 s is not a whole number of nanoseconds, and the
+   truncated 16 666 666 ns would make three frames 2 ns short of a tick and move every tick to frames 4, 7, 10;
+   today's `Duration::from_secs_f32(1/60)` happens to give 16 666 668 ns). Every capture is the same every run.
 6. **The character in the scene** (`scene::character`, the seed of milestone 12's mirror; CONVENTIONS 7.1, rule 1):
    holds the two sim states and the interpolation, and extracts every frame what is drawn: the capsule (D6) at the
    interpolated position, and as debug shapes the `move_goal` (a small marker on the ground, like milestone 5's
@@ -103,13 +110,17 @@ in `app::session`.
    PLAN 2 "Chase camera"): it orbits an **aim point** at the character's head (the interpolated position plus the
    head height of D3), turned by dragging (yaw, pitch within the limits of D3) and zoomed by the wheel (the range
    of D3), like the orbit camera, whose angle math it reuses. Every frame, after the character is placed, it keeps
-   itself out of the ground (D7): with D7's recommendation, a ray from the aim point to the wanted eye
-   (`Heightmap::raycast` with `[0, distance]`) pulls the eye in to just before the first hit, less a margin, and the
-   eye is then kept at least a margin above `height(x, z)` under it. Both keep the eye **on the line through the
-   aim point**: it moves closer, it is never lifted straight up, since lifting it would move the aim point off the
+   itself out of the ground (D7): with D7's recommendation, (d), **one ray against the ground raised by a
+   margin**: `Heightmap::raycast` from the aim point lowered by the margin, along the direction to the wanted eye,
+   over `[0, wanted distance]`, which is the original ray against `height(x, z) + margin`; the eye stops at the
+   hit. Since the aim point is above that raised surface (1.6 m against 0.5 m), the whole segment from the aim
+   point to the eye stays at least a margin above the ground, and the eye stays **on the line through the aim
+   point**: it moves closer, it is never lifted straight up, since lifting it would move the aim point off the
    image's center, and the view's direction must keep coming from the angles, never from the rounded eye
-   (milestone 3's rule, `OrbitCamera::viewpoint`) (an inconsistency of the first draft found by the expert review,
-   whose view of D7 says how). The pulled-in distance may go below the zoom's minimum, which bounds only the wanted
+   (milestone 3's rule, `OrbitCamera::viewpoint`). Where the eye is off the cell there is no ground under it, so the
+   ray (which leaves the cell) is the only check there. The chase camera can contain an `OrbitCamera` (target the
+   aim point, distance the pulled-in one) plus the wanted distance, so `Cameras::active()` and `Capture` keep
+   their types (expert review). The pulled-in distance may go below the zoom's minimum, which bounds only the wanted
    distance, or the camera would enter a hill close behind the character. Pulling in is immediate (the camera is never
    inside a hill for even one frame) and going back out to the wanted distance is gradual (a rate in meters per
    second, as roseonline-like's `CollidableChaseCamera` does, 10 m/s), so the view does not jump. The margin keeps
@@ -125,9 +136,14 @@ in `app::session`.
     the cursor moved between press and release (PLAN 2, ROSE-style controls; roseonline-like's `DragClickGuard`
     uses 4 pixels): a release within the threshold is a **click**, anything beyond is a **drag** that turns the
     active camera and never walks. The threshold is in logical pixels (scaled by the window's scale factor, so it
-    feels the same on a Retina display). A click casts the ray through the cursor (milestone 5's
-    `ray_through_pixel` and `raycast`, already done every frame for the marker) and, if it hits the ground, tells
-    the character to walk there, in any view that shows the ground (a quick way to send it across the cell from the
+    feels the same on a Retina display). The camera turns only once the cursor has crossed the threshold, then by
+    the whole movement since the press, so a click never turns the view (today `window.rs` turns it on every
+    movement while the button is held); the state resets when the cursor leaves the window or the window loses
+    focus (press, leave, release outside is not a click). The click's goal is the ground point **under the cursor
+    at the press** (the frame's ground point, milestone 5's ray through the cursor, what the marker showed),
+    acted on at the release: the chase camera moves with the character between press and release, so casting again
+    at the release would send it elsewhere than where the owner aimed (these three refinements of D4 (a) come from
+    the expert review). If that point exists, the click tells the character to walk there, in any view that shows the ground (a quick way to send it across the cell from the
     overview). A click on the background does nothing. The click-or-drag logic is a small pure type in `app`
     (input handling is `app`'s role, CONVENTIONS 7.1), tested without a window; the planned `input` module (actions
     and remappable keys) waits for the milestone that needs remapping.
@@ -136,7 +152,8 @@ in `app::session`.
     agent sees the result of a walk after N frames without a mouse. The acceptance tests use the same path.
 12. **Recording the design**: the pull request writes the owner's answers to D1 and D3 (the maximum walkable slope,
     the speed and the character's provisional size) into `docs/DESIGN.md` (sections 3 and 4), marked as decided
-    for now, and records the decisions in `docs/PLAN.md`, including the wording of PLAN 2's "Chase camera" row if
+    for now (the provisional capsule does not answer section 14's open question on proportions, which stays
+    open), and records the decisions in `docs/PLAN.md`, including the wording of PLAN 2's "Chase camera" row if
     D7 changes it.
 
 ## Out of scope
@@ -165,7 +182,8 @@ Each decision lists the options with the facts behind them and the drafter's rec
 later agents and the owner's choice. Facts checked on 2026-12-18 against the code of pull request #12 (branch
 `m05-terrain-one-cell`) and roseonline-like's client; the expert review (`game-architect`, 2026-12-18) measured the
 committed heightmap, checked glam 0.34.3's and winit 0.30.13's sources and compiled the accumulator comparison with
-rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the expert review.
+rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the expert review, D11 and D8's option (c)
+by the planner review.
 
 - **D1. The maximum walkable slope and what happens there** [open] (design, absent from `docs/DESIGN.md`; milestone
   5's note for this milestone). How steep can the ground be before the character cannot walk on it, and what does
@@ -240,10 +258,12 @@ rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the exper
     camera aims at, for example 0.2 m below the top.
   - **Chase camera**: zoom from 2 m to 30 m (the orbit camera's range before milestone 5 zoomed it out to 300 m; the
     plan treats zoom as an LOD parameter, so its maximum bounds what must be drawn in detail, PLAN 2), starting at
-    12 m; pitch from about 20° below the horizon (roseonline-like's chase camera allows -20°) to the orbit camera's
-    83° above.
+    12 m, looking down at 30° (roseonline-like's default vertical angle) from behind the spawn (yaw 0.6, the orbit
+    camera's); pitch from about 20° below the horizon (roseonline-like's chase camera allows -20°) to the orbit
+    camera's 83° above; going back out after being pulled in at 10 m/s (the reference's rate; a feel number).
+    The acceptance test with the hill depends on the starting yaw.
   - **Recommendation**: 5 m/s horizontal; a 1.8 m capsule with a 0.35 m radius, aim at 1.6 m; zoom 2 to 30 m from
-    12 m, pitch -20° to 83°. Plain numbers that feel like the reference and keep the camera close, all easy to
+    12 m, starting at pitch 30° and yaw 0.6, pitch -20° to 83°, back out at 10 m/s. Plain numbers that feel like the reference and keep the camera close, all easy to
     change.
   - **Expert view**: **keep the numbers**, with two changes of form. (1) **The speed is an input, not a constant of
     the crate**: the step reads it from the movement state or takes it as a parameter, since milestone 14's
@@ -330,7 +350,7 @@ rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the exper
 - **D7. How the chase camera stays out of the ground** [open]. PLAN 2's "Chase camera" row says it "never goes below
   the ground and moves closer when terrain gets in the way ... querying the terrain height directly instead of
   casting rays against the mesh"; it was written before milestone 5 built an exact ray against the heightmap.
-  - **(a) A ray against the heightmap plus a height floor** (scope item 8): `rol-world`'s exact raycast from the aim
+  - **(a) A ray against the heightmap plus a height floor** (the first draft's scope item 8): `rol-world`'s exact raycast from the aim
     point to the wanted eye pulls the eye in before the first hit, and the eye is kept a margin above
     `height(x, z)`. Covers both cases (a hill between the character and the camera; the camera low over the ground
     behind it). It queries the world's data, not the drawn mesh (which is what the plan's row rules out: the
@@ -340,7 +360,15 @@ rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the exper
     camera hides the character (what roseonline-like added the ray for).
   - **(c) Heights sampled along the segment** from the aim point to the eye: approximate, can miss a thin ridge,
     and a step to tune; the exact raycast already exists.
-  - **Recommendation: (a)**: exact, already written and tested, and the reference needed both checks.
+  - **(d) One ray against the ground raised by the margin** (raised by the expert review, below): the raycast from
+    the aim point lowered by the margin, along the direction to the wanted eye; the eye stops at the hit. It covers
+    both of (a)'s cases with one query, keeps the eye on the line through the aim point (so the aim point stays at
+    the image's center and the direction keeps coming from the angles), and the three properties the tests check
+    hold by construction.
+  - **Recommendation: (d)**, changed from the first draft's (a): as (a) was written, its second check (a floor
+    under the eye) either lifts the eye straight up, which moves the aim point off center against this spec's own
+    criterion, or has to search along the line, which is (d) done the long way (an inconsistency found by the
+    expert review and the planner review). The first draft's reasons stand: exact, already written and tested.
   - **Expert view**: **keep (a), but reframe the height floor**, the one real disagreement with the drafter. Keeping
     the eye a margin above `height(x, z)` by lifting it vertically, as `CollidableChaseCamera` does (it sets the
     camera's location without re-aiming), moves the aim point off the image's center, against the spec's own
@@ -364,9 +392,16 @@ rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the exper
     does not move; a tick that starts on steep ground may go anywhere inside the cell. One more test.
   - **(b) Keep the rule as written**, and make sure nothing puts a character on steep ground (spawn checks, a
     teleport that refuses steep points): every later feature that moves a character must remember it.
-  - **Recommendation: (a)**: one condition more, and no later feature can strand a character.
+  - **(c) From steep ground, allow a tick only if it ends on walkable ground or does not climb** (its end height
+    no higher than its start) (raised by the planner review): with (a), every tick up a cliff starts on steep
+    ground and is allowed, so a character put at the foot of a steep patch (a knockback, a GM teleport) could walk
+    up it, breaking D1's "a cliff is a wall both ways" and the agreement with milestone 14's A* grid; (c) lets it
+    out but never further up. One more test: a character on a steep triangle cannot go higher.
+  - **Recommendation: (c)**, changed from the first draft's (a) after the planner review: as easy to share with the
+    server, and it never strands a character nor lets one climb a cliff.
   - **Expert view**: **(a)**: block only the entry into steep ground (a tick that starts walkable and ends steep);
-    from steep ground any movement is allowed; it needs a test the spec did not have.
+    from steep ground any movement is allowed; it needs a test the spec did not have. (Given before option (c)
+    existed.)
   - **Owner's choice**: pending.
 - **D9. The speed: a constant or an input of the rule** [open] (raised by the expert review).
   - **(a) An input**: the movement state carries its speed (or the step takes it as a parameter); the character's
@@ -390,6 +425,20 @@ rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the exper
     useful whatever D1's value, and the walkable rule is what milestone 14's A* grid will draw too.
   - **Expert view**: optional, but recommended if D1 is 45°: debug lines over the unwalkable triangles near the
     character (a small item; immediate mode already exists); otherwise choose 40°.
+  - **Owner's choice**: pending.
+- **D11. Trimming the scope** [open] (raised by the planner review). Twelve scope items plus D10, with a new crate,
+  a renderer change to several meshes, a second camera controller and two new acceptance tests, put the milestone
+  at the upper end of one pull request, like milestone 5 (whose D12 trimmed it).
+  - **(a) Keep the whole scope.**
+  - **(b) Draw the character as the scaled cube** (D6 (b)): no mesh ids and no capsule generator; the renderer does
+    not change, and milestone 9 adds mesh ids with the cooker.
+  - **(c) No debug view of unwalkable ground** (D10 (b)).
+  - **(d) Both (b) and (c).**
+  - **Recommendation: (a)**: what remains is what the roadmap names (`rol-sim`, the fixed step, a capsule, the
+    chase camera, clicking), and the two candidates are the cheap items; (b) is the real trim if the owner wants a
+    smaller pull request.
+  - **Expert view**: not asked (raised by the planner review after the expert review); its views of D6 and D10 call
+    D6 (b) the trim "only if the owner wants a smaller milestone" and D10 (a) "recommended if D1 is 45°".
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -430,7 +479,8 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   margin, and leaves no ground between the aim point and the eye, for many random positions, angles and distances
   over the test cell; it pulls in at once and goes back out at its rate. `[check: chase camera tests]`
 - A release within the threshold is a click, beyond it a drag; the threshold scales with the window's scale
-  factor; a drag never walks. `[check: click and drag tests]`
+  factor; a drag never walks and a click never turns the camera; leaving the window cancels a press.
+  `[check: click and drag tests]`
 - The capsule mesh is closed, its normals point out, its triangles are counter-clockwise from outside, and it has
   the size of D3; mesh ids are given in registration order and the cube is the first. `[check: capsule mesh tests]`
 - `F` cycles character, main, overview, far; `--character` and `--walk-to <x>,<z>` are parsed (and refused when
@@ -452,17 +502,18 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 
 `cargo xtask check` (no GPU):
 
-- `rol-sim`, walking: on flat ground and on a tilted plane, a goal 10 m away is reached in exactly
-  `ceil(10 / (speed × tick))` ticks and the final position is the goal; after every tick the height equals
+- `rol-sim`, walking: on flat ground, on a tilted plane and diagonally, a goal 10.1 m away (not a multiple of one
+  tick's move, so rounding cannot add a tick) is reached in exactly `ceil(10.1 / (speed × tick))` ticks and the final position is the goal; after every tick the height equals
   `height(x, z)`; a new goal mid-walk replaces the old one; a goal at the current position does not move; stepping
   without a goal changes nothing.
 - `rol-sim`, slope and edges: on a heightmap with a ramp steeper than the limit, a walk up the ramp stops before
   its first steep triangle with the goal cleared (and down it too, if D1 says both ways); a ramp just under the
   limit is climbed; a goal outside the cell, or a walk towards the edge, stops at the last tick inside; a
-  character placed on a steep triangle walks off it (D8 (a)); the distance per tick is speed × tick in 16
+  character placed on a steep triangle walks off it and, with D8 (c), cannot go higher on it; the distance per tick is speed × tick in 16
   directions, diagonals included; two movement states with different speeds (D9 (a)) move by their own speeds.
 - `rol-sim`, determinism: a seeded sequence of goals at given ticks over the test cell's shape (a seeded random
-  heightmap; `rol-sim` does not read the asset) gives the same final state twice, compared bit for bit.
+  heightmap, from a small hash of its own, since milestone 5's `hash` is private to `rol-client`; `rol-sim` does
+  not read the asset) gives the same final state twice, compared bit for bit.
 - `rol-world`, slope: the query returns the triangle's gradient (D2's expert view); the walkable test compares
   `(dh/dx)² + (dh/dz)²` with the square of the limit's tangent, with no trigonometry; on a flat and a tilted
   heightmap the slope is exact; in a square whose two triangles differ,
@@ -470,17 +521,19 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   the diagonal follow `height`'s tie rule.
 - Fixed step: a sequence of frame times (shorter than a tick, several ticks, a stall longer than the cap) gives the
   expected ticks and remainder; `alpha` is the remainder over the tick; the drawn position is between the two
-  states and its height is `height(x, z)`; with the captures' 1/60 s step a tick falls exactly on frames 3, 6,
-  9... over 600 frames; the accumulator is a `Duration`; a walk command is applied at the start of the next tick,
+  states and its height is `height(x, z)`; with the captures' frame step (16 666 667 ns) a tick falls exactly on
+  frames 3, 6, 9... over 600 frames; the accumulator is a `Duration`; a walk command is applied at the start of the next tick,
   tagged with its number.
 - Chase camera: a seeded test over the test cell's real heights (the committed heightmap, as milestone 5's tests
   read it) places the character and the camera at many random positions, yaws, pitches and distances: the eye is
-  never below `height(x, z)` plus the margin, the raycast from the aim point to the eye finds no ground, and the
+  never below `height(x, z)` plus the margin where it is over the cell, the raycast from the aim point to the eye finds no ground, and the
   aim point projects to the image's center; on flat ground nothing is pulled in; with a wall of ground behind the
   character the distance drops at once and, once clear, grows back at the rate; zoom and pitch are clamped to D3's
   range.
 - Click and drag: release at the press position and within the threshold is a click; beyond it, or after the
-  cursor went beyond and came back, a drag; the threshold doubles at scale factor 2.
+  cursor went beyond and came back, a drag; the threshold doubles at scale factor 2; a click within the threshold
+  leaves the camera unchanged, and a drag turns it by the whole movement since the press; press, leave the window,
+  release is not a click; the goal is the ground point of the press.
 - Capsule mesh: every triangle's normal (from its winding) points away from the axis; the mesh is closed (every
   edge shared by exactly two triangles); its height and radius are D3's; vertex normals are unit and point out.
   Mesh registration: the cube is mesh 0 and the capsule the next; every scene object names a registered mesh.
