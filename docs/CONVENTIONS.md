@@ -55,7 +55,7 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 | Crate | Role | Style | May depend on | Never depends on |
 |---|---|---|---|---|
 | `rol-protocol` | network messages, versioned | plain data, only primitives and ids | `serde` | renderer, rules, server |
-| `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones | data and queries | — | renderer, protocol, rules, server |
+| `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
 | `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world` | renderer, protocol, server |
 | `rol-assets` | cooker: glTF in, the game format with LODs and HLOD out | pure offline functions | `rol-world` | renderer, server |
 | `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world` | renderer, protocol, infrastructure, network, database |
@@ -344,6 +344,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | region | `Region` | a large, continuous overworld map, simulated by a persistent space |
 | standalone map | `StandaloneMap` | a dungeon, interior or closed city, loaded whole behind a loading screen |
 | cell | `Cell` | a square of the map loaded, exported and simulated as a unit |
+| heightmap | `Heightmap` | the heights of a cell's ground on a square grid of samples; its surface is the triangles the terrain mesh draws |
 | area of interest | `AreaOfInterest` (AoI) | the nearby cells whose events a player receives |
 | player | `Player` | the aggregate of a player's character |
 | monster | `Monster` | the aggregate of an enemy controlled by the server |

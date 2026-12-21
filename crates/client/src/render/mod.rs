@@ -9,6 +9,7 @@
 //! loop.
 
 mod context;
+mod gpu_terrain;
 mod gpu_texture;
 mod gpu_timer;
 mod image;
@@ -18,6 +19,7 @@ mod mesh;
 mod readback;
 mod renderer;
 mod stream_buffer;
+pub mod terrain;
 pub mod text;
 pub mod texture;
 mod viewpoint;
@@ -30,7 +32,10 @@ pub use material::{Material, MaterialId, Registrar, TextureId};
 #[cfg(test)]
 pub use material::Registry;
 pub use readback::OffscreenTarget;
-pub use renderer::{Lighting, MeshInstance, RenderFrame, Renderer, TextureFiltering};
+pub use renderer::{
+    Lighting, MeshInstance, RenderFrame, Renderer, TerrainInstance, TextureFiltering,
+};
+pub use terrain::TerrainId;
 pub use texture::TextureData;
 // the background color, which the acceptance tests compare pixels against
 #[cfg(test)]

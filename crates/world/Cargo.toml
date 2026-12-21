@@ -1,0 +1,13 @@
+[package]
+name = "rol-world"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# vectors for rays, normals and positions (milestone 5, D4): the project's math crate
+glam.workspace = true

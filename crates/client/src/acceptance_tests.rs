@@ -1,5 +1,5 @@
-//! GPU acceptance tests of milestones 3 and 4 (docs/milestones/03-groundwork-tools.md,
-//! docs/milestones/04-textures-materials.md).
+//! GPU acceptance tests of milestones 3, 4 and 5 (docs/milestones/03-groundwork-tools.md,
+//! docs/milestones/04-textures-materials.md, docs/milestones/05-terrain-one-cell.md).
 //!
 //! Each test renders the scene offscreen at a fixed frame and size (the same
 //! function as the verification mode), then checks pixels at positions found by
@@ -9,18 +9,25 @@
 //! They need a GPU, so they are `#[ignore]`d: `cargo xtask check` skips them and
 //! `cargo xtask accept` runs them (`cargo test -p rol-client acceptance_ -- --ignored`).
 //! The ground palette test at the end needs no GPU and runs in the normal check.
+//!
+//! Since milestone 5 the ground is a cell of terrain: the milestone 3 and 4 tests read its
+//! flat area (layer 0, milestone 4's ground texture), and the terrain's own tests look at
+//! the whole cell from the overview, asking `rol_world`'s queries what each pixel shows.
 
 use glam::{Mat4, Vec2, Vec3};
 
+use crate::app::assets::{asset_root, load_splat_map};
 use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, render_frames};
-use crate::app::generated_textures::{QUADRANT_COLORS, ground};
+use crate::app::generated_textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
+use crate::render::terrain::LAYER_COUNT;
 use crate::render::text::LINE_HEIGHT;
 use crate::render::{CLEAR_COLOR, Lighting};
+use crate::scene::terrain::{GRASS_LAYER, ROCK_LAYER, SAMPLES_PER_SIDE};
 use crate::scene::{
-    AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, FAR_CUBE, FAR_CUBE_COLOR, GROUND,
-    PILLAR, Scene, ViewMode, cube_bounds, cube_corners,
+    AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, FAR_CUBE, FAR_CUBE_COLOR, PILLAR,
+    Scene, ViewMode, cube_bounds, cube_corners,
 };
 
 /// One second in, at the fixed step of 1/60 s.
@@ -69,22 +76,32 @@ fn lit(base: Vec3, normal: Vec3, lighting: &Lighting) -> Vec3 {
     base * (lighting.sun_color * sun_amount + ambient)
 }
 
-/// The ground texture's texels in linear RGB.
-fn ground_texels() -> Vec<Vec3> {
-    ground()
-        .as_chunks::<4>()
+/// The texels of terrain layer `layer`, in linear RGB (layer 0 is milestone 4's ground).
+fn layer_texels(layer: usize) -> Vec<Vec3> {
+    let rgba = match layer {
+        0 => ground(),
+        1 => dirt(),
+        2 => rock(),
+        _ => moss(),
+    };
+    rgba.as_chunks::<4>()
         .0
         .iter()
         .map(|&[r, g, b, _]| srgb_color_to_linear([r, g, b]))
         .collect()
 }
 
-/// The average of the ground's color (texture times tint), in linear RGB: what a
-/// mip-filtered pixel of the ground tends to.
-fn ground_average(scene: &Scene) -> Vec3 {
-    let texels = ground_texels();
+/// The average color of terrain layer `layer`, in linear RGB: what a mip-filtered pixel
+/// of it tends to.
+fn layer_average(layer: usize) -> Vec3 {
+    let texels = layer_texels(layer);
     let sum: Vec3 = texels.iter().sum();
-    sum / texels.len() as f32 * scene.materials[GROUND].tint
+    sum / texels.len() as f32
+}
+
+/// The luminance of a linear RGB color (Rec. 709): how bright it looks.
+fn luminance(color: Vec3) -> f32 {
+    color.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
 /// A side face of a box, in world space, as seen from outside: its center, its
@@ -185,31 +202,39 @@ impl Capture {
         })
     }
 
-    /// Whether a cube hides `world` from the camera: a ray from the eye to the point
-    /// enters a cube more than 2 cm before reaching it.
+    /// Whether a cube or a hill hides `world` from the camera: a ray from the eye to the
+    /// point enters a cube, or meets the ground, more than 2 cm before reaching it.
     fn occluded(&self, world: Vec3) -> bool {
         let eye = self.camera.eye();
         let length = world.distance(eye);
-        self.scene.objects.iter().any(|object| {
-            // in the cube's own space it is the box from -1 to 1 on every axis
-            let inverse = object.model.inverse();
-            let origin = inverse.transform_point3(eye);
-            let direction = inverse.transform_vector3(world - eye);
-            let (mut enter, mut exit) = (0.0_f32, 1.0_f32);
-            for axis in 0..3 {
-                let (o, d) = (origin[axis], direction[axis]);
-                if d.abs() < 1e-9 {
-                    if o.abs() > 1.0 {
-                        return false;
+        // milestone 5: the terrain can hide points too (many checked points lie on the
+        // ground itself, hence the tolerance)
+        let behind_a_hill = self
+            .scene
+            .ground
+            .raycast(eye, world - eye, 0.0, length)
+            .is_some_and(|hit| hit.distance < length - 0.02);
+        behind_a_hill
+            || self.scene.objects.iter().any(|object| {
+                // in the cube's own space it is the box from -1 to 1 on every axis
+                let inverse = object.model.inverse();
+                let origin = inverse.transform_point3(eye);
+                let direction = inverse.transform_vector3(world - eye);
+                let (mut enter, mut exit) = (0.0_f32, 1.0_f32);
+                for axis in 0..3 {
+                    let (o, d) = (origin[axis], direction[axis]);
+                    if d.abs() < 1e-9 {
+                        if o.abs() > 1.0 {
+                            return false;
+                        }
+                        continue;
                     }
-                    continue;
+                    let (a, b) = ((-1.0 - o) / d, (1.0 - o) / d);
+                    enter = enter.max(a.min(b));
+                    exit = exit.min(a.max(b));
                 }
-                let (a, b) = ((-1.0 - o) / d, (1.0 - o) / d);
-                enter = enter.max(a.min(b));
-                exit = exit.min(a.max(b));
-            }
-            enter <= exit && (1.0 - enter) * length > 0.02
-        })
+                enter <= exit && (1.0 - enter) * length > 0.02
+            })
     }
 
     /// Whether a pixel is under the debug text (excluded from scene checks).
@@ -333,7 +358,9 @@ fn acceptance_boxes_surround_the_cubes() {
         );
         checked += 1;
     }
-    assert!(checked >= 4, "only {checked} boxes were in view");
+    // changed by design (milestone 5): the slab and its box are gone, every cube in view
+    // is still checked
+    assert!(checked >= 3, "only {checked} boxes were in view");
 }
 
 #[test]
@@ -504,8 +531,9 @@ fn acceptance_depth_cuts_at_the_ground() {
         "just above the ground the cube should show, found {above_color}"
     );
     // changed by design (milestone 4): the ground is textured; that far away the
-    // texture is mip-filtered, so the pixel is close to its average color
-    let ground = ground_average(&capture.scene);
+    // texture is mip-filtered, so the pixel is close to its average color. Milestone 5:
+    // the ground is the terrain's flat area, layer 0, the same texture
+    let ground = layer_average(GRASS_LAYER);
     assert!(
         looks_like(below_color, ground),
         "just below the ground the ground ({ground}) should hide the cube, found {below_color}"
@@ -599,14 +627,12 @@ fn acceptance_mipmaps_smooth_the_distant_ground() {
     let without = capture_with(ViewMode::Main, false);
     let eye = with.camera.eye();
 
-    // the screen rectangles of every other object, its debug box and a margin
+    // the screen rectangles of every object, its debug box and a margin
     let excluded: Vec<(Vec2, Vec2)> = with
         .scene
         .objects
         .iter()
-        .enumerate()
-        .filter(|&(index, _)| index != GROUND)
-        .filter_map(|(_, object)| {
+        .filter_map(|object| {
             let (min, max) = cube_bounds(object.model);
             let (min, max) = (min - 0.5, max + 0.5);
             let corners: Option<Vec<Vec2>> = (0..8)
@@ -630,7 +656,7 @@ fn acceptance_mipmaps_smooth_the_distant_ground() {
             .any(|&(low, high)| pixel.cmpge(low).all() && pixel.cmple(high).all())
     };
 
-    // a grid on the ground's top face, away from its edges (and its debug box)
+    // a grid on the ground (milestone 5: the terrain's flat area, which spans +-12 m)
     let points = (0..=68).flat_map(|i| {
         (0..=68).map(move |j| Vec3::new(-8.5 + i as f32 * 0.25, 0.0, -8.5 + j as f32 * 0.25))
     });
@@ -668,32 +694,34 @@ fn acceptance_mipmaps_smooth_the_distant_ground() {
 /// Milestone 4 (no GPU): the ground texture keeps milestone 3's color checks
 /// meaningful. No texel can pass for an axis line ("mostly" one channel), the box
 /// color or the white text, and the ground's average lit color has a hue clearly
-/// different from the buried cube's.
+/// different from the buried cube's. Changed by design (milestone 5): every texel of
+/// every terrain layer is checked, since hills of every layer lie behind the debug lines
+/// of the main view.
 #[test]
 fn ground_palette_keeps_the_color_checks_meaningful() {
     let scene = Scene::default();
-    let tint = scene.materials[GROUND].tint;
     let lit_on_top = |color: Vec3| lit(color, Vec3::Y, &scene.lighting);
-    for texel in ground_texels() {
-        let color = texel * tint;
-        for shown in [color, lit_on_top(color)] {
-            for axis in [AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR] {
+    for layer in 0..LAYER_COUNT {
+        for texel in layer_texels(layer) {
+            for shown in [texel, lit_on_top(texel)] {
+                for axis in [AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR] {
+                    assert!(
+                        !mostly(shown, axis),
+                        "layer {layer} color {shown} is mostly {axis}"
+                    );
+                }
                 assert!(
-                    !mostly(shown, axis),
-                    "ground color {shown} is mostly {axis}"
+                    shown.distance(BOX_COLOR) > 0.3,
+                    "layer {layer} color {shown} is near the box color"
+                );
+                assert!(
+                    shown.distance(TEXT_COLOR) > 0.3,
+                    "layer {layer} color {shown} is near the text color"
                 );
             }
-            assert!(
-                shown.distance(BOX_COLOR) > 0.3,
-                "ground color {shown} is near the box color"
-            );
-            assert!(
-                shown.distance(TEXT_COLOR) > 0.3,
-                "ground color {shown} is near the text color"
-            );
         }
     }
-    let average = lit_on_top(ground_average(&scene));
+    let average = lit_on_top(layer_average(GRASS_LAYER));
     assert!(
         !looks_like(average, BURIED_CUBE_COLOR)
             && average.normalize().dot(BURIED_CUBE_COLOR.normalize()) < 0.95,
@@ -702,11 +730,270 @@ fn ground_palette_keeps_the_color_checks_meaningful() {
 
     // `acceptance_boxes_surround_the_cubes` reads debug-line pixels that MSAA mixes
     // with the ground under them; its tolerance was set with milestone 3's flat
-    // ground, so the textured ground must stay about that bright
+    // ground, so the textured ground must stay about that bright. Layer 0 (the flat
+    // area under the cubes) keeps milestone 3's color; every layer keeps its brightness.
     const MILESTONE_3_GROUND: Vec3 = Vec3::new(0.30, 0.45, 0.25);
-    let unlit = ground_average(&scene);
+    let grass = layer_average(GRASS_LAYER);
     assert!(
-        (unlit - MILESTONE_3_GROUND).abs().max_element() < 0.05,
-        "the ground's average {unlit} drifted from milestone 3's {MILESTONE_3_GROUND}"
+        (grass - MILESTONE_3_GROUND).abs().max_element() < 0.05,
+        "the ground's average {grass} drifted from milestone 3's {MILESTONE_3_GROUND}"
+    );
+    for layer in 0..LAYER_COUNT {
+        let brightness = luminance(layer_average(layer));
+        let expected = luminance(MILESTONE_3_GROUND);
+        assert!(
+            (brightness - expected).abs() < 0.05,
+            "layer {layer} averages a luminance of {brightness}, milestone 3's ground {expected}"
+        );
+    }
+}
+
+// Milestone 5: the terrain, seen from the overview.
+
+/// The screen rectangles of every object and its debug box, with a margin: pixels the
+/// terrain tests leave alone.
+fn object_rectangles(capture: &Capture) -> Vec<(Vec2, Vec2)> {
+    capture
+        .scene
+        .objects
+        .iter()
+        .filter_map(|object| {
+            let (min, max) = cube_bounds(object.model);
+            let corners: Option<Vec<Vec2>> = (0..8)
+                .map(|i| {
+                    capture.project_anywhere(Vec3::new(
+                        if i & 1 == 0 { min.x } else { max.x },
+                        if i & 2 == 0 { min.y } else { max.y },
+                        if i & 4 == 0 { min.z } else { max.z },
+                    ))
+                })
+                .collect();
+            let corners = corners?;
+            let low = corners.iter().fold(Vec2::MAX, |a, &b| a.min(b));
+            let high = corners.iter().fold(Vec2::MIN, |a, &b| a.max(b));
+            Some((low - 8.0, high + 8.0))
+        })
+        .collect()
+}
+
+fn inside_any(rectangles: &[(Vec2, Vec2)], pixel: Vec2) -> bool {
+    rectangles
+        .iter()
+        .any(|&(low, high)| pixel.cmpge(low).all() && pixel.cmple(high).all())
+}
+
+impl Capture {
+    fn image_size(&self) -> Vec2 {
+        Vec2::new(self.image.width as f32, self.image.height as f32)
+    }
+
+    /// Where the ray through `pixel` meets the ground (`rol_world`'s raycast), if it does.
+    fn ground_at_pixel(&self, pixel: Vec2) -> Option<Vec3> {
+        let viewpoint = self.camera.viewpoint();
+        let direction = viewpoint.ray_through_pixel(pixel, self.image_size());
+        self.scene
+            .ground
+            .raycast(viewpoint.eye, direction, 0.0, f32::INFINITY)
+            .map(|hit| hit.position)
+    }
+}
+
+/// Points of the test cell where one layer has nearly all the weight: height samples
+/// whose own and 8 neighbors' splat weights give `layer` at least 95%, so the filtered
+/// splat map gives it that much all around. With each, its pixel in the overview, when
+/// that pixel shows the point (the ray through it meets the ground within 0.7 m) and
+/// nothing else is drawn over it.
+fn single_layer_pixels(capture: &Capture, layer: usize) -> Vec<(Vec3, Vec2)> {
+    let splat_map = load_splat_map(&asset_root(), &capture.scene.terrain)
+        .expect("the committed splat map loads");
+    let texels = &splat_map.levels[0];
+    let weight = |i: u32, j: u32| {
+        f32::from(texels[((j * SAMPLES_PER_SIDE + i) * 4) as usize + layer]) / 255.0
+    };
+    let excluded = object_rectangles(capture);
+    let ground = &capture.scene.ground;
+    let mut found = Vec::new();
+    for j in (1..SAMPLES_PER_SIDE - 1).step_by(2) {
+        for i in (1..SAMPLES_PER_SIDE - 1).step_by(2) {
+            let single = (j - 1..=j + 1).all(|nj| (i - 1..=i + 1).all(|ni| weight(ni, nj) >= 0.95));
+            if !single {
+                continue;
+            }
+            let point = ground.sample_position(i, j);
+            let Some(pixel) = capture.project(point) else {
+                continue;
+            };
+            let pixel = pixel.floor() + 0.5;
+            if capture.under_text(pixel) || inside_any(&excluded, pixel) {
+                continue;
+            }
+            let shows_it = capture
+                .ground_at_pixel(pixel)
+                .is_some_and(|seen| Vec2::new(seen.x - point.x, seen.z - point.z).length() < 0.7);
+            if shows_it {
+                found.push((point, pixel));
+            }
+        }
+    }
+    found
+}
+
+/// The overview: the ray through each pixel decides "terrain" or "background", and the
+/// image agrees. Pixels on a silhouette (where a neighbor's ray disagrees) are skipped.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_terrain_matches_the_ground_query() {
+    let capture = capture(ViewMode::Overview);
+    let background = background();
+    let excluded = object_rectangles(&capture);
+    let (width, height) = (capture.image.width, capture.image.height);
+    let (mut terrain, mut sky) = (0, 0);
+    let mut wrong = Vec::new();
+    for y in (4..height - 4).step_by(8) {
+        for x in (4..width - 4).step_by(8) {
+            let pixel = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+            if capture.under_text(pixel) || inside_any(&excluded, pixel) {
+                continue;
+            }
+            let hits = capture.ground_at_pixel(pixel).is_some();
+            let silhouette = [(-3.0, 0.0), (3.0, 0.0), (0.0, -3.0), (0.0, 3.0)]
+                .iter()
+                .any(|&(dx, dy)| {
+                    capture.ground_at_pixel(pixel + Vec2::new(dx, dy)).is_some() != hits
+                });
+            if silhouette {
+                continue;
+            }
+            let color = capture.color(x, y);
+            let shows_background = color.distance(background) < 0.01;
+            if hits {
+                terrain += 1;
+            } else {
+                sky += 1;
+            }
+            if hits == shows_background {
+                wrong.push((x, y, hits, color));
+            }
+        }
+    }
+    assert!(
+        terrain >= 1000 && sky >= 200,
+        "{terrain} terrain and {sky} sky pixels"
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} of {} pixels disagree with the ground query (x, y, query hits, color): {:?}",
+        wrong.len(),
+        terrain + sky,
+        &wrong[..wrong.len().min(10)]
+    );
+}
+
+/// The color a pixel of `layer` should have, lit with the normal at `point`.
+fn expected_layer_color(capture: &Capture, layer: usize, point: Vec3) -> Vec3 {
+    let normal = capture
+        .scene
+        .ground
+        .normal(point.x, point.z)
+        .expect("a point of the cell");
+    lit(layer_average(layer), normal, &capture.scene.lighting)
+}
+
+/// Where the splat map gives one layer almost all the weight, the terrain shows that
+/// layer: the pixel has the hue of the layer's average color, lit with `normal(x, z)`
+/// (the texture is mip-filtered that far away), and no other layer's.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_terrain_shows_its_layers() {
+    let capture = capture(ViewMode::Overview);
+    for layer in [GRASS_LAYER, ROCK_LAYER] {
+        let points = single_layer_pixels(&capture, layer);
+        assert!(
+            points.len() >= 100,
+            "layer {layer}: only {} visible points",
+            points.len()
+        );
+        let hue = |color: Vec3| color.normalize();
+        let mut passed = 0;
+        for &(point, pixel) in &points {
+            let color = capture.color_at(pixel);
+            let expected: Vec<Vec3> = (0..LAYER_COUNT)
+                .map(|other| expected_layer_color(&capture, other, point))
+                .collect();
+            let nearest = (0..LAYER_COUNT)
+                .min_by(|&a, &b| {
+                    hue(color)
+                        .distance(hue(expected[a]))
+                        .total_cmp(&hue(color).distance(hue(expected[b])))
+                })
+                .expect("four layers");
+            if nearest == layer && looks_like(color, expected[layer]) {
+                passed += 1;
+            }
+        }
+        let fraction = passed as f32 / points.len() as f32;
+        assert!(
+            fraction >= 0.9,
+            "layer {layer}: only {:.0}% of {} points show its hue",
+            fraction * 100.0,
+            points.len()
+        );
+    }
+}
+
+/// Slopes are lit by their normals: on rock, the pixels of slopes facing the sun and of
+/// slopes facing away match the mesh shader's lighting computed with `normal(x, z)`.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_terrain_is_lit_by_its_normals() {
+    let capture = capture(ViewMode::Overview);
+    let sun = capture.scene.lighting.direction_to_sun;
+    let sun_across = Vec3::new(sun.x, 0.0, sun.z).normalize();
+    let ground = &capture.scene.ground;
+    let (mut facing, mut away) = (Vec::new(), Vec::new());
+    for (point, pixel) in single_layer_pixels(&capture, ROCK_LAYER) {
+        let normal = ground
+            .normal(point.x, point.z)
+            .expect("a point of the cell");
+        let across = Vec3::new(normal.x, 0.0, normal.z)
+            .normalize_or_zero()
+            .dot(sun_across);
+        if across > 0.5 {
+            facing.push((point, pixel));
+        } else if across < -0.5 {
+            away.push((point, pixel));
+        }
+    }
+    let mut brightness = Vec::new();
+    for (name, points) in [("facing the sun", &facing), ("facing away", &away)] {
+        assert!(
+            points.len() >= 30,
+            "only {} rock points {name}",
+            points.len()
+        );
+        let mut passed = 0;
+        let mut total = 0.0;
+        for &(point, pixel) in points {
+            let color = capture.color_at(pixel);
+            let expected = expected_layer_color(&capture, ROCK_LAYER, point);
+            total += luminance(color);
+            if color.distance(expected) < 0.15 * expected.length() {
+                passed += 1;
+            }
+        }
+        let fraction = passed as f32 / points.len() as f32;
+        assert!(
+            fraction >= 0.9,
+            "rock {name}: only {:.0}% of {} points are lit as their normal says",
+            fraction * 100.0,
+            points.len()
+        );
+        brightness.push(total / points.len() as f32);
+    }
+    assert!(
+        brightness[0] > 1.5 * brightness[1],
+        "slopes facing the sun ({}) should be clearly brighter than those facing away ({})",
+        brightness[0],
+        brightness[1]
     );
 }
