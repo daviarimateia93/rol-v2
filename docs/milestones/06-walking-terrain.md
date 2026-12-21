@@ -1,6 +1,6 @@
 # Milestone 6: walking on the terrain
 
-Status: Done (2026-12-21)
+Status: Done (2026-12-21, PR #14)
 
 ## Goal
 
