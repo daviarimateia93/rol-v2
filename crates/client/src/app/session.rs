@@ -4,31 +4,42 @@
 //! same thing; they only differ in where the image goes and where time comes from.
 //!
 //! The phases of a frame (docs/CONVENTIONS.md, section 7.1, rule 3), in order:
-//! 1. **input**: applied to the cameras by the caller (the window);
-//! 2. **update**: [`Session::update`] advances the world to a time;
+//! 1. **input**: applied to the cameras and the cursor by the caller (the window);
+//! 2. **update**: [`Session::update`] advances the world to a time and finds the ground
+//!    under the cursor;
 //! 3. **extract**: [`Session::render`] builds the frame's plain render data (a
 //!    `RenderFrame`) from the scene, the cameras and the debug tools;
 //! 4. **prepare**: the renderer uploads it to the GPU;
 //! 5. **record**: the renderer records the main pass; the caller submits it
 //!    and presents (or reads the image back).
 //!
-//! Before the first frame, [`Session::new`] loads the scene's textures from disk and
-//! registers its materials with the renderer: the only time a frame thread may wait
+//! Before the first frame, [`Session::new`] loads the scene's textures and terrain from
+//! disk and registers them with the renderer: the only time a frame thread may wait
 //! for the disk (docs/CONVENTIONS.md, section 9).
+//!
+//! **Mouse picking**: every frame the ray from the eye through the cursor's pixel
+//! (`Viewpoint::ray_through_pixel`, the inverse of the projection) is cast against the
+//! ground (`rol_world`'s raycast); the hit is marked with debug lines and shown in the
+//! overlay. Clicking on it is milestone 6's.
 
 use std::time::Duration;
 
 use glam::{Vec2, Vec3};
 
-use super::assets::{asset_root, load_texture, or_fallback, register_materials};
+use super::assets::{asset_root, load_terrain, load_texture, or_fallback, register_materials};
 use crate::debug::stats::{FrameReport, FrameTimes, write_overlay};
 use crate::debug::{DebugLines, DebugText};
-use crate::render::text::GLYPH_SIZE;
-use crate::render::{GpuContext, RenderFrame, Renderer, TextureFiltering};
-use crate::scene::{Cameras, Scene};
+use crate::render::{GpuContext, Registrar, RenderFrame, Renderer, TextureFiltering};
+use crate::scene::terrain::draw_ground_marker;
+use crate::scene::{Cameras, Scene, TERRAIN};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
+/// The dark rectangle behind the debug text, linear RGB: keeps it readable over the
+/// terrain.
+pub const TEXT_BACKDROP_COLOR: Vec3 = Vec3::new(0.008, 0.009, 0.012);
+/// How far the backdrop reaches beyond the text, in font pixels.
+const TEXT_BACKDROP_PADDING: u32 = 2;
 /// Distance of the overlay from the top-left corner, in font pixels.
 pub const TEXT_MARGIN: u32 = 4;
 /// Texture filtering (milestone 4, D6): 16x anisotropic filtering, the usual choice
@@ -41,6 +52,12 @@ pub struct Session {
     pub cameras: Cameras,
     /// Debug setting (`M` in the window): `false` turns mipmaps off.
     pub mipmaps: bool,
+    /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
+    /// outside the window and in captures.
+    pub cursor: Option<Vec2>,
+    /// The ground point under the cursor, found by the last update.
+    pointed: Option<Vec3>,
+    image_size: Vec2,
     lines: DebugLines,
     text: DebugText,
     text_scale: u32,
@@ -67,18 +84,30 @@ impl Session {
             height,
             TEXTURE_FILTERING,
         );
-        let scene = Scene::default();
+        let mut scene = Scene::default();
         let root = asset_root();
+        let mut registrar = renderer.registrar(device, queue);
         register_materials(
             &scene.materials,
             |key| or_fallback(load_texture(&root, key)),
-            &mut renderer.registrar(device, queue),
+            &mut registrar,
         );
+        let terrain = load_terrain(&root, &scene.terrain);
+        // the scene names its terrain by the id the first registration gets
+        let id = registrar.add_terrain(&terrain.data);
+        assert_eq!(
+            id, TERRAIN,
+            "the scene's terrain id must be its registration's"
+        );
+        scene.ground = terrain.ground;
         Self {
             renderer,
             scene,
             cameras: Cameras::default(),
             mipmaps: true,
+            cursor: None,
+            pointed: None,
+            image_size: Vec2::new(width as f32, height as f32),
             lines: DebugLines::default(),
             text: DebugText::default(),
             text_scale,
@@ -90,6 +119,7 @@ impl Session {
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.renderer.resize(device, width, height);
+        self.image_size = Vec2::new(width.max(1) as f32, height.max(1) as f32);
     }
 
     /// For fixed-step captures: leave the measured CPU and GPU times out of the
@@ -108,25 +138,27 @@ impl Session {
     }
 
     /// The rectangle (top-left, bottom-right, in pixels) covered by the last
-    /// frame's text, or `None` if there was none.
+    /// frame's characters (the backdrop reaches a little beyond), or `None` if there
+    /// were none.
     pub fn text_bounds(&self) -> Option<(Vec2, Vec2)> {
-        let glyph = (GLYPH_SIZE * self.text_scale) as f32;
-        self.text.instances().iter().fold(None, |bounds, instance| {
-            let top_left = Vec2::from(instance.position);
-            let bottom_right = top_left + glyph;
-            Some(match bounds {
-                None => (top_left, bottom_right),
-                Some((min, max)) => (top_left.min(min), bottom_right.max(max)),
-            })
-        })
+        self.text.glyph_bounds()
     }
 
     /// Advances the world to `seconds` after the start; `dt` is the time since the
-    /// previous frame (it drives the far view's own orbit).
+    /// previous frame (it drives the far view's own orbit). Then finds the ground under
+    /// the cursor, as seen from where the cameras now are.
     pub fn update(&mut self, seconds: f32, dt: f32) {
         profiling::scope!("update");
         self.scene.set_time(seconds);
         self.cameras.advance(dt);
+        self.pointed = self.cursor.and_then(|cursor| {
+            let viewpoint = self.cameras.active().viewpoint();
+            let direction = viewpoint.ray_through_pixel(cursor, self.image_size);
+            self.scene
+                .ground
+                .raycast(viewpoint.eye, direction, 0.0, f32::INFINITY)
+                .map(|hit| hit.position)
+        });
     }
 
     /// Time from the start of the previous frame to the start of this one.
@@ -150,10 +182,15 @@ impl Session {
         self.report.worst = self.frame_times.worst();
         self.report.gpu = self.renderer.gpu_time(device);
         self.report.mipmaps = self.mipmaps;
+        self.report.ground = self.pointed;
         write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
+        let viewpoint = self.cameras.active().viewpoint();
         self.lines.clear();
         self.scene.draw_debug(&mut self.lines);
+        if let Some(point) = self.pointed {
+            draw_ground_marker(&mut self.lines, &self.scene.ground, point, viewpoint.eye);
+        }
         self.text.clear();
         self.text.text(
             self.text_origin(),
@@ -161,14 +198,19 @@ impl Session {
             TEXT_COLOR,
             &self.overlay,
         );
+        self.text.backdrop(
+            (TEXT_BACKDROP_PADDING * self.text_scale) as f32,
+            TEXT_BACKDROP_COLOR,
+        );
 
         // extract: plain data only, the renderer sees nothing else of the game
         self.renderer.prepare(
             device,
             queue,
             &RenderFrame {
-                viewpoint: self.cameras.active().viewpoint(),
+                viewpoint,
                 lighting: &self.scene.lighting,
+                terrains: &self.scene.terrains,
                 meshes: &self.scene.objects,
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),

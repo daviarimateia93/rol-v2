@@ -1,15 +1,19 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-16 (milestone 4 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 4 done** (textures loaded from PNG with mipmaps built on the CPU in linear space,
-sRGB handled by the GPU, trilinear and 16× anisotropic filtering, materials as plain data with one shader, logical
-asset keys, a fallback texture, an `M` key that turns mipmaps off), on top of milestone 3 (debug lines and text,
+Last updated: 2026-12-18 (milestone 5 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 5 done** (one 256 m cell of terrain from a 16-bit heightmap, lit by normals from its
+heights and painted by four layers in a texture array blended by a splat map; the `rol-world` crate with
+`height(x, z)`, `normal(x, z)` and an exact, watertight raycast; the ground under the mouse marked and shown in
+the overlay; an overview of the cell; a backdrop behind the debug text), on top of milestone 4 (textures loaded
+from PNG with mipmaps built on the CPU in linear space, sRGB handled by the GPU, trilinear and 16× anisotropic
+filtering, materials as plain data with one shader, logical asset keys, a fallback texture, an `M` key that turns
+mipmaps off), milestone 3 (debug lines and text,
 frame statistics with GPU time, an optional puffin profiler, 4× MSAA, reversed-Z, camera-relative rendering, a far
 view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptance tests run by
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 5** (terrain of one cell; its spec is being drafted).
+Next: **milestone 6** (walking on the terrain; its spec is being drafted).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -64,6 +68,7 @@ a loading screen, connected to the world through portals.
 | No off-the-shelf engine (Unity, Unreal, Godot) | the goal is our own foundation; Rust is not first-class in them |
 | Bevy as the client's plan B | generic renderer and unstable API; still the way out if our own renderer stalls (trigger in section 5) |
 | `glam 0.34` for math | the ecosystem standard (Bevy, wgpu's examples), SIMD, well tested (decided in milestone 2) |
+| **`rol-world` holds in-memory types and queries only, with `glam`**; it interprets bytes but never opens or decodes files: the client decodes the PNG and hands the samples over, and the conversion from 16-bit samples to meters lives in `rol-world` (a pure constructor). Its architecture rule forbids `png` and `rol-assets` (decided for milestone 5, D4) | the server will depend on it and must not carry an image decoder; the client, the cooker and the server share one formula for heights instead of three copies; no file format before milestone 7 defines the cell's |
 | `bytemuck` (with `derive`) to send structs to the GPU | turns `&[Vertex]` into bytes without copying and without `unsafe`; already came with wgpu |
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
@@ -105,6 +110,15 @@ a loading screen, connected to the world through portals.
 | GPU culling with indirect draws, after measuring | scales to tens of thousands of instances; validate Metal support early |
 | *Nanite*-style cluster LOD: **research, not a commitment** | a research project in itself; depends on GPU features that vary by backend, including Metal. Only enters if the stress scene shows HLOD and mesh LOD are not enough |
 | Camera zoom as an LOD parameter (limited maximum distance) | the game never needs the worst-case distance |
+| **Cell of 256 m at 1 m spacing, 257 × 257 samples, edge samples duplicated** in both neighbors (decided for milestone 5, D1) | the plan's leaning and 1 024 cells per 8 km region; 2^n + 1 halves exactly (257, 129, 65...), which the terrain LOD and a height pyramid for the horizon need. How normals cross a border (border samples, reading the neighbor, or a normal map made by the cooker) is milestone 7's and 8's (notes in their roadmap entries) |
+| **Heights as `f32` meters in memory, `base + sample × step` from 16-bit samples**, the step a power of two and the base a multiple of it (test cell: -64 m + sample / 256 m) (D2) | every height is then an exact `f32`, identical on every platform, and height 0 is exactly 0 (a linear map of 0..65535 onto a range would put it at sample 16 383.75). The compact encoding is milestone 7's |
+| **The surface is the drawn triangles**: `height(x, z)` lies on the plane of the triangle the mesh draws, every grid square split along the diagonal from sample (i, j) to (i + 1, j + 1) (`Heightmap::triangles`); `normal(x, z)` is the barycentric blend of the vertex normals (central differences, one-sided on the edge), as the GPU shows it | a character standing on the query must not float above or sink into what is drawn; one definition of the diagonal for the query, the mesh and milestone 8's GPU mesh |
+| **An exact, watertight ground raycast** (D11): a 2D DDA over the grid squares and a sign test per triangle, carrying its value from piece to piece, the ray clipped to the cell's height range first; `[t_min, t_max]` interval | `rol-world` is shared with the server (line of sight, milestone 14) and the chase camera; an exact answer makes tests simple, where a stepped march skips thin ridges and turns every tolerance into a decision |
+| **One terrain mesh per cell, built on the CPU, 32-bit indices** (D5); the terrain has its own pipeline and shader, with the texturing in functions of the cell-local position and the normal | testable without a GPU, what the roadmap asked; milestone 8 replaces only the geometry (and its vertex stage) |
+| **Four terrain layers in a texture array** (256 × 256, sRGB, mipmaps) **blended by a splat map of 257 × 257 aligned with the height samples** (texel i on sample i), RGBA with a weight per layer, uploaded linear with one level; weights normalized in the shader, a texel summing to 0 shows layer 0 (D6) | four layers keep the texture samples per pixel low on the weakest machine; aligning the splat texels with the samples removes by construction the seam between cells that texels between samples would leave, and lets the rules be evaluated where the normals are |
+| **Terrain texture coordinates from the cell-local position, planar from above** (D8: no triplanar yet), divided by each layer's repeat length; the cell size is a multiple of every repeat length | refines milestone 4's "UVs from world position": 8 km away an `f32` world coordinate keeps only about 0.5 mm, an eighth of a texel of a texture repeating every meter, and textures would swim |
+| **The first terrain is generated by our own seeded code** (fBm value noise reusing milestone 4's, rules for the splat map evaluated at each sample: rock on steep slopes, dirt on moderate ones, moss in the lowest areas, grass elsewhere), committed as PNG under `assets/terrain/` (D3, D7) | no dependency, deterministic, the same file path a tool export would use; the client only reads data, the path a painted map takes in milestone 19. Only correctly rounded float operations, so the committed files match the generator on every platform |
+| **The terrain replaced the test slab**, with a flat area at height 0 under the test objects (D9); **an overview of the cell** is a third view (`F`, `--overview`), the main view zooms to 300 m, and there is no movement over the ground before milestone 6 (D10, D12) | the scene is the world, not a test bench; the overview is the known camera the terrain acceptance tests need; moving over the ground is milestone 6's click to walk and chase camera |
 
 ### Maps, content and data
 
@@ -129,7 +143,7 @@ a loading screen, connected to the world through portals.
 | Stylized visuals: forward rendering, shadows in few cascades, no global illumination, atmospheric sky and fog | fits one person's effort and the budget; it is BotW's visual path |
 | Colors in linear RGB in code; the sRGB surface converts on output | lighting only adds and multiplies correctly in linear space |
 | **Textures** (milestone 4): color textures uploaded in sRGB formats, decoded to linear by the GPU; full mip chains built on the CPU with a 2 × 2 box filter averaged in linear space, carried in f32 and quantized per level through sRGB tables (D2); power-of-two sides up to 4096, checked from the PNG header before anything is allocated; UVs in glTF's convention ((0, 0) top-left, v down) | testable without a GPU (an sRGB black and white checker averages to 188, not 128), deterministic, and the code moves as it is to the cooker (milestone 9), which generates mips offline. The CPU-side texture code has no wgpu types, so it can also move to the loader thread (milestone 7) |
-| **One sampler**: repeat addressing, trilinear filtering and 16× anisotropic filtering, a renderer parameter (`TextureFiltering`), the seed of a graphics setting (D6) | the usual desktop choice; its cost grows with samples per pixel, to be measured on the weakest machine (integrated M1) once the stress scene and the terrain layers exist |
+| **One sampler** for color textures: repeat addressing, trilinear filtering and 16× anisotropic filtering, a renderer parameter (`TextureFiltering`), the seed of a graphics setting (milestone 4, D6). **A second, clamp-to-edge sampler** for the terrain's splat map (milestone 5) | the usual desktop choice; its cost grows with samples per pixel, to be measured on the weakest machine (integrated M1) once the stress scene and the terrain layers exist. Repeating the splat map would blend a cell's last texels with its first ones; clamping in the shader would avoid the second sampler, but the hardware's clamp is exact at the texel edge and free |
 | **Materials as data** (D3): a base color texture, a linear tint and a UV scale (glTF's base color and `KHR_texture_transform`'s scale), one shader for all. `MaterialId` and `TextureId` are opaque; bind groups go frame = 0, material = 1, object = 2; the material uniform is laid out in 16-byte blocks; the material bind group is made by one reusable function | the material's data is kept apart from how it is bound, so GPU-driven rendering (indirect draws, milestones 9 and 10, a material as an index into arrays) and streaming mips (milestone 7, rebinding) replace the binding without touching materials or their users. Materials are Rust values in the scene's table for now; material files arrive with the cooker and the data tables |
 | **GPU-compressed textures prepared** (D8): `TextureData` carries a format and the upload computes bytes per row by block size | BC formats (encoded offline by the cooker in milestone 9) are what fits a big world into a memory budget (a 2048² texture with mips: ~21 MiB as RGBA8, ~5.3 MiB as BC7); Metal on every Mac, DX12 and Vulkan all have BC, so one family serves the three platforms |
 | **Logical asset keys** (D5): the scene names assets by relative keys (`"textures/ground.png"`); one function in `app` resolves a key under the asset root (`assets/` at the workspace root, from `CARGO_MANIFEST_DIR`), joining its components, never building paths by hand | if scenes stored file paths, every later milestone would touch them (handles, cooked data by id, versioned packages); with keys only the resolver changes (milestone 24). No `--assets` option yet: nobody needs it before distribution |
@@ -144,9 +158,9 @@ a loading screen, connected to the world through portals.
 | Crate | Role | Status |
 |---|---|---|
 | `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
-| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 4 |
+| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 5 |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules), `cargo xtask accept` (GPU acceptance tests) | in use |
-| `rol-world` | map and cell format, heights, the `height(x, z)` query, streaming (no GPU) | planned (milestone 5) |
+| `rol-world` | map and cell format, heights, the `height(x, z)` and `normal(x, z)` queries, the ground raycast, later streaming (no GPU, no file IO) | milestone 5 (one heightmap) |
 | `rol-sim` | shared deterministic rules: fixed-step movement, collision with the terrain, formulas | planned (milestone 6) |
 | `rol-assets` | cooker (glTF to the game format, LODs, HLOD), registry by id | planned (milestone 9) |
 | `rol-server` | the game domain (DDD with a rich model): spaces, aggregates, AoI, authoritative rules | planned (milestone 12) |
@@ -233,8 +247,8 @@ loading screen. A player never exists in two spaces at the same time.
 
 ### World and LOD
 
-- **Cell**: the square of world that is loaded, exported and simulated as a unit (size to be decided in
-  milestone 5; starting point 256 m with 1 height sample per meter).
+- **Cell**: the square of world that is loaded, exported and simulated as a unit: 256 m with 1 height sample per
+  meter, 257 × 257 samples (milestone 5, D1).
 - **Streaming rings**: near, full cells; middle, mesh LOD and HLOD; far, only low-resolution terrain, sky and
   fog.
 - **Terrain**: a heightmap per cell, a mesh generated with continuous LOD, texturing by blending layers (grass,
@@ -343,20 +357,40 @@ and gets networking in phase 3.
       mipmaps on the CPU in linear space, sRGB textures, a trilinear and anisotropic sampler, materials as data
       (texture, tint, UV scale) with bind groups per frame, material and object, logical asset keys, a fallback
       texture, an `M` key and `--no-mipmaps` to see aliasing; 3 new GPU acceptance tests (10 in total)
-- [ ] 5. **Terrain of one cell**: heightmap to mesh, normals from heights, texture blending; the `rol-world`
-      crate with `height(x, z)`; a ray from the mouse to the ground.
-      *Note from milestone 4*: the terrain gets its own shader (layers in a `texture_2d_array` of equal size and
-      format, a linear splat map, UVs from world position, perhaps triplanar on slopes); do not stretch
-      milestone 4's `Material`, which is for props. `render::texture::decode_png` already keeps 16-bit gray
-      images as 16 bits (heightmaps)
+- [x] 5. **Terrain of one cell** (`docs/milestones/05-terrain-one-cell.md`): the `rol-world` crate (a heightmap
+      with `height(x, z)`, `normal(x, z)` and a watertight raycast), a 256 m cell from a generated 16-bit
+      heightmap drawn as one CPU mesh with 32-bit indices by a terrain pipeline of its own, four layers in a
+      texture array blended by a 257 × 257 splat map, the ground under the mouse marked and shown in the overlay,
+      an overview view (`F`, `--overview`), a backdrop behind the debug text; 3 new GPU acceptance tests (13 in
+      total). Measured on the M1 Pro, overview: in the window's overlay about 1 ms of GPU with mipmaps and 1.1 to
+      1.5 ms without; offscreen 0.22 and 0.74 ms at 1280 × 720 (0.35 and 1.59 ms at 2560 × 1440); terrain memory computed from its sizes, about 4.6 MiB per cell
+      (vertices 1.5 MiB, 32-bit indices 1.5 MiB, layers with mipmaps 1.3 MiB, splat map 0.25 MiB)
 - [ ] 6. **Walking on the terrain**: the `rol-sim` crate with a fixed step, a capsule that walks to where you
       clicked, a ROSE-style chase camera following it without going through the ground (first playable
-      version, no networking)
+      version, no networking).
+      *Notes from milestone 5*: ask the owner the maximum walkable slope (design, absent from `DESIGN.md`) and
+      choose between the triangle's flat normal and the smoothed normal (`rol_world::Heightmap::normal`) for
+      gameplay. The mouse ray already exists (`Viewpoint::ray_through_pixel`, `Heightmap::raycast`); clicking
+      on the ground is this milestone's. The orbit camera may still go through hills: keeping a camera above the
+      ground is the chase camera's job
 
 ### Phase 2: large world (BotW + Unreal-style LOD)
 
 - [ ] 7. **Streaming cells in rings**: versioned cell format, loading in a thread pool, asset handles and a
       memory budget (cells that leave the rings are unloaded).
+      *Notes from milestone 5*: decide where cells sit in a region (is the region's origin a corner or its
+      center; integer cell coordinates, corner = index × 256 m; milestone 5 centered one cell on the origin by
+      hand); how cells share their edges for normals (border samples, reading the neighbor, or a normal map made
+      by the cooker, which sees the whole region; the choice depends on milestone 8, D1); the 257 × 257 splat maps
+      duplicate their edge texels like the heights, so neighbors meet continuously when both agree on their
+      shared edge; the compact height encoding uses **one global step with an integer base per cell**, never a
+      (min, max) range per cell, which would decode the duplicated edge samples to different heights and open
+      cracks (D2). Also: `height` on a half-open interval between cells (the single cell is closed today); one
+      index buffer shared by every cell (same topology); the layer array can be shared by all the cells that
+      use the same layers, leaving about 1.8 MiB per cell (vertices and splat map); a region-level raycast
+      driving each cell's with `[t_min, t_max]`, carrying the "height above the ground" across cell borders as the
+      cell's raycast carries it across squares, or a ray touching the ground exactly on a border could slip
+      between two cells; the principle "`rol-world` interprets bytes, it never opens files" (D4)
       *Notes from milestone 4*: wgpu 31 has no sparse textures, so streaming a mip means recreating the texture
       with more (or fewer) levels and copying the existing ones (`copy_texture_to_texture`), or only limiting
       sampling with a view's `base_mip_level`; either way the material's bind group is rebuilt (there is one
@@ -365,7 +399,17 @@ and gets networking in phase 3.
       `MaterialId` and `TextureId` are opaque so they can become handles
 - [ ] 8. **Terrain LOD up to the horizon** (CDLOD or clipmaps) + **sky and fog**.
       *Note from milestone 4*: virtual texturing is ignored (research only); the color of distant terrain is
-      solved with a low-resolution color texture per cell, baked offline
+      solved with a low-resolution color texture per cell, baked offline.
+      *Notes from milestone 5*: the CPU mesh is replaced by the continuous LOD; the `rol-world` queries and the
+      terrain shader's texturing (`terrain_albedo`, a function of the cell-local position and the normal) stay,
+      and the GPU mesh must use the same diagonal as `rol-world` (`Heightmap::triangles`). The cell's edge layout
+      depends on how normals are computed there (a one-sample border or a cooker-made normal map, D1); a coarse
+      heightmap of the whole region for the horizon (with 2^n + 1 the reduction is exact); texture coordinates
+      then need "one origin per draw, a multiple of every repeat length" (today the cell's corner). Triplanar
+      mapping (D8) is reconsidered with the art style and the stress scene (biplanar is a cheaper alternative);
+      skipping a layer whose weight is 0 needs `textureSampleGrad` or `textureSampleLevel`, since
+      `textureSample` in non-uniform control flow is a naga error. The splat map has no mipmaps (fine up to
+      milestone 5's 450 m overview); distant terrain needs them or the baked color
 - [ ] 9. **Asset cooker** (the `rol-assets` crate: glTF to the game format, LOD chain) + instanced props with
       culling
 - [ ] 10. **Per-cell HLOD, impostors and alpha-tested foliage**; the world stress scene becomes routine.
@@ -380,10 +424,12 @@ and gets networking in phase 3.
       and the first end-to-end test; basic server metrics and minimal GM commands; a handshake with the
       protocol version and the data hash; two players see each other walking
 - [ ] 13. **Authoritative movement** with client-side prediction and reconciliation + AoI by cells; tests with
-      simulated latency and loss
+      simulated latency and loss.
+      *Note from milestone 5*: the granularity of the area of interest is an open question (section 5)
 - [ ] 14. **Combat against a monster**: click to target, auto-attack, health, death, a simple drop, basic AI with
       pathfinding (A* on a grid over the heightmap); a HUD with texts as localization keys, damage numbers and a
-      selection circle (decal)
+      selection circle (decal).
+      *Note from milestone 5*: line of sight can use `rol-world`'s raycast (a segment: `[t_min, t_max]`)
 
 ### Phase 4: looking like a game
 
@@ -396,7 +442,10 @@ and gets networking in phase 3.
 ### Phase 5: content and an MMO world
 
 - [ ] 19. **Editor and procedural generation** (`egui`): terrain and biomes generated by rules, automatic scattering
-      of vegetation and rocks; sculpt, paint and touch up; place spawns; export cells
+      of vegetation and rocks; sculpt, paint and touch up; place spawns; export cells.
+      *Note from milestone 5*: the test generator (`app::generated_terrain`: fBm hills and splat rules on slope
+      and height) is the seed of the rule-based generation; gradient (Perlin) noise gives less blocky hills at the
+      same cost; a layer index map (milestone 5, D6 (b)) if four layers per cell are not enough
 - [ ] 20. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
       service and player transfer between spaces
 - [ ] 21. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
@@ -418,8 +467,6 @@ and gets networking in phase 3.
 | Question | When to decide | Current leaning |
 |---|---|---|
 | GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
-| Cell size and heightmap resolution | milestone 5 | 256 m, 1 sample per meter |
-| Source of the first heightmap | milestone 5 | procedural generation (no dependency) or exported from an external tool |
 | CDLOD or clipmaps for the terrain | milestone 8 | CDLOD (fits cells and per-node culling) |
 | Mesh simplification in the cooker | milestone 9 | `meshopt` (bindings to meshoptimizer), to be discussed |
 | GPU-compressed texture formats and their container | milestone 9 | BC7 for colors (sRGB), BC5 for normal maps, BC4 for masks and heights, encoded offline by the cooker, in KTX2 or a container of our own. Candidate encoders in the crates.io index (not evaluated): `intel_tex_2` 0.5.0, `texpresso` 2.0.2; `basis-universal` 0.3.1 brings a C++ build |
@@ -427,6 +474,7 @@ and gets networking in phase 3.
 | Normal maps and the material model | before milestone 9 | having normal maps changes the cooked vertex format (tangents, MikkTSpace in the cooker) and the cooked material, both defined in milestone 9; deciding after the cooker means re-cooking everything. The stylized look may not need them |
 | How materials are bound for GPU-driven rendering | milestones 9 and 10 | texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
 | Network codec and transport | milestone 12 | `postcard`; QUIC (`quinn`, which brings encryption and both reliable and unreliable messages) or TCP+UDP |
+| Granularity of the area of interest (raised by milestone 5's expert review) | milestone 13 | with 256 m cells an AoI of the 3 × 3 cells around a player covers 768 × 768 m, about 8 times the ~150 m circle, so about 8 times more replicated entities, which threatens the ~10 KB/s per player target. Leaning: the AoI has its own granularity (a 32 to 64 m grid, or a distance filter after finding the cell); "AoI by cells" (section 2), "the same cell serves the server (AoI)" (section 3) and the glossary's "area of interest" would then read "the same grid of cells for content; the AoI uses a finer grid or a distance filter" |
 | Async runtime for `rol-infrastructure` | milestone 12 | `tokio` |
 | Structured logs and server metrics | milestone 12 | `tracing` for logs; metrics to be discussed |
 | Format of the data tables (items, skills, monsters, drops) | milestone 14 | versioned RON or CSV, validated by tests, with its hash in the handshake |
@@ -486,9 +534,11 @@ only).
   hand** (GitHub "Actions" tab, "Run workflow"). The targets for the other platforms are listed in
   `rust-toolchain.toml`, so rustup installs them automatically.
 - Run: `cargo xtask check` (the single gate), `cargo xtask accept` (GPU acceptance tests) and
-  `cargo run -p rol-client` (`F`: far view, `M`: mipmaps off and on); logs with `RUST_LOG=debug`. Without a window:
-  `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--far] [--no-mipmaps]`. Generated textures:
-  `cargo test -p rol-client regenerate_textures -- --ignored` after changing their generator. Worktrees of merged
+  `cargo run -p rol-client` (`F`: main scene, overview of the cell, far view; `M`: mipmaps off and on; the
+  overlay shows the ground point under the mouse); logs with `RUST_LOG=debug`. Without a window:
+  `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--far | --overview] [--no-mipmaps]`. Generated
+  assets: `cargo test -p rol-client regenerate_textures -- --ignored` and
+  `cargo test -p rol-client regenerate_terrain -- --ignored` after changing their generators. Worktrees of merged
   pull requests: `cargo xtask worktree --prune`. Profiler:
   `cargo run -p rol-client --features profile-with-puffin`, then `puffin_viewer`.
 - Study material: `docs/vertex-matrix.html` (an interactive vertex × matrix page).

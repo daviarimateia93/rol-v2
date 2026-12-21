@@ -1,10 +1,10 @@
 //! Layer 3, presentation: what the world looks like (docs/CONVENTIONS.md, section 7.1).
 //!
-//! For now the test scene: the cubes of milestone 2, a spinning cube 8 km from the
-//! origin (the far-origin view), their debug shapes, and the cameras that look at
-//! them. Later this is where the visual mirrors of server entities, the terrain's
-//! presentation and the character's camera live. No GPU types here: the scene
-//! hands plain render data ([`MeshInstance`]) to the renderer.
+//! For now the test scene: one cell of terrain (milestone 5), the cubes of milestone 2
+//! standing on its flat area, a spinning cube 8 km from the origin (the far-origin view),
+//! their debug shapes, and the cameras that look at them. Later this is where the visual
+//! mirrors of server entities and the character's camera live. No GPU types here: the
+//! scene hands plain render data ([`MeshInstance`], [`TerrainInstance`]) to the renderer.
 //!
 //! What each object looks like is a row of the scene's **material table**: a
 //! texture named by its asset key, a tint and a UV scale. An object names its
@@ -17,28 +17,30 @@
 //! for the same time.
 
 pub mod camera;
+pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};
+use rol_world::Heightmap;
 
 pub use camera::{Cameras, OrbitCamera, ViewMode};
+pub use terrain::TerrainDescription;
 
 use crate::debug::DebugLines;
-use crate::render::{Lighting, MaterialId, MeshInstance};
+use crate::render::{Lighting, MaterialId, MeshInstance, TerrainId, TerrainInstance};
 
-// Indices into `Scene::objects`, and into `Scene::materials` (one material each).
-pub const GROUND: usize = 0;
-pub const BURIED_CUBE: usize = 1;
-pub const PILLAR: usize = 2;
-pub const SPINNING_CUBE: usize = 3;
-pub const FAR_CUBE: usize = 4;
-const OBJECT_COUNT: usize = 5;
+// Indices into `Scene::objects`, and into `Scene::materials` (one material each). The
+// slab of milestones 2 to 4 is gone: the terrain is the ground now.
+pub const BURIED_CUBE: usize = 0;
+pub const PILLAR: usize = 1;
+pub const SPINNING_CUBE: usize = 2;
+pub const FAR_CUBE: usize = 3;
+const OBJECT_COUNT: usize = 4;
 
 // Texture asset keys: logical names, resolved to files by the application layer.
+/// The terrain's first layer (milestone 4's ground texture).
 pub const GROUND_TEXTURE: &str = "textures/ground.png";
 pub const TEST_TEXTURE: &str = "textures/test-quadrants.png";
 pub const TILES_TEXTURE: &str = "textures/tiles.png";
-/// The ground repeats its texture every meter: 20 times across the 20 m slab.
-pub const GROUND_UV_SCALE: f32 = 20.0;
 
 /// The far-origin test object, 8 km from the origin. Neither coordinate is round,
 /// so both carry the rounding of large floats.
@@ -89,6 +91,9 @@ pub fn material_id(index: usize) -> MaterialId {
     MaterialId::from_index(index as u32)
 }
 
+/// The id of the scene's terrain: the only one, so the first registered.
+pub const TERRAIN: TerrainId = TerrainId::from_index(0);
+
 /// Every object is the 2 m cube reshaped by its model matrix (world space).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
@@ -97,6 +102,13 @@ pub struct Scene {
     pub objects: Vec<MeshInstance>,
     /// The material table: a `MaterialId` is an index into it.
     pub materials: Vec<MaterialDescription>,
+    /// What the cell of terrain is made of; loaded by the application at startup.
+    pub terrain: TerrainDescription,
+    /// The cell's heights: flat until the application loads the heightmap. The mouse
+    /// ray and the tests ask it where the ground is.
+    pub ground: Heightmap,
+    /// Where the registered terrain is drawn: render data, one cell for now.
+    pub terrains: Vec<TerrainInstance>,
     pub lighting: Lighting,
 }
 
@@ -111,13 +123,7 @@ impl Default for Scene {
         // `translation * rotation * scale` reads right to left: scale first, then
         // rotate, then move into place.
 
-        // 20 x 0.2 x 20 m slab whose top face is at y = 0; a fine tiling texture,
-        // the case mipmaps exist for (seen far away and at a grazing angle)
-        objects[GROUND].model = Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0))
-            * Mat4::from_scale(Vec3::new(10.0, 0.1, 10.0));
-        materials[GROUND] =
-            MaterialDescription::textured(GROUND_TEXTURE, Vec3::ONE, GROUND_UV_SCALE);
-        // half sunk into the ground: the depth buffer cuts it exactly at y = 0
+        // half sunk into the terrain's flat area: the depth buffer cuts it exactly at y = 0
         objects[BURIED_CUBE].model =
             Mat4::from_translation(Vec3::new(3.5, 0.4, -1.5)) * Mat4::from_rotation_y(0.5);
         materials[BURIED_CUBE] = MaterialDescription::flat(BURIED_CUBE_COLOR);
@@ -131,9 +137,16 @@ impl Default for Scene {
             MaterialDescription::textured(TILES_TEXTURE, SPINNING_CUBE_TINT, 1.0);
         materials[FAR_CUBE] = MaterialDescription::flat(FAR_CUBE_COLOR);
 
+        let terrain = TerrainDescription::test_cell();
         let mut scene = Self {
             objects: objects.to_vec(),
             materials: materials.to_vec(),
+            terrain,
+            ground: terrain.flat_ground(),
+            terrains: vec![TerrainInstance {
+                terrain: TERRAIN,
+                corner: terrain.corner_position(),
+            }],
             // a warm sun from above, a cool sky and a dark ground bounce
             lighting: Lighting {
                 direction_to_sun: Vec3::new(0.5, 1.0, 0.35).normalize(),
@@ -245,12 +258,15 @@ mod tests {
         assert_eq!(scene.objects[PILLAR].material, material_id(PILLAR));
     }
 
+    /// Changed by design (milestone 5): the slab and its material left the table, so two
+    /// materials have textures; the terrain's layers are textures named the same way.
     #[test]
     fn textures_are_named_by_relative_keys_under_textures() {
         let scene = Scene::default();
         let keys: Vec<&str> = scene.materials.iter().filter_map(|m| m.texture).collect();
-        assert_eq!(keys.len(), 3);
-        for key in keys {
+        assert_eq!(keys.len(), 2);
+        assert_eq!(scene.terrain.layers[0], GROUND_TEXTURE);
+        for key in keys.into_iter().chain(scene.terrain.layers) {
             assert!(
                 key.starts_with("textures/") && key.ends_with(".png"),
                 "{key}"
@@ -260,6 +276,28 @@ mod tests {
         assert_eq!(scene.materials[BURIED_CUBE].texture, None);
         assert_eq!(scene.materials[FAR_CUBE].texture, None);
         assert_eq!(scene.materials[FAR_CUBE].tint, FAR_CUBE_COLOR);
+    }
+
+    #[test]
+    fn the_terrain_is_drawn_where_its_description_puts_it() {
+        let scene = Scene::default();
+        assert_eq!(
+            scene.terrains,
+            [TerrainInstance {
+                terrain: TERRAIN,
+                corner: Vec3::new(-128.0, 0.0, -128.0),
+            }]
+        );
+        // flat until the heightmap is loaded
+        assert_eq!(scene.ground, scene.terrain.flat_ground());
+        // the test objects stand around the origin, on the flat area
+        for index in [BURIED_CUBE, PILLAR, SPINNING_CUBE] {
+            let center = scene.objects[index].model.transform_point3(Vec3::ZERO);
+            assert!(
+                center.x.abs() < 12.0 && center.z.abs() < 12.0,
+                "{index}: {center}"
+            );
+        }
     }
 
     #[test]

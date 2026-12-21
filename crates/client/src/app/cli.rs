@@ -12,10 +12,11 @@ use crate::scene::ViewMode;
 
 pub const USAGE: &str = "\
 usage: rol-client                                  open the window
-       rol-client --frames <N> --capture <file.bmp> [--far] [--no-mipmaps]
+       rol-client --frames <N> --capture <file.bmp> [--far | --overview] [--no-mipmaps]
                                                    render N frames offscreen (1/60 s each),
                                                    write the last one as BMP and exit;
                                                    --far looks at the cube 8 km away,
+                                                   --overview at the whole cell of terrain,
                                                    --no-mipmaps turns mipmaps off";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub enum CliError {
     BadFrameCount(String),
     NotBmp(PathBuf),
     Repeated(&'static str),
+    /// Two options that cannot go together.
+    Conflicting(&'static str, &'static str),
     /// `--frames` and `--capture` only make sense together.
     Incomplete,
 }
@@ -57,9 +60,13 @@ impl fmt::Display for CliError {
             }
             Self::NotBmp(path) => write!(f, "--capture writes a .bmp file, got {path:?}"),
             Self::Repeated(option) => write!(f, "{option} was given twice"),
+            Self::Conflicting(first, second) => {
+                write!(f, "{first} and {second} choose different views: give one")
+            }
             Self::Incomplete => write!(
                 f,
-                "--far and --no-mipmaps need --frames and --capture, which go together"
+                "--far, --overview and --no-mipmaps need --frames and --capture, which go \
+                 together"
             ),
         }
     }
@@ -72,6 +79,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut frames = None;
     let mut path = None;
     let mut far = false;
+    let mut overview = false;
     let mut no_mipmaps = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -105,6 +113,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                 }
                 far = true;
             }
+            "--overview" => {
+                if overview {
+                    return Err(CliError::Repeated("--overview"));
+                }
+                overview = true;
+            }
             "--no-mipmaps" => {
                 if no_mipmaps {
                     return Err(CliError::Repeated("--no-mipmaps"));
@@ -114,12 +128,20 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
             _ => return Err(CliError::UnknownOption(arg.to_string_lossy().into_owned())),
         }
     }
+    if far && overview {
+        return Err(CliError::Conflicting("--far", "--overview"));
+    }
+    let view = match (far, overview) {
+        (true, _) => ViewMode::Far,
+        (_, true) => ViewMode::Overview,
+        _ => ViewMode::Main,
+    };
     match (frames, path) {
-        (None, None) if !far && !no_mipmaps => Ok(Mode::Window),
+        (None, None) if view == ViewMode::Main && !no_mipmaps => Ok(Mode::Window),
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
             frames,
             path,
-            view: if far { ViewMode::Far } else { ViewMode::Main },
+            view,
             mipmaps: !no_mipmaps,
         })),
         _ => Err(CliError::Incomplete),
@@ -196,6 +218,23 @@ mod tests {
         assert_eq!(options.view, ViewMode::Far);
         assert_eq!(options.frames, 1);
         assert!(options.mipmaps);
+    }
+
+    #[test]
+    fn overview_selects_the_overview() {
+        let Ok(Mode::Capture(options)) = parse_str("--frames 1 --overview --capture o.bmp") else {
+            panic!("expected a capture");
+        };
+        assert_eq!(options.view, ViewMode::Overview);
+        assert_eq!(
+            parse_str("--frames 1 --far --overview --capture o.bmp"),
+            Err(CliError::Conflicting("--far", "--overview"))
+        );
+        assert_eq!(parse_str("--overview"), Err(CliError::Incomplete));
+        assert_eq!(
+            parse_str("--frames 1 --overview --overview --capture o.bmp"),
+            Err(CliError::Repeated("--overview"))
+        );
     }
 
     #[test]

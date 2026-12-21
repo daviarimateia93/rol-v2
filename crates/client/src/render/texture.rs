@@ -36,12 +36,9 @@ pub enum TextureFormat {
     /// RGBA, 8 bits per channel, colors sRGB-encoded: decoded to linear by the GPU
     /// when sampled. For colors (base color textures).
     Rgba8Srgb,
-    /// RGBA, 8 bits per channel, used as they are. For data that is not a color
-    /// (normal maps, masks): none yet.
-    // part of the format the upload is written for (milestone 4, D8); no texture
-    // holds data yet, so only the tests build one. `expect`: the check fails once
-    // real code builds one, so this exception removes itself
-    #[cfg_attr(not(test), expect(dead_code))]
+    /// RGBA, 8 bits per channel, used as they are: for data that is not a color, such
+    /// as the terrain's splat map (blending weights), later normal maps and masks.
+    /// Decoding it as sRGB would bend the weights.
     Rgba8Linear,
 }
 
@@ -316,6 +313,33 @@ impl TextureData {
         })
     }
 
+    /// A texture of one level only, any size up to [`MAX_TEXTURE_SIDE`]: for data
+    /// textures read where their texels are about pixel-sized or larger, which need
+    /// neither mipmaps nor power-of-two sides (the terrain's splat map, 257 x 257: one
+    /// texel per height sample).
+    pub fn single_level(
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        rgba: Vec<u8>,
+    ) -> Result<Self, TextureError> {
+        if width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
+            return Err(TextureError::TooLarge { width, height });
+        }
+        assert!(width > 0 && height > 0, "a texture has at least one texel");
+        assert_eq!(
+            rgba.len(),
+            format.level_bytes(width, height),
+            "the RGBA bytes do not match a {width} x {height} image"
+        );
+        Ok(Self {
+            width,
+            height,
+            format,
+            levels: vec![rgba],
+        })
+    }
+
     /// The size in texels of mip level `level`.
     pub fn level_size(&self, level: usize) -> (u32, u32) {
         ((self.width >> level).max(1), (self.height >> level).max(1))
@@ -331,20 +355,24 @@ impl TextureData {
     /// A magenta and black checkerboard, used instead of a texture that failed to
     /// load: the problem shows on screen and the client keeps running.
     pub fn fallback() -> Self {
-        const SIDE: u32 = 64;
-        const CELL: u32 = 8;
-        let rgba = (0..SIDE * SIDE)
+        Self::fallback_sized(64, 64).expect("64 x 64 is a valid texture size")
+    }
+
+    /// The fallback checkerboard at a given size (8 x 8 squares), for where the size is
+    /// imposed: a layer of a texture array, whose layers all have the same size.
+    pub fn fallback_sized(width: u32, height: u32) -> Result<Self, TextureError> {
+        let (cell_x, cell_y) = ((width / 8).max(1), (height / 8).max(1));
+        let rgba = (0..width * height)
             .flat_map(|i| {
-                let (x, y) = (i % SIDE, i / SIDE);
-                if (x / CELL + y / CELL).is_multiple_of(2) {
+                let (x, y) = (i % width, i / width);
+                if (x / cell_x + y / cell_y).is_multiple_of(2) {
                     [255, 0, 255, 255]
                 } else {
                     [0, 0, 0, 255]
                 }
             })
             .collect();
-        Self::from_rgba8(SIDE, SIDE, TextureFormat::Rgba8Srgb, rgba)
-            .expect("64 x 64 is a valid texture size")
+        Self::from_rgba8(width, height, TextureFormat::Rgba8Srgb, rgba)
     }
 }
 
@@ -862,5 +890,33 @@ mod tests {
         assert_eq!(texel(8, 0), [0, 0, 0, 255]);
         assert_eq!(texel(8, 8), [255, 0, 255, 255]);
         assert_eq!(fallback.levels.len(), 7);
+    }
+
+    #[test]
+    fn fallback_can_take_any_power_of_two_size() {
+        let fallback = TextureData::fallback_sized(256, 256).expect("valid");
+        assert_eq!((fallback.width, fallback.height), (256, 256));
+        assert_eq!(fallback.levels.len(), 9);
+        // still 8 x 8 squares: the first square ends at 32 texels
+        assert_eq!(fallback.levels[0][..4], [255, 0, 255, 255]);
+        assert_eq!(fallback.levels[0][32 * 4..32 * 4 + 4], [0, 0, 0, 255]);
+        assert!(TextureData::fallback_sized(100, 100).is_err());
+    }
+
+    /// A data texture of one level: any size, no mip chain, its bytes as given.
+    #[test]
+    fn single_level_texture_keeps_its_size_and_bytes() {
+        let rgba: Vec<u8> = (0..257 * 257 * 4).map(|i| (i % 251) as u8).collect();
+        let texture = TextureData::single_level(257, 257, TextureFormat::Rgba8Linear, rgba.clone())
+            .expect("257 needs no power of two");
+        assert_eq!(texture.levels, [rgba]);
+        assert_eq!(texture.format, TextureFormat::Rgba8Linear);
+        assert_eq!(
+            TextureData::single_level(5000, 1, TextureFormat::Rgba8Linear, vec![0; 20_000]),
+            Err(TextureError::TooLarge {
+                width: 5000,
+                height: 1
+            })
+        );
     }
 }
