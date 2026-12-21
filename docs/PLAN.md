@@ -362,8 +362,8 @@ and gets networking in phase 3.
       heightmap drawn as one CPU mesh with 32-bit indices by a terrain pipeline of its own, four layers in a
       texture array blended by a 257 × 257 splat map, the ground under the mouse marked and shown in the overlay,
       an overview view (`F`, `--overview`), a backdrop behind the debug text; 3 new GPU acceptance tests (13 in
-      total). Measured on the M1 Pro, overview, offscreen: 0.22 ms of GPU with mipmaps and 0.74 ms without at
-      1280 × 720 (0.35 and 1.59 ms at 2560 × 1440); terrain memory computed from its sizes, about 4.6 MiB per cell
+      total). Measured on the M1 Pro, overview: in the window's overlay about 1 ms of GPU with mipmaps and 1.1 to
+      1.5 ms without; offscreen 0.22 and 0.74 ms at 1280 × 720 (0.35 and 1.59 ms at 2560 × 1440); terrain memory computed from its sizes, about 4.6 MiB per cell
       (vertices 1.5 MiB, 32-bit indices 1.5 MiB, layers with mipmaps 1.3 MiB, splat map 0.25 MiB)
 - [ ] 6. **Walking on the terrain**: the `rol-sim` crate with a fixed step, a capsule that walks to where you
       clicked, a ROSE-style chase camera following it without going through the ground (first playable
