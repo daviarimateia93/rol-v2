@@ -23,7 +23,7 @@
 //! them with `cargo test -p rol-client regenerate_terrain -- --ignored`; a normal test
 //! checks that the committed files decode to the generator's samples.
 
-use rol_world::Heightmap;
+use rol_world::{Heightmap, square_gradients};
 
 use super::assets::{asset_root, resolve};
 use super::generated_textures::{lattice_noise, smooth};
@@ -63,14 +63,13 @@ fn fade(value: f32, (from, to): (f32, f32)) -> f32 {
     smooth(((value - from) / (to - from)).clamp(0.0, 1.0))
 }
 
-/// The steepest of the two triangles of square `(i, j)`, as rise over run.
+/// The steepest of the two triangles of square `(i, j)`, as rise over run: the length of
+/// its gradient, from `rol-world`'s one definition of a triangle's slope (the same the
+/// walking rule judges, milestone 6, D2).
 fn steepest_triangle(heights: &[f32], side: u32, i: u32, j: u32) -> f32 {
     let h = |di: u32, dj: u32| heights[((j + dj) * side + i + di) as usize];
-    let slope = |dx: f32, dz: f32| (dx * dx + dz * dz).sqrt() / SAMPLE_SPACING;
-    // the +x triangle (00, 10, 11) and the +z triangle (00, 01, 11)
-    let plus_x = slope(h(1, 0) - h(0, 0), h(1, 1) - h(1, 0));
-    let plus_z = slope(h(1, 1) - h(0, 1), h(0, 1) - h(0, 0));
-    plus_x.max(plus_z)
+    let [plus_x, plus_z] = square_gradients(h(0, 0), h(1, 0), h(0, 1), h(1, 1), SAMPLE_SPACING);
+    plus_x.length().max(plus_z.length())
 }
 
 /// The steepest triangle of a grid of heights.

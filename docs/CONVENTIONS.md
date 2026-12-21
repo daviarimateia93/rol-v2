@@ -56,7 +56,7 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 |---|---|---|---|---|
 | `rol-protocol` | network messages, versioned | plain data, only primitives and ids | `serde` | renderer, rules, server |
 | `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
-| `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world` | renderer, protocol, server |
+| `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
 | `rol-assets` | cooker: glTF in, the game format with LODs and HLOD out | pure offline functions | `rol-world` | renderer, server |
 | `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world` | renderer, protocol, infrastructure, network, database |
 | `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim` | renderer |
@@ -356,6 +356,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | melee target | `melee_target` | the target of the basic attack in progress |
 | splash epicenter | `splash_epicenter` | the center of an area effect |
 | move goal | `move_goal` | the point the character is walking to |
+| movement | `Movement` | where a character stands on the ground, its move goal and its speed: the state `rol-sim`'s walking rule advances one tick at a time |
 | tick | `tick` | one fixed step of the simulation (20 per second on the server) |
 | item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |
 | transaction | `Transaction` | an atomic economic operation: everything happens or nothing happens |

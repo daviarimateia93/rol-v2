@@ -115,6 +115,23 @@ impl Half {
     }
 }
 
+/// The gradients (dh/dx, dh/dz) of the two drawn triangles of a grid square, from its four
+/// corner heights (`h00` at `(i, j)`, `h10` at `(i + 1, j)`, `h01` at `(i, j + 1)`, `h11` at
+/// `(i + 1, j + 1)`) and the spacing between samples: `[the +x triangle, the +z triangle]`.
+///
+/// A gradient is how much the ground rises per meter along x and along z. Its length is the
+/// triangle's slope as rise over run (the tangent of its angle with the horizontal), and its
+/// flat normal is `(-dh/dx, 1, -dh/dz)` normalized. The one definition of a triangle's slope,
+/// shared by [`Heightmap::gradient`], the walking rule (`rol-sim`) and the terrain generator.
+pub fn square_gradients(h00: f32, h10: f32, h01: f32, h11: f32, spacing: f32) -> [Vec2; 2] {
+    [
+        // the +x triangle (00, 10, 11): along x from 00 to 10, along z from 10 to 11
+        Vec2::new((h10 - h00) / spacing, (h11 - h10) / spacing),
+        // the +z triangle (00, 01, 11): along x from 01 to 11, along z from 00 to 01
+        Vec2::new((h11 - h01) / spacing, (h01 - h00) / spacing),
+    ]
+}
+
 /// The heights of one square cell of ground (see the module's documentation).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heightmap {
@@ -289,6 +306,35 @@ impl Heightmap {
             .sum()
     }
 
+    /// How steep the ground is at world `(x, z)`, or `None` outside: the gradient
+    /// (dh/dx, dh/dz) of the drawn triangle containing the point, the plane [`Self::height`]
+    /// lies on (see [`square_gradients`]). On a sample or an edge shared by two triangles it
+    /// is the gradient of the triangle [`Self::height`] uses there, so the query has one
+    /// answer everywhere. This is the slope gameplay judges (milestone 6, D2); the lighting
+    /// uses the smoothed [`Self::normal`].
+    pub fn gradient(&self, x: f32, z: f32) -> Option<Vec2> {
+        let (i, j, fx, fz) = self.locate(x, z)?;
+        let [plus_x, plus_z] = square_gradients(
+            self.sample(i, j),
+            self.sample(i + 1, j),
+            self.sample(i, j + 1),
+            self.sample(i + 1, j + 1),
+            self.spacing,
+        );
+        Some(match Half::of(fx, fz) {
+            Half::PlusX => plus_x,
+            Half::PlusZ => plus_z,
+        })
+    }
+
+    /// The flat normal of the drawn triangle at world `(x, z)`, or `None` outside: the
+    /// normal of the plane [`Self::height`] lies on, from [`Self::gradient`]. Gameplay's
+    /// normal; [`Self::normal`] is the lighting's.
+    pub fn flat_normal(&self, x: f32, z: f32) -> Option<Vec3> {
+        let gradient = self.gradient(x, z)?;
+        Some(Vec3::new(-gradient.x, 1.0, -gradient.y).normalize())
+    }
+
     /// The normal at sample `(i, j)`, from the slope of the heights around it: **central
     /// differences**, the height difference between the samples on either side divided by
     /// their distance (exact on any plane). On the heightmap's edge, where one side is
@@ -309,9 +355,9 @@ impl Heightmap {
     /// The surface normal at world `(x, z)` as the GPU shows it, or `None` outside: the
     /// three vertex normals ([`Self::sample_normal`]) of the triangle containing the point,
     /// blended by the point's barycentric weights and normalized, as the rasterizer's
-    /// interpolation and the fragment shader's `normalize` do. (The flat normal of the
-    /// triangle itself, which matches [`Self::height`], is what gameplay may want for
-    /// walkable slopes; milestone 6 can add it.)
+    /// interpolation and the fragment shader's `normalize` do. The flat normal of the
+    /// triangle itself, which matches [`Self::height`], is [`Self::flat_normal`]: what
+    /// gameplay judges slopes by.
     pub fn normal(&self, x: f32, z: f32) -> Option<Vec3> {
         let (i, j, fx, fz) = self.locate(x, z)?;
         Some(self.blended_normal(i, j, fx, fz))
@@ -611,6 +657,71 @@ pub(crate) mod tests {
         // at a sample it is that sample's normal
         let at = map.sample_position(1, 1);
         assert!(map.normal(at.x, at.z).expect("inside").distance(n(1, 1)) < 1e-6);
+    }
+
+    /// On a plane every triangle has the plane's gradient, exactly (the heights are small
+    /// integers, so every difference is exact).
+    #[test]
+    fn gradient_of_a_plane_is_exact() {
+        let flat = Heightmap::flat(4, 1.0, Vec2::ZERO, 7.0).expect("valid");
+        assert_eq!(flat.gradient(1.3, 2.7), Some(Vec2::ZERO));
+        assert_eq!(flat.flat_normal(1.3, 2.7), Some(Vec3::Y));
+
+        let tilted = from_function(5, 2.0, Vec2::new(-4.0, 0.0), |x, z| 3.0 * x - 2.0 * z + 1.0);
+        for (x, z) in [(-3.5, 0.5), (-2.9, 1.0), (0.0, 0.0), (3.9, 7.2), (4.0, 8.0)] {
+            assert_eq!(
+                tilted.gradient(x, z),
+                Some(Vec2::new(3.0, -2.0)),
+                "({x}, {z})"
+            );
+        }
+        let expected = Vec3::new(-3.0, 1.0, 2.0).normalize();
+        let normal = tilted.flat_normal(1.0, 1.0).expect("inside");
+        assert!(normal.distance(expected) < 1e-6, "{normal} vs {expected}");
+    }
+
+    /// In a square whose two triangles differ, each point gets its own triangle's gradient,
+    /// the flat normal is perpendicular to its triangle's edges, and the height query agrees
+    /// with that plane. On the diagonal the +x triangle wins, as for the height.
+    #[test]
+    fn each_triangle_of_a_square_has_its_own_gradient() {
+        let map = known();
+        // square (0, 0): h00 = 0, h10 = 1, h01 = 4, h11 = 8, spacing 2
+        let (p00, p10, p01, p11) = (
+            map.sample_position(0, 0),
+            map.sample_position(1, 0),
+            map.sample_position(0, 1),
+            map.sample_position(1, 1),
+        );
+        let plus_x = Vec2::new((1.0 - 0.0) / 2.0, (8.0 - 1.0) / 2.0);
+        let plus_z = Vec2::new((8.0 - 4.0) / 2.0, (4.0 - 0.0) / 2.0);
+        assert_eq!(map.gradient(11.4, 20.4), Some(plus_x));
+        assert_eq!(map.gradient(10.4, 21.4), Some(plus_z));
+        // on the diagonal and on the square's corner: the +x triangle, like `height`
+        assert_eq!(map.gradient(11.0, 21.0), Some(plus_x));
+        assert_eq!(map.gradient(10.0, 20.0), Some(plus_x));
+
+        for ((x, z), [a, b, c]) in [
+            ((11.4, 20.4), [p00, p10, p11]),
+            ((10.4, 21.4), [p00, p01, p11]),
+        ] {
+            let normal = map.flat_normal(x, z).expect("inside");
+            for edge in [b - a, c - b, a - c] {
+                assert!(
+                    normal.dot(edge).abs() < 1e-5,
+                    "({x}, {z}): {normal} . {edge}"
+                );
+            }
+            // the height moves along the gradient: one small step in x and in z
+            let gradient = map.gradient(x, z).expect("inside");
+            let here = map.height(x, z).expect("inside");
+            let along_x = map.height(x + 0.01, z).expect("inside") - here;
+            let along_z = map.height(x, z + 0.01).expect("inside") - here;
+            assert!(close(along_x, 0.01 * gradient.x), "({x}, {z}) along x");
+            assert!(close(along_z, 0.01 * gradient.y), "({x}, {z}) along z");
+        }
+        assert_eq!(map.gradient(9.0, 21.0), None);
+        assert_eq!(map.flat_normal(9.0, 21.0), None);
     }
 
     #[test]
