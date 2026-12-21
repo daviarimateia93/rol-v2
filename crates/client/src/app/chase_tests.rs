@@ -1,16 +1,17 @@
-//! The chase camera over the real test cell: the committed heightmap, read as milestone 5's
-//! tests read it (only `app` opens files, so the test lives here).
+//! The character and its chase camera over the real test cell: the committed heightmap,
+//! read as milestone 5's tests read it (only `app` opens files, so these tests live here).
 
 use std::f32::consts::TAU;
 
 use glam::Vec3;
 
 use super::assets::{asset_root, load_heightmap};
+use super::generated_terrain::FLAT_RADIUS;
 use super::generated_textures::hash;
 use crate::scene::camera::{
     CHASE_GROUND_MARGIN, CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, MAX_PITCH,
 };
-use crate::scene::character::AIM_HEIGHT;
+use crate::scene::character::{AIM_HEIGHT, CHARACTER_RADIUS, SPAWN};
 use crate::scene::{ChaseCamera, TerrainDescription};
 
 /// The near plane's distance from the eye (`render::Viewpoint`'s projection).
@@ -80,4 +81,21 @@ fn the_chase_camera_keeps_out_of_the_test_cell_and_centered_on_the_character() {
         checked_center > 2900,
         "only {checked_center} cases had the aim point in view"
     );
+}
+
+/// The spawn point is on the test cell's flat area at height 0: the committed heightmap is
+/// exactly 0 and flat under the whole capsule, which stands inside the generator's flat
+/// radius.
+#[test]
+fn the_spawn_point_is_on_the_flat_area_of_the_test_cell() {
+    let ground = load_heightmap(&asset_root(), &TerrainDescription::test_cell())
+        .expect("the committed heightmap loads");
+    assert!(SPAWN.length() + CHARACTER_RADIUS < FLAT_RADIUS);
+    for dx in [-CHARACTER_RADIUS, 0.0, CHARACTER_RADIUS] {
+        for dz in [-CHARACTER_RADIUS, 0.0, CHARACTER_RADIUS] {
+            let (x, z) = (SPAWN.x + dx, SPAWN.y + dz);
+            assert_eq!(ground.height(x, z), Some(0.0), "({x}, {z})");
+            assert_eq!(ground.gradient(x, z), Some(glam::Vec2::ZERO), "({x}, {z})");
+        }
+    }
 }

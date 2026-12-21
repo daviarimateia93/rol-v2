@@ -147,10 +147,16 @@ impl Running {
         self.session.cursor = Some(cursor);
     }
 
-    /// The cursor left the window or the window lost focus: a press there is not a click.
+    /// The cursor left the window: a press there is not a click, and nothing is pointed at.
     fn cursor_left(&mut self) {
         self.click.cancel();
         self.session.cursor = None;
+    }
+
+    /// The window lost focus: a press there is not a click. The cursor stays where it was,
+    /// so a click right after the window comes back by keyboard still works.
+    fn focus_lost(&mut self) {
+        self.click.cancel();
     }
 
     fn scrolled(&mut self, delta: MouseScrollDelta) {
@@ -221,7 +227,8 @@ impl ApplicationHandler for App {
                 ..
             } => state.left_button(button_state),
             WindowEvent::CursorMoved { position, .. } => state.cursor_moved(position),
-            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => state.cursor_left(),
+            WindowEvent::CursorLeft { .. } => state.cursor_left(),
+            WindowEvent::Focused(false) => state.focus_lost(),
             WindowEvent::MouseWheel { delta, .. } => state.scrolled(delta),
             _ => {}
         }

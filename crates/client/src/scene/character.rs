@@ -220,14 +220,13 @@ mod tests {
     }
 
     #[test]
-    fn it_spawns_standing_on_the_flat_area_inside_the_cell() {
+    fn it_spawns_standing_at_the_spawn_point() {
         let ground = flat();
         let character = Character::spawn(&ground);
         assert_eq!(character.drawn(), Vec3::new(SPAWN.x, 0.0, SPAWN.y));
         assert!(!character.simulation().character().is_walking());
-        // the flat area of the test cell reaches 18 m from the origin
-        // (`app::generated_terrain::FLAT_RADIUS`)
-        assert!(SPAWN.length() < 18.0 - CHARACTER_RADIUS);
+        // that it is on the flat area of the real test cell is checked against the
+        // committed heightmap in `app` (`the_spawn_point_is_on_the_flat_area_of_the_test_cell`)
     }
 
     /// An order is applied at the start of the next tick, tagged with that tick's number.
@@ -318,24 +317,57 @@ mod tests {
         heights[4 * side + 4] = 3.0;
         let ground =
             Heightmap::new(side as u32, side as u32, 1.0, Vec2::ZERO, heights).expect("valid");
-        let count_triangles = |center: Vec3, radius: f32| {
+        // the triangles drawn, each as its three corner samples (x, z), sorted
+        let triangles = |center: Vec3, radius: f32| {
             let mut lines = DebugLines::default();
             draw_unwalkable(&mut lines, &ground, center, radius);
             let vertices = lines.vertices();
             assert_eq!(vertices.len() % 6, 0, "three lines per triangle");
             for vertex in vertices {
                 assert_eq!(Vec3::from(vertex.color), UNWALKABLE_COLOR);
+                let [x, y, z] = vertex.position;
+                // lifted a little above its sample
+                let height = ground.height(x, z).expect("on the ground");
+                assert!((y - height - UNWALKABLE_LIFT).abs() < 1e-6);
             }
-            vertices.len() / 6
+            // line k runs from corner k to corner k + 1: corners are vertices 0, 2 and 4
+            vertices
+                .chunks(6)
+                .map(|lines| {
+                    let mut corners = [0, 2, 4].map(|k| {
+                        let [x, _, z] = lines[k].position;
+                        (x.round() as i32, z.round() as i32)
+                    });
+                    corners.sort_unstable();
+                    corners
+                })
+                .collect::<std::collections::BTreeSet<_>>()
         };
-        // around the hill: every triangle touching sample (4, 4)
-        assert_eq!(count_triangles(Vec3::new(4.0, 0.0, 4.0), 20.0), 6);
+        let set = |list: &[[(i32, i32); 3]]| {
+            list.iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        // around the hill: exactly the six triangles touching sample (4, 4)
+        let around = set(&[
+            [(3, 3), (4, 3), (4, 4)],
+            [(3, 3), (3, 4), (4, 4)],
+            [(3, 4), (4, 4), (4, 5)],
+            [(4, 3), (4, 4), (5, 4)],
+            [(4, 4), (5, 4), (5, 5)],
+            [(4, 4), (4, 5), (5, 5)],
+        ]);
+        assert_eq!(triangles(Vec3::new(4.0, 0.0, 4.0), 20.0), around);
         // far away from it: none
-        assert_eq!(count_triangles(Vec3::new(0.0, 0.0, 0.0), 2.0), 0);
-        // a small radius reaches only the triangles whose centers are close
-        assert_eq!(count_triangles(Vec3::new(3.0, 0.0, 4.0), 0.9), 2);
+        assert!(triangles(Vec3::new(0.0, 0.0, 0.0), 2.0).is_empty());
+        // a small radius reaches only the triangles whose centers are close: from (3, 4),
+        // the +z triangle of square (3, 3) and the +x triangle of square (3, 4)
+        assert_eq!(
+            triangles(Vec3::new(3.0, 0.0, 4.0), 0.9),
+            set(&[[(3, 3), (3, 4), (4, 4)], [(3, 4), (4, 4), (4, 5)]])
+        );
         // off the ground
-        assert_eq!(count_triangles(Vec3::new(-50.0, 0.0, 4.0), 10.0), 0);
+        assert!(triangles(Vec3::new(-50.0, 0.0, 4.0), 10.0).is_empty());
 
         // the key off draws nothing; on, the same triangles
         let mut character = Character::spawn(&ground_with_spawn());

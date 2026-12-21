@@ -26,7 +26,10 @@ pub struct Command {
 }
 
 /// The state of the simulated world: for now one character on one cell of ground, alone and
-/// without a network (the client runs it as the authority of a single player).
+/// without a network (the client runs it as the authority of a single player). A harness
+/// for the client's single character, **not** the server's `Space` (the glossary's
+/// authoritative simulation of a map, milestone 12), whose aggregates will call the same
+/// rules ([`Movement`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Simulation {
     /// The tick the next step runs: also how many ticks have run.
@@ -137,20 +140,30 @@ mod tests {
             let character = Movement::standing(&ground, Vec2::new(48.0, 48.0), PLAYER_SPEED)
                 .expect("on the ground");
             let mut world = Simulation::new(character);
-            let mut moved = 0;
+            let (mut moved, mut stopped) = (0, 0);
             while world.tick().number() <= tick + 200 {
                 let next = world.step(&commands, &ground);
-                if next.character().position() != world.character().position() {
+                let here = world.character().position();
+                if next.character().position() != here {
                     moved += 1;
+                } else if next.character().move_goal().is_none()
+                    && (world.character().is_walking()
+                        || commands.iter().any(|command| command.tick == world.tick()))
+                {
+                    // told to walk, yet it did not move and its goal is gone: it stopped
+                    // at steep ground or at the edge
+                    stopped += 1;
                 }
                 world = next;
             }
-            (world, moved)
+            (world, moved, stopped)
         };
-        let (first, moved) = run();
-        let (second, _) = run();
-        // the run walks for a good part of its ticks, so the test exercises the rule
+        let (first, moved, stopped) = run();
+        let (second, _, _) = run();
+        // the run walks for a good part of its ticks and stops at steep ground or at the
+        // edge several times, so the test exercises every branch of the rule
         assert!(moved > 1000, "the character moved in only {moved} ticks");
+        assert!(stopped >= 5, "the character stopped only {stopped} times");
         let bits = |world: &Simulation| {
             let p = world.character().position();
             let goal = world.character().move_goal().unwrap_or(Vec2::NAN);

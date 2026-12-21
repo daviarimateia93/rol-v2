@@ -358,6 +358,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | move goal | `move_goal` | the point the character is walking to |
 | movement | `Movement` | where a character stands on the ground, its move goal and its speed: the state `rol-sim`'s walking rule advances one tick at a time |
 | tick | `tick` | one fixed step of the simulation (20 per second on the server) |
+| command | `Command` | an order (such as walking to a move goal) and the tick it applies to: what input becomes, what a replay runs again |
 | item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |
 | transaction | `Transaction` | an atomic economic operation: everything happens or nothing happens |
 | checkpoint | `checkpoint` | a periodic save of the player's state |

@@ -80,7 +80,8 @@ impl Movement {
     /// # Panics
     ///
     /// If `speed` is not a positive, finite number of meters per second (a programming
-    /// error: speeds come from the game's constants and data).
+    /// error: speeds come from the game's constants). Once speeds come from data tables
+    /// (milestone 17), a bad one is bad data and becomes a `Result` instead.
     pub fn standing(ground: &Heightmap, at: Vec2, speed: f32) -> Option<Self> {
         assert!(
             speed.is_finite() && speed > 0.0,

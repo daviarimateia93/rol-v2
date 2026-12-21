@@ -88,9 +88,6 @@ impl fmt::Display for CliError {
     }
 }
 
-/// Parses the arguments after the program name. They are `OsString`s, not
-/// `String`s: a file name does not have to be valid UTF-8 (any bytes on Linux,
-/// unpaired UTF-16 on Windows), and `std::env::args` would panic on one.
 /// A point on the ground as `<x>,<z>`, both finite.
 fn parse_point(text: &str) -> Option<Vec2> {
     let (x, z) = text.split_once(',')?;
@@ -98,6 +95,9 @@ fn parse_point(text: &str) -> Option<Vec2> {
     point.is_finite().then_some(point)
 }
 
+/// Parses the arguments after the program name. They are `OsString`s, not
+/// `String`s: a file name does not have to be valid UTF-8 (any bytes on Linux,
+/// unpaired UTF-16 on Windows), and `std::env::args` would panic on one.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError> {
     let mut frames = None;
     let mut path = None;
