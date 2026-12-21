@@ -26,6 +26,12 @@ world and art are our own.
 
 - **Decided:** continuous regions of ~8 × 8 km; dungeons, interiors and closed cities are standalone maps with a
   loading screen; from BotW come the world and the visuals (no climbing, gliding or elaborate physics).
+- **Decided for now (milestone 6, D1 and D8):** the ground is walkable up to a slope of **45°** (rise over run 1),
+  judged on the drawn triangle the character stands on. A character walking towards steeper ground **stops** at
+  most one step before it, going up or down: a cliff is a wall both ways. One already on steep ground (a spawn, a
+  teleport, a knockback) may move only where it does not climb, so it can always get off but never further up.
+  Monsters (milestone 14) follow the same rule. To be lowered (40° or 35°) if the real terrain makes "rock means you
+  cannot climb" read better.
 - **Open:** how many regions at launch and the theme of each; biomes (forest, desert, snow...); cities and points
   of interest; the world's story; do the day and night cycle and the weather affect gameplay?
 
@@ -34,8 +40,17 @@ world and art are our own.
 - **ROSE reference:** attributes (Strength, Dexterity, Intelligence, Concentration, Charm, Sense), a high level
   cap, the starting "Visitor" class and a first class chosen at level 10 (Soldier, Muse, Hawker, Dealer), a
   second class later.
+- **Decided for now (milestone 6, D3 and D9; provisional, revisited with the real character in milestone 15):**
+  - movement: click on the ground to walk there in a straight line; one speed, **5 m/s measured horizontally**
+    (the same uphill and downhill), the default of a player, since every character carries its own speed
+    (monsters, speed attributes later);
+  - the provisional character is a capsule **1.8 m tall with a 0.35 m radius** (a person); the camera aims at its
+    head, 1.6 m up;
+  - the chase camera: drag to turn it, the wheel zooms from **2 m to 30 m** (starting at 12 m), looking down at
+    **30°** to start, pitch from about **-20° to 83°**; when a hill gets in the way it moves closer at once, and
+    goes back out at **10 m/s**.
 - **Open:** attributes; classes and when they are chosen; level cap; experience curve (how long until the
-  level cap); attribute and skill points per level.
+  level cap); attribute and skill points per level; running, walking and other movement speeds.
 
 ## 5. Combat
 
@@ -93,5 +108,5 @@ world and art are our own.
 ## 14. Art and sound
 
 - **Decided:** stylized, colorful, original content; forward rendering, atmospheric sky and fog.
-- **Open:** character proportions (realistic or ROSE's chibi style); a palette per biome; interface style; music
-  style.
+- **Open:** character proportions (realistic or ROSE's chibi style; milestone 6's 1.8 m capsule is provisional and
+  does not answer this); a palette per biome; interface style; music style.
