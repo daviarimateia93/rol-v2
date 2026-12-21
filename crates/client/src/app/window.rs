@@ -1,9 +1,14 @@
 //! The interactive mode: a window, mouse and keyboard, time from the clock.
 //! Input is applied here, before the frame's update (docs/CONVENTIONS.md, section 7.1).
+//!
+//! The left button clicks on the ground to walk and drags to turn the camera, told apart
+//! by [`ClickOrDrag`]; the wheel zooms; `F` cycles the views (the character's first), `M`
+//! turns mipmaps off and on, `G` outlines the ground too steep to walk on.
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use glam::Vec2;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
@@ -13,6 +18,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+use super::click::ClickOrDrag;
 use super::session::Session;
 use crate::render::{GpuContext, WindowSurface};
 
@@ -32,10 +38,10 @@ struct Running {
     surface: WindowSurface,
     context: GpuContext,
     session: Session,
-    started: Instant,
     last_frame: Instant,
-    dragging: bool,
-    last_cursor: Option<PhysicalPosition<f64>>,
+    /// The left button: a click (walk) or a drag (turn the camera).
+    click: ClickOrDrag,
+    scale_factor: f64,
 }
 
 fn text_scale(scale_factor: f64) -> u32 {
@@ -54,15 +60,14 @@ impl Running {
             height,
             text_scale(surface.scale_factor()),
         );
-        let now = Instant::now();
+        let scale_factor = surface.scale_factor();
         Self {
             surface,
             context,
             session,
-            started: now,
-            last_frame: now,
-            dragging: false,
-            last_cursor: None,
+            last_frame: Instant::now(),
+            click: ClickOrDrag::default(),
+            scale_factor,
         }
     }
 
@@ -71,10 +76,7 @@ impl Running {
         let frame_time = frame_start - self.last_frame;
         self.last_frame = frame_start;
         self.session.record_frame_time(frame_time);
-        self.session.update(
-            (frame_start - self.started).as_secs_f32(),
-            frame_time.as_secs_f32(),
-        );
+        self.session.update(frame_time);
 
         // may wait for the display (vsync): not counted as CPU work
         let Some(frame) = self.surface.acquire(&self.context.device) else {
@@ -111,26 +113,43 @@ impl Running {
                 self.session.mipmaps = !self.session.mipmaps;
                 log::info!("mipmaps: {}", self.session.mipmaps);
             }
+            // debug: the ground the character cannot walk on
+            KeyCode::KeyG => {
+                self.session.show_unwalkable = !self.session.show_unwalkable;
+                log::info!("steep ground shown: {}", self.session.show_unwalkable);
+            }
             _ => {}
         }
     }
 
-    fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
-        if self.dragging
-            && let Some(last) = self.last_cursor
-        {
-            self.session
-                .cameras
-                .active_mut()
-                .orbit((position.x - last.x) as f32, (position.y - last.y) as f32);
+    fn left_button(&mut self, state: ElementState) {
+        match state {
+            ElementState::Pressed => {
+                if let Some(cursor) = self.session.cursor {
+                    self.click.press(cursor, self.session.pointed());
+                }
+            }
+            ElementState::Released => {
+                if let Some(goal) = self.click.release() {
+                    log::debug!("walk to {goal}");
+                    self.session.walk_to(goal);
+                }
+            }
         }
-        self.last_cursor = Some(position);
-        // the surface is sized in physical pixels, like the cursor's position
-        self.session.cursor = Some(glam::Vec2::new(position.x as f32, position.y as f32));
     }
 
+    fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
+        // the surface is sized in physical pixels, like the cursor's position
+        let cursor = Vec2::new(position.x as f32, position.y as f32);
+        if let Some(turn) = self.click.moved(cursor, self.scale_factor as f32) {
+            self.session.cameras.orbit(turn.x, turn.y);
+        }
+        self.session.cursor = Some(cursor);
+    }
+
+    /// The cursor left the window or the window lost focus: a press there is not a click.
     fn cursor_left(&mut self) {
-        self.last_cursor = None;
+        self.click.cancel();
         self.session.cursor = None;
     }
 
@@ -139,7 +158,7 @@ impl Running {
             MouseScrollDelta::LineDelta(_, y) => y,
             MouseScrollDelta::PixelDelta(position) => position.y as f32 / PIXELS_PER_SCROLL_LINE,
         };
-        self.session.cameras.active_mut().zoom(lines);
+        self.session.cameras.zoom(lines);
     }
 }
 
@@ -177,6 +196,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => state.resized(size.width, size.height),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                state.scale_factor = scale_factor;
                 state.session.set_text_scale(text_scale(scale_factor));
             }
             WindowEvent::RedrawRequested => {
@@ -199,9 +219,9 @@ impl ApplicationHandler for App {
                 state: button_state,
                 button: MouseButton::Left,
                 ..
-            } => state.dragging = button_state == ElementState::Pressed,
+            } => state.left_button(button_state),
             WindowEvent::CursorMoved { position, .. } => state.cursor_moved(position),
-            WindowEvent::CursorLeft { .. } => state.cursor_left(),
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => state.cursor_left(),
             WindowEvent::MouseWheel { delta, .. } => state.scrolled(delta),
             _ => {}
         }

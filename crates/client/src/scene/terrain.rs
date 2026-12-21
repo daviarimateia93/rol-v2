@@ -131,7 +131,13 @@ pub fn terrain_mesh(ground: &Heightmap) -> TerrainMesh {
 /// (its arms follow the heights, lifted a little, since straight lines over uneven ground
 /// would sink under the mesh between vertices) and a short vertical line. Sized by its
 /// distance from `eye`, so it stays visible from far away.
-pub fn draw_ground_marker(lines: &mut DebugLines, ground: &Heightmap, point: Vec3, eye: Vec3) {
+pub fn draw_ground_marker(
+    lines: &mut DebugLines,
+    ground: &Heightmap,
+    point: Vec3,
+    eye: Vec3,
+    color: Vec3,
+) {
     let size = (point.distance(eye) * MARKER_SCALE).max(0.1);
     let lift = (size * 0.05).max(0.03);
     let on_ground = |x: f32, z: f32| {
@@ -144,10 +150,10 @@ pub fn draw_ground_marker(lines: &mut DebugLines, ground: &Heightmap, point: Vec
             on_ground(along.x, along.z)
         };
         for k in 0..MARKER_PIECES {
-            lines.line(piece(k), piece(k + 1), MARKER_COLOR);
+            lines.line(piece(k), piece(k + 1), color);
         }
     }
-    lines.line(point, point + Vec3::Y * size * 1.5, MARKER_COLOR);
+    lines.line(point, point + Vec3::Y * size * 1.5, color);
 }
 
 #[cfg(test)]
@@ -257,6 +263,7 @@ mod tests {
             &ground,
             point,
             point + Vec3::new(0.0, 10.0, 10.0),
+            MARKER_COLOR,
         );
         let vertices = lines.vertices();
         assert_eq!(vertices.len(), 2 * (2 * MARKER_PIECES + 1));

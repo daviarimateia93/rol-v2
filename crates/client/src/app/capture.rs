@@ -1,18 +1,25 @@
 //! The verification mode: renders frames without a window, into an offscreen
 //! image read back from the GPU, and writes the last one as BMP. The acceptance
-//! tests use the same function. Time advances with a fixed step (1/60 s per
-//! frame, never the clock), so frame N always shows the same scene.
+//! tests use the same function. Time advances with a fixed step ([`FRAME_STEP`] per
+//! frame, never the clock), so frame N always shows the same scene. A scripted walk
+//! (`--walk-to`) tells the character where to go at frame 0, so an agent sees the result
+//! of a walk without a mouse.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use glam::Vec2;
+
 use super::cli::CaptureOptions;
 use super::session::Session;
 use crate::render::{GpuContext, Image, OffscreenTarget};
-use crate::scene::{OrbitCamera, Scene, ViewMode};
+use crate::scene::{ChaseCamera, OrbitCamera, Scene, ViewMode};
 
-/// Seconds per frame in the verification mode.
-pub const FIXED_STEP: f32 = 1.0 / 60.0;
+/// The time of a frame in the verification mode: 1/60 s, which is not a whole number of
+/// nanoseconds, **rounded up**. Three frames are then one tick and 1 ns, so the
+/// simulation's ticks fall exactly on frames 3, 6, 9...; rounded down, three frames would
+/// be 2 ns short of a tick and every tick would move to frames 4, 7, 10.
+pub const FRAME_STEP: Duration = Duration::from_nanos(16_666_667);
 /// The size of a capture, in pixels: the window's default size at scale factor 1.
 pub const CAPTURE_WIDTH: u32 = 1280;
 pub const CAPTURE_HEIGHT: u32 = 720;
@@ -25,15 +32,34 @@ pub const CAPTURE_TEXT_SCALE: u32 = 2;
 #[cfg_attr(not(test), allow(dead_code))]
 pub struct Capture {
     pub image: Image,
+    /// The scene, the character included.
     pub scene: Scene,
+    /// The active view's orbit.
     pub camera: OrbitCamera,
+    /// The chase camera (its wanted distance and where the ground let it be).
+    pub chase: ChaseCamera,
     /// The rectangle (top-left, bottom-right, pixels) covered by the debug text.
     pub text_bounds: Option<(glam::Vec2, glam::Vec2)>,
     pub text_scale: u32,
 }
 
+/// What a capture shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Setup {
+    pub view: ViewMode,
+    /// `false` renders with the mipmaps debug toggle off.
+    pub mipmaps: bool,
+    /// Where the character is told to walk at frame 0 (x, z), if anywhere.
+    pub walk_to: Option<Vec2>,
+    /// The chase camera's pitch from frame 0, instead of its default (30°): the acceptance
+    /// test of the hill looks from lower down, since the test cell has no hill steep
+    /// enough to come between the character and a camera looking down at 30°.
+    pub chase_pitch: Option<f32>,
+}
+
 /// Renders frames `0..frames` of `view` at `width` x `height` and returns the last.
 /// `mipmaps: false` renders with the mipmaps debug toggle off.
+#[cfg(test)]
 pub fn render_frames(
     frames: u32,
     width: u32,
@@ -41,6 +67,22 @@ pub fn render_frames(
     view: ViewMode,
     mipmaps: bool,
 ) -> Result<Capture, String> {
+    render(
+        frames,
+        width,
+        height,
+        Setup {
+            view,
+            mipmaps,
+            walk_to: None,
+            chase_pitch: None,
+        },
+    )
+}
+
+/// Renders frames `0..frames` of what `setup` describes at `width` x `height` and returns
+/// the last.
+pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capture, String> {
     let context = GpuContext::headless()?;
     let target = OffscreenTarget::new(&context, width, height);
     let mut session = Session::new(
@@ -50,13 +92,24 @@ pub fn render_frames(
         height,
         CAPTURE_TEXT_SCALE,
     );
-    session.cameras.view = view;
-    session.mipmaps = mipmaps;
+    session.cameras.view = setup.view;
+    session.mipmaps = setup.mipmaps;
     session.make_reproducible();
+    if let Some(goal) = setup.walk_to {
+        session.scene.character.walk_to(goal);
+    }
+    if let Some(pitch) = setup.chase_pitch {
+        session.cameras.character.orbit.pitch = pitch;
+    }
     for frame in 0..frames {
-        let dt = if frame == 0 { 0.0 } else { FIXED_STEP };
-        session.record_frame_time(Duration::from_secs_f32(FIXED_STEP));
-        session.update(frame as f32 * FIXED_STEP, dt);
+        // frame 0 is the start: no time has passed yet
+        let frame_time = if frame == 0 {
+            Duration::ZERO
+        } else {
+            FRAME_STEP
+        };
+        session.record_frame_time(FRAME_STEP);
+        session.update(frame_time);
         let cpu_start = Instant::now();
         let commands = session.render(&context, target.view());
         context.queue.submit(Some(commands));
@@ -67,6 +120,7 @@ pub fn render_frames(
         image: target.read(&context)?,
         scene: session.scene.clone(),
         camera: *session.cameras.active(),
+        chase: session.cameras.character,
         text_bounds: session.text_bounds(),
         text_scale: CAPTURE_TEXT_SCALE,
     })
@@ -76,18 +130,19 @@ pub fn render_frames(
 pub fn run_capture(options: &CaptureOptions) -> ExitCode {
     log::info!(
         "rendering {} frame(s) of the {:?} view offscreen at {CAPTURE_WIDTH}x{CAPTURE_HEIGHT}, \
-         mipmaps {}",
+         mipmaps {}, walking to {:?}",
         options.frames,
         options.view,
-        if options.mipmaps { "on" } else { "off" }
+        if options.mipmaps { "on" } else { "off" },
+        options.walk_to
     );
-    let capture = match render_frames(
-        options.frames,
-        CAPTURE_WIDTH,
-        CAPTURE_HEIGHT,
-        options.view,
-        options.mipmaps,
-    ) {
+    let setup = Setup {
+        view: options.view,
+        mipmaps: options.mipmaps,
+        walk_to: options.walk_to,
+        chase_pitch: None,
+    };
+    let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,
         Err(error) => {
             log::error!("{error}");

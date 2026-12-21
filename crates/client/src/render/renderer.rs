@@ -49,7 +49,7 @@ use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
 use super::lines::{LineRenderer, LineVertex};
 use super::material::{Material, MaterialId, MaterialUniform, Registrar, Registry, TextureId};
-use super::mesh::{GpuMesh, MeshData, Vertex};
+use super::mesh::{GpuMesh, MeshData, MeshId, Vertex};
 use super::terrain::{TerrainData, TerrainId};
 use super::text::{GlyphInstance, TextRenderer};
 use super::texture::TextureData;
@@ -117,10 +117,11 @@ pub struct Lighting {
     pub ambient_ground: Vec3,
 }
 
-/// One mesh to draw: the 2 m cube (the only mesh until the asset milestones)
-/// reshaped by its model matrix, in world space.
+/// One mesh to draw: a registered mesh placed by its model matrix, in world space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshInstance {
+    /// Which shape; registered with the renderer before drawing.
+    pub mesh: MeshId,
     pub model: Mat4,
     /// What its surface looks like; registered with the renderer before drawing.
     pub material: MaterialId,
@@ -237,14 +238,17 @@ pub struct Renderer {
     globals_bind_group_without_mipmaps: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
     object_layout: wgpu::BindGroupLayout,
-    cube: GpuMesh,
-    /// Which id is what; `textures` and `materials` are indexed by those ids.
+    /// Which id is what; `textures`, `materials` and `meshes` are indexed by those ids.
     registry: Registry,
     textures: Vec<GpuTexture>,
     materials: Vec<GpuMaterial>,
+    meshes: Vec<GpuMesh>,
     objects: Vec<DrawObject>,
-    /// The material of each object of the current frame, reused between frames.
-    object_materials: Vec<MaterialId>,
+    /// The mesh and material of each object of the current frame, reused between frames.
+    object_draws: Vec<(MeshId, MaterialId)>,
+    /// The order the objects are drawn in: grouped by mesh, then by material, so vertex
+    /// buffers and material bind groups are set only when they change. Reused.
+    draw_order: Vec<usize>,
     mipmaps: bool,
     terrain: TerrainRenderer,
     lines: LineRenderer,
@@ -355,12 +359,13 @@ impl Renderer {
             globals_bind_group_without_mipmaps,
             material_layout,
             object_layout,
-            cube: GpuMesh::upload(device, "cube", &MeshData::cube()),
             registry,
             textures: vec![white],
             materials: Vec::new(),
+            meshes: Vec::new(),
             objects: Vec::new(),
-            object_materials: Vec::new(),
+            object_draws: Vec::new(),
+            draw_order: Vec::new(),
             mipmaps: true,
             terrain,
             lines: LineRenderer::new(device, color_format, &globals_layout),
@@ -422,6 +427,15 @@ impl Renderer {
         id
     }
 
+    /// Uploads a mesh and gives its id.
+    pub fn add_mesh(&mut self, device: &wgpu::Device, mesh: &MeshData) -> MeshId {
+        let id = self.registry.push_mesh(mesh.bounds());
+        let label = format!("mesh {}", id.index());
+        self.meshes.push(GpuMesh::upload(device, &label, mesh));
+        debug_assert_eq!(self.meshes.len() - 1, id.index());
+        id
+    }
+
     /// Registration through the [`Registrar`] trait, for code that also runs
     /// without a GPU.
     pub fn registrar<'a>(
@@ -477,16 +491,26 @@ impl Renderer {
             // the copy is queued and happens before the next submitted commands run
             queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         }
-        self.object_materials.clear();
+        self.object_draws.clear();
         for mesh in frame.meshes {
-            // ids only come from `add_material`, so an unknown one is a bug
+            // ids only come from `add_material` and `add_mesh`, so an unknown one is a bug
             assert!(
                 self.registry.material(mesh.material).is_some(),
                 "mesh instance with an unregistered material {:?}",
                 mesh.material
             );
-            self.object_materials.push(mesh.material);
+            assert!(
+                self.registry.mesh_bounds(mesh.mesh).is_some(),
+                "mesh instance with an unregistered mesh {:?}",
+                mesh.mesh
+            );
+            self.object_draws.push((mesh.mesh, mesh.material));
         }
+        self.draw_order.clear();
+        self.draw_order.extend(0..frame.meshes.len());
+        // stable: objects with the same mesh and material keep the frame's order
+        let draws = &self.object_draws;
+        self.draw_order.sort_by_key(|&object| draws[object]);
         self.mipmaps = frame.mipmaps;
 
         self.terrain.prepare(
@@ -562,19 +586,24 @@ impl Renderer {
 
         pass.set_pipeline(&self.mesh_pipeline);
         pass.set_bind_group(0, globals, &[]);
-        pass.set_vertex_buffer(0, self.cube.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.cube.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        let mut bound_material = None;
-        for (object, &material) in self.objects.iter().zip(&self.object_materials) {
-            // switching bind groups has a cost: only when the material changes
+        let (mut bound_mesh, mut bound_material) = (None, None);
+        for &object in &self.draw_order {
+            let (mesh_id, material) = self.object_draws[object];
+            let mesh = &self.meshes[mesh_id.index()];
+            // switching buffers and bind groups has a cost: only when they change
+            if bound_mesh != Some(mesh_id) {
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+                bound_mesh = Some(mesh_id);
+            }
             if bound_material != Some(material) {
                 pass.set_bind_group(1, &self.materials[material.index()].bind_group, &[]);
                 bound_material = Some(material);
             }
-            pass.set_bind_group(2, &object.bind_group, &[]);
-            pass.draw_indexed(0..self.cube.index_count, 0, 0..1);
+            pass.set_bind_group(2, &self.objects[object].bind_group, &[]);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             counts.draw_calls += 1;
-            counts.triangles += self.cube.index_count / 3;
+            counts.triangles += mesh.index_count / 3;
         }
 
         // lines read the same globals (group 0), still bound; their pipeline layout
@@ -790,6 +819,10 @@ impl Registrar for RendererRegistrar<'_> {
 
     fn add_terrain(&mut self, terrain: &TerrainData) -> TerrainId {
         self.renderer.add_terrain(self.device, self.queue, terrain)
+    }
+
+    fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
+        self.renderer.add_mesh(self.device, mesh)
     }
 }
 

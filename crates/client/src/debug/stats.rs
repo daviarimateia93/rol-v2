@@ -76,6 +76,10 @@ pub struct FrameReport {
     /// Where the ray through the mouse cursor meets the ground; `None` when it points
     /// at the sky or there is no cursor (captures).
     pub ground: Option<Vec3>,
+    /// Where the simulation has the character and at which tick.
+    pub character: Option<(Vec3, u64)>,
+    /// Whether the ground too steep to walk on is outlined (a debug toggle).
+    pub unwalkable: bool,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -134,6 +138,20 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
         ),
         None => writeln!(out, "ground: none"),
     };
+    if let Some((position, tick)) = report.character {
+        let _ = writeln!(
+            out,
+            "character: {:.2}, {:.2}, {:.2} at tick {tick}; steep ground {}",
+            position.x,
+            position.y,
+            position.z,
+            if report.unwalkable {
+                "shown (G: hide)"
+            } else {
+                "hidden (G: show)"
+            }
+        );
+    }
     let _ = writeln!(out, "{context}");
     let _ = write!(out, "Café naïve: Latin-1 accents");
 }
@@ -178,6 +196,8 @@ mod tests {
             triangles: 120,
             mipmaps: true,
             ground: None,
+            character: None,
+            unwalkable: false,
             reproducible: false,
         };
         let mut out = String::new();
@@ -205,6 +225,30 @@ mod tests {
         write_overlay(&mut out, &FrameReport::default(), "main scene");
         assert!(out.contains("ground: none"), "{out}");
         assert!(!out.contains("12.35"), "{out}");
+    }
+
+    /// Milestone 6: where the simulation has the character, at which tick, and whether the
+    /// steep ground is outlined.
+    #[test]
+    fn overlay_shows_the_character_and_the_tick() {
+        let mut out = String::new();
+        let report = FrameReport {
+            character: Some((Vec3::new(9.0, 0.25, -13.5), 41)),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &report, "character");
+        assert!(
+            out.contains("character: 9.00, 0.25, -13.50 at tick 41; steep ground hidden (G: show)"),
+            "{out}"
+        );
+        let shown = FrameReport {
+            unwalkable: true,
+            ..report
+        };
+        write_overlay(&mut out, &shown, "character");
+        assert!(out.contains("steep ground shown (G: hide)"), "{out}");
+        write_overlay(&mut out, &FrameReport::default(), "main scene");
+        assert!(!out.contains("character:"), "{out}");
     }
 
     #[test]
