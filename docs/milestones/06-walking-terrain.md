@@ -101,9 +101,12 @@ in `app::session`.
    2's vertex and 16-bit indices: a cylinder and two half-spheres, normals pointing out, counter-clockwise seen
    from outside), registered with the renderer before the first frame, which returns an opaque **`MeshId`**, as
    terrains and materials already are (milestone 4, D3; milestone 5, item 8). `MeshInstance` gains the id of its
-   mesh; the cube becomes the first registered mesh, so the existing objects keep drawing exactly as before. The
-   capsule has a flat material of its own, a color distinct from the terrain's layers and the debug colors, so
-   the acceptance tests can find it. Its origin is the center of its base, at the feet (the expert review: what a
+   mesh; the cube becomes the first registered mesh, so the existing objects keep drawing exactly as before, and
+   the frame's instances are drawn grouped by mesh. Every registered mesh has a **bounding box computed from its
+   vertices** (D6), which replaces `cube_bounds` wherever a mesh's bounds are needed (the tests, the overview's
+   capsule bounds, later culling). The capsule has a flat material of its own: milestone 4's model is texture
+   times tint, so it uses a **1 × 1 white texture made in code** (no new asset file) and a tint distinct from the
+   terrain's layers and the debug colors, so the acceptance tests can find it. Its origin is the center of its base, at the feet (the expert review: what a
    skinned glTF character has in milestone 15), so the instance's translation is the point on the ground. The
    renderer still never reads the scene.
 8. **The chase camera** (`scene::camera`, a second controller producing a `Viewpoint`; CONVENTIONS 7.1, rule 2;
@@ -185,7 +188,7 @@ committed heightmap, checked glam 0.34.3's and winit 0.30.13's sources and compi
 rustc 1.100.1. No new dependency is proposed. D8 to D10 were raised by the expert review, D11 and D8's option (c)
 by the planner review.
 
-- **D1. The maximum walkable slope and what happens there** [open] (design, absent from `docs/DESIGN.md`; milestone
+- **D1. The maximum walkable slope and what happens there** (answered 2026-12-21) (design, absent from `docs/DESIGN.md`; milestone
   5's note for this milestone). How steep can the ground be before the character cannot walk on it, and what does
   it do at the limit? The same rule will be the server's (milestone 12 runs `rol-sim`) and will mark the blocked
   squares of milestone 14's A* grid (PLAN 3, "Navigation"), so monsters and players agree on where one can go.
@@ -226,8 +229,15 @@ by the planner review.
     speed buffs (milestone 17: 0.5 m per tick at 10 m/s); a check along the segment, reusing the raycast's DDA and
     stopping exactly at the border, is cheap later, since the rule lives in one function of `rol-sim` that both
     sides call. (ii) sliding can wait, as the drafter says.
-  - **Owner's choice**: pending.
-- **D2. Which normal measures the slope** [open] (milestone 5's note: "choose between the triangle's flat normal and
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both: a limit with **(i) stop**, at
+    **45°**, together with D10 (a) (the debug key) and D8 (c) (leaving steep ground without climbing it), which
+    close the two holes the expert found. 45° leaves the test cell almost all walkable, so with no pathfinding the
+    owner rarely sees the character stop for no reason, and the debug key makes the two blocked patches visible for
+    the `[owner]` check; the value is design and cheap to change (one literal), so it can drop to 40° or 35° when
+    milestone 19's generator makes "rock means you cannot climb" true. Checking the end point only is enough until
+    speed buffs exist (the note for milestone 17).
+  - **Owner's choice** (2026-12-21): the synthesis: a limit of **45°** where the character **stops** ((i), both ways), with D8 (c) and D10 (a).
+- **D2. Which normal measures the slope** (answered 2026-12-21) (milestone 5's note: "choose between the triangle's flat normal and
   the smoothed normal for gameplay").
   - **(a) The flat normal of the drawn triangle** (scope item 4): the plane `height(x, z)` lies on, so the slope the
     character is judged by is exactly the ground it stands on; one value per triangle, cheap, and an A* grid
@@ -245,8 +255,12 @@ by the planner review.
     `app::generated_terrain::steepest_triangle` (triangle +x: (h10 − h00, h11 − h10); triangle +z:
     (h11 − h01, h01 − h00)); moving it into `rol-world` gives the generator, `rol-sim` and the A* one definition. On
     the diagonal, `Half::of`'s tie rule (the +x triangle wins) applies too, as the spec says.
-  - **Owner's choice**: pending.
-- **D3. The character's and the camera's numbers** [open] (design: `docs/DESIGN.md` has no movement speed and leaves
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both, who agree: (a), the drawn triangle's
+    gradient, one formula in `rol-world` shared by the generator, `rol-sim` and later the A* grid. The rule then
+    judges exactly the ground the capsule stands on, and the zigzag border at 1 m is invisible at the character's
+    scale.
+  - **Owner's choice** (2026-12-21): the synthesis: (a), the drawn triangle's gradient, one formula in `rol-world`.
+- **D3. The character's and the camera's numbers** (answered 2026-12-21) (design: `docs/DESIGN.md` has no movement speed and leaves
   the character's proportions open, section 14: "realistic or ROSE's chibi style"). The values are provisional
   constants, recorded in `DESIGN.md`, and revisited with the real character (milestone 15).
   - **Speed** (one speed, horizontal, the same uphill and downhill): about 1.4 m/s is a person walking, about 5 m/s
@@ -276,8 +290,14 @@ by the planner review.
     `max(collision − buffer, minDistance)` does enter the terrain on close slopes; now in scope item 8). Pitch -20°
     to 83° is fine; at -20° on flat ground the camera always pulls in to about 3.2 m (aim at 1.6 m, margin 0.5 m),
     which is expected and what the reference does.
-  - **Owner's choice**: pending.
-- **D4. Clicking and dragging with the mouse** [open] (PLAN 2 decided "click on the ground to walk, drag to rotate
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both, who agree on the numbers: 5 m/s
+    horizontal (as a default carried by the movement state, D9), a 1.8 m capsule with a 0.35 m radius whose size
+    lives in `scene`, aim at 1.6 m, zoom 2 to 30 m from 12 m (the pulled-in distance free to go below 2 m), pitch
+    -20° to 83° starting at 30°, yaw 0.6, back out at 10 m/s. All are provisional feel numbers, recorded in
+    `DESIGN.md` and revisited with the real character in milestone 15; the owner will judge them in the window
+    (the `[owner]` checks) and any can change in one line.
+  - **Owner's choice** (2026-12-21): the synthesis: 5 m/s horizontal (the default, D9), a 1.8 m capsule with a 0.35 m radius, aim at 1.6 m, zoom 2 to 30 m from 12 m, pitch -20° to 83° starting at 30°, yaw 0.6, back out at 10 m/s; provisional, revisited in milestone 15.
+- **D4. Clicking and dragging with the mouse** (answered 2026-12-21) (PLAN 2 decided "click on the ground to walk, drag to rotate
   the camera (telling clicks from drags)"; which buttons and the details are open). Today the left button drags the
   orbit camera.
   - **(a) The left button does both**, told apart by a threshold: released within 4 pixels of where it was pressed
@@ -301,8 +321,13 @@ by the planner review.
     click), with a test. Minor: on macOS winit 0.30.13 delivers the first click on an inactive window
     (`accepts_first_mouse` is `true` by default), so clicking to focus the window will make the character walk;
     polish, can wait.
-  - **Owner's choice**: pending.
-- **D5. The chase camera and the existing views** [open] (a trade-off the plan does not settle). Milestones 3 to 5's
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both: (a), the left button for both, 4
+    logical pixels, acting on release, with the expert's three refinements already in scope item 10 (the goal from
+    the press, turning only past the threshold, resetting on leaving the window). It is what PLAN 2 already
+    decided and keeps the owner's habit since milestone 2 (left drag turns the camera); the focus click is a
+    polish note.
+  - **Owner's choice** (2026-12-21): the synthesis: (a), the left button for both, 4 logical pixels, acting on release, with the expert's three refinements.
+- **D5. The chase camera and the existing views** (answered 2026-12-21) (a trade-off the plan does not settle). Milestones 3 to 5's
   acceptance tests capture the main view (the cubes, their boxes, the depth cut, the mipmap grid) and the overview
   (the terrain's three tests); a capsule and a camera that follows it change what those views show.
   - **(a) A new "character" view**, the window's start view and the first of the `F` cycle (character, main,
@@ -326,8 +351,12 @@ by the planner review.
     the overview's tests needs code of its own, since `object_rectangles` covers only `scene.objects`. `Capture`
     holds an `OrbitCamera`: the chase camera can **contain** one (target = the aim point, distance = the pulled-in
     one) plus the wanted distance, so `Cameras::active()` and `Capture` keep their types.
-  - **Owner's choice**: pending.
-- **D6. How the character is drawn** [open] (the roadmap says "a capsule"; the renderer draws only the 2 m cube
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both: (a), a new "character" view that
+    starts the window, with the spawn the expert checked, (9, 0, 13). The thirteen acceptance tests of milestones 3
+    to 5 stay as they are, which is the strongest proof this milestone broke nothing, and the developer views stay
+    one key away.
+  - **Owner's choice** (2026-12-21): the synthesis: (a), a new "character" view, the window's start view, spawn at (9, 0, 13).
+- **D6. How the character is drawn** (answered 2026-12-21) (the roadmap says "a capsule"; the renderer draws only the 2 m cube
   today, `Renderer::cube`, and `MeshInstance` names no mesh).
   - **(a) A capsule mesh and mesh ids** (scope item 7): a CPU-built capsule (`MeshData`, 16-bit indices: a few
     hundred vertices), registered like terrains and materials, and `MeshInstance` names its `MeshId`. The renderer
@@ -346,8 +375,13 @@ by the planner review.
     meshes that are not cubes; a "flat" material needs a texture since the model is texture times tint, and a 1 × 1
     white texture made in code serves, with no new asset file; draw grouped by mesh. (b) only if the owner wants a
     smaller milestone.
-  - **Owner's choice**: pending.
-- **D7. How the chase camera stays out of the ground** [open]. PLAN 2's "Chase camera" row says it "never goes below
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both: (a), a capsule mesh with `MeshId`,
+    and take the expert's details into scope item 7: a bounding box per registered mesh computed from its vertices
+    (the overview's tests need the capsule's bounds anyway, and `cube_bounds` cannot give them), a 1 × 1 white
+    texture made in code for the flat material (no new asset), and draws grouped by mesh. It is the step milestone
+    9 takes anyway, and a lit, solid capsule is what makes this milestone look like a game.
+  - **Owner's choice** (2026-12-21): the synthesis: (a), a capsule mesh with `MeshId`, with a bounding box per mesh, a 1 × 1 white texture made in code and draws grouped by mesh (scope item 7).
+- **D7. How the chase camera stays out of the ground** (answered 2026-12-21). PLAN 2's "Chase camera" row says it "never goes below
   the ground and moves closer when terrain gets in the way ... querying the terrain height directly instead of
   casting rays against the mesh"; it was written before milestone 5 built an exact ray against the heightmap.
   - **(a) A ray against the heightmap plus a height floor** (the first draft's scope item 8): `rol-world`'s exact raycast from the aim
@@ -383,8 +417,12 @@ by the planner review.
     units per second). The margin that matters is the distance from the eye to the near plane's corners (0.131 m at
     16:9, 0.145 m at 21:9), divided by cos of the slope (about 0.20 m at 48°), not the half-diagonal; 0.5 m, the
     reference's `COLLISION_BUFFER`. The spec's new wording for PLAN 2 is right.
-  - **Owner's choice**: pending.
-- **D8. Leaving steep ground** [open] (raised by the expert review). As D1 (i) is written, a tick that would end on
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both, who now agree: (d), the expert's
+    reframing of (a), one ray against the ground raised by 0.5 m. One query covers both cases, reuses milestone 5's
+    exact raycast, and keeps the image centered on the character by construction, which is what the tests check.
+    PLAN 2's "Chase camera" row is reworded to "a ray against the heightmap (`rol-world`), never the drawn mesh".
+  - **Owner's choice** (2026-12-21): the synthesis: (d), one ray against the ground raised by 0.5 m.
+- **D8. Leaving steep ground** (answered 2026-12-21) (raised by the expert review). As D1 (i) is written, a tick that would end on
   ground steeper than the limit does not move. A character already standing on steep ground (a spawn on a slope, a
   GM teleport in milestone 12, a knockback in milestone 14 or later, an edited terrain in milestone 19, a limit
   lowered later) then never moves again, since every tick ends on steep ground.
@@ -402,8 +440,15 @@ by the planner review.
   - **Expert view**: **(a)**: block only the entry into steep ground (a tick that starts walkable and ends steep);
     from steep ground any movement is allowed; it needs a test the spec did not have. (Given before option (c)
     existed.)
-  - **Owner's choice**: pending.
-- **D9. The speed: a constant or an input of the rule** [open] (raised by the expert review).
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow the drafter, **(c)**, departing from the
+    expert's (a) only because (c) did not exist when the expert answered, and (c) meets the expert's own goal: a
+    character on steep ground is never stranded, since going down or level is always allowed. (a) has a hole the
+    expert's concern did not cover: from steep ground every tick is allowed, so a character put on the lowest steep
+    triangle of a cliff could walk all the way up it, one tick on steep ground after another, and the client, the
+    server and milestone 14's A* grid would disagree about where one can go. The cost is the same (one comparison
+    of two heights, correctly rounded) plus one test.
+  - **Owner's choice** (2026-12-21): the synthesis: (c), from steep ground a tick is allowed only if it ends on walkable ground or does not climb.
+- **D9. The speed: a constant or an input of the rule** (answered 2026-12-21) (raised by the expert review).
   - **(a) An input**: the movement state carries its speed (or the step takes it as a parameter); the character's
     is D3's default, recorded in `DESIGN.md`. Milestone 14's monsters walk with the same function at their own
     speed, and milestone 17's movement speed attribute (ROSE's `MOVE_SPEED`) changes it without touching the rule.
@@ -412,8 +457,11 @@ by the planner review.
   - **Recommendation: (a)**: it costs a field now and keeps the server's rule from changing shape later.
   - **Expert view**: **(a)**, as part of its view of D3: the speed is an input, 5 m/s the default in `DESIGN.md`;
     it costs nothing now and avoids refactoring the rule later.
-  - **Owner's choice**: pending.
-- **D10. Showing where the ground is too steep** [open] (raised by the expert review). With a limit of 45° (D1 (b)),
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both: (a), the speed carried by the
+    movement state, 5 m/s the default in `DESIGN.md`. One field now, and the rule the server runs in milestone 12
+    keeps its shape when monsters (milestone 14) and speed buffs (milestone 17) arrive.
+  - **Owner's choice** (2026-12-21): the synthesis: (a), the speed is carried by the movement state, 5 m/s the default.
+- **D10. Showing where the ground is too steep** (answered 2026-12-21) (raised by the expert review). With a limit of 45° (D1 (b)),
   rock from 29° up is walkable and only two small patches of the test cell are blocked, so the owner cannot see why
   the character stops, and the `[owner]` check that it stops at a steep slope is hard to perform.
   - **(a) Debug lines over the unwalkable triangles near the character** (for example within 20 m), with
@@ -425,8 +473,13 @@ by the planner review.
     useful whatever D1's value, and the walkable rule is what milestone 14's A* grid will draw too.
   - **Expert view**: optional, but recommended if D1 is 45°: debug lines over the unwalkable triangles near the
     character (a small item; immediate mode already exists); otherwise choose 40°.
-  - **Owner's choice**: pending.
-- **D11. Trimming the scope** [open] (raised by the planner review). Twelve scope items plus D10, with a new crate,
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow both, given the synthesis of D1 (45°):
+    (a), debug lines over the unwalkable triangles within 20 m of the character, behind `G`, off by default. It is
+    what lets the owner see and perform the "stops at the foot of the slope" check, it shows the walkable rule the
+    A* grid will reuse, and it costs a small immediate-mode loop. Should the owner choose 35° or 40° in D1, it is
+    still useful but could be dropped (D11 (c)).
+  - **Owner's choice** (2026-12-21): the synthesis: (a), debug lines over the unwalkable triangles within 20 m of the character, behind `G`, off by default.
+- **D11. Trimming the scope** (answered 2026-12-21) (raised by the planner review). Twelve scope items plus D10, with a new crate,
   a renderer change to several meshes, a second camera controller and two new acceptance tests, put the milestone
   at the upper end of one pull request, like milestone 5 (whose D12 trimmed it).
   - **(a) Keep the whole scope.**
@@ -439,7 +492,12 @@ by the planner review.
     smaller pull request.
   - **Expert view**: not asked (raised by the planner review after the expert review); its views of D6 and D10 call
     D6 (b) the trim "only if the owner wants a smaller milestone" and D10 (a) "recommended if D1 is 45°".
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-21): follow the drafter, (a), keep the whole scope.
+    The large parts (`rol-sim`, the fixed step, the chase camera, the click) are what the roadmap names and cannot
+    be trimmed; the two candidates are small, and both pay off here: the capsule is the mesh-id step milestone 9
+    needs anyway and the debug lines make the slope rule visible. Milestone 5, of a similar size, was delivered in
+    one pull request. If the owner prefers a shorter milestone, (b) is the only trim worth making.
+  - **Owner's choice** (2026-12-21): the synthesis: (a), keep the whole scope.
 
 ## Acceptance criteria
 
@@ -509,8 +567,9 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 - `rol-sim`, slope and edges: on a heightmap with a ramp steeper than the limit, a walk up the ramp stops before
   its first steep triangle with the goal cleared (and down it too, if D1 says both ways); a ramp just under the
   limit is climbed; a goal outside the cell, or a walk towards the edge, stops at the last tick inside; a
-  character placed on a steep triangle walks off it and, with D8 (c), cannot go higher on it; the distance per tick is speed × tick in 16
-  directions, diagonals included; two movement states with different speeds (D9 (a)) move by their own speeds.
+  character placed on a steep triangle walks off it and, with D8 (c), cannot go higher on it; the horizontal
+  distance per tick is speed × tick in 16 directions, diagonals included, within a tolerance of a few ulps (the
+  normalized direction is rounded, so exact equality would test the rounding, not the rule); two movement states with different speeds (D9 (a)) move by their own speeds.
 - `rol-sim`, determinism: a seeded sequence of goals at given ticks over the test cell's shape (a seeded random
   heightmap, from a small hash of its own, since milestone 5's `hash` is private to `rol-client`; `rol-sim` does
   not read the asset) gives the same final state twice, compared bit for bit.
@@ -536,7 +595,9 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   release is not a click; the goal is the ground point of the press.
 - Capsule mesh: every triangle's normal (from its winding) points away from the axis; the mesh is closed (every
   edge shared by exactly two triangles); its height and radius are D3's; vertex normals are unit and point out.
-  Mesh registration: the cube is mesh 0 and the capsule the next; every scene object names a registered mesh.
+  Mesh registration: the cube is mesh 0 and the capsule the next; every scene object names a registered mesh;
+  each mesh's bounding box is the box of its vertices (the cube's equals the old `cube_bounds`, the capsule's is
+  0.7 × 1.8 × 0.7 m with its base at the origin).
 - Scene: the spawn point is on the flat area at height 0, inside the cell, and outside the main view's default
   frustum (its projection falls outside the image or behind the eye).
 - Command line: `--character` like `--far` and `--overview` (conflicting views refused); `--walk-to 10,-5` parsed,
