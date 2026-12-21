@@ -1,6 +1,6 @@
 # Milestone 6: walking on the terrain
 
-Status: Draft
+Status: Approved (2026-12-21)
 
 ## Goal
 
