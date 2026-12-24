@@ -46,29 +46,39 @@ CONVENTIONS 4's table implies.
    the sources under `assets/` and writes the cooked files under `target/cooked/` (D2). The cooked formats (a mesh
    with its levels, a material, a texture with its mip levels) are our own versioned binary files in milestone 7's
    style (magic, version, little-endian, tagged sections, refusals with descriptive errors), read by the client
-   through the crate D1 chooses; the client never depends on `rol-assets` (a new architecture rule, CONVENTIONS 4
-   and 15). **Deterministic**: the same sources give the same bytes (CONVENTIONS 8), with a stable hash of our own
+   through the crate D1 chooses; with D1 (b) and D2 (a) or (c) the client never depends on `rol-assets` (a new
+   architecture rule, CONVENTIONS 4 and 15). **Deterministic**: the same sources give the same bytes (CONVENTIONS 8), with a stable hash of our own
    for the sources' stamps (std's `DefaultHasher` is not guaranteed stable across Rust releases).
 2. **The region is cooked by the cooker** (milestone 7's note: "the generator leaves the client's binary once the
    cooker writes the cells"; milestone 8's: "the cooker writes the horizon map with the cells"): the region generator
    (`app::generated_terrain`, `app::noise`) and the writing side of `app::cooked` (atomic writes, the parallel first
    cooking, the horizon map built from each cell's contribution) move to `rol-assets`, generating the same heights
    and splat: the cells' `HGTS` and `SPLT` payloads and the horizon map's `HI32` and `SPLT` are byte for byte milestone
-   8's (a test), while the headers differ in their source stamp (which must change, or milestone 8's cells would pass
+   8's (a test against digests of milestone 8's payloads, for every cell or a stated sample, computed with item 1's
+   stable hash and recorded **before** the code moves, since after the move the generator could only be compared with
+   itself; they hold on the three platforms because the generator uses only correctly rounded operations, PLAN 2;
+   planner review), while the headers differ in their source stamp (which must change, or milestone 8's cells would pass
    as current and never get props: expert review on D2) and in the cell format's version if D9 raises it. The move is
    not a plain cut: the generator reads `scene::TerrainDescription`, `render::terrain::LAYER_COUNT` and the layers'
    keys from the client, which `rol-assets` cannot depend on (D17, raised by the expert review). The client keeps the reading side: the manifest,
    the headers' up-to-date check and the loader threads' `read_cell` and horizon map reading; it no longer generates
-   anything. How the client gets cooked data, and what it does when it is missing or stale, is D2.
+   anything. How the client gets cooked data, and what it does when it is stale, is D2. **What a missing or bad
+   cooked file does** (planner review): the region's manifest, the horizon map and the spawn's cells stop the startup
+   with an error naming the file (milestones 7 and 8) and, with D2 (a) or (c), the cook command; any other cell is no
+   ground (milestone 7, D14 (b)); a texture becomes the fallback checkerboard (milestone 4); a prop kind's mesh that
+   fails is logged naming its file and its props are not drawn (item 8).
 3. **glTF in, a cooked mesh out** (roadmap; PLAN 2: "glTF only as an authoring format; the game loads a cooked
    format"): the cooker reads binary glTF (`.glb`, D3): the meshes of the default scene with their nodes' transforms
    applied (glTF is right-handed, +Y up, in meters, our convention: no axis conversion, PLAN 2), every primitive's
    positions, normals, texture coordinates (`TEXCOORD_0`) and indices, and its material's base color (factor,
    texture, `KHR_texture_transform`'s scale: milestone 4's `Material`); embedded PNG images become cooked textures
    (item 6). What the game does not use yet (other UV sets, skins, animations, cameras, lights, metallic-roughness,
-   occlusion and emissive textures) is skipped with a line in the cooker's log, and what it cannot read (a missing
-   normal, a non-triangle primitive, a JPEG image, more vertices than its index type holds) is refused with an error
-   naming the file and the reason. The cooked vertex and material are D5's.
+   occlusion and emissive textures, `alphaMode` and `doubleSided` until milestone 10) is skipped with a line in the
+   cooker's log, and what it cannot read (a non-triangle primitive, a JPEG image, a missing normal unless D3 chooses to
+   compute flat ones, more vertices than `u16` indices hold unless D19 (a) lets the mesh use `u32`) is refused with an
+   error naming the file and the reason. A node whose transform mirrors (a negative determinant) has its winding
+   reversed and its normals transformed by the inverse transpose (glTF 2.0; expert review). The cooked vertex and
+   material are D5's, the submeshes D18's.
 4. **The LOD chain** (roadmap: "LOD chain"; PLAN 2: "mesh LOD generated offline by the cooker"; PLAN 5: "mesh
    simplification in the cooker", D4): each cooked mesh carries its levels of detail, level 0 the source's triangles
    and each next level simplified to about half the triangles of the one before (for example), stopping at a floor
@@ -80,7 +90,9 @@ CONVENTIONS 4's table implies.
 5. **The first props** (D7): a few kinds (for example a rock, a tree and a bush; opaque, since alpha-tested foliage
    is milestone 10's), authored as `.glb` files under `assets/props/`, listed in `assets/README.md` with their
    source and license (the existing test enforces it), with level 0 detailed enough for the LOD chain to show (for
-   example 1 000 to 3 000 triangles for a tree).
+   example 1 000 to 3 000 triangles for a tree). With D7 (a), the generator uses only correctly rounded operations
+   (`+`, `-`, `*`, `/`, `sqrt`; no `sin` or `cos`, whose last bit depends on each platform's libm), so the committed
+   files equal its output on the three platforms (milestone 5's rule for the terrain PNGs; expert review).
 6. **Cooked textures** (milestone 4's D1: "decoding PNG at run time is temporary: after milestone 9 the client
    reads cooked textures"; PLAN 5: "GPU-compressed texture formats and their container", D6): every texture (the
    scene's, the terrain's layers and the props') is cooked into a texture file holding its format, its size and
@@ -88,14 +100,14 @@ CONVENTIONS 4's table implies.
    smallest levels first without decoding the rest. The mipmaps are built by the cooker with milestone 4's builder
    (in linear space, sRGB quantized per level), moved as it is; the terrain's splat and normal maps keep building
    theirs on the loader threads (milestone 8, D3 (a), D7 (b)), so the builder lives where both can reach it (D1).
-   Whether the texels are block-compressed is D6. The client reads cooked textures only: `png` leaves `rol-client`'s
-   dependencies (the texture generator `app::generated_textures` moves to `rol-assets` with the other source
+   Whether the texels are block-compressed is D6. Unless D16 (b) or D6 (d) leaves this item out, the client reads
+   cooked textures only: `png` leaves `rol-client`'s dependencies (the texture generator `app::generated_textures` moves to `rol-assets` with the other source
    generators), and the fallback checkerboard stays for a texture that cannot be read.
 7. **Placing the props** (D8, D9; milestone 7's note: "the cooker writes milestone 7's cell format, adding sections
    for props"): the cooker scatters props over each cell by deterministic rules (D8), each candidate a function of
    world positions only, like the terrain generator, so a cell is cooked alone and neighbors never disagree; each
-   prop stands on the cell's ground (`height(x, z)`, exact) and is written into the cell's file as a prop kind, a
-   position, a rotation about +y and a uniform scale (D9). A prop belongs to the cell whose half-open square holds
+   prop stands on the cell's ground (its origin at `height(x, z)`, its base sitting as D20 says) and is written into
+   the cell's file as a prop kind, a position (its height included), a rotation about +y and a uniform scale (D9). A prop belongs to the cell whose half-open square holds
    its position (milestone 7, D1), though its mesh may reach over the border. No prop is placed on the flat test
    area around the origin, at the character's spawn (9, 0, 13) or on ground the rules exclude, so milestones 3 to 8's
    test views keep their objects (item 12).
@@ -112,17 +124,20 @@ CONVENTIONS 4's table implies.
    nobody has loaded yet are read on the loader threads as jobs of their own (cooked meshes and textures need no
    decoding beyond their format) and registered by priority under a cap per frame, measured like milestone 7's one
    cell per frame; captures wait for them as they wait for cells (milestone 7, D10), so a capture is the same image
-   every run. Their memory is counted by kind (meshes, textures) and shown, not limited (as the layer array: the
+   every run; the window never waits for them. Their memory is counted by kind (meshes, textures) and shown, not limited (as the layer array: the
    test's few prop kinds cost little; a budget for props' assets is milestone 10's, with HLOD).
 10. **Drawing and culling props** (roadmap: "instanced props with culling"; PLAN 3: "culling by frustum on the CPU
     first, on the GPU later; instanced draws"; D12): every frame, in `scene::props`, the props of the loaded cells
     are culled against the view's frustum (first a cell's box around all its props, then each prop's box), each
     visible prop gets its level of detail (D11), and the result is plain render data: one instance per visible prop
     (where it is, relative to the render origin of milestone 8, its rotation and scale) in a reused buffer, grouped
-    by (mesh, level, material), each group one instanced draw (CONVENTIONS 7.1, rule 1; no allocation per frame,
-    CONVENTIONS 9). The renderer gets an instanced mesh pipeline (the instance as a vertex buffer stepped per instance,
-    like the terrain's nodes), lit and fogged as meshes are today; the existing objects (the cubes, the capsule) may
-    move to the same path, one instance each, so one mesh path remains (the implementer's choice, recorded). Props
+    by (mesh, level, material) (per submesh with D18 (a)), each group one instanced draw (CONVENTIONS 7.1, rule 1; no
+    allocation per frame, CONVENTIONS 9). The selection reads plain data `app` hands it (the props of each loaded
+    cell as `rol-world`'s decoded props section or a `scene` type, each prop kind's levels' errors and bounds), never
+    `app::streaming`'s or `app::assets`' types (CONVENTIONS 7.1: `scene` is below `app`; as milestone 8's `scene::lod`
+    is generic over the cells; planner review). The renderer gets an instanced mesh pipeline (the instance as a vertex
+    buffer stepped per instance, like the terrain's nodes), lit and fogged as meshes are today; whether the existing
+    objects (the cubes, the capsule) move to the same path is D12's. Props
     are drawn only in loaded cells (the 500 / 600 m ring): beyond it they are not drawn until milestone 10's HLOD
     and impostors. Props stand on the 1 m ground: beyond about 80 m, where the terrain is drawn morphing (milestone
     8, scope item 2), they may sink or float by a few centimeters; accepted, watched in the `[owner]` check.
@@ -130,29 +145,36 @@ CONVENTIONS 4's table implies.
     `--lod-tint` does the same; the overlay shows the props drawn per level, the instances culled, the draw calls
     and triangles (milestone 3's statistics) and the props' assets' memory (meshes and textures kinds, milestone 7's
     `MemoryUsage`). A capture option to hide the props (for example `--no-props`) exists for the tests that need the
-    bare terrain (item 12).
+    bare terrain (item 12), and a test-only setup (fields of the acceptance tests' `Setup`, not command line options)
+    draws one prop kind alone at a fixed place with its level forced, for `acceptance_prop_levels_switch_unnoticed`
+    (planner review).
 12. **Every view keeps working**: the character, main, overview and far views; `--walk-to` and captures stay
-    deterministic (the selection depends only on the view and what is loaded). Milestones 3 to 8's acceptance tests
+    deterministic (the selection depends only on the view and what is loaded, and with D11 (i) on each prop's previous
+    level too: expert and planner reviews). Milestones 3 to 8's acceptance tests
     keep their views; where a prop could cover a pixel a test checks (the horizon, fog and crack tests look across
     the region), the test hides the props or treats a prop's pixel as expected, rewritten by design with the reason
     in the commit (CONVENTIONS 11).
 13. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the new crates and their rules, the
     cooker and how it runs, glTF reading, the simplifier, the cooked vertex, material and texture formats, the cell
-    format's version 2 with props, the handles, the props' selection and drawing, the scatter rules as a test
+    format with props (its version per D9), the handles, the props' selection and drawing, the scatter rules as a test
     region's provisional rules) and closes or updates PLAN 5's questions "mesh simplification in the cooker", "GPU-
     compressed texture formats and their container", "where the cooked format's types live", "normal maps and the
     material model", "how materials are bound for GPU-driven rendering" and "ECS for the client's scene"; updates
     CONVENTIONS 4's table and `crates/xtask/src/architecture.rs` together (CONVENTIONS 15); adds the glossary terms
     the owner approves (D14); updates `docs/DESIGN.md` section 3 only with what the owner fixes about the props'
-    rules (D8); records `cargo xtask cook` (or D2's answer) in PLAN 7's "Run" line; and measures the frame's CPU and
+    rules (D8); records `cargo xtask cook` (or D2's answer) in PLAN 7's "Run" line together with the commands that move
+    or appear (`regenerate_textures`, `no_slope_of_a_32_by_32_region`, regenerating the props); updates PLAN 3's crate
+    table, whose `rol-assets` row says "registry by id" while the asset table lives in `app::assets` (planner review);
+    and measures the frame's CPU and
     GPU time and the props' triangles and draw calls at the spawn, against milestone 8's.
 
 The work is built in this order, each step seen working (the expert may reorder it): (1) the crates and the cooker
 writing the region, the client unchanged on screen; (2) one glTF prop cooked and drawn at a fixed spot; (3) its LOD
 chain, seen with `L`; (4) the scatter in the cells, the handles and the loading with the cells; (5) instancing and
-culling, with the overlay's numbers; (6) the cooked textures. **Stopping rule** (D16): if the steps overrun, the
-agent stops and asks the owner whether the cooked textures (step 6) move to milestone 10; it never cuts the scope on
-its own.
+culling, with the overlay's numbers; (6) the cooked textures (if D16 keeps them). **Stopping rule** (D16): when the
+props are scattered and drawn with their levels (step 5 here, or the expert's step 4), the agent shows the owner the
+time spent against milestone 8's and asks whether the remaining steps stay in this milestone; it never cuts the scope
+on its own (planner and expert reviews: "if the steps overrun" said against what).
 
 ## Out of scope
 
@@ -171,7 +193,8 @@ its own.
 - Packages and a launcher for cooked data (milestone 24, milestone 7's `CellSource` note).
 - Milestone 7's and 8's pull request follow-ups stay follow-ups: the atomic rename over an open file on Windows, the
   eviction asking again for cells that do not fit, small per-frame lists in the ring and streamer, failed cells not
-  outlined by `C`, the window's `--pitch`.
+  outlined by `C`, the window's `--pitch`, and the culling boxes of terrain levels 4 and up coming from the 8 m
+  horizon map (a peak at the frustum's edge may be culled; a margin would fix it; planner review).
 
 ## Decisions needed before starting
 
@@ -183,8 +206,10 @@ from crates.io. "New crates" counts the crates a choice adds to `Cargo.lock` tha
 questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13. The expert review (`game-architect`,
 2026-12-24) checked the crates.io index, the sources of `gltf` 1.4.1, `meshopt` 0.7.0, `cc` 1.13.0 and
 `block_compression` 0.11.0, wgpu-hal 31.0.1, the KTX2 and glTF 2.0 specifications and Cargo's documentation on
-profiles; it corrected the facts marked so and raised D17 to D20. The drafter's recommendations are its own and were
-not rewritten after the review.
+profiles; it corrected the facts marked so and raised D17 to D20. The planner review (2026-12-24) added the
+sub-choices marked so (D3, D8, D11, D12, D16) and corrected facts. The drafter's recommendations on D1 to D16 are its
+own and were not rewritten after the reviews; those on D17 to D20 and on the planner's sub-choices were written after
+them and say so.
 
 - **D1. Where the cooked formats live** [open] (PLAN 5: "`rol-client` may not depend on `rol-assets` (CONVENTIONS
   4), yet it reads what the cooker writes: either the client depends on `rol-assets` with the heavy encoders behind a
@@ -209,10 +234,13 @@ not rewritten after the review.
 - **D2. How the cooker runs and how the client gets cooked data** [open] (milestone 7, D2 (b): cooked data is a cache
   under `target/cooked/`, never committed; today the client cooks the region before its first frame).
   - **(a) A cooker program**: `cargo xtask cook` runs `rol-assets`'s binary (`xtask` uses only the standard library,
-    so it starts `cargo run -p rol-assets --release`), which re-cooks only what is stale (each output stamped with the
+    so it starts `cargo run -p rol-assets`, in the dev profile or `--release`: see the expert view), which re-cooks only what is stale (each output stamped with the
     cooker's version and its sources' hash). The client, at startup, checks that the cooked files exist and carry the
     versions it reads (headers only, milestone 8's D11 (i)) and, if not, fails with an error naming `cargo xtask
-    cook`; it does not hash the sources, so an edited source shows only after cooking. The client's tests and
+    cook`; it does not hash the sources, so an edited source shows only after cooking. Nor can it compute the
+    cooker's stamp (it does not depend on `rol-assets`): after a pull that changes the scatter rules, `cargo run -p
+    rol-client` shows the old props without an error, unless the formats' crate (D1 (b)) exports a cooker version the
+    client compares, or (c)'s `cargo xtask run` always cooks first (planner review). The client's tests and
     acceptance tests cook through `rol-assets` as a **dev-dependency** once per test process (as milestone 8's
     memoized tests do; dev-dependencies are outside the architecture check), so `cargo xtask check` and `cargo xtask
     accept` need no manual step. A fresh checkout runs `cargo xtask cook` once before `cargo run -p rol-client`.
@@ -243,7 +271,10 @@ not rewritten after the review.
     is small (a header and two chunks), but accessors (strides, normalized integer types, sparse accessors), the
     node hierarchy and validation are where the edge cases are, and the owner learns the format by writing it.
   - **(c) Our own reader with our own JSON parser**: no new crate; the most code and the most to test.
-  - **Recommendation: (a)**: complete and validated, pure Rust, confined to the cooker; its last release is old, but
+  - **A primitive without normals** (planner review; glTF 2.0 says a client **must** compute flat normals then):
+    **(i)** refuse it, naming the file (the generator always writes normals); **(ii)** compute flat normals.
+  - **Recommendation: (a) with (i)** (the sub-choice added after the planner review): complete and validated, pure
+    Rust, confined to the cooker; its last release is old, but
     glTF 2.0 is a stable format and the crate is what Bevy reads it with.
   - **Expert view** (`game-architect`, 2026-12-24): **keep (a), adding the `names` feature** (no new crate; lets logs and errors name the mesh and node, and leaves room for conventions by name later: collision nodes, authored levels). Facts checked: `Gltf::from_slice` is outside `import`; `Primitive::reader` and the accessor iterators (sparse and normalized integers included) are behind `utils`; `texture_transform()` behind `KHR_texture_transform`; 8 new crates, all MIT or MIT/Apache; Bevy 0.20.1 (2026-10-28) uses `gltf ^1.4.0` with `default-features = false` and `names`, `utils`, `KHR_texture_transform` among others, the same profile. Importer scope: **a negative determinant flips the winding** (glTF 2.0: the global transform's determinant decides it; checked), so the cooker reverses the index order then and transforms normals by the inverse transpose, with a test on a mirrored node; glTF says a client **must** compute flat normals when they are missing, so refusing is acceptable for a cooker's subset but is a choice to record; `alphaMode` and `doubleSided` logged as ignored (opaque, single-sided) until milestone 10.
   - **Owner's choice**: pending.
@@ -360,8 +391,12 @@ not rewritten after the review.
     lighter frame on the weakest machine.
   - **(c) A few props placed by hand** near the spawn (a list in the cooker): nothing to tune, but no streaming, no
     culling or LOD at scale to see.
-  - **Recommendation: (a)**, values tuned with the owner in the window; enough props to stress the culling and LOD
-    at the ring's scale, which is this milestone's point.
+  - **Where the rules live** (planner review; PLAN 3: "the rules are versioned data"): **(i)** code constants in the
+    cooker with a version in the stamp, like milestone 5's splat rules; **(ii)** a data file, which needs a format
+    (and with RON or similar a dependency) before milestone 14's data tables decide one. Either way they are a test
+    region's provisional rules, the seed of milestone 19's rule-based scattering, not the game's biomes.
+  - **Recommendation: (a) with (i)** (the sub-choice added after the planner review), values tuned with the owner in
+    the window; enough props to stress the culling and LOD at the ring's scale, which is this milestone's point.
   - **Expert view** (`game-architect`, 2026-12-24): **keep (a), with two adjustments**: (1) **one grid for every kind, or exclusion between kinds**: with an independent jittered grid per kind a rock can land inside a trunk; one grid with one candidate per square, its kind drawn by weights and the rules, is still a function of world positions only; (2) **only correctly rounded operations in the scatter**, as in the terrain generator: invisible today, but in milestone 14 the server has collision and A* with props, and if it ever cooks its own cells it must get the client's positions; nearly free now, expensive to fix later. Numbers checked: 65 per ha x 6.55 ha is about 426 per cell, about 7 700 in 18 cells; the real density is lower, since the rules exclude areas; the values are data, tuned with the owner.
   - **Owner's choice**: pending.
 - **D9. Where the props' placement is stored** [open] (milestone 7's note: "adding sections for props and their
@@ -403,7 +438,9 @@ not rewritten after the review.
     capture's 720 lines; scaled with the window's height); **(b)** distance thresholds per level written by the
     cooker; **(c)** measured from the LOD center (the character), as the terrain is.
   - **Switching**: **(i)** a pop, with hysteresis (for example 10% between switching up and down) so a prop at the
-    threshold does not flicker; **(ii)** a dithered cross-fade over a short band (both levels drawn, each discarding
+    threshold does not flicker; it needs each prop's previous level as state, so scope item 12's "depends only on the
+    view and what is loaded" would no longer hold (expert and planner reviews); **(i')** a pop without hysteresis, the
+    selection a pure function of the view; **(ii)** a dithered cross-fade over a short band (both levels drawn, each discarding
     a complementary screen-door pattern; with 4x MSAA, alpha-to-coverage could do it), more draws during the band.
   - **Draw distance**: **(1)** props drawn wherever their cell is loaded (up to the 500 / 600 m ring), popping in and
     out at its edge, where the fog is about 16% thick at height 0 (milestone 8's fog); **(2)** a draw distance per
@@ -426,6 +463,11 @@ not rewritten after the review.
     visible.
   - **(c) Materials as indices into texture arrays now** (one draw per mesh level whatever the material): the step
     milestone 10's indirect draws need, taken before there is a measured reason.
+  - **The scene's own objects** (planner review: a trade-off, not the implementer's choice): **(α)** the cubes and the
+    capsule move to the instanced path, one instance each: one mesh path and shader, fog and `L` in one place, and
+    milestones 3 to 8's tests of the cubes, boxes, MSAA, far cube and character run through it (about 8 tests, which
+    must still pass unchanged); **(β)** they keep today's per-object path, two mesh paths side by side.
+  - **Recommendation for the scene's objects** (added after the planner review): **(α)**, one path to keep right.
   - **Recommendation: (a)**: per-prop levels and culling, the CPU cost measured against the frame (milestone 8's
     selection runs a few hundred nodes); binding stays per material until milestone 10 decides arrays or bindless
     with GPU culling.
@@ -433,8 +475,9 @@ not rewritten after the review.
   - **Owner's choice**: pending.
 - **D13. ECS for the client's scene** [open] (PLAN 5: "when the scene grows (milestones 9, 10 or 15), only if it
   measurably helps; standalone `bevy_ecs` or `hecs`").
-  - **(a) Not now**: props are plain arrays per loaded cell (struct of arrays: kinds, positions, rotations, scales)
-    owned by the streamer's cell, read by `scene::props`; the client's scene stays plain structs.
+  - **(a) Not now**: props are plain arrays per loaded cell (struct of arrays: kinds, positions, rotations, scales),
+    their type `rol-world`'s decoded props section or a `scene` type, held by the streamer's cell and handed to
+    `scene::props` by `app` (never `app` types read by `scene`: planner review); the client's scene stays plain structs.
   - **(b) An ECS now** (`hecs` or `bevy_ecs`): a new dependency for data that is static per cell and processed in one
     pass, which arrays already serve.
   - **Recommendation: (a)**, revisited with milestone 15's characters and mirrors.
@@ -469,21 +512,32 @@ not rewritten after the review.
     nothing; the client keeps decoding PNG one milestone longer.
   - **(c) Also keep the region in the client** (item 2), the client's generator writing the props section: the
     cooker handles meshes only; the generator moves later.
+  - **(d) Split into two milestones** (planner review): milestone 9 the cooker, the region, glTF and instanced props
+    drawn at level 0; the next the LOD chain (the simplifier), the scatter at scale and the handles. Each ends in
+    something visible, but the roadmap's milestones 10 to 24 are renumbered with every note naming them (the spec
+    checker takes whole numbers only, milestone 8's D12).
+  - With (b), the cooked texture criterion and "`rol-client` does not depend on `png`" leave this milestone's
+    criteria (planner review).
   - **Recommendation: (a)**: with the recommendations above (no compression, no normal maps, our own container) the
     textures' part is small, and it is what lets `png` leave the client; the stopping rule keeps (b) available if the
     props run long.
   - **Expert view** (`game-architect`, 2026-12-24): **change to (b), moving item 6 out of this milestone**: with D7 (a) the props are flat-colored and **need no texture**, so item 6 serves only the scene's 6 textures and changes no visible pixel; the milestone already has two crates, a cooker, the generator's move, a glTF reader, our own simplifier (the largest risk), a format version, handles, asset jobs, an instanced pipeline, culling and LOD, more than milestone 8; and cooked textures belong with what follows them (BC, mipmaps preserving alpha coverage, per-level storage for streaming). Where: the first item of milestone 10, or a small milestone of its own ("cooked and compressed textures") before it, which the owner decides (a new milestone renumbers the roadmap). If the owner keeps (a), the stopping rule needs a checkable trigger (for example "when step 4 is done"): "if the steps overrun" does not say against what. **Build order**: swap steps 4 and 5, since step 4 would draw about 8 000 props through the old path (a uniform and a draw per object): (1) the crates and the cooker writing the region; (2) one glTF prop at a fixed spot, already through the instanced pipeline (the cube and the capsule moved to it); (3) the scatter, loading with the cells, the handles, culling and the overlay's numbers (the milestone's visible result); (4) the LOD chain with its selection and `L`; (5) the textures, if they stay. The simplifier is pure and testable without a GPU, so it can be written early alongside and wired in at step 4.
   - **Owner's choice**: pending.
-
 - **D17. Who owns the test region's description once the generator moves** [open] (raised by the expert review;
   scope item 2). The generator imports `crate::scene::TerrainDescription`, `crate::render::terrain::LAYER_COUNT` and
-  the layers' keys from `scene` (`app/generated_terrain.rs`, `app/generated_textures.rs`), and the client cannot
-  depend on `rol-assets` (D1, D2).
+  the layers' keys from `scene` (`app/generated_terrain.rs`); the texture generator imports the scene's texture keys
+  (`GROUND_TEXTURE`, `TEST_TEXTURE`, `TILES_TEXTURE`, `DIRT_TEXTURE`, `MOSS_TEXTURE`, `ROCK_TEXTURE`) and
+  `render::texture::{decode_png, encode_png}` (`app/generated_textures.rs`; planner review); and the client cannot
+  depend on `rol-assets` (D1, D2). `LAYER_COUNT` is really the splat section's channel count, a fact of the cell
+  format that belongs in `rol-world` (planner review); `decode_png` and `encode_png` go to `rol-assets` (D1's expert
+  view).
   - **(a) The cooker owns it**, and the manifest (version 2) carries what the client needs: the layers' keys (it
     already does), their repeat lengths, the horizon map's stride and the prop table (D9). The client reads the
-    region's description from the manifest instead of a constant.
+    region's description from the manifest instead of a constant; the scene's texture keys stay the client's (the
+    scene names them) and the cooker cooks every texture under `assets/textures/` by its key, so neither needs the
+    other's constants.
   - **(b) Duplicated constants** in the client and the cooker, with a test that they are equal.
-  - **Recommendation: (a)**: one owner, the client a reader of data, as CONVENTIONS 4 wants; a test of equal
+  - **Drafter's recommendation** (written after the expert raised it): **(a)**: one owner, the client a reader of data, as CONVENTIONS 4 wants; a test of equal
     constants only notices a divergence after it is written twice.
   - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**.
   - **Owner's choice**: pending.
@@ -495,7 +549,8 @@ not rewritten after the review.
     level, submesh).
   - **(b) One cooked mesh per glTF primitive**, a prop kind listing several meshes: simpler files, but the
     simplifier cannot see across the border between materials, which may open gaps there, and more draws per prop.
-  - **Recommendation: (a)**, for the reasons the expert gives.
+  - **Drafter's recommendation** (written after the expert raised it): **(a)**: the simplifier sees the whole prop,
+    and a tree is one group of draws per material instead of a list of meshes.
   - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**.
   - **Owner's choice**: pending.
 - **D19. The cooked mesh's index width and vertex layout** [open] (raised by the expert review; D5). Today `MeshData`
@@ -504,7 +559,7 @@ not rewritten after the review.
     the cooker choosing `u16` when it fits: almost free now, and tangents, vertex colors or quantization (D5) become a
     layout value and a re-cook.
   - **(b) `u16` and one layout only**, a new format version when milestone 10 needs more.
-  - **Recommendation: (a)**: two header fields now spare a format change in the next milestone.
+  - **Drafter's recommendation** (written after the expert raised it): **(a)**: two header fields now spare a format change in the next milestone.
   - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**.
   - **Owner's choice**: pending.
 - **D20. How a prop sits on a slope** [open] (raised by the expert review; scope item 7; the criterion "a pixel just
@@ -512,10 +567,12 @@ not rewritten after the review.
   floats about 70 cm to 1 m on its downhill side.
   - **(a) Bases authored below the origin**, with a burying depth per kind as data (D7's generator models trunk roots
     and buried rocks).
-  - **(b) y at the lowest height under the prop's footprint**, computed when cooking.
+  - **(b) y at the lowest height under the prop's footprint**, computed when cooking: it ties each cell's bytes to
+    the prop meshes' footprints, so a cell goes stale whenever a mesh changes, the coupling D9's expert view rejects
+    for the props' box (planner review).
   - **(c) Aligned to the ground's normal** (rocks only).
-  - **Recommendation: (a)**, with (b) for rocks only if they still float, as the expert says; (c) tilts trees, which
-    grow upright.
+  - **Drafter's recommendation** (written after the expert raised it): **(a)**, with (b) for rocks only if they still
+    float; (c) tilts trees, which grow upright.
   - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**, with (b) only for rocks if they
     still float.
   - **Owner's choice**: pending.
@@ -528,9 +585,12 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 
 - Seen from a fixed view over the region (for example the overview), the pixels at the projected centers of a set
   of props read from the cooked cells (chosen in front of the terrain, a stated margin from their silhouettes) show
-  the prop's material color lit and fogged as the CPU twins say, not the terrain's; a pixel just below a prop's
-  base, where the ground is in front, shows terrain: props are drawn where their cell says, standing on the ground. `[accept: acceptance_props_stand_where_placed]`
-- A prop drawn alone at a fixed distance with its level forced to k and to k + 1 (for each pair of the test tree's
+  the prop's material color within a stated range of lighting (between its ambient and fully lit colors), with the
+  fog's CPU twin applied, not the terrain's color (or, more strictly, the pixel's ray cast on the CPU against the
+  selected level's triangles gives the normal to light it with); the projection of a ground point a stated distance in
+  front of each prop, towards the camera, shows terrain: props are drawn where their cell says, standing on the ground
+  (planner review). `[accept: acceptance_props_stand_where_placed]`
+- A prop drawn alone at a fixed distance with its level forced to k and to k + 1 (the test-only setup of item 11) (for each pair of the test tree's
   levels, at the distance where the selection switches between them): the two images differ in under a stated share
   of the prop's pixels (for example 2%) beyond a color tolerance, so switching at the selection's distance is barely
   visible. `[accept: acceptance_prop_levels_switch_unnoticed]`
@@ -552,8 +612,9 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   version and round-trips; bad bytes are refused with descriptive errors (magic, version, truncated, sizes, an index
   out of range, a level's offset outside the file); an unknown section is skipped. `[check: cooked format tests]`
 - glTF import (D3): the test props' `.glb` files cook to the expected vertex and index counts, bounds and materials;
-  a node's transform is applied; a missing normal, a non-triangle primitive, a JPEG image and a mesh too large for its
-  index type are refused naming the file; skipped features are logged. `[check: gltf import tests]`
+  a node's transform is applied, a mirrored node's winding reversed; a non-triangle primitive and a JPEG image are
+  refused naming the file, and so are a missing normal (per D3's sub-choice) and a mesh too large for `u16` indices
+  (unless D19 (a)); skipped features are logged. `[check: gltf import tests]`
 - The LOD chain (D4): each level has fewer triangles than the one before (about the ratio set), down to the floor;
   each level's recorded error is at least the distance between its surface and level 0's, measured by sampling in
   both directions (on the test props and on simple shapes: a subdivided plane simplifies to two triangles with error
@@ -564,32 +625,34 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 - Cooking (D2): the cooked cells' heights and splat payloads and the horizon map's are byte for byte what milestone
   8's generator wrote (the headers carry a new source stamp, which changes with the scatter rules too: expert review),
   plus the props section; the same sources give the same bytes; only stale outputs are cooked again (a changed source,
-  new scatter rules, a new cooker version); the client fails its startup naming the cook command when a cooked file is missing or of
-  another version. `[check: cooker tests]`
-- The test props (D7): the committed `.glb` files equal the generator's output, and each is listed in
-  `assets/README.md`. `[check: generated props tests]`
-- Cooked textures (D6): a cooked texture's levels equal milestone 4's builder's for the same PNG (sRGB and linear),
+  new scatter rules, a new cooker version); per D2, the client fails its startup naming the cook command when the
+  manifest, the horizon map or a spawn cell is missing or of another version (scope item 2's failure policy).
+  `[check: cooker tests]`
+- The test props (D7): the committed `.glb` files equal the generator's output (on the three platforms with D7 (a):
+  correctly rounded operations only), and each is listed in `assets/README.md`. `[check: generated props tests]`
+- Cooked textures (D6; unless D16 (b) or D6 (d)): a cooked texture's levels equal milestone 4's builder's for the same PNG (sRGB and linear),
   each level readable alone from its offset; the scene and the terrain's layers load from cooked textures, a missing
   or bad one becoming the fallback checkerboard with the error naming its file. `[check: cooked texture tests]`
 - Placing props (D8, D9): the scatter is deterministic and each cell's props depend only on world positions (a cell
-  cooked alone equals the same cell cooked with its neighbors); every prop stands at `height(x, z)` of its cell and
-  belongs to the cell holding its position; the rules hold (each kind only where its rule allows it, none on the flat
+  cooked alone equals the same cell cooked with its neighbors); every prop's origin is at `height(x, z)` of its cell
+  (its base sitting as D20 says, its height written in the section) and belongs to the cell holding its position; the rules hold (each kind only where its rule allows it, none on the flat
   test area or at the spawn); the density over the region is within a tolerance of the rules' data; the props section
   round-trips and is skipped by a reader that does not want it. `[check: prop placement tests]`
 - Handles (D10): two users of a key share one asset; the asset is freed (in the prepare phase) only when the last
   user releases it; a material keeps its textures until it is freed; a failed asset is logged naming its file and
   never freed twice; ids are never reused; a cell's props appear once their assets are ready, and a capture waits for
-  them. `[check: asset handle tests]`
+  them; the assets that finish loading are registered by priority, at most the cap per frame, and the window never
+  waits for them (planner review). `[check: asset handle tests]`
 - The selection (D11, D12), without a GPU: props outside the frustum are not drawn (whole cells first, then single
   props, a prop whose box reaches into the view from a neighbor cell kept); each drawn prop's level is the finest whose
-  error projects under the threshold, with the hysteresis; beyond a kind's draw distance a prop is not drawn; the
-  instances come grouped by (mesh, level, material) in a deterministic order; no allocation per frame once warmed up. `[check: prop selection tests]`
+  error projects under the threshold, switching as D11 says; beyond a kind's draw distance (per D11) a prop is not
+  drawn; the instances come grouped by (mesh, level, material) (per submesh with D18 (a)) in a deterministic order; no allocation per frame once warmed up. `[check: prop selection tests]`
 - With the spawn's character view, the props drawn, their triangles and draw calls are under stated budgets (for
   example under 300 000 triangles and 50 draw calls for the props), recorded in the pull request. `[check: prop budget test]`
 - Every new and changed shader validates with naga, and the new instance struct matches its WGSL layout. `[check: shader and layout tests]`
 - `L` and `--lod-tint` tint the props too; the overlay shows the props drawn per level, the instances culled and the
   props' assets' memory. `[check: prop tint and overlay text tests]`
-- `rol-client` does not depend on `rol-assets` or `png`; the cooked formats' crate (D1) depends on nothing heavier
+- `rol-client` does not depend on `rol-assets` (with D1 (b) and D2 (a) or (c)) or on `png` (unless D16 (b) or D6 (d)); the cooked formats' crate (D1) depends on nothing heavier
   than `glam` and `bytemuck`; `rol-assets` never on the renderer; the client's new code respects the layers (the
   selection in `scene`, no wgpu there). `[check: cargo xtask arch]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
@@ -606,12 +669,14 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 
 - Cooked formats: round trips of a mesh with several levels, a material and a texture with its mip levels; every
   refusal with its error; an unknown section skipped; a level read alone from its offset.
-- glTF import: the test props cooked (counts, bounds, materials); a node hierarchy's transforms; each refusal
-  (missing normal, points or lines, JPEG, too many vertices) naming the file; a skipped animation logged.
+- glTF import: the test props cooked (counts, bounds, materials, submeshes per D18); a node hierarchy's transforms,
+  a mirrored node; each refusal (points or lines, JPEG, and per D3 and D19 a missing normal and too many vertices)
+  naming the file; a skipped animation logged.
 - Simplifier: the triangle ratio per level and the floor; the error bound against level 0 measured by sampling;
   a flat subdivided plane collapsing with error 0; borders and UV seams kept; winding kept; determinism.
-- Cooker: the region's payloads equal milestone 8's (the moved `the_cooked_test_region_decodes_to_the_generator_samples`
-  and the horizon map's tests); same sources, same bytes; the up-to-date check by stamps; the client's startup error
+- Cooker: the region's payloads equal milestone 8's digests, recorded before the generator moves (scope item 2;
+  the moved `the_cooked_test_region_decodes_to_the_generator_samples` and the horizon map's tests alone would compare
+  the generator with itself); same sources, same bytes; the up-to-date check by stamps; the client's startup error
   naming the command; the tests cook once per process through the dev-dependency.
 - Generated props: the committed `.glb` files equal the generator's output (and the ignored test that rewrites
   them); `every_asset_is_listed_with_its_source_and_license` covers `assets/props/`.
@@ -621,13 +686,15 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   rule; each rule; the excluded areas; density within a tolerance; the props section's round trip, refusals and skip;
   the manifest version 2's prop table.
 - Handles: sharing by key, counts, freeing in prepare, a material's textures, failure, ids never reused, the partial
-  cell (D10 (i) or (ii)), a capture waiting for props.
+  cell (D10 (i) or (ii)), a capture waiting for props, registration by priority under the cap, the window never
+  waiting.
 - Selection: frustum culling by cell and by prop (a prop reaching over a border), the level from the projected
-  error with hysteresis, the draw distance, grouping and order, determinism, no allocation once warmed up, the
+  error with D11's switching rule, the draw distance, grouping and order, determinism, no allocation once warmed up, the
   triangle and draw call budget at the spawn.
 - Shaders and layouts: naga validation of the instanced mesh shader; `assert_vertex_inputs_match` for the instance
   struct.
-- Overlay and keys: `L`'s tint reaching the props; the overlay's new lines; `--no-props` (or its equivalent).
+- Overlay and keys: `L`'s tint reaching the props; the overlay's new lines; `--no-props` (or its equivalent); the
+  test-only setup drawing one prop with its level forced.
 - Architecture: the new rules (client never on `rol-assets` or `png`; the formats' crate's forbidden list).
 
 `cargo xtask accept` (GPU; each renders offscreen at a fixed frame and size, like milestones 3 to 8):
@@ -657,7 +724,11 @@ assets and loading states; freeing GPU data only in the prepare phase; a texture
 level apart (what mip streaming needs); GPU block compression (BC1 to BC7: why the GPU samples compressed blocks
 directly, and what it costs in quality) whatever D6 chooses; scattering by rules on a jittered grid, and why each
 candidate must depend only on world positions; build scripts and why a C++ dependency matters for linting other
-platforms (D4); Cargo features and dev-dependencies (what the architecture check sees and what it does not).
+platforms (D4); Cargo features and dev-dependencies (what the architecture check sees and what it does not). Also,
+depending on the answers: the two-way Hausdorff distance (measuring a level's error, D4); half-edge collapses and the
+link condition (D4); mirrored transforms, a negative determinant flipping the winding, and normals transformed by the
+inverse transpose (D3); Cargo profiles, dev against release and `opt-level` per package (D2); storing mip levels
+smallest first (D6).
 
 ## Notes for the plan
 
@@ -665,8 +736,9 @@ Questions for later milestones and notes for later specs, moved into `docs/PLAN.
 request.
 
 - **Note for milestone 10 (HLOD, impostors, foliage)**: props beyond the loaded ring are not drawn until HLOD; a
-  cell's HLOD can merge its props' coarsest levels (the cooker has them), and lives **outside** the cell's file (a
-  file of its own, or per cluster), since it is used exactly when the cell is not loaded (expert review); the props'
+  cell's HLOD can merge its props' coarsest levels (the cooker has them), and the expert recommends it live
+  **outside** the cell's file (a file of its own, or per cluster), since it is used exactly when the cell is not
+  loaded (a question for milestone 10's spec); the props'
   pop at the ring's edge (D11) ends there; alpha-tested foliage needs mipmaps that preserve alpha coverage (milestone
   4's note) and, with 4x MSAA, alpha-to-coverage, which also gives a dithered LOD cross-fade; a memory budget for
   props' assets, where "a count of zero = evictable" becomes an LRU under that budget (D10, expert review); GPU
@@ -678,7 +750,7 @@ request.
   for the main view, as the terrain's note already says.
 - **Note for milestone 12 (server)**: the server's cell reader skips the props section (D9), as it skips the splat
   map; if it ever cooks its own cells, the positions match the client's because the scatter uses only correctly
-  rounded operations (D8, expert review); `cargo-deny` with the server's dependencies if D15 (b).
+  rounded operations (with D8's expert adjustment, if the owner takes it); `cargo-deny` with the server's dependencies if D15 (b).
 - **Note for milestone 14 (combat, A*)**: props are not obstacles yet; the A* grid may mark the squares under props
   (trees, rocks) as blocked, and the walking rule may need them too, both read from the props section; props then
   need a stable identity (an index per cell; expert review).
@@ -688,5 +760,5 @@ request.
 - **Note for milestone 19 (editor)**: the scatter rules (D8) are the seed of the rule-based vegetation; editing a
   cell re-scatters its props, which changes their indices, so a prop moved by hand is a per-cell override with a
   stable identity, not an index (expert review).
-- **Note for milestone 24 (packages), from the expert review**: asset jobs read bytes through an `AssetSource` trait
-  (D10), the seam for packages, as `CellSource` is for cells.
+- **Note for milestone 24 (packages), from the expert review**: if asset jobs read bytes through an `AssetSource`
+  trait (D10's expert view), it is the seam for packages, as `CellSource` is for cells.
