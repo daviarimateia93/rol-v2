@@ -554,7 +554,18 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
     in the selection.
   - **Recommendation: (b)**: it keeps milestone 7's reasoning (a missing cell looks missing, consistent with the
     walking rule and the server) for one test and a few lines.
-  - **Expert view**: not asked (raised by the planner review after the expert review).
+  - **Expert view** (`game-architect`, 2026-12-24, asked after the planner raised it): **change to (a)**. Milestone 7
+    rejected *invented* ground (flat at 0, a cliff the walking rule cannot see). The horizon map is real data,
+    written from world positions and exact at every 8th sample, so drawing it hides nothing false. (b) does not
+    remove "drawn, but no ground": cells still loading or over the budget are drawn from the horizon map too, and
+    the character stops at their edge. `Failed` is forgotten when the cell leaves the ring (`drop_cell`), so with
+    (b) the hole appears only as the character approaches. Once the server has the cell (milestone 12), remote
+    characters would walk over a hole. (a) costs a lasting crack along that cell's edges (item 7 must say so); the
+    failure stays visible in the log and, if wanted, through `C` (a third state in `CellShown`, milestone 7's
+    follow-up). Also found: the spec does not say what happens if the horizon map itself is missing or bad (item
+    3); the natural answer is to fail the startup with an error naming its file, as a missing spawn cell does
+    (one line and a test). Whatever D15's answer, PLAN 2's "drawn as missing" row and `app::streaming`'s module
+    comment change with it.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
