@@ -28,6 +28,7 @@ pub use context::{GpuContext, WindowSurface};
 pub use image::Image;
 pub use lines::LineVertex;
 pub use material::{Material, MaterialId, Registrar, TextureId};
+pub use mesh::{Bounds, MeshData, MeshId, transformed_bounds};
 // the plain-data id bookkeeping, a `Registrar` for tests without a GPU
 #[cfg(test)]
 pub use material::Registry;

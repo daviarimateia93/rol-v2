@@ -2,9 +2,13 @@
 //!
 //! For now the test scene: one cell of terrain (milestone 5), the cubes of milestone 2
 //! standing on its flat area, a spinning cube 8 km from the origin (the far-origin view),
-//! their debug shapes, and the cameras that look at them. Later this is where the visual
-//! mirrors of server entities and the character's camera live. No GPU types here: the
-//! scene hands plain render data ([`MeshInstance`], [`TerrainInstance`]) to the renderer.
+//! the character walking on the ground and its chase camera (milestone 6), their debug
+//! shapes, and the cameras that look at them. Later this is where the visual mirrors of
+//! server entities live. No GPU types here: the scene hands plain render data
+//! ([`MeshInstance`], [`TerrainInstance`]) to the renderer.
+//!
+//! Its shapes are a **mesh table**, like the material table: the cube (mesh 0) and the
+//! character's capsule (mesh 1), registered by the application layer in that order.
 //!
 //! What each object looks like is a row of the scene's **material table**: a
 //! texture named by its asset key, a tint and a UV scale. An object names its
@@ -17,16 +21,21 @@
 //! for the same time.
 
 pub mod camera;
+pub mod character;
 pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};
 use rol_world::Heightmap;
 
-pub use camera::{Cameras, OrbitCamera, ViewMode};
+pub use camera::{Cameras, ChaseCamera, OrbitCamera, ViewMode};
+pub use character::Character;
 pub use terrain::TerrainDescription;
 
 use crate::debug::DebugLines;
-use crate::render::{Lighting, MaterialId, MeshInstance, TerrainId, TerrainInstance};
+use crate::render::{
+    Bounds, Lighting, MaterialId, MeshData, MeshId, MeshInstance, TerrainId, TerrainInstance,
+    transformed_bounds,
+};
 
 // Indices into `Scene::objects`, and into `Scene::materials` (one material each). The
 // slab of milestones 2 to 4 is gone: the terrain is the ground now.
@@ -35,6 +44,13 @@ pub const PILLAR: usize = 1;
 pub const SPINNING_CUBE: usize = 2;
 pub const FAR_CUBE: usize = 3;
 const OBJECT_COUNT: usize = 4;
+/// The character's material: the row after the objects'.
+pub const CHARACTER_MATERIAL: usize = OBJECT_COUNT;
+
+/// The mesh table's rows: the 2 m cube every test object is made of, and the character's
+/// capsule.
+pub const CUBE_MESH: MeshId = MeshId::from_index(0);
+pub const CAPSULE_MESH: MeshId = MeshId::from_index(1);
 
 // Texture asset keys: logical names, resolved to files by the application layer.
 /// The terrain's first layer (milestone 4's ground texture).
@@ -56,6 +72,9 @@ pub const SPHERE_COLOR: Vec3 = Vec3::new(0.2, 0.9, 1.0);
 pub const BURIED_CUBE_COLOR: Vec3 = Vec3::new(0.80, 0.55, 0.30);
 pub const FAR_CUBE_COLOR: Vec3 = Vec3::new(0.15, 0.65, 0.70);
 pub const SPINNING_CUBE_TINT: Vec3 = Vec3::new(0.85, 0.25, 0.20);
+/// The character's capsule: a violet no terrain layer, test object or debug shape has, so
+/// the acceptance tests can find it.
+pub const CHARACTER_COLOR: Vec3 = Vec3::new(0.45, 0.15, 0.95);
 
 /// One row of the material table: what a surface is made of. The texture is named
 /// by its asset key (the renderer never sees keys); `None` is a flat color, the tint.
@@ -98,10 +117,16 @@ pub const TERRAIN: TerrainId = TerrainId::from_index(0);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     /// While the scene is this simple it holds render data directly, and the
-    /// frame's extract step only borrows it (docs/CONVENTIONS.md, section 7.1).
+    /// frame's extract step only borrows it (docs/CONVENTIONS.md, section 7.1). Only the
+    /// test cubes: the character is not one of them (the debug boxes and the acceptance
+    /// tests treat every object as a cube).
     pub objects: Vec<MeshInstance>,
     /// The material table: a `MaterialId` is an index into it.
     pub materials: Vec<MaterialDescription>,
+    /// The mesh table: a `MeshId` is an index into it.
+    pub meshes: Vec<MeshData>,
+    /// The character walking on the ground (milestone 6).
+    pub character: Character,
     /// What the cell of terrain is made of; loaded by the application at startup.
     pub terrain: TerrainDescription,
     /// The cell's heights: flat until the application loads the heightmap. The mouse
@@ -116,6 +141,7 @@ impl Default for Scene {
     fn default() -> Self {
         // one material per object, at the same index
         let mut objects: [MeshInstance; OBJECT_COUNT] = std::array::from_fn(|index| MeshInstance {
+            mesh: CUBE_MESH,
             model: Mat4::IDENTITY,
             material: material_id(index),
         });
@@ -138,11 +164,19 @@ impl Default for Scene {
         materials[FAR_CUBE] = MaterialDescription::flat(FAR_CUBE_COLOR);
 
         let terrain = TerrainDescription::test_cell();
+        let ground = terrain.flat_ground();
+        let mut materials = materials.to_vec();
+        materials.push(MaterialDescription::flat(CHARACTER_COLOR));
         let mut scene = Self {
             objects: objects.to_vec(),
-            materials: materials.to_vec(),
+            materials,
+            meshes: vec![
+                MeshData::cube(),
+                MeshData::capsule(character::CHARACTER_HEIGHT, character::CHARACTER_RADIUS),
+            ],
+            character: Character::spawn(&ground),
             terrain,
-            ground: terrain.flat_ground(),
+            ground,
             terrains: vec![TerrainInstance {
                 terrain: TERRAIN,
                 corner: terrain.corner_position(),
@@ -175,12 +209,17 @@ impl Scene {
         self.objects[FAR_CUBE].model = spinning(FAR_CUBE_CENTER, 1.0, seconds);
     }
 
+    /// The world-space bounding box of an instance of one of the scene's meshes.
+    pub fn bounds(&self, instance: &MeshInstance) -> Bounds {
+        transformed_bounds(instance.model, self.meshes[instance.mesh.index()].bounds())
+    }
+
     /// This frame's debug shapes: axes at the origin, a box around each cube and a
     /// sphere around the spinning one.
     pub fn draw_debug(&self, lines: &mut DebugLines) {
         lines.axes(Vec3::ZERO, AXES_LENGTH);
         for object in &self.objects {
-            let (min, max) = cube_bounds(object.model);
+            let (min, max) = self.bounds(object);
             lines.aabb(min, max, BOX_COLOR);
         }
         // a cube's corners are sqrt(3) from its center
@@ -193,6 +232,7 @@ impl Scene {
 }
 
 /// The 8 corners of the 2 m cube in object space.
+#[cfg(test)]
 pub fn cube_corners() -> [Vec3; 8] {
     std::array::from_fn(|i| {
         Vec3::new(
@@ -203,15 +243,11 @@ pub fn cube_corners() -> [Vec3; 8] {
     })
 }
 
-/// The axis-aligned bounding box (min, max) of the cube transformed by `model`.
+/// The axis-aligned bounding box (min, max) of the cube transformed by `model`: the
+/// cube mesh's own bounds, moved ([`Scene::bounds`] for any mesh).
+#[cfg(test)]
 pub fn cube_bounds(model: Mat4) -> (Vec3, Vec3) {
-    cube_corners()
-        .iter()
-        .map(|&corner| model.transform_point3(corner))
-        .fold(
-            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
-            |(min, max), point| (min.min(point), max.max(point)),
-        )
+    transformed_bounds(model, (Vec3::NEG_ONE, Vec3::ONE))
 }
 
 #[cfg(test)]
@@ -298,6 +334,32 @@ mod tests {
                 "{index}: {center}"
             );
         }
+    }
+
+    /// Changed by design (milestone 6): the character's flat material is the last row.
+    /// The mesh table is the cube then the capsule, every object names a mesh of it, and a
+    /// mesh's bounds are the box of its vertices.
+    #[test]
+    fn meshes_are_the_cube_then_the_capsule() {
+        let scene = Scene::default();
+        assert_eq!(scene.meshes.len(), 2);
+        assert_eq!(scene.meshes[CUBE_MESH.index()], MeshData::cube());
+        assert!(scene.objects.iter().all(|object| object.mesh == CUBE_MESH));
+        for object in &scene.objects {
+            assert_eq!(scene.bounds(object), cube_bounds(object.model));
+        }
+        let (min, max) = scene.meshes[CAPSULE_MESH.index()].bounds();
+        let size = max - min;
+        assert!(
+            (size - Vec3::new(0.7, 1.8, 0.7)).abs().max_element() < 1e-5,
+            "{size}"
+        );
+        assert!(min.y.abs() < 1e-6, "its base is at the origin");
+        assert_eq!(
+            scene.materials[CHARACTER_MATERIAL],
+            MaterialDescription::flat(CHARACTER_COLOR)
+        );
+        assert_eq!(scene.materials.len(), CHARACTER_MATERIAL + 1);
     }
 
     #[test]

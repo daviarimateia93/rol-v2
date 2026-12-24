@@ -16,6 +16,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
+use super::mesh::{Bounds, MeshData, MeshId};
 use super::terrain::{TerrainData, TerrainId};
 use super::texture::TextureData;
 
@@ -78,14 +79,17 @@ impl MaterialUniform {
     }
 }
 
-/// Hands out texture and material ids and remembers the materials. The renderer
-/// keeps one next to its GPU resources; the ids are indices into both.
+/// Hands out texture, material, terrain and mesh ids and remembers the materials and
+/// each mesh's bounding box. The renderer keeps one next to its GPU resources; the ids
+/// are indices into both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registry {
     texture_count: u32,
     white: TextureId,
     materials: Vec<Material>,
     terrain_count: u32,
+    /// The bounding box of each registered mesh, in object space, by id.
+    mesh_bounds: Vec<Bounds>,
 }
 
 impl Default for Registry {
@@ -96,6 +100,7 @@ impl Default for Registry {
             white: TextureId(0),
             materials: Vec::new(),
             terrain_count: 0,
+            mesh_bounds: Vec::new(),
         }
     }
 }
@@ -135,6 +140,18 @@ impl Registry {
         self.materials.get(id.index())
     }
 
+    /// Registers a mesh by its bounding box and gives its id.
+    pub fn push_mesh(&mut self, bounds: Bounds) -> MeshId {
+        let id = MeshId::from_index(self.mesh_bounds.len() as u32);
+        self.mesh_bounds.push(bounds);
+        id
+    }
+
+    /// A registered mesh's bounding box, in object space.
+    pub fn mesh_bounds(&self, id: MeshId) -> Option<Bounds> {
+        self.mesh_bounds.get(id.index()).copied()
+    }
+
     #[cfg(test)]
     pub fn material_count(&self) -> usize {
         self.materials.len()
@@ -146,13 +163,14 @@ impl Registry {
     }
 }
 
-/// Takes textures, materials and terrains and gives their ids back: the renderer, which
-/// also uploads them to the GPU, or a bare [`Registry`], which only counts. Code that
-/// registers through this trait can be tested without a GPU.
+/// Takes textures, materials, terrains and meshes and gives their ids back: the renderer,
+/// which also uploads them to the GPU, or a bare [`Registry`], which only counts. Code
+/// that registers through this trait can be tested without a GPU.
 pub trait Registrar {
     fn add_texture(&mut self, texture: &TextureData) -> TextureId;
     fn add_material(&mut self, material: Material) -> MaterialId;
     fn add_terrain(&mut self, terrain: &TerrainData) -> TerrainId;
+    fn add_mesh(&mut self, mesh: &MeshData) -> MeshId;
 }
 
 impl Registrar for Registry {
@@ -166,6 +184,10 @@ impl Registrar for Registry {
 
     fn add_terrain(&mut self, _terrain: &TerrainData) -> TerrainId {
         self.next_terrain_id()
+    }
+
+    fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
+        self.push_mesh(mesh.bounds())
     }
 }
 
@@ -226,6 +248,24 @@ mod tests {
             .expect("exists");
         assert_eq!(second.tint, Vec3::ONE);
         assert!(registry.material(MaterialId::from_index(3)).is_none());
+    }
+
+    #[test]
+    fn mesh_ids_follow_registration_order_and_keep_their_bounds() {
+        let mut registry = Registry::default();
+        let cube = registry.add_mesh(&MeshData::cube());
+        let capsule = registry.add_mesh(&MeshData::capsule(1.8, 0.35));
+        assert_eq!(
+            (cube, capsule),
+            (MeshId::from_index(0), MeshId::from_index(1))
+        );
+        assert_eq!(
+            registry.mesh_bounds(cube),
+            Some((glam::Vec3::NEG_ONE, glam::Vec3::ONE))
+        );
+        let (_, top) = registry.mesh_bounds(capsule).expect("registered");
+        assert!((top.y - 1.8).abs() < 1e-6);
+        assert_eq!(registry.mesh_bounds(MeshId::from_index(2)), None);
     }
 
     #[test]

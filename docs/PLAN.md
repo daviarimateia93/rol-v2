@@ -1,7 +1,12 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-18 (milestone 5 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 5 done** (one 256 m cell of terrain from a 16-bit heightmap, lit by normals from its
+Last updated: 2026-12-21 (milestone 6 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 6 done** (the first playable version, without a network: the `rol-sim` crate with a
+50 ms tick and the walking rule as a functional core, a capsule that walks in a straight line to where you click on
+the ground, following it and stopping before ground steeper than 45°, drawn between its last two ticks by a fixed
+step with an integer `Duration` accumulator; a ROSE-style chase camera that pulls in when a hill gets in the way;
+click versus drag on the left button; mesh ids in the renderer; a slope query in `rol-world`), on top of milestone 5
+(one 256 m cell of terrain from a 16-bit heightmap, lit by normals from its
 heights and painted by four layers in a texture array blended by a splat map; the `rol-world` crate with
 `height(x, z)`, `normal(x, z)` and an exact, watertight raycast; the ground under the mouse marked and shown in
 the overlay; an overview of the cell; a backdrop behind the debug text), on top of milestone 4 (textures loaded
@@ -13,7 +18,7 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 6** (walking on the terrain; its spec is being drafted).
+Next: **milestone 7** (streaming cells in rings; its spec is being drafted).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -138,7 +143,12 @@ a loading screen, connected to the world through portals.
 | Movement sent as intent, not position | anti-cheat and reconciliation |
 | From BotW come **only the world and the visuals**; no climbing, gliding or elaborate character physics | ROSE-style movement (walk, run, click to walk) keeps authoritative movement simple |
 | ROSE-style controls: click on the ground to walk, drag to rotate the camera (telling clicks from drags), scroll to zoom, click on the target | it is the reference game; the old project already validated this flow |
-| **Chase camera**: follows the character (aiming at the head), never goes below the ground and moves closer when terrain gets in the way | like roseonline-like's `CollidableChaseCamera`, but querying the terrain height directly instead of casting rays against the mesh |
+| **Chase camera** (milestone 6, D7): follows the character (aiming at the head, 1.6 m), turned by dragging and zoomed by the wheel (2 to 30 m), never goes below the ground and moves closer when terrain gets in the way, by **one ray against the heightmap (`rol-world`) raised by 0.5 m**, never the drawn mesh; the eye moves along the line through the aim point (never lifted straight up), pulls in at once and goes back out at 10 m/s | like roseonline-like's `CollidableChaseCamera`, but with the exact heightmap raycast of milestone 5: one query covers a hill in between and low ground behind, and keeps the aim point at the image's center by construction (lifting the eye would move it off center). The margin keeps the near plane's corners (0.131 m from the eye at 16:9) out of slopes up to 48° |
+| **Walking** (milestone 6, D1, D2, D8, D9): kinematic, following the ground (no gravity); a straight line towards the `move_goal` at the character's own speed (5 m/s horizontal for a player), the same distance per tick in every direction; stops on ground steeper than **45°**, judged by the **drawn triangle's gradient** compared with tan² (no trigonometry), both ways; from steep ground a tick may only end walkable or not climb; the speed is an input of the rule | the smallest rule the server and milestone 14's A* grid can share exactly; the gradient is the plane `height(x, z)` lies on; `acos` could differ in its last bit between client and server; a character put on steep ground is never stranded and never climbs a cliff |
+| **Fixed step** (milestone 6): the client steps `rol-sim` at the server's 20 ticks per second from an integer `Duration` accumulator, at most 5 ticks per frame (the excess dropped and logged), and draws the character between its last two states (`from + (to - from) * alpha`, exact when standing still) at the ground's height; commands carry the tick they apply to; captures step 16 666 667 ns per frame (1/60 s rounded up), so ticks fall exactly on every third frame | the same rule everywhere and replays; integer time does not drift; the cap avoids the "spiral of death"; interpolating x and z and re-reading the height keeps the capsule on the ground between ticks |
+| **Clicks and drags** (milestone 6, D4): the left button does both, 4 logical pixels apart, acting on release; the goal is the ground point under the cursor at the press; the camera turns only once the threshold is crossed; leaving the window or losing focus cancels a press | what roseonline-like's `DragClickGuard` did; a shaky click never turns the view, and the chase camera moving between press and release cannot change the goal |
+| **A "character" view** (milestone 6, D5) is the window's start view and the first of `F` (character, main, overview, far); the character spawns at (9, 0, 13), outside the main view, and is not one of the scene's objects | milestones 3 to 5's acceptance tests stay unchanged; the developer views stay one key away |
+| **Meshes by id** (milestone 6, D6): `MeshId`s in registration order (the cube is mesh 0, the capsule mesh 1), a bounding box per mesh from its vertices, instances drawn grouped by mesh and material; the character is a CPU-built capsule (1.8 m × 0.35 m, origin at its feet) with a flat material | the step from one hard-coded cube to the cooker's many meshes (milestone 9) at a small cost; bounds for tests now and culling later; the origin at the feet as a skinned glTF character's |
 | Skill effects as data (a timeline of emitters, meshes, light, sound), particles on the GPU | GLB is not the right format for effects; CPU particles were a bottleneck in the old project |
 | Stylized visuals: forward rendering, shadows in few cascades, no global illumination, atmospheric sky and fog | fits one person's effort and the budget; it is BotW's visual path |
 | Colors in linear RGB in code; the sRGB surface converts on output | lighting only adds and multiplies correctly in linear space |
@@ -158,10 +168,10 @@ a loading screen, connected to the world through portals.
 | Crate | Role | Status |
 |---|---|---|
 | `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
-| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 5 |
+| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 6 |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules), `cargo xtask accept` (GPU acceptance tests) | in use |
-| `rol-world` | map and cell format, heights, the `height(x, z)` and `normal(x, z)` queries, the ground raycast, later streaming (no GPU, no file IO) | milestone 5 (one heightmap) |
-| `rol-sim` | shared deterministic rules: fixed-step movement, collision with the terrain, formulas | planned (milestone 6) |
+| `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries, the ground raycast, later streaming (no GPU, no file IO) | milestone 6 (one heightmap) |
+| `rol-sim` | shared deterministic rules (a functional core, `glam` and `rol-world` only, no `png`): the tick, walking on the ground, later formulas | milestone 6 (walking) |
 | `rol-assets` | cooker (glTF to the game format, LODs, HLOD), registry by id | planned (milestone 9) |
 | `rol-server` | the game domain (DDD with a rich model): spaces, aggregates, AoI, authoritative rules | planned (milestone 12) |
 | `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop | planned (milestone 12) |
@@ -365,14 +375,13 @@ and gets networking in phase 3.
       total). Measured on the M1 Pro, overview: in the window's overlay about 1 ms of GPU with mipmaps and 1.1 to
       1.5 ms without; offscreen 0.22 and 0.74 ms at 1280 × 720 (0.35 and 1.59 ms at 2560 × 1440); terrain memory computed from its sizes, about 4.6 MiB per cell
       (vertices 1.5 MiB, 32-bit indices 1.5 MiB, layers with mipmaps 1.3 MiB, splat map 0.25 MiB)
-- [ ] 6. **Walking on the terrain**: the `rol-sim` crate with a fixed step, a capsule that walks to where you
-      clicked, a ROSE-style chase camera following it without going through the ground (first playable
-      version, no networking).
-      *Notes from milestone 5*: ask the owner the maximum walkable slope (design, absent from `DESIGN.md`) and
-      choose between the triangle's flat normal and the smoothed normal (`rol_world::Heightmap::normal`) for
-      gameplay. The mouse ray already exists (`Viewpoint::ray_through_pixel`, `Heightmap::raycast`); clicking
-      on the ground is this milestone's. The orbit camera may still go through hills: keeping a camera above the
-      ground is the chase camera's job
+- [x] 6. **Walking on the terrain** (`docs/milestones/06-walking-terrain.md`): the `rol-sim` crate (a 50 ms tick,
+      commands tagged with their tick, walking as a functional core with a determinism test), the slope of the
+      drawn triangle in `rol-world`, a capsule that walks in a straight line to where you click and stops before
+      ground steeper than 45°, a fixed step with an integer accumulator and interpolation, a chase camera that
+      pulls in behind hills, click versus drag, mesh ids, `G` for the steep ground, `--character` and
+      `--walk-to`; 2 new GPU acceptance tests (15 in total). The default 30° pitch looks down too steeply for any
+      hill of the test cell to come between camera and character, so the hill's acceptance test looks from 20°
 
 ### Phase 2: large world (BotW + Unreal-style LOD)
 
@@ -391,6 +400,9 @@ and gets networking in phase 3.
       driving each cell's with `[t_min, t_max]`, carrying the "height above the ground" across cell borders as the
       cell's raycast carries it across squares, or a ray touching the ground exactly on a border could slip
       between two cells; the principle "`rol-world` interprets bytes, it never opens files" (D4)
+      *Notes from milestone 6*: walking across a cell's border needs a region-level height and slope query, and the
+      chase camera's ray the region-level raycast above; `rol-sim`'s step takes a `&Heightmap` and all its height
+      and slope queries go through one private function (`ground_at`), so the swap is in one place
       *Notes from milestone 4*: wgpu 31 has no sparse textures, so streaming a mip means recreating the texture
       with more (or fewer) levels and copying the existing ones (`copy_texture_to_texture`), or only limiting
       sampling with a view's `base_mip_level`; either way the material's bind group is rebuilt (there is one
@@ -426,17 +438,37 @@ and gets networking in phase 3.
 - [ ] 13. **Authoritative movement** with client-side prediction and reconciliation + AoI by cells; tests with
       simulated latency and loss.
       *Note from milestone 5*: the granularity of the area of interest is an open question (section 5)
+      *Notes from milestone 6*: the client steps `rol-sim` at the server's 20 ticks per second and draws one tick
+      behind by interpolation; prediction replays the unacknowledged commands (already tagged with their tick)
+      from the server's state with the same functions. The command sent is the `move_goal` (movement as intent);
+      the server checks the goal is on the ground and walkable with the same rule. Dropping time beyond the cap of
+      5 ticks per frame becomes resynchronizing with the server's tick; decide whether the authoritative state is
+      quantized every tick; measure the click-to-movement latency (release, plus up to one tick, plus one tick of
+      interpolation: up to about 200 ms). Bandwidth: an open question (section 5)
 - [ ] 14. **Combat against a monster**: click to target, auto-attack, health, death, a simple drop, basic AI with
       pathfinding (A* on a grid over the heightmap); a HUD with texts as localization keys, damage numbers and a
       selection circle (decal).
       *Note from milestone 5*: line of sight can use `rol-world`'s raycast (a segment: `[t_min, t_max]`)
+      *Notes from milestone 6*: the A* grid marks blocked squares with `rol-sim`'s slope rule (`is_walkable` on the
+      triangle's gradient), so monsters and players agree; a square is blocked if either of its triangles is
+      steep, more conservative than the player, which is acceptable. Monsters walk with the same function at
+      their own speed (`Movement` carries it). The game interface must take a click before it becomes a walk.
+      Whether players get pathfinding: an open question (section 5)
 
 ### Phase 4: looking like a game
 
-- [ ] 15. **Character** with GPU skinning, animation with events, equipment in sockets
+- [ ] 15. **Character** with GPU skinning, animation with events, equipment in sockets.
+      *Notes from milestone 6*: the capsule is replaced by the skinned character (mesh origin at the feet, as the
+      capsule's); the head height the camera aims at comes from the skeleton; facing and turning start here (the
+      server sends angles); the provisional numbers of `DESIGN.md` section 4 (speed, size, camera) are revisited
+      with the character's proportions (section 14); hide or fade the character when the chase camera pulls in
+      closer than about 1 m
 - [ ] 16. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals
 - [ ] 17. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
-      instanced items (unique id), equipping changes the visuals
+      instanced items (unique id), equipping changes the visuals.
+      *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking the slope
+      along the tick's segment (the raycast's DDA, stopping exactly at the border) instead of only at its end
+      point, which lets a move cut across a steep triangle's corner
 - [ ] 18. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events
 
 ### Phase 5: content and an MMO world
@@ -445,7 +477,10 @@ and gets networking in phase 3.
       of vegetation and rocks; sculpt, paint and touch up; place spawns; export cells.
       *Note from milestone 5*: the test generator (`app::generated_terrain`: fBm hills and splat rules on slope
       and height) is the seed of the rule-based generation; gradient (Perlin) noise gives less blocky hills at the
-      same cost; a layer index map (milestone 5, D6 (b)) if four layers per cell are not enough
+      same cost; a layer index map (milestone 5, D6 (b)) if four layers per cell are not enough.
+      *Notes from milestone 6*: align rock with the walkable limit ("rock means you cannot climb", then perhaps
+      lower the limit from 45°) and separate walkable ground from cliffs clearly; cliffs steeper than 48° need a
+      larger chase camera margin, or a sphere instead of a ray
 - [ ] 20. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
       service and player transfer between spaces
 - [ ] 21. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
@@ -461,6 +496,8 @@ and gets networking in phase 3.
 - Nanite-style cluster LOD (only with a measured reason and confirmed Metal support)
 - Water with reflections and waves; dense grass with wind; day and night cycle; weather
 - Graphics quality levels; highlighting the selected target (outline)
+- On macOS winit 0.30.13 delivers the click that focuses an inactive window (`accepts_first_mouse` is `true` by
+  default), so focusing the window makes the character walk (milestone 6; polish, when it bothers)
 
 ## 5. Open questions
 
@@ -475,6 +512,8 @@ and gets networking in phase 3.
 | How materials are bound for GPU-driven rendering | milestones 9 and 10 | texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
 | Network codec and transport | milestone 12 | `postcard`; QUIC (`quinn`, which brings encryption and both reliable and unreliable messages) or TCP+UDP |
 | Granularity of the area of interest (raised by milestone 5's expert review) | milestone 13 | with 256 m cells an AoI of the 3 × 3 cells around a player covers 768 × 768 m, about 8 times the ~150 m circle, so about 8 times more replicated entities, which threatens the ~10 KB/s per player target. Leaning: the AoI has its own granularity (a 32 to 64 m grid, or a distance filter after finding the cell); "AoI by cells" (section 2), "the same cell serves the server (AoI)" (section 3) and the glossary's "area of interest" would then read "the same grid of cells for content; the AoI uses a finer grid or a distance filter" |
+| Movement replication: snapshots or walk events (raised by milestone 6's expert review) | milestone 13 | movement is a pure function of (position, goal, starting tick, ground), so the server could send "walks from P to G at tick T" and remote clients simulate it with `rol-sim`, as ROSE does; may cut bandwidth well below snapshots at 10 to 20 Hz, important for the ~10 KB/s per player target |
+| Pathfinding for players (milestone 6) | milestone 14 | players walk straight and stop at steep ground today; with the A* grid of monsters, clicking behind a cliff could walk around it |
 | Async runtime for `rol-infrastructure` | milestone 12 | `tokio` |
 | Structured logs and server metrics | milestone 12 | `tracing` for logs; metrics to be discussed |
 | Format of the data tables (items, skills, monsters, drops) | milestone 14 | versioned RON or CSV, validated by tests, with its hash in the handshake |
@@ -534,9 +573,11 @@ only).
   hand** (GitHub "Actions" tab, "Run workflow"). The targets for the other platforms are listed in
   `rust-toolchain.toml`, so rustup installs them automatically.
 - Run: `cargo xtask check` (the single gate), `cargo xtask accept` (GPU acceptance tests) and
-  `cargo run -p rol-client` (`F`: main scene, overview of the cell, far view; `M`: mipmaps off and on; the
-  overlay shows the ground point under the mouse); logs with `RUST_LOG=debug`. Without a window:
-  `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--far | --overview] [--no-mipmaps]`. Generated
+  `cargo run -p rol-client` (left click on the ground: walk there; left drag: turn the camera; wheel: zoom; `F`:
+  character, main scene, overview of the cell, far view; `M`: mipmaps off and on; `G`: outline the steep ground;
+  the overlay shows the ground point under the mouse and the character's position and tick); logs with
+  `RUST_LOG=debug`. Without a window: `cargo run -p rol-client -- --frames <N> --capture <file.bmp>
+  [--character | --far | --overview] [--walk-to <x>,<z>] [--no-mipmaps]` (frames of 1/60 s, a tick every third). Generated
   assets: `cargo test -p rol-client regenerate_textures -- --ignored` and
   `cargo test -p rol-client regenerate_terrain -- --ignored` after changing their generators. Worktrees of merged
   pull requests: `cargo xtask worktree --prune`. Profiler:

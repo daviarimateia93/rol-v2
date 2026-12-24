@@ -1,0 +1,15 @@
+[package]
+name = "rol-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# the ground the rules walk on (milestone 6)
+rol-world.workspace = true
+# vectors for positions and directions: the project's math crate, as in rol-world
+glam.workspace = true

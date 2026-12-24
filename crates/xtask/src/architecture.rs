@@ -59,6 +59,9 @@ pub const RULES: &[Rule] = &[
             "rol-protocol",
             "rol-server",
             "rol-infrastructure",
+            // the server depends on it and must not carry an image decoder (milestone 6),
+            // as for rol-world
+            "png",
         ],
         reason: "sim holds the deterministic rules shared by client prediction and the server",
     },
