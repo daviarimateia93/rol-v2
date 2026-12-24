@@ -1,6 +1,6 @@
 //! The terrain as render data: what the terrain pipeline draws (`render::gpu_terrain`),
 //! as plain data testable without a GPU. The renderer knows nothing of heightmaps: the
-//! scene turns one into a [`TerrainMesh`], and the application loads the textures.
+//! scene turns one into vertices, and the application loads the textures.
 //!
 //! - **One mesh per cell** (milestone 5, D5): one vertex per height sample and two
 //!   triangles per grid square, with **32-bit indices**: a 257 x 257 grid has 66 049
@@ -20,6 +20,12 @@
 //!   of a texel of a texture repeating every meter, and the texture would swim as the
 //!   camera moves. Across cells (milestone 7) the tiling stays seamless as long as the cell
 //!   size is a multiple of every repeat length.
+//! - **Shared and owned** (milestone 7, scope item 9): every cell has the same triangles, so
+//!   they share **one index buffer** (a [`TerrainGridId`]), and the cells using the same
+//!   four layers share **one layer array** (a [`TerrainLayersId`]). Each cell owns only its
+//!   vertices, its splat map and its uniform: about 1.76 MiB instead of 4.6 MiB.
+//! - **Ids never reused** (D8 (b)): a cell's [`TerrainCellId`] comes from a counter that
+//!   only goes up, so once a cell is removed its id can never name another cell's data.
 
 use std::fmt;
 
@@ -33,18 +39,25 @@ pub const LAYER_COUNT: usize = 4;
 /// The layers' size when none could be loaded to impose one.
 pub const DEFAULT_LAYER_SIDE: u32 = 256;
 
-/// A terrain registered with the renderer. Ids are given in registration order from 0,
-/// so the scene can name its terrain before registering it, as it does materials.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TerrainId(u32);
+/// A layer array registered with the renderer, shared by the cells using its layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TerrainLayersId(pub(super) u32);
 
-impl TerrainId {
-    pub const fn from_index(index: u32) -> Self {
-        Self(index)
-    }
+/// A grid of triangles (an index buffer) registered with the renderer, shared by every
+/// cell with that many samples per side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TerrainGridId(pub(super) u32);
 
-    pub fn index(self) -> usize {
-        self.0 as usize
+/// A cell of terrain registered with the renderer: its own vertices, splat map and
+/// uniform. Never reused: a removed cell's id names nothing, ever again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TerrainCellId(pub(super) u64);
+
+impl TerrainCellId {
+    /// An id made up by a test that needs one without a registry.
+    #[cfg(test)]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
     }
 }
 
@@ -68,14 +81,6 @@ impl TerrainVertex {
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &Self::ATTRIBUTES,
     };
-}
-
-/// A terrain's triangles.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TerrainMesh {
-    pub vertices: Vec<TerrainVertex>,
-    /// Every 3 indices form one triangle, counter-clockwise seen from above.
-    pub indices: Vec<u32>,
 }
 
 /// Why the layers cannot form one texture array.
@@ -168,23 +173,51 @@ impl LayerArray {
 
 /// A splat map giving the whole cell to layer 0: what a cell shows when its splat map
 /// cannot be loaded.
+#[cfg(test)]
 pub fn splat_map_of_layer_0(width: u32, height: u32) -> TextureData {
     let rgba = [255, 0, 0, 0].repeat(width as usize * height as usize);
     TextureData::single_level(width, height, TextureFormat::Rgba8Linear, rgba)
         .expect("the splat map's size comes from a valid heightmap")
 }
 
-/// Everything the renderer uploads for one terrain.
+/// What one cell of terrain owns on the GPU: plain data, built on a loader thread.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TerrainData {
-    pub mesh: TerrainMesh,
-    pub layers: LayerArray,
+pub struct TerrainCellData {
+    /// One per height sample, relative to the cell's corner; the triangles are its grid's.
+    pub vertices: Vec<TerrainVertex>,
     /// Linear RGBA, one level, one texel per height sample.
     pub splat_map: TextureData,
     /// Meters per repeat of each layer's texture.
     pub repeat_lengths: [f32; LAYER_COUNT],
     /// Meters between height samples (= between splat texels).
     pub sample_spacing: f32,
+}
+
+impl TerrainCellData {
+    /// The bytes the cell uploads (its vertices, splat map and uniform): what the memory
+    /// budget counts. Logical bytes: what the driver really allocates (alignment, padding)
+    /// is not reported on every platform.
+    pub fn gpu_bytes(&self) -> u64 {
+        let vertices = std::mem::size_of_val(self.vertices.as_slice());
+        let splat: usize = self.splat_map.levels.iter().map(Vec::len).sum();
+        (vertices + splat + size_of::<TerrainUniform>()) as u64
+    }
+}
+
+impl LayerArray {
+    /// The bytes of every level of every layer.
+    pub fn gpu_bytes(&self) -> u64 {
+        self.layers
+            .iter()
+            .flat_map(|layer| &layer.levels)
+            .map(|level| level.len() as u64)
+            .sum()
+    }
+}
+
+/// The bytes of a grid's 32-bit indices.
+pub fn grid_bytes(indices: &[u32]) -> u64 {
+    std::mem::size_of_val(indices) as u64
 }
 
 /// Rust twin of `Terrain` in terrain.wgsl, in 16-byte blocks.
@@ -198,7 +231,7 @@ pub struct TerrainUniform {
 }
 
 impl TerrainUniform {
-    pub fn new(terrain: &TerrainData) -> Self {
+    pub fn new(terrain: &TerrainCellData) -> Self {
         let (width, height) = (
             terrain.splat_map.width as f32,
             terrain.splat_map.height as f32,
@@ -300,13 +333,8 @@ mod tests {
         assert_eq!(splat_map.levels.len(), 1);
         assert_eq!(splat_map.levels[0][..8], [255, 0, 0, 0, 255, 0, 0, 0]);
 
-        let terrain = TerrainData {
-            mesh: TerrainMesh {
-                vertices: Vec::new(),
-                indices: Vec::new(),
-            },
-            layers: LayerArray::new(vec![layer(4, TextureFormat::Rgba8Srgb); LAYER_COUNT])
-                .expect("valid"),
+        let terrain = TerrainCellData {
+            vertices: Vec::new(),
             splat_map,
             repeat_lengths: [1.0, 2.0, 4.0, 8.0],
             sample_spacing: 1.0,
@@ -323,6 +351,29 @@ mod tests {
         }
         // 16-byte blocks: a vec4, then two vec2
         assert_eq!(size_of::<TerrainUniform>(), 32);
+    }
+
+    /// A full cell owns about 1.76 MiB: its vertices (66 049 x 24 B), its splat map
+    /// (257^2 x 4 B) and its uniform; the shared grid's indices are 1.5 MiB once.
+    #[test]
+    fn a_full_cell_owns_about_1_76_mib() {
+        let cell = TerrainCellData {
+            vertices: vec![TerrainVertex::zeroed(); 257 * 257],
+            splat_map: splat_map_of_layer_0(257, 257),
+            repeat_lengths: [1.0; LAYER_COUNT],
+            sample_spacing: 1.0,
+        };
+        assert_eq!(cell.gpu_bytes(), 66_049 * 24 + 66_049 * 4 + 32);
+        let mib = cell.gpu_bytes() as f64 / f64::from(1 << 20);
+        assert!((mib - 1.764).abs() < 0.001, "{mib}");
+        let indices: Vec<u32> = rol_world::Heightmap::grid_triangles(257)
+            .flatten()
+            .collect();
+        assert_eq!(grid_bytes(&indices), 256 * 256 * 6 * 4);
+        let layers =
+            LayerArray::new(vec![layer(4, TextureFormat::Rgba8Srgb); LAYER_COUNT]).expect("valid");
+        // four layers of 4 x 4 RGBA texels with their mip levels (2 x 2 and 1 x 1)
+        assert_eq!(layers.gpu_bytes(), 4 * (16 + 4 + 1) * 4);
     }
 
     #[test]

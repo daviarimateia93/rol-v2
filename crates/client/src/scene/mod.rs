@@ -1,7 +1,7 @@
 //! Layer 3, presentation: what the world looks like (docs/CONVENTIONS.md, section 7.1).
 //!
-//! For now the test scene: one cell of terrain (milestone 5), the cubes of milestone 2
-//! standing on its flat area, a spinning cube 8 km from the origin (the far-origin view),
+//! For now the test scene: a region of terrain streamed in cells (milestones 5 and 7), the
+//! cubes of milestone 2 standing on its flat area, a spinning cube 8 km from the origin (the far-origin view),
 //! the character walking on the ground and its chase camera (milestone 6), their debug
 //! shapes, and the cameras that look at them. Later this is where the visual mirrors of
 //! server entities live. No GPU types here: the scene hands plain render data
@@ -25,16 +25,15 @@ pub mod character;
 pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};
-use rol_world::Heightmap;
+use rol_world::{CellCoord, Heightmap, LoadedCells};
 
 pub use camera::{Cameras, ChaseCamera, OrbitCamera, ViewMode};
 pub use character::Character;
-pub use terrain::TerrainDescription;
+pub use terrain::{CellShown, TerrainDescription};
 
 use crate::debug::DebugLines;
 use crate::render::{
-    Bounds, Lighting, MaterialId, MeshData, MeshId, MeshInstance, TerrainId, TerrainInstance,
-    transformed_bounds,
+    Bounds, Lighting, MaterialId, MeshData, MeshId, MeshInstance, transformed_bounds,
 };
 
 // Indices into `Scene::objects`, and into `Scene::materials` (one material each). The
@@ -110,9 +109,6 @@ pub fn material_id(index: usize) -> MaterialId {
     MaterialId::from_index(index as u32)
 }
 
-/// The id of the scene's terrain: the only one, so the first registered.
-pub const TERRAIN: TerrainId = TerrainId::from_index(0);
-
 /// Every object is the 2 m cube reshaped by its model matrix (world space).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
@@ -127,13 +123,13 @@ pub struct Scene {
     pub meshes: Vec<MeshData>,
     /// The character walking on the ground (milestone 6).
     pub character: Character,
-    /// What the cell of terrain is made of; loaded by the application at startup.
+    /// What the terrain is made of; the application streams its cells.
     pub terrain: TerrainDescription,
-    /// The cell's heights: flat until the application loads the heightmap. The mouse
-    /// ray and the tests ask it where the ground is.
-    pub ground: Heightmap,
-    /// Where the registered terrain is drawn: render data, one cell for now.
-    pub terrains: Vec<TerrainInstance>,
+    /// The ground of the cells loaded now (milestone 7): what the character walks on, and
+    /// what the mouse ray, the chase camera and the tests ask where the ground is. Until the
+    /// application streams the region in (before the first frame), one flat placeholder
+    /// cell under the spawn point.
+    pub ground: LoadedCells,
     pub lighting: Lighting,
 }
 
@@ -163,8 +159,8 @@ impl Default for Scene {
             MaterialDescription::textured(TILES_TEXTURE, SPINNING_CUBE_TINT, 1.0);
         materials[FAR_CUBE] = MaterialDescription::flat(FAR_CUBE_COLOR);
 
-        let terrain = TerrainDescription::test_cell();
-        let ground = terrain.flat_ground();
+        let terrain = TerrainDescription::test_region();
+        let ground = placeholder_ground(&terrain);
         let mut materials = materials.to_vec();
         materials.push(MaterialDescription::flat(CHARACTER_COLOR));
         let mut scene = Self {
@@ -174,13 +170,9 @@ impl Default for Scene {
                 MeshData::cube(),
                 MeshData::capsule(character::CHARACTER_HEIGHT, character::CHARACTER_RADIUS),
             ],
-            character: Character::spawn(&ground),
+            character: Character::spawn(&ground).expect("the placeholder is under the spawn"),
             terrain,
             ground,
-            terrains: vec![TerrainInstance {
-                terrain: TERRAIN,
-                corner: terrain.corner_position(),
-            }],
             // a warm sun from above, a cool sky and a dark ground bounce
             lighting: Lighting {
                 direction_to_sun: Vec3::new(0.5, 1.0, 0.35).normalize(),
@@ -192,6 +184,23 @@ impl Default for Scene {
         scene.set_time(0.0);
         scene
     }
+}
+
+/// Flat ground at height 0 over the cell of the spawn point, before the region is loaded.
+fn placeholder_ground(terrain: &TerrainDescription) -> LoadedCells {
+    let mut ground = LoadedCells::new(terrain.region);
+    let spawn = CellCoord::new(0, 0);
+    let flat = Heightmap::flat(
+        terrain::SAMPLES_PER_SIDE,
+        terrain::SAMPLE_SPACING,
+        terrain.region.corner(spawn),
+        0.0,
+    )
+    .expect("a valid cell");
+    ground
+        .insert(spawn, flat)
+        .expect("the spawn's cell is in the region");
+    ground
 }
 
 fn spinning(center: Vec3, scale: f32, seconds: f32) -> Mat4 {
@@ -314,18 +323,15 @@ mod tests {
         assert_eq!(scene.materials[FAR_CUBE].tint, FAR_CUBE_COLOR);
     }
 
+    /// Changed by design (milestone 7): the ground is the region's loaded cells; before they
+    /// are streamed in, one flat placeholder cell under the spawn point.
     #[test]
-    fn the_terrain_is_drawn_where_its_description_puts_it() {
+    fn the_ground_is_a_flat_placeholder_until_the_region_is_loaded() {
         let scene = Scene::default();
-        assert_eq!(
-            scene.terrains,
-            [TerrainInstance {
-                terrain: TERRAIN,
-                corner: Vec3::new(-128.0, 0.0, -128.0),
-            }]
-        );
-        // flat until the heightmap is loaded
-        assert_eq!(scene.ground, scene.terrain.flat_ground());
+        assert_eq!(scene.ground.len(), 1);
+        assert_eq!(scene.ground.height(9.0, 13.0), Some(0.0));
+        assert_eq!(scene.ground.height(-1.0, 13.0), None);
+        assert_eq!(scene.ground.grid(), &terrain::TEST_REGION);
         // the test objects stand around the origin, on the flat area
         for index in [BURIED_CUBE, PILLAR, SPINNING_CUBE] {
             let center = scene.objects[index].model.transform_point3(Vec3::ZERO);

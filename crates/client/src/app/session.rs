@@ -15,28 +15,45 @@
 //! 5. **record**: the renderer records the main pass; the caller submits it
 //!    and presents (or reads the image back).
 //!
-//! Before the first frame, [`Session::new`] loads the scene's textures and terrain from
-//! disk and registers them with the renderer: the only time a frame thread may wait
-//! for the disk (docs/CONVENTIONS.md, section 9).
+//! Before the first frame, [`Session::new`] loads the scene's textures from disk, cooks
+//! the test region if needed and loads the ring of cells around the spawn point, waiting
+//! for them: the only time the window's frame thread may wait for the disk
+//! (docs/CONVENTIONS.md, section 9). From then on the cells stream around the character
+//! (`super::streaming`): every frame, before extracting, the finished cells are registered
+//! a few at a time and the dropped ones unloaded, and the extract phase draws one terrain
+//! instance per loaded cell.
 //!
 //! **Mouse picking**: every frame the ray from the eye through the cursor's pixel
 //! (`Viewpoint::ray_through_pixel`, the inverse of the projection) is cast against the
 //! ground (`rol_world`'s raycast); the hit is marked with debug lines and shown in the
 //! overlay, and a click sends the character there ([`Session::walk_to`]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{Vec2, Vec3};
+use rol_world::{CellLookup, LoadedCells};
 
-use super::assets::{asset_root, load_terrain, load_texture, or_fallback, register_materials};
-use super::fixed_step::FixedStep;
-use crate::debug::stats::{FrameReport, FrameTimes, write_overlay};
-use crate::debug::{DebugLines, DebugText};
-use crate::render::{
-    GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TextureFiltering,
+use super::assets::{
+    asset_root, cooked_root, load_layers, load_texture, or_fallback, register_materials,
 };
-use crate::scene::terrain::{MARKER_COLOR, draw_ground_marker};
-use crate::scene::{Cameras, Character, Scene, TERRAIN};
+use super::cooked::{REGION, ensure_region};
+use super::fixed_step::FixedStep;
+use super::streaming::{
+    CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
+};
+use crate::debug::stats::{CellStats, FrameReport, FrameTimes, write_overlay};
+use crate::debug::{DebugLines, DebugText};
+use crate::render::terrain::LAYER_COUNT;
+use crate::render::{
+    GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TerrainInstance,
+    TextureFiltering,
+};
+use crate::scene::character::SPAWN;
+use crate::scene::terrain::{
+    MARKER_COLOR, cell_instance, draw_cell_outlines, draw_ground_marker, grid_indices,
+};
+use crate::scene::{Cameras, Character, Scene};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -60,6 +77,13 @@ pub struct Session {
     /// Debug setting (`G` in the window): outline the ground too steep to walk on near the
     /// character.
     pub show_unwalkable: bool,
+    /// Debug setting (`C` in the window): outline the cells near the character, by state.
+    pub show_cells: bool,
+    /// Streams the region's cells around the character.
+    streamer: Streamer<ThreadedLoader>,
+    /// The frame's terrain instances, one per loaded cell, rebuilt every frame in the same
+    /// memory.
+    terrain_instances: Vec<TerrainInstance>,
     /// Real time not simulated yet (the fixed step of the simulation).
     fixed_step: FixedStep,
     /// Real time since the start, in whole nanoseconds.
@@ -83,13 +107,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// Loads everything before the first frame (see the module's documentation). Fails when
+    /// the region cannot be cooked or the spawn point's cell has no ground (D14).
     pub fn new(
         context: &GpuContext,
         color_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
         text_scale: u32,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let (device, queue) = (&context.device, &context.queue);
         let mut renderer = Renderer::new(
             device,
@@ -107,15 +133,57 @@ impl Session {
             |key| or_fallback(load_texture(&root, key)),
             &mut registrar,
         );
-        let terrain = load_terrain(&root, &scene.terrain);
-        // the scene names its terrain by the id the first registration gets
-        let id = registrar.add_terrain(&terrain.data);
-        assert_eq!(
-            id, TERRAIN,
-            "the scene's terrain id must be its registration's"
+
+        // the region: cooked if needed, its shared parts registered, the spawn's ring loaded
+        let cooked = cooked_root();
+        let manifest =
+            ensure_region(&cooked, REGION, &scene.terrain).map_err(|error| error.to_string())?;
+        let keys: [&str; LAYER_COUNT] = manifest
+            .layers
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|keys: Vec<&str>| {
+                format!(
+                    "the region's manifest lists {} terrain layers, the terrain has {LAYER_COUNT}",
+                    keys.len()
+                )
+            })?;
+        let layers = load_layers(&keys, |key| load_texture(&root, key));
+        let layers_id = registrar.add_terrain_layers(&layers);
+        let grid_id = registrar.add_terrain_grid(&grid_indices(manifest.samples_per_side));
+        let grid = manifest.grid();
+        log::info!(
+            "region: {} x {} cells of {} m; terrain layers {} x {}, {} mip levels",
+            grid.extent.width(),
+            grid.extent.depth(),
+            grid.cell_size,
+            layers.first().width,
+            layers.first().height,
+            layers.first().levels.len()
         );
-        scene.ground = terrain.ground;
-        scene.character = Character::spawn(&scene.ground);
+        let source = Arc::new(CookedCells {
+            root: cooked,
+            region: REGION.to_owned(),
+            manifest,
+            repeat_lengths: scene.terrain.repeat_lengths,
+        });
+        let mut streamer = Streamer::new(
+            ThreadedLoader::new(source, LOADER_THREADS),
+            grid,
+            StreamingSettings::default(),
+            layers_id,
+            grid_id,
+        );
+        scene.ground = LoadedCells::new(grid);
+        streamer.load_ring_now(SPAWN, &mut scene.ground, &mut registrar);
+        scene.character = Character::spawn(&scene.ground).ok_or_else(|| {
+            format!(
+                "there is no ground at the spawn point {SPAWN}: its cell {:?} did not load",
+                grid.cell_of(SPAWN.x, SPAWN.y)
+            )
+        })?;
         // the scene names its meshes by table index before registering them
         for (index, mesh) in scene.meshes.iter().enumerate() {
             let id = registrar.add_mesh(mesh);
@@ -125,12 +193,15 @@ impl Session {
                 "mesh ids must equal the table's indices"
             );
         }
-        Self {
+        Ok(Self {
             renderer,
             scene,
             cameras: Cameras::default(),
             mipmaps: true,
             show_unwalkable: false,
+            show_cells: false,
+            streamer,
+            terrain_instances: Vec::new(),
             fixed_step: FixedStep::default(),
             elapsed: Duration::ZERO,
             instances: Vec::new(),
@@ -143,7 +214,7 @@ impl Session {
             frame_times: FrameTimes::default(),
             report: FrameReport::default(),
             overlay: String::with_capacity(512),
-        }
+        })
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -152,9 +223,16 @@ impl Session {
     }
 
     /// For fixed-step captures: leave the measured CPU and GPU times out of the
-    /// overlay, so the same frame always gives the same image.
+    /// overlay, and make each frame wait for every cell in flight (D10), so the same frame
+    /// always gives the same image. The window never does this.
     pub fn make_reproducible(&mut self) {
         self.report.reproducible = true;
+        self.streamer.set_wait_for_loads(true);
+    }
+
+    /// The streaming's state: cells loaded and loading, and their memory.
+    pub fn streaming(&self) -> StreamingReport {
+        self.streamer.report()
     }
 
     pub fn set_text_scale(&mut self, text_scale: u32) {
@@ -227,6 +305,16 @@ impl Session {
         profiling::scope!("render");
         let (device, queue) = (&context.device, &context.queue);
 
+        // the cells around where the simulation has the character: the dropped ones go,
+        // the finished ones are registered (uploaded) a few per frame
+        let position = self.scene.character.simulation().character().position();
+        let center = Vec2::new(position.x, position.z);
+        self.streamer.update(
+            center,
+            &mut self.scene.ground,
+            &mut self.renderer.registrar(device, queue),
+        );
+
         // the statistics shown are the latest known: CPU and draw counts from the
         // previous frame, GPU time from a frame or two before (it arrives later)
         self.report.average = self.frame_times.average();
@@ -240,6 +328,22 @@ impl Session {
             simulation.tick().number(),
         ));
         self.report.unwalkable = self.show_unwalkable;
+        let streaming = self.streamer.report();
+        let memory = self.renderer.memory();
+        self.report.cells = Some(CellStats {
+            loaded: streaming.loaded,
+            loading: streaming.loading,
+            cell_bytes: memory.terrain_cells,
+            budget: streaming.budget,
+            character_cell: match self.scene.ground.locate(center.x, center.y) {
+                CellLookup::Loaded(cell) | CellLookup::NotLoaded(cell) => Some((cell.x, cell.z)),
+                CellLookup::Outside => None,
+            },
+            textures: memory.textures,
+            layers: memory.terrain_layers,
+            meshes: memory.meshes,
+            outlined: self.show_cells,
+        });
         write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
         let viewpoint = self.cameras.active().viewpoint();
@@ -260,6 +364,15 @@ impl Session {
             viewpoint.eye,
             self.show_unwalkable,
         );
+        if self.show_cells {
+            draw_cell_outlines(
+                &mut self.lines,
+                &self.scene.ground,
+                self.scene.ground.grid(),
+                self.streamer.shown(),
+                position.y,
+            );
+        }
         self.text.clear();
         self.text.text(
             self.text_origin(),
@@ -277,13 +390,20 @@ impl Session {
         self.instances.clear();
         self.instances.extend_from_slice(&self.scene.objects);
         self.instances.push(self.scene.character.instance());
+        let grid = *self.scene.ground.grid();
+        self.terrain_instances.clear();
+        self.terrain_instances.extend(
+            self.streamer
+                .loaded()
+                .map(|(cell, id)| cell_instance(&grid, cell, id)),
+        );
         self.renderer.prepare(
             device,
             queue,
             &RenderFrame {
                 viewpoint,
                 lighting: &self.scene.lighting,
-                terrains: &self.scene.terrains,
+                terrains: &self.terrain_instances,
                 meshes: &self.instances,
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),

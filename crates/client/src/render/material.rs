@@ -9,15 +9,20 @@
 //! The material's **data** is kept apart from **how it is bound** on the GPU
 //! (`render::renderer`): today a bind group per material, later (indirect draws,
 //! milestones 9 and 10) an index into arrays, without touching this file's types.
-//! The ids are opaque, so milestone 7 can turn them into handles without changing
-//! their users. Which id belongs to what is kept in a [`Registry`], plain data,
-//! separate from the GPU resources, so it is testable without a GPU.
+//! The ids are opaque, so they can become handles without changing their users
+//! (reference-counted handles come with milestone 9's props, D8 (b)). Which id belongs to
+//! what, and how many bytes each kind of asset uploaded, is kept in a [`Registry`], plain
+//! data, separate from the GPU resources, so it is testable without a GPU.
+
+use std::collections::BTreeMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
 use super::mesh::{Bounds, MeshData, MeshId};
-use super::terrain::{TerrainData, TerrainId};
+use super::terrain::{
+    LayerArray, TerrainCellData, TerrainCellId, TerrainGridId, TerrainLayersId, grid_bytes,
+};
 use super::texture::TextureData;
 
 /// A texture registered with the renderer.
@@ -79,17 +84,39 @@ impl MaterialUniform {
     }
 }
 
-/// Hands out texture, material, terrain and mesh ids and remembers the materials and
-/// each mesh's bounding box. The renderer keeps one next to its GPU resources; the ids
-/// are indices into both.
+/// The bytes uploaded to the GPU, by kind of asset: logical bytes, computed from the sizes
+/// uploaded (wgpu 31 reports no allocations on Metal, so this is the measure common to the
+/// three platforms).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryUsage {
+    /// Color textures, every mip level.
+    pub textures: u64,
+    /// Meshes' vertices and indices, and the terrain grids' shared indices.
+    pub meshes: u64,
+    /// The terrain's layer arrays.
+    pub terrain_layers: u64,
+    /// The terrain cells' own data: vertices, splat maps and uniforms.
+    pub terrain_cells: u64,
+}
+
+/// Hands out texture, material, mesh and terrain ids, remembers the materials and each
+/// mesh's bounding box, and counts the bytes uploaded. The renderer keeps one next to its
+/// GPU resources. Textures, materials, meshes, layer arrays and grids are never removed, so
+/// their ids are indices; terrain cells come and go, and their ids are never reused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registry {
     texture_count: u32,
     white: TextureId,
     materials: Vec<Material>,
-    terrain_count: u32,
     /// The bounding box of each registered mesh, in object space, by id.
     mesh_bounds: Vec<Bounds>,
+    layer_sets: u32,
+    grids: u32,
+    /// The next terrain cell's id: only goes up.
+    next_cell: u64,
+    /// The bytes of each terrain cell registered and not removed.
+    cells: BTreeMap<u64, u64>,
+    memory: MemoryUsage,
 }
 
 impl Default for Registry {
@@ -99,10 +126,25 @@ impl Default for Registry {
             texture_count: 1,
             white: TextureId(0),
             materials: Vec::new(),
-            terrain_count: 0,
             mesh_bounds: Vec::new(),
+            layer_sets: 0,
+            grids: 0,
+            next_cell: 0,
+            cells: BTreeMap::new(),
+            memory: MemoryUsage {
+                textures: TextureData::white()
+                    .levels
+                    .iter()
+                    .map(|l| l.len() as u64)
+                    .sum(),
+                ..MemoryUsage::default()
+            },
         }
     }
+}
+
+fn texture_bytes(texture: &TextureData) -> u64 {
+    texture.levels.iter().map(|level| level.len() as u64).sum()
 }
 
 impl Registry {
@@ -111,15 +153,10 @@ impl Registry {
         self.white
     }
 
-    pub fn next_texture_id(&mut self) -> TextureId {
+    pub fn push_texture(&mut self, texture: &TextureData) -> TextureId {
         let id = TextureId(self.texture_count);
         self.texture_count += 1;
-        id
-    }
-
-    pub fn next_terrain_id(&mut self) -> TerrainId {
-        let id = TerrainId::from_index(self.terrain_count);
-        self.terrain_count += 1;
+        self.memory.textures += texture_bytes(texture);
         id
     }
 
@@ -140,16 +177,75 @@ impl Registry {
         self.materials.get(id.index())
     }
 
-    /// Registers a mesh by its bounding box and gives its id.
-    pub fn push_mesh(&mut self, bounds: Bounds) -> MeshId {
+    /// Registers a mesh by its bounding box and size, and gives its id.
+    pub fn push_mesh(&mut self, mesh: &MeshData) -> MeshId {
         let id = MeshId::from_index(self.mesh_bounds.len() as u32);
-        self.mesh_bounds.push(bounds);
+        self.mesh_bounds.push(mesh.bounds());
+        self.memory.meshes += (std::mem::size_of_val(mesh.vertices.as_slice())
+            + std::mem::size_of_val(mesh.indices.as_slice())) as u64;
         id
     }
 
     /// A registered mesh's bounding box, in object space.
     pub fn mesh_bounds(&self, id: MeshId) -> Option<Bounds> {
         self.mesh_bounds.get(id.index()).copied()
+    }
+
+    pub fn push_terrain_layers(&mut self, layers: &LayerArray) -> TerrainLayersId {
+        let id = TerrainLayersId(self.layer_sets);
+        self.layer_sets += 1;
+        self.memory.terrain_layers += layers.gpu_bytes();
+        id
+    }
+
+    pub fn push_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId {
+        let id = TerrainGridId(self.grids);
+        self.grids += 1;
+        self.memory.meshes += grid_bytes(indices);
+        id
+    }
+
+    /// Registers a terrain cell made of `layers` and `grid` (both registered) and gives its
+    /// id: one never given before.
+    pub fn push_terrain_cell(
+        &mut self,
+        cell: &TerrainCellData,
+        layers: TerrainLayersId,
+        grid: TerrainGridId,
+    ) -> TerrainCellId {
+        // ids only come from this registry, so an unknown one is a bug
+        assert!(
+            layers.0 < self.layer_sets && grid.0 < self.grids,
+            "terrain cell with unregistered layers {layers:?} or grid {grid:?}"
+        );
+        let id = TerrainCellId(self.next_cell);
+        self.next_cell += 1;
+        let bytes = cell.gpu_bytes();
+        self.cells.insert(id.0, bytes);
+        self.memory.terrain_cells += bytes;
+        id
+    }
+
+    /// Removes a terrain cell; `false` if the id names no registered cell (a removed one).
+    pub fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
+        match self.cells.remove(&id.0) {
+            Some(bytes) => {
+                self.memory.terrain_cells -= bytes;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the id names a registered cell (not removed).
+    #[cfg(test)]
+    pub fn has_terrain_cell(&self, id: TerrainCellId) -> bool {
+        self.cells.contains_key(&id.0)
+    }
+
+    /// The bytes uploaded, by kind, of everything registered and not removed.
+    pub fn memory(&self) -> MemoryUsage {
+        self.memory
     }
 
     #[cfg(test)]
@@ -163,31 +259,60 @@ impl Registry {
     }
 }
 
-/// Takes textures, materials, terrains and meshes and gives their ids back: the renderer,
-/// which also uploads them to the GPU, or a bare [`Registry`], which only counts. Code
-/// that registers through this trait can be tested without a GPU.
+/// Takes textures, materials, meshes and terrain parts and gives their ids back: the
+/// renderer, which also uploads them to the GPU, or a bare [`Registry`], which only counts.
+/// Code that registers through this trait can be tested without a GPU.
 pub trait Registrar {
     fn add_texture(&mut self, texture: &TextureData) -> TextureId;
     fn add_material(&mut self, material: Material) -> MaterialId;
-    fn add_terrain(&mut self, terrain: &TerrainData) -> TerrainId;
     fn add_mesh(&mut self, mesh: &MeshData) -> MeshId;
+    /// A layer array the cells using its layers share.
+    fn add_terrain_layers(&mut self, layers: &LayerArray) -> TerrainLayersId;
+    /// An index buffer every cell with this grid shares.
+    fn add_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId;
+    /// A cell's own data, drawn with `layers` and `grid`.
+    fn add_terrain_cell(
+        &mut self,
+        cell: &TerrainCellData,
+        layers: TerrainLayersId,
+        grid: TerrainGridId,
+    ) -> TerrainCellId;
+    /// Frees a cell's own data; `false` if the id names no registered cell.
+    fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool;
 }
 
 impl Registrar for Registry {
-    fn add_texture(&mut self, _texture: &TextureData) -> TextureId {
-        self.next_texture_id()
+    fn add_texture(&mut self, texture: &TextureData) -> TextureId {
+        self.push_texture(texture)
     }
 
     fn add_material(&mut self, material: Material) -> MaterialId {
         self.push_material(material)
     }
 
-    fn add_terrain(&mut self, _terrain: &TerrainData) -> TerrainId {
-        self.next_terrain_id()
+    fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
+        self.push_mesh(mesh)
     }
 
-    fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
-        self.push_mesh(mesh.bounds())
+    fn add_terrain_layers(&mut self, layers: &LayerArray) -> TerrainLayersId {
+        self.push_terrain_layers(layers)
+    }
+
+    fn add_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId {
+        self.push_terrain_grid(indices)
+    }
+
+    fn add_terrain_cell(
+        &mut self,
+        cell: &TerrainCellData,
+        layers: TerrainLayersId,
+        grid: TerrainGridId,
+    ) -> TerrainCellId {
+        self.push_terrain_cell(cell, layers, grid)
+    }
+
+    fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
+        Registry::remove_terrain_cell(self, id)
     }
 }
 
@@ -220,7 +345,7 @@ mod tests {
     #[test]
     fn material_without_texture_binds_the_white_texture() {
         let mut registry = Registry::default();
-        let texture = registry.next_texture_id();
+        let texture = registry.push_texture(&TextureData::white());
         assert_ne!(texture, registry.white());
 
         let plain = flat(Vec3::ONE);
@@ -272,11 +397,76 @@ mod tests {
     #[should_panic(expected = "unregistered texture")]
     fn material_with_an_unknown_texture_is_a_bug() {
         let mut other = Registry::default();
-        let _ = other.next_texture_id();
-        let stray = other.next_texture_id();
+        let _ = other.push_texture(&TextureData::white());
+        let stray = other.push_texture(&TextureData::white());
         Registry::default().push_material(Material {
             base_color: Some(stray),
             ..flat(Vec3::ONE)
         });
+    }
+
+    fn cell(side: u32) -> TerrainCellData {
+        use crate::render::terrain::{LAYER_COUNT, TerrainVertex, splat_map_of_layer_0};
+        TerrainCellData {
+            vertices: vec![TerrainVertex::zeroed(); (side * side) as usize],
+            splat_map: splat_map_of_layer_0(side, side),
+            repeat_lengths: [1.0; LAYER_COUNT],
+            sample_spacing: 1.0,
+        }
+    }
+
+    /// Milestone 7, D8 (b): a removed cell's id is detected, and no later registration gets
+    /// it back; the memory accounting sums what was uploaded, by kind, and drops what was
+    /// removed.
+    #[test]
+    fn removed_ids_are_never_reused_and_memory_follows_registrations() {
+        use crate::render::terrain::LAYER_COUNT;
+        let mut registry = Registry::default();
+        let white = registry.memory().textures;
+        assert_eq!(white, 4);
+        let texture = TextureData::from_rgba8(
+            4,
+            4,
+            crate::render::texture::TextureFormat::Rgba8Srgb,
+            vec![1; 64],
+        )
+        .expect("valid");
+        registry.add_texture(&texture);
+        assert_eq!(registry.memory().textures, white + texture_bytes(&texture));
+        let cube = MeshData::cube();
+        registry.add_mesh(&cube);
+        let cube_bytes = (cube.vertices.len() * size_of::<super::super::mesh::Vertex>()
+            + cube.indices.len() * 2) as u64;
+        assert_eq!(registry.memory().meshes, cube_bytes);
+        let layers = LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid");
+        let layers_id = registry.add_terrain_layers(&layers);
+        assert_eq!(registry.memory().terrain_layers, 16);
+        let grid = registry.add_terrain_grid(&[0, 1, 2, 2, 1, 3]);
+        assert_eq!(registry.memory().meshes, cube_bytes + 24);
+
+        let (small, large) = (cell(3), cell(5));
+        let first = registry.add_terrain_cell(&small, layers_id, grid);
+        let second = registry.add_terrain_cell(&large, layers_id, grid);
+        assert_eq!(
+            registry.memory().terrain_cells,
+            small.gpu_bytes() + large.gpu_bytes()
+        );
+        assert!(registry.remove_terrain_cell(first));
+        assert!(!registry.has_terrain_cell(first));
+        assert!(registry.has_terrain_cell(second));
+        assert_eq!(registry.memory().terrain_cells, large.gpu_bytes());
+        // removed: detected, and never given again
+        assert!(!registry.remove_terrain_cell(first));
+        let later: Vec<_> = (0..10)
+            .map(|_| registry.add_terrain_cell(&small, layers_id, grid))
+            .collect();
+        assert!(later.iter().all(|&id| id != first && id != second));
+        assert!(!registry.has_terrain_cell(first));
+        for id in later.iter().copied().chain([second]) {
+            assert!(registry.remove_terrain_cell(id));
+        }
+        assert_eq!(registry.memory().terrain_cells, 0);
+        // what is never removed stays counted
+        assert_eq!(registry.memory().terrain_layers, 16);
     }
 }

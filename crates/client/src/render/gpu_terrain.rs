@@ -1,34 +1,55 @@
-//! The terrain pipeline: uploads terrains (mesh, layer array, splat map) and draws them.
+//! The terrain pipeline: uploads the terrain's shared parts (layer arrays, grids of
+//! triangles) and its cells (vertices, splat map, uniform), removes cells, and draws them.
 //! What a terrain is, as plain data, is in `render::terrain`.
+//!
+//! Removing a cell drops its buffers and textures here at once: wgpu keeps a resource
+//! alive until the last submitted commands using it have finished on the GPU, so freeing
+//! it on the CPU side is safe (the GPU memory itself is released a little later).
 //!
 //! A **texture array** is created like a 2D texture with `depth_or_array_layers` set to
 //! the number of layers, each layer written with its own `write_texture` (the copy's
 //! origin `z` names the layer), and seen through a `D2Array` view: the shader's
 //! `texture_2d_array` takes the layer index as an extra argument when sampling.
 
+use std::collections::BTreeMap;
+
 use wgpu::util::DeviceExt;
 
 use super::gpu_texture::{GpuTexture, wgpu_format};
 use super::renderer::{DEPTH_FORMAT, ObjectUniform, SAMPLE_COUNT, uniform_buffer, uniform_entry};
-use super::terrain::{LayerArray, TerrainData, TerrainUniform, TerrainVertex};
+use super::terrain::{
+    LayerArray, TerrainCellData, TerrainCellId, TerrainGridId, TerrainLayersId, TerrainUniform,
+    TerrainVertex,
+};
 use super::viewpoint::relative_to_eye;
 
 pub const TERRAIN_SHADER: &str = include_str!("../../shaders/terrain.wgsl");
 
-/// A terrain on the GPU.
-struct GpuTerrain {
-    vertex_buffer: wgpu::Buffer,
+/// A layer array on the GPU, shared by the cells using its layers.
+struct GpuLayers {
+    // kept alive by the views and the cells' bind groups too; held so its lifetime is clear
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// A grid of triangles on the GPU: the index buffer every cell of that size shares.
+struct GpuGrid {
     index_buffer: wgpu::Buffer,
     index_count: u32,
+}
+
+/// A cell on the GPU: what it owns.
+struct GpuCell {
+    vertex_buffer: wgpu::Buffer,
+    grid: TerrainGridId,
     // kept alive by the bind group too; held here so their lifetime is explicit
-    _layers: wgpu::Texture,
     _splat_map: GpuTexture,
     _uniform_buffer: wgpu::Buffer,
-    /// Group 1: layers, splat map, its sampler and the terrain uniform.
+    /// Group 1: the shared layers, its splat map, the sampler and its uniform.
     bind_group: wgpu::BindGroup,
 }
 
-/// Where one terrain is drawn this frame: the cell's uniform (group 2), reused between
+/// Where one cell is drawn this frame: the cell's uniform (group 2), reused between
 /// frames.
 struct CellDraw {
     uniform_buffer: wgpu::Buffer,
@@ -40,10 +61,13 @@ pub struct TerrainRenderer {
     terrain_layout: wgpu::BindGroupLayout,
     /// Clamp-to-edge, for the splat map.
     splat_sampler: wgpu::Sampler,
-    terrains: Vec<GpuTerrain>,
-    cells: Vec<CellDraw>,
-    /// The terrain each cell of the current frame draws.
-    cell_terrains: Vec<usize>,
+    layers: Vec<GpuLayers>,
+    grids: Vec<GpuGrid>,
+    /// The registered cells by id (ids are never reused, so a map, not a list).
+    cells: BTreeMap<TerrainCellId, GpuCell>,
+    draws: Vec<CellDraw>,
+    /// The cell each draw of the current frame shows.
+    drawn_cells: Vec<TerrainCellId>,
 }
 
 impl TerrainRenderer {
@@ -120,35 +144,70 @@ impl TerrainRenderer {
             pipeline,
             terrain_layout,
             splat_sampler,
-            terrains: Vec::new(),
-            cells: Vec::new(),
-            cell_terrains: Vec::new(),
+            layers: Vec::new(),
+            grids: Vec::new(),
+            cells: BTreeMap::new(),
+            draws: Vec::new(),
+            drawn_cells: Vec::new(),
         }
     }
 
-    /// Uploads a terrain; its index in the list is its id's.
-    pub fn add(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, terrain: &TerrainData) {
-        let label = format!("terrain {}", self.terrains.len());
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("{label} vertices")),
-            contents: bytemuck::cast_slice(&terrain.mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+    /// Uploads a layer array; its index in the list is its id's.
+    pub fn add_layers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: TerrainLayersId,
+        layers: &LayerArray,
+    ) {
+        debug_assert_eq!(id.0 as usize, self.layers.len());
+        let label = format!("terrain layers {}", id.0);
+        let (texture, view) = upload_layers(device, queue, &label, layers);
+        self.layers.push(GpuLayers {
+            _texture: texture,
+            view,
         });
+    }
+
+    /// Uploads a grid's indices; its index in the list is its id's.
+    pub fn add_grid(&mut self, device: &wgpu::Device, id: TerrainGridId, indices: &[u32]) {
+        debug_assert_eq!(id.0 as usize, self.grids.len());
         let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("{label} indices")),
-            contents: bytemuck::cast_slice(&terrain.mesh.indices),
+            label: Some(&format!("terrain grid {}", id.0)),
+            contents: bytemuck::cast_slice(indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let (layers, layers_view) = upload_layers(device, queue, &label, &terrain.layers);
+        self.grids.push(GpuGrid {
+            index_buffer,
+            index_count: indices.len() as u32,
+        });
+    }
+
+    /// Uploads a cell's own data, drawn with registered `layers` and `grid`.
+    pub fn add_cell(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: TerrainCellId,
+        cell: &TerrainCellData,
+        layers: TerrainLayersId,
+        grid: TerrainGridId,
+    ) {
+        let label = format!("terrain cell {}", id.0);
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&format!("{label} vertices")),
+            contents: bytemuck::cast_slice(&cell.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
         let splat_map = GpuTexture::upload(
             device,
             queue,
             &format!("{label} splat map"),
-            &terrain.splat_map,
+            &cell.splat_map,
         );
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&label),
-            contents: bytemuck::bytes_of(&TerrainUniform::new(terrain)),
+            contents: bytemuck::bytes_of(&TerrainUniform::new(cell)),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -157,7 +216,9 @@ impl TerrainRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&layers_view),
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.layers[layers.0 as usize].view,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -173,32 +234,34 @@ impl TerrainRenderer {
                 },
             ],
         });
-        self.terrains.push(GpuTerrain {
-            vertex_buffer,
-            index_buffer,
-            index_count: terrain.mesh.indices.len() as u32,
-            _layers: layers,
-            _splat_map: splat_map,
-            _uniform_buffer: uniform_buffer,
-            bind_group,
-        });
+        self.cells.insert(
+            id,
+            GpuCell {
+                vertex_buffer,
+                grid,
+                _splat_map: splat_map,
+                _uniform_buffer: uniform_buffer,
+                bind_group,
+            },
+        );
     }
 
-    pub fn count(&self) -> usize {
-        self.terrains.len()
+    /// Frees a cell's own data; `false` if it was not registered.
+    pub fn remove_cell(&mut self, id: TerrainCellId) -> bool {
+        self.cells.remove(&id).is_some()
     }
 
-    /// Uploads where each terrain is drawn this frame, relative to the camera at `eye`.
+    /// Uploads where each cell is drawn this frame, relative to the camera at `eye`.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         object_layout: &wgpu::BindGroupLayout,
-        cells: impl ExactSizeIterator<Item = (usize, glam::Mat4)>,
+        cells: impl ExactSizeIterator<Item = (TerrainCellId, glam::Mat4)>,
         eye: glam::Vec3,
     ) {
-        while self.cells.len() < cells.len() {
-            let label = format!("terrain cell {}", self.cells.len());
+        while self.draws.len() < cells.len() {
+            let label = format!("terrain draw {}", self.draws.len());
             let uniform_buffer = uniform_buffer::<ObjectUniform>(device, &label);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(&label),
@@ -208,42 +271,49 @@ impl TerrainRenderer {
                     resource: uniform_buffer.as_entire_binding(),
                 }],
             });
-            self.cells.push(CellDraw {
+            self.draws.push(CellDraw {
                 uniform_buffer,
                 bind_group,
             });
         }
-        self.cell_terrains.clear();
-        for ((terrain, model), cell) in cells.zip(&self.cells) {
-            // ids only come from registration, so an unknown one is a bug
+        self.drawn_cells.clear();
+        for ((cell, model), draw) in cells.zip(&self.draws) {
+            // ids only come from registration and are never reused: an unknown one is a
+            // removed cell still drawn, a bug
             assert!(
-                terrain < self.terrains.len(),
-                "terrain instance with an unregistered terrain {terrain}"
+                self.cells.contains_key(&cell),
+                "terrain instance of a removed or unregistered cell {cell:?}"
             );
             let uniform = ObjectUniform::new(relative_to_eye(model, eye));
-            queue.write_buffer(&cell.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
-            self.cell_terrains.push(terrain);
+            queue.write_buffer(&draw.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+            self.drawn_cells.push(cell);
         }
     }
 
     /// Records the frame's terrain draws, with `globals` at group 0. Returns the draw
     /// calls and triangles.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, globals: &wgpu::BindGroup) -> (u32, u32) {
-        if self.cell_terrains.is_empty() {
+        if self.drawn_cells.is_empty() {
             return (0, 0);
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, globals, &[]);
         let (mut draws, mut triangles) = (0, 0);
-        for (cell, &terrain) in self.cells.iter().zip(&self.cell_terrains) {
-            let gpu = &self.terrains[terrain];
-            pass.set_bind_group(1, &gpu.bind_group, &[]);
-            pass.set_bind_group(2, &cell.bind_group, &[]);
-            pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..gpu.index_count, 0, 0..1);
+        let mut bound_grid = None;
+        for (draw, id) in self.draws.iter().zip(&self.drawn_cells) {
+            let cell = &self.cells[id];
+            let grid = &self.grids[cell.grid.0 as usize];
+            // the index buffer is shared: set only when it changes
+            if bound_grid != Some(cell.grid) {
+                pass.set_index_buffer(grid.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                bound_grid = Some(cell.grid);
+            }
+            pass.set_bind_group(1, &cell.bind_group, &[]);
+            pass.set_bind_group(2, &draw.bind_group, &[]);
+            pass.set_vertex_buffer(0, cell.vertex_buffer.slice(..));
+            pass.draw_indexed(0..grid.index_count, 0, 0..1);
             draws += 1;
-            triangles += gpu.index_count / 3;
+            triangles += grid.index_count / 3;
         }
         (draws, triangles)
     }

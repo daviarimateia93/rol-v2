@@ -21,7 +21,7 @@ usage: rol-client                                  open the window
                                                    without a view option, the main scene;
                                                    --character follows the character,
                                                    --far looks at the cube 8 km away,
-                                                   --overview at the whole cell of terrain,
+                                                   --overview at the terrain around the origin,
                                                    --walk-to tells the character to walk to
                                                    that point at frame 0,
                                                    --no-mipmaps turns mipmaps off";

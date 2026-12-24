@@ -1,0 +1,576 @@
+//! The streaming logic without a GPU: a hand-driven loader (the test decides when each cell
+//! arrives, and whether it fails or panics) and a [`Registry`] for the renderer; then the
+//! real loader threads, and real cell files end to end.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+use rol_world::{CellRect, Ground};
+
+use super::*;
+use crate::render::Registry;
+use crate::render::terrain::{LayerArray, splat_map_of_layer_0};
+
+/// Cells of 4 m (5 x 5 samples), a region of 16 x 16 of them around the origin.
+const SIDE: u32 = 5;
+const GRID: RegionGrid = RegionGrid {
+    extent: CellRect::new(CellCoord::new(-8, -8), 16, 16),
+    cell_size: 4.0,
+};
+/// About one and a half cells around the center.
+const TEST_RING: Ring = Ring {
+    load_radius: 6.0,
+    unload_radius: 8.0,
+};
+
+/// A cell's products: flat ground at a height telling the cells apart.
+fn products(cell: CellCoord) -> CellProducts {
+    let height = (cell.x * 100 + cell.z) as f32;
+    let ground = Heightmap::flat(SIDE, 1.0, GRID.corner(cell), height).expect("a valid cell");
+    CellProducts {
+        drawn: TerrainCellData {
+            vertices: terrain_vertices(&ground),
+            splat_map: splat_map_of_layer_0(SIDE, SIDE),
+            repeat_lengths: [1.0; LAYER_COUNT],
+            sample_spacing: 1.0,
+        },
+        ground,
+    }
+}
+
+fn cell_bytes() -> u64 {
+    products(CellCoord::new(0, 0)).drawn.gpu_bytes()
+}
+
+/// A loader the test drives: cells arrive when the test delivers them (or when a wait asks
+/// for them, in the order they were sent).
+#[derive(Default)]
+struct ManualLoader {
+    submitted: Vec<CellCoord>,
+    pending: Vec<CellCoord>,
+    arrived: VecDeque<Finished<CellCoord, CellResult>>,
+    failing: BTreeSet<CellCoord>,
+    panicking: BTreeSet<CellCoord>,
+    lost: bool,
+}
+
+impl ManualLoader {
+    /// The cell's load finishes now.
+    fn deliver(&mut self, cell: CellCoord) {
+        let index = self
+            .pending
+            .iter()
+            .position(|&pending| pending == cell)
+            .unwrap_or_else(|| panic!("cell {cell} is not loading"));
+        self.pending.remove(index);
+        let output = if self.panicking.contains(&cell) {
+            Err(format!("cell {cell} exploded"))
+        } else if self.failing.contains(&cell) {
+            Ok(Err(CellLoadError {
+                cell,
+                file: self.file(cell),
+                reason: "not a cell file".to_owned(),
+            }))
+        } else {
+            Ok(Ok(products(cell)))
+        };
+        self.arrived.push_back(Finished { job: cell, output });
+    }
+
+    fn deliver_all(&mut self) {
+        for cell in self.pending.clone() {
+            self.deliver(cell);
+        }
+    }
+}
+
+impl Loader for ManualLoader {
+    fn submit(&mut self, cell: CellCoord) {
+        self.submitted.push(cell);
+        self.pending.push(cell);
+    }
+
+    fn poll(&mut self) -> Polled<Finished<CellCoord, CellResult>> {
+        if self.lost {
+            self.pending.clear();
+            return Polled::Lost;
+        }
+        self.arrived
+            .pop_front()
+            .map_or(Polled::Pending, Polled::Ready)
+    }
+
+    fn wait(&mut self) -> Option<Finished<CellCoord, CellResult>> {
+        if self.lost {
+            self.pending.clear();
+            return None;
+        }
+        if self.arrived.is_empty()
+            && let Some(&first) = self.pending.first()
+        {
+            self.deliver(first);
+        }
+        self.arrived.pop_front()
+    }
+
+    fn in_flight(&self) -> usize {
+        self.pending.len() + self.arrived.len()
+    }
+
+    fn file(&self, cell: CellCoord) -> String {
+        format!("cells/{}_{}.cell", cell.x, cell.z)
+    }
+}
+
+/// A streamer over [`GRID`], its ground and a registry with the shared parts registered.
+fn streamer(settings: StreamingSettings) -> (Streamer<ManualLoader>, LoadedCells, Registry) {
+    let mut registry = Registry::default();
+    let layers = registry.push_terrain_layers(
+        &LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid"),
+    );
+    let grid = registry.push_terrain_grid(&crate::scene::terrain::grid_indices(SIDE));
+    let streamer = Streamer::new(ManualLoader::default(), GRID, settings, layers, grid);
+    (streamer, LoadedCells::new(GRID), registry)
+}
+
+fn settings() -> StreamingSettings {
+    StreamingSettings {
+        ring: TEST_RING,
+        budget: u64::MAX,
+        upload_cap: 1,
+        wait_for_loads: false,
+    }
+}
+
+const CENTER: Vec2 = Vec2::new(1.0, 1.5);
+
+fn loaded(streamer: &Streamer<ManualLoader>) -> BTreeSet<CellCoord> {
+    streamer.loaded().map(|(cell, _)| cell).collect()
+}
+
+#[test]
+fn cells_are_requested_nearest_first_and_never_twice() {
+    let (mut streamer, mut ground, mut registry) = streamer(settings());
+    streamer.update(CENTER, &mut ground, &mut registry);
+    let wanted = TEST_RING.wanted(&GRID, CENTER);
+    assert!(wanted.len() >= 9, "{wanted:?}");
+    assert_eq!(streamer.loader_mut().submitted, wanted);
+    // nothing arrived: nothing is loaded, and the frame did not wait
+    assert_eq!(streamer.report().loading, wanted.len());
+    assert_eq!(streamer.report().loaded, 0);
+    assert!(ground.is_empty());
+    for _ in 0..5 {
+        streamer.update(CENTER, &mut ground, &mut registry);
+    }
+    assert_eq!(streamer.loader_mut().submitted, wanted, "requested twice");
+}
+
+/// At most the upload cap per frame, in priority order (distance, then coordinates)
+/// whatever the order the cells arrived in.
+#[test]
+fn arrived_cells_are_registered_by_priority_under_the_upload_cap() {
+    let (mut streamer, mut ground, mut registry) = streamer(settings());
+    streamer.update(CENTER, &mut ground, &mut registry);
+    let wanted = TEST_RING.wanted(&GRID, CENTER);
+    // the farthest arrive first
+    for &cell in wanted.iter().rev() {
+        streamer.loader_mut().deliver(cell);
+    }
+    let mut order = Vec::new();
+    for frame in 0..wanted.len() {
+        let before = loaded(&streamer);
+        streamer.update(CENTER, &mut ground, &mut registry);
+        let now = loaded(&streamer);
+        let added: Vec<_> = now.difference(&before).copied().collect();
+        assert_eq!(added.len(), 1, "frame {frame}: {added:?}");
+        order.extend(added);
+    }
+    assert_eq!(order, wanted);
+    // the ground answers in every loaded cell, with that cell's heights
+    for cell in &wanted {
+        let corner = GRID.corner(*cell);
+        let height = ground.height(corner.x + 1.5, corner.y + 2.5);
+        assert_eq!(height, Some((cell.x * 100 + cell.z) as f32), "{cell}");
+    }
+    assert_eq!(
+        registry.memory().terrain_cells,
+        cell_bytes() * wanted.len() as u64
+    );
+    assert_eq!(
+        streamer.report().cell_bytes,
+        registry.memory().terrain_cells
+    );
+}
+
+#[test]
+fn cells_beyond_the_unload_radius_leave_the_ground_and_the_renderer() {
+    let (mut streamer, mut ground, mut registry) = streamer(settings());
+    streamer.load_ring_now(CENTER, &mut ground, &mut registry);
+    let before: Vec<(CellCoord, TerrainCellId)> = streamer.loaded().collect();
+    let moved = CENTER + Vec2::new(12.0, 0.0);
+    streamer.update(moved, &mut ground, &mut registry);
+    for (cell, id) in before {
+        let kept = GRID.distance_to(moved, cell) <= TEST_RING.unload_radius;
+        assert_eq!(ground.contains(cell), kept, "{cell}");
+        assert_eq!(registry.has_terrain_cell(id), kept, "{cell}");
+        assert_eq!(loaded(&streamer).contains(&cell), kept, "{cell}");
+    }
+    assert_eq!(
+        registry.memory().terrain_cells,
+        cell_bytes() * loaded(&streamer).len() as u64
+    );
+}
+
+/// A cell dropped while loading is thrown away when it arrives; wanted again before it
+/// arrives, it is not asked for twice.
+#[test]
+fn a_cell_dropped_while_loading_is_discarded_when_it_arrives() {
+    let (mut streamer, mut ground, mut registry) = streamer(settings());
+    streamer.update(CENTER, &mut ground, &mut registry);
+    let far = CENTER + Vec2::new(40.0, 0.0);
+    streamer.update(far, &mut ground, &mut registry);
+    // the first cells are still in flight, discarded
+    let first = TEST_RING.wanted(&GRID, CENTER);
+    for &cell in &first {
+        streamer.loader_mut().deliver(cell);
+    }
+    streamer.loader_mut().deliver_all();
+    for _ in 0..20 {
+        streamer.update(far, &mut ground, &mut registry);
+    }
+    let around_far: BTreeSet<_> = TEST_RING.wanted(&GRID, far).into_iter().collect();
+    assert_eq!(loaded(&streamer), around_far);
+    assert!(first.iter().all(|cell| !ground.contains(*cell)));
+    assert_eq!(streamer.in_flight(), 0);
+
+    // back and forth before the load arrives: one request only
+    let (mut streamer, mut ground, mut registry) = self::streamer(settings());
+    streamer.update(CENTER, &mut ground, &mut registry);
+    streamer.update(far, &mut ground, &mut registry);
+    streamer.update(CENTER, &mut ground, &mut registry);
+    let requests = streamer
+        .loader_mut()
+        .submitted
+        .iter()
+        .filter(|cell| first.contains(cell))
+        .count();
+    assert_eq!(requests, first.len());
+    streamer.loader_mut().deliver_all();
+    for _ in 0..40 {
+        streamer.update(CENTER, &mut ground, &mut registry);
+    }
+    assert_eq!(loaded(&streamer), first.iter().copied().collect());
+}
+
+/// A cell that fails to load, or whose loader panics, has no ground (D14), with an error
+/// naming its file; it is not asked for again while in the ring, and no wait hangs on it.
+#[test]
+fn a_failed_load_or_a_panicking_loader_becomes_no_ground_naming_the_file() {
+    let (mut streamer, mut ground, mut registry) = streamer(StreamingSettings {
+        wait_for_loads: true,
+        upload_cap: usize::MAX,
+        ..settings()
+    });
+    let (bad, broken) = (CellCoord::new(0, 0), CellCoord::new(1, 0));
+    streamer.loader_mut().failing.insert(bad);
+    streamer.loader_mut().panicking.insert(broken);
+    streamer.update(CENTER, &mut ground, &mut registry);
+    assert_eq!(streamer.in_flight(), 0);
+    let failed: Vec<_> = streamer
+        .failed()
+        .map(|(cell, error)| (cell, error.clone()))
+        .collect();
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    for (cell, error) in &failed {
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("cells/{}_{}.cell", cell.x, cell.z)),
+            "{error}"
+        );
+    }
+    assert!(failed[0].1.reason.contains("not a cell file"));
+    assert!(
+        failed[1]
+            .1
+            .reason
+            .contains("panicked: cell (1, 0) exploded"),
+        "{}",
+        failed[1].1
+    );
+    for cell in [bad, broken] {
+        let corner = GRID.corner(cell);
+        assert_eq!(
+            ground.height(corner.x + 1.0, corner.y + 1.0),
+            None,
+            "{cell}"
+        );
+        assert!(!loaded(&streamer).contains(&cell));
+    }
+    // the others loaded; the failed ones are not asked for again
+    assert_eq!(
+        streamer.report().loaded,
+        TEST_RING.wanted(&GRID, CENTER).len() - 2
+    );
+    let requests = streamer.loader_mut().submitted.len();
+    streamer.update(CENTER, &mut ground, &mut registry);
+    assert_eq!(streamer.loader_mut().submitted.len(), requests);
+}
+
+#[test]
+fn a_lost_loader_fails_its_cells_and_no_wait_hangs() {
+    for wait in [true, false] {
+        let (mut streamer, mut ground, mut registry) = streamer(StreamingSettings {
+            wait_for_loads: wait,
+            ..settings()
+        });
+        streamer.loader_mut().lost = true;
+        streamer.update(CENTER, &mut ground, &mut registry);
+        let wanted = TEST_RING.wanted(&GRID, CENTER).len();
+        assert_eq!(streamer.failed().count(), wanted, "wait {wait}");
+        assert!(
+            streamer
+                .failed()
+                .all(|(_, error)| error.reason.contains("loader threads stopped"))
+        );
+        assert!(ground.is_empty());
+    }
+}
+
+/// The verification mode (D10): each frame waits for every load in flight, then registers
+/// under the same cap as the window; startup registers the whole ring at once.
+#[test]
+fn the_verification_mode_waits_for_every_load_and_keeps_the_cap() {
+    let (mut streamer, mut ground, mut registry) = streamer(StreamingSettings {
+        wait_for_loads: true,
+        ..settings()
+    });
+    streamer.update(CENTER, &mut ground, &mut registry);
+    assert_eq!(streamer.in_flight(), 0);
+    assert_eq!(streamer.report().loaded, 1);
+    let wanted = TEST_RING.wanted(&GRID, CENTER);
+    assert_eq!(streamer.report().loading, wanted.len() - 1);
+    assert_eq!(loaded(&streamer), BTreeSet::from([wanted[0]]));
+
+    let (mut streamer, mut ground, mut registry) = self::streamer(settings());
+    streamer.load_ring_now(CENTER, &mut ground, &mut registry);
+    assert_eq!(loaded(&streamer), wanted.iter().copied().collect());
+    assert_eq!(streamer.in_flight(), 0);
+}
+
+/// D6: when the next cell would go over the budget, farther cells are unloaded first,
+/// farthest first; if the ring itself does not fit, its farthest cells are not loaded.
+#[test]
+fn the_budget_unloads_the_farthest_cells_first_and_leaves_out_what_does_not_fit() {
+    let fits = 4;
+    let budget = cell_bytes() * fits;
+    let (mut streamer, mut ground, mut registry) = streamer(StreamingSettings {
+        budget,
+        upload_cap: usize::MAX,
+        wait_for_loads: true,
+        ..settings()
+    });
+    streamer.update(CENTER, &mut ground, &mut registry);
+    let wanted = TEST_RING.wanted(&GRID, CENTER);
+    assert_eq!(
+        loaded(&streamer),
+        wanted[..fits as usize].iter().copied().collect()
+    );
+    assert!(registry.memory().terrain_cells <= budget);
+    // walking: the nearest cells ahead push the farthest behind out
+    let moved = CENTER + Vec2::new(3.0, 0.0);
+    for _ in 0..5 {
+        streamer.update(moved, &mut ground, &mut registry);
+        assert!(registry.memory().terrain_cells <= budget);
+    }
+    let wanted = TEST_RING.wanted(&GRID, moved);
+    assert_eq!(
+        loaded(&streamer),
+        wanted[..fits as usize].iter().copied().collect()
+    );
+}
+
+/// Along a scripted walk across the region the cells' memory never goes over the budget,
+/// and the streamer's count is the renderer's.
+#[test]
+fn along_a_walk_the_cells_memory_never_goes_over_the_budget() {
+    let budget = cell_bytes() * 7;
+    let (mut streamer, mut ground, mut registry) = streamer(StreamingSettings {
+        budget,
+        upload_cap: 2,
+        ..settings()
+    });
+    let mut most = 0;
+    for step in 0..400 {
+        let t = step as f32 / 400.0;
+        let center = Vec2::new(-28.0 + 56.0 * t, 20.0 * (t * 9.0).sin());
+        // cells arrive a few frames late, a few at a time
+        if step % 3 == 0 {
+            let pending = streamer.loader_mut().pending.clone();
+            for cell in pending.into_iter().take(4) {
+                streamer.loader_mut().deliver(cell);
+            }
+        }
+        streamer.update(center, &mut ground, &mut registry);
+        let memory = registry.memory().terrain_cells;
+        assert!(memory <= budget, "step {step}: {memory} over {budget}");
+        assert_eq!(streamer.report().cell_bytes, memory);
+        assert_eq!(ground.len(), streamer.report().loaded);
+        most = most.max(streamer.report().loaded);
+    }
+    assert_eq!(most, 7, "the walk should fill the budget");
+}
+
+/// A source whose loads wait until the test opens its gate, with real threads.
+struct GatedSource {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl CellSource for GatedSource {
+    fn load(&self, cell: CellCoord) -> Result<CellProducts, CellLoadError> {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*open {
+            open = self
+                .opened
+                .wait(open)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        Ok(products(cell))
+    }
+
+    fn file(&self, cell: CellCoord) -> String {
+        format!("gated {cell}")
+    }
+}
+
+fn threaded(
+    source: Arc<GatedSource>,
+    wait: bool,
+) -> (Streamer<ThreadedLoader>, LoadedCells, Registry) {
+    let mut registry = Registry::default();
+    let layers = registry.push_terrain_layers(
+        &LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid"),
+    );
+    let grid = registry.push_terrain_grid(&crate::scene::terrain::grid_indices(SIDE));
+    let settings = StreamingSettings {
+        wait_for_loads: wait,
+        ..settings()
+    };
+    let loader = ThreadedLoader::new(source, LOADER_THREADS);
+    (
+        Streamer::new(loader, GRID, settings, layers, grid),
+        LoadedCells::new(GRID),
+        registry,
+    )
+}
+
+/// CONVENTIONS 9: the window's frame never waits for a load. With every load held by a
+/// gate, a frame returns at once (if it waited, it would never return).
+#[test]
+fn the_windows_frame_never_waits_for_a_load() {
+    let source = Arc::new(GatedSource {
+        open: Mutex::new(false),
+        opened: Condvar::new(),
+    });
+    let (mut streamer, mut ground, mut registry) = threaded(Arc::clone(&source), false);
+    let (done, finished) = std::sync::mpsc::channel();
+    let frames = std::thread::spawn(move || {
+        for _ in 0..30 {
+            streamer.update(CENTER, &mut ground, &mut registry);
+        }
+        let _ = done.send(());
+        (streamer, ground, registry)
+    });
+    let returned = finished.recv_timeout(Duration::from_secs(10)).is_ok();
+    *source.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    source.opened.notify_all();
+    assert!(returned, "a window frame waited for a load");
+    let (streamer, ..) = frames.join().expect("the frames ran");
+    assert_eq!(streamer.report().loaded, 0, "nothing could have loaded");
+}
+
+/// D10 with the real threads: a capture frame waits for every load in flight.
+#[test]
+fn a_capture_frame_waits_for_every_load_in_flight() {
+    let source = Arc::new(GatedSource {
+        open: Mutex::new(true),
+        opened: Condvar::new(),
+    });
+    let (mut streamer, mut ground, mut registry) = threaded(source, true);
+    streamer.update(CENTER, &mut ground, &mut registry);
+    assert_eq!(streamer.in_flight(), 0);
+    let wanted = TEST_RING.wanted(&GRID, CENTER).len();
+    assert_eq!(streamer.report().loaded + streamer.report().loading, wanted);
+    assert_eq!(streamer.report().loaded, 1, "the cap still applies");
+    for _ in 0..wanted {
+        streamer.update(CENTER, &mut ground, &mut registry);
+    }
+    assert_eq!(streamer.report().loaded, wanted);
+}
+
+/// End to end, no GPU: the real loader threads read real cell files of a small region
+/// written into a scratch directory; a center moved along a path across the cells loads
+/// those ahead, unloads those behind, and the ground answers at every point of the path.
+#[test]
+fn real_cells_stream_along_a_path_and_the_ground_answers_everywhere() {
+    use crate::app::cooked::tests::scratch_dir;
+    use crate::app::cooked::{REGION, ensure_region};
+    use crate::scene::TerrainDescription;
+
+    let root = scratch_dir("streaming end to end");
+    let mut description = TerrainDescription::test_region();
+    description.region.extent = CellRect::new(CellCoord::new(-1, 0), 3, 1);
+    let manifest = ensure_region(&root, REGION, &description).expect("the region cooks");
+    let grid = manifest.grid();
+    let source = Arc::new(CookedCells {
+        root,
+        region: REGION.to_owned(),
+        manifest,
+        repeat_lengths: description.repeat_lengths,
+    });
+    let mut registry = Registry::default();
+    let layers = registry.push_terrain_layers(
+        &LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid"),
+    );
+    let grid_id = registry.push_terrain_grid(&crate::scene::terrain::grid_indices(257));
+    let settings = StreamingSettings {
+        ring: Ring {
+            load_radius: 60.0,
+            unload_radius: 100.0,
+        },
+        budget: BUDGET,
+        upload_cap: UPLOAD_CAP,
+        wait_for_loads: true,
+    };
+    let mut streamer = Streamer::new(
+        ThreadedLoader::new(source, LOADER_THREADS),
+        grid,
+        settings,
+        layers,
+        grid_id,
+    );
+    let mut ground = LoadedCells::new(grid);
+    let (mut ever_loaded, mut unloads) = (BTreeSet::new(), 0);
+    for step in 0..=60 {
+        let center = Vec2::new(-200.0 + 600.0 * step as f32 / 60.0, 128.0);
+        let before = loaded_cells(&streamer);
+        streamer.update(center, &mut ground, &mut registry);
+        let now = loaded_cells(&streamer);
+        unloads += before.difference(&now).count();
+        ever_loaded.extend(now.iter().copied());
+        let height = ground.height(center.x, center.y);
+        assert!(height.is_some(), "step {step}: no ground at {center}");
+        assert_eq!(height, Ground::height(&ground, center.x, center.y));
+        assert_eq!(streamer.failed().count(), 0);
+    }
+    assert_eq!(ever_loaded.len(), 3, "{ever_loaded:?}");
+    assert!(unloads >= 1, "nothing was unloaded behind");
+    // the cell the path left long ago is gone
+    assert!(!ground.contains(CellCoord::new(-1, 0)));
+}
+
+fn loaded_cells<L: Loader>(streamer: &Streamer<L>) -> BTreeSet<CellCoord> {
+    streamer.loaded().map(|(cell, _)| cell).collect()
+}

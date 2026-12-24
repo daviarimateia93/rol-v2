@@ -14,7 +14,7 @@
 
 use glam::{Mat4, Vec2, Vec3};
 use rol_sim::{Command, Movement, Order, PLAYER_SPEED, Simulation, is_walkable};
-use rol_world::Heightmap;
+use rol_world::{Ground, Heightmap};
 
 use super::terrain::draw_ground_marker;
 use super::{CAPSULE_MESH, CHARACTER_MATERIAL, material_id};
@@ -54,23 +54,18 @@ pub struct Character {
 }
 
 impl Character {
-    /// The character standing at [`SPAWN`], tick 0.
-    ///
-    /// # Panics
-    ///
-    /// If the spawn point is not on `ground` (the test cell covers it, and so does the
-    /// flat ground shown when the heightmap cannot be loaded).
-    pub fn spawn(ground: &Heightmap) -> Self {
-        let movement = Movement::standing(ground, SPAWN, PLAYER_SPEED)
-            .expect("the spawn point must be on the ground");
+    /// The character standing at [`SPAWN`], tick 0, or `None` if there is no ground there
+    /// (its cell is not loaded: a missing spawn cell fails the startup, milestone 7, D14).
+    pub fn spawn(ground: &(impl Ground + ?Sized)) -> Option<Self> {
+        let movement = Movement::standing(ground, SPAWN, PLAYER_SPEED)?;
         let simulation = Simulation::new(movement);
-        Self {
+        Some(Self {
             previous: simulation,
             current: simulation,
             orders: Vec::new(),
             commands: Vec::new(),
             drawn: movement.position(),
-        }
+        })
     }
 
     /// Tells the character to walk to a point on the ground, from the next tick.
@@ -80,7 +75,7 @@ impl Character {
 
     /// Runs one tick: the queued orders become commands tagged with this tick's number,
     /// and the state before it becomes the previous one.
-    pub fn tick(&mut self, ground: &Heightmap) {
+    pub fn tick(&mut self, ground: &(impl Ground + ?Sized)) {
         let tick = self.current.tick();
         self.commands.clear();
         self.commands
@@ -108,7 +103,7 @@ impl Character {
 
     /// Places the character for this frame, `alpha` (0 to 1) of the way from the previous
     /// state to the current one: x and z blended, the height the ground's there.
-    pub fn place(&mut self, alpha: f32, ground: &Heightmap) {
+    pub fn place(&mut self, alpha: f32, ground: &(impl Ground + ?Sized)) {
         let from = self.previous.character().position();
         let to = self.current.character().position();
         // `from + (to - from) * alpha`, not glam's `lerp` (`from * (1 - alpha) + to *
@@ -144,7 +139,7 @@ impl Character {
     pub fn draw_debug(
         &self,
         lines: &mut DebugLines,
-        ground: &Heightmap,
+        ground: &(impl Ground + ?Sized),
         eye: Vec3,
         unwalkable: bool,
     ) {
@@ -160,7 +155,11 @@ impl Character {
             );
         }
         if unwalkable {
-            draw_unwalkable(lines, ground, self.drawn, UNWALKABLE_RADIUS);
+            // each cell near the character draws its own triangles (no triangle is shared)
+            let center = Vec2::new(self.drawn.x, self.drawn.z);
+            ground.heightmaps_near(center, UNWALKABLE_RADIUS, &mut |map| {
+                draw_unwalkable(lines, map, self.drawn, UNWALKABLE_RADIUS);
+            });
         }
     }
 }
@@ -212,17 +211,18 @@ pub fn draw_unwalkable(lines: &mut DebugLines, ground: &Heightmap, center: Vec3,
 
 #[cfg(test)]
 mod tests {
+    use rol_world::{CellCoord, CellRect, LoadedCells, RegionGrid};
+
     use super::*;
-    use crate::scene::terrain::TerrainDescription;
 
     fn flat() -> Heightmap {
-        TerrainDescription::test_cell().flat_ground()
+        Heightmap::flat(257, 1.0, Vec2::new(-128.0, -128.0), 0.0).expect("valid")
     }
 
     #[test]
     fn it_spawns_standing_at_the_spawn_point() {
         let ground = flat();
-        let character = Character::spawn(&ground);
+        let character = Character::spawn(&ground).expect("on the ground");
         assert_eq!(character.drawn(), Vec3::new(SPAWN.x, 0.0, SPAWN.y));
         assert!(!character.simulation().character().is_walking());
         // that it is on the flat area of the real test cell is checked against the
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn an_order_becomes_a_command_of_the_next_tick() {
         let ground = flat();
-        let mut character = Character::spawn(&ground);
+        let mut character = Character::spawn(&ground).expect("on the ground");
         character.tick(&ground);
         character.walk_to(SPAWN + Vec2::new(5.0, 0.0));
         character.tick(&ground);
@@ -370,12 +370,37 @@ mod tests {
         assert!(triangles(Vec3::new(-50.0, 0.0, 4.0), 10.0).is_empty());
 
         // the key off draws nothing; on, the same triangles
-        let mut character = Character::spawn(&ground_with_spawn());
+        let mut character = Character::spawn(&ground_with_spawn()).expect("on the ground");
         character.drawn = Vec3::new(SPAWN.x, 0.0, SPAWN.y);
         let mut lines = DebugLines::default();
         character.draw_debug(&mut lines, &ground_with_spawn(), Vec3::Y * 10.0, false);
         assert!(lines.vertices().is_empty());
         character.draw_debug(&mut lines, &ground_with_spawn(), Vec3::Y * 10.0, true);
+        assert_eq!(lines.vertices().len(), 6 * 6);
+
+        // milestone 7: over a region, each cell near the character draws its own triangles;
+        // the steep sample sits on the border between two cells
+        let grid = RegionGrid {
+            extent: CellRect::new(CellCoord::new(0, 0), 2, 1),
+            cell_size: 20.0,
+        };
+        let mut cells = LoadedCells::new(grid);
+        for (index, corner) in [(0, 0.0_f32), (1, 20.0)] {
+            let heights = (0..21 * 21)
+                .map(|k| {
+                    let (x, z) = (corner + (k % 21) as f32, (k / 21) as f32);
+                    if (x, z) == (20.0, 13.0) { 3.0 } else { 0.0 }
+                })
+                .collect();
+            let map = Heightmap::new(21, 21, 1.0, Vec2::new(corner, 0.0), heights).expect("valid");
+            cells
+                .insert(CellCoord::new(index, 0), map)
+                .expect("its cell");
+        }
+        let mut character = Character::spawn(&cells).expect("on the ground");
+        character.drawn = Vec3::new(18.0, 0.0, 13.0);
+        let mut lines = DebugLines::default();
+        character.draw_debug(&mut lines, &cells, Vec3::Y * 10.0, true);
         assert_eq!(lines.vertices().len(), 6 * 6);
     }
 
@@ -392,7 +417,7 @@ mod tests {
     #[test]
     fn standing_still_it_is_drawn_exactly_where_it_stands() {
         let ground = flat();
-        let mut character = Character::spawn(&ground);
+        let mut character = Character::spawn(&ground).expect("on the ground");
         character.walk_to(Vec2::new(-13.7, 0.3));
         for _ in 0..200 {
             character.tick(&ground);
@@ -408,7 +433,7 @@ mod tests {
     #[test]
     fn the_move_goal_is_marked_while_walking() {
         let ground = flat();
-        let mut character = Character::spawn(&ground);
+        let mut character = Character::spawn(&ground).expect("on the ground");
         let mut lines = DebugLines::default();
         character.draw_debug(&mut lines, &ground, Vec3::Y * 10.0, false);
         assert!(lines.vertices().is_empty());

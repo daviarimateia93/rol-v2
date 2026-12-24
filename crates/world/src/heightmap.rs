@@ -448,9 +448,14 @@ impl Heightmap {
     /// seen from above, two per grid square split along the same diagonal as
     /// [`Self::height`] (from `(i, j)` to `(i + 1, j + 1)`). The terrain LOD of milestone 8
     /// must keep this diagonal.
-    pub fn triangles(&self) -> impl Iterator<Item = [u32; 3]> + '_ {
-        let side = self.side;
-        (0..side - 1).flat_map(move |j| {
+    pub fn triangles(&self) -> impl Iterator<Item = [u32; 3]> + 'static {
+        Self::grid_triangles(self.side)
+    }
+
+    /// [`Self::triangles`] for any heightmap of `side` samples per side: every cell of a
+    /// region has the same ones, so they share one index buffer (milestone 7).
+    pub fn grid_triangles(side: u32) -> impl Iterator<Item = [u32; 3]> + 'static {
+        (0..side.saturating_sub(1)).flat_map(move |j| {
             (0..side - 1).flat_map(move |i| {
                 let index = |di: u32, dj: u32| (j + dj) * side + i + di;
                 // seen from above (looking down -y), x to the right and +z downwards:
