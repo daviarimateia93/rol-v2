@@ -19,6 +19,7 @@ pub mod noise;
 pub mod prop_cook;
 pub mod props;
 pub mod region;
+pub mod scatter;
 pub mod stable_hash;
 pub mod terrain;
 

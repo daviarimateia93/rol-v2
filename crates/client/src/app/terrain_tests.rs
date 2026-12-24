@@ -167,3 +167,117 @@ fn every_terrain_test_case_has_enough_single_layer_samples() {
         "only {rock_facing_away} rock samples face away"
     );
 }
+
+/// The props of the spawn's ring as the game streams them (the real loader threads, the
+/// cooked files), seen from `viewpoint`: what they draw (props, triangles, draw calls).
+fn props_seen_from(
+    viewpoint: &crate::render::Viewpoint,
+) -> (crate::scene::props::PropStats, u32, usize) {
+    use std::sync::Arc;
+
+    use super::props::{CookedFiles, load_prop_kind};
+    use super::streaming::{CookedCells, Streamer, StreamingSettings, ThreadedLoader};
+    use crate::render::Registry;
+    use crate::render::terrain::LayerArray;
+    use crate::scene::batch::MeshBatchBuilder;
+    use crate::scene::props::{PropCell, PropView, pixels_per_meter, select_props};
+
+    super::props::tests::cooked_props();
+    let manifest = cooked_test_region().clone();
+    let mut registry = Registry::default();
+    let layers = registry.push_terrain_layers(
+        &LayerArray::new(vec![crate::render::TextureData::white(); 4]).expect("valid"),
+    );
+    let kinds = manifest.prop_kinds.clone();
+    let names: Vec<String> = kinds.iter().map(|kind| kind.name.clone()).collect();
+    let source = Arc::new(CookedCells {
+        root: cooked_root(),
+        region: REGION.to_owned(),
+        manifest: manifest.clone(),
+        repeat_lengths: [1.0, 2.0, 4.0, 2.0],
+    });
+    let assets = Arc::new(CookedFiles {
+        root: cooked_root(),
+    });
+    let mut streamer = Streamer::new(
+        ThreadedLoader::with_props(source, assets, names.clone(), 2),
+        manifest.grid(),
+        StreamingSettings::default(),
+        layers,
+    )
+    .with_prop_kinds(kinds);
+    let mut ground = LoadedCells::new(manifest.grid());
+    streamer.load_ring_now(SPAWN, &mut ground, &mut registry);
+    let mut batch = MeshBatchBuilder::default();
+    let frustum = Frustum::of_view(viewpoint, 16.0 / 9.0);
+    let stats = select_props(
+        streamer.cell_props().map(|cell| PropCell {
+            corner: cell.corner,
+            props: &cell.placements,
+            bounds: cell.bounds,
+        }),
+        |kind| streamer.prop_kind(kind),
+        &PropView {
+            frustum: &frustum,
+            eye: viewpoint.eye,
+            pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
+        },
+        false,
+        &mut batch,
+    );
+    batch.finish();
+    // each mesh's parts, to count the triangles the draws draw
+    let parts: BTreeMap<crate::render::MeshId, Vec<std::ops::Range<u32>>> = (0..names.len() as u16)
+        .filter_map(|kind| {
+            let (drawn, _) = streamer.prop_kind(kind)?;
+            let products = load_prop_kind(
+                &CookedFiles {
+                    root: cooked_root(),
+                },
+                &names[kind as usize],
+            )
+            .expect("loads");
+            Some((drawn.mesh, products.mesh.parts))
+        })
+        .collect();
+    let triangles = batch
+        .batch()
+        .draws
+        .iter()
+        .map(|draw| {
+            let part = &parts[&draw.mesh][draw.part as usize];
+            (part.end - part.start) / 3 * (draw.instances.end - draw.instances.start)
+        })
+        .sum();
+    (stats, triangles, batch.batch().draws.len())
+}
+
+/// `[check: prop budget test]`: the props drawn from the spawn's character view stay under
+/// the budgets: 300 000 triangles and 50 draw calls (milestone 9), with every kind loaded.
+#[test]
+fn the_spawns_props_draw_under_the_budget() {
+    let ground = {
+        let (ground, _, _) = spawn_ring();
+        ground
+    };
+    let character = Character::spawn(&ground).expect("ground at the spawn");
+    let mut cameras = Cameras::default();
+    cameras
+        .character
+        .follow(character.aim_point(), &ground, 1.0 / 60.0);
+    let (stats, triangles, draws) = props_seen_from(&cameras.character.orbit.viewpoint());
+    assert!(stats.drawn() > 0, "no prop in the character view");
+    assert!(
+        triangles < 300_000 && draws < 50,
+        "{} props draw {triangles} triangles in {draws} draws",
+        stats.drawn()
+    );
+}
+
+/// The scatter keeps props other than rocks off ground the character cannot walk on: its
+/// slope limit is the walking rule's (the cooker cannot depend on `rol-sim`, so the client,
+/// which knows both, compares them).
+#[test]
+fn the_scatters_slope_limit_is_the_walking_rules() {
+    assert_eq!(rol_assets::scatter::WALKABLE_SLOPE, rol_sim::WALKABLE_SLOPE);
+}

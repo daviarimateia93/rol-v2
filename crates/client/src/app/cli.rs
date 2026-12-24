@@ -15,7 +15,7 @@ use crate::scene::ViewMode;
 pub const USAGE: &str = "\
 usage: rol-client                                  open the window
        rol-client --frames <N> --capture <file.bmp> [--character | --far | --overview]
-                  [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint]
+                  [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint] [--no-props]
                                                    render N frames offscreen (1/60 s each),
                                                    write the last one as BMP and exit;
                                                    without a view option, the main scene;
@@ -25,8 +25,9 @@ usage: rol-client                                  open the window
                                                    --walk-to tells the character to walk to
                                                    that point at frame 0,
                                                    --no-mipmaps turns mipmaps off,
-                                                   --lod-tint tints the terrain by level of
-                                                   detail (L in the window)";
+                                                   --lod-tint tints the terrain and the props
+                                                   by level of detail (L in the window),
+                                                   --no-props leaves the props out";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
@@ -45,6 +46,8 @@ pub struct CaptureOptions {
     pub walk_to: Option<Vec2>,
     /// `true` with `--lod-tint`: the terrain tinted by level of detail (milestone 8).
     pub lod_tint: bool,
+    /// `false` with `--no-props`: the props left out (milestone 9), for the bare terrain.
+    pub props: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,8 +88,8 @@ impl fmt::Display for CliError {
             }
             Self::Incomplete => write!(
                 f,
-                "--character, --far, --overview, --walk-to, --no-mipmaps and --lod-tint need \
-                 --frames and --capture, which go together"
+                "--character, --far, --overview, --walk-to, --no-mipmaps, --lod-tint and \
+                 --no-props need --frames and --capture, which go together"
             ),
         }
     }
@@ -110,6 +113,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut walk_to = None;
     let mut no_mipmaps = false;
     let mut lod_tint = false;
+    let mut no_props = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str().unwrap_or_default() {
@@ -169,6 +173,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                 }
                 lod_tint = true;
             }
+            "--no-props" => {
+                if no_props {
+                    return Err(CliError::Repeated("--no-props"));
+                }
+                no_props = true;
+            }
             _ => return Err(CliError::UnknownOption(arg.to_string_lossy().into_owned())),
         }
     }
@@ -177,7 +187,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     }
     let view = views.first().map_or(ViewMode::Main, |&(_, view)| view);
     match (frames, path) {
-        (None, None) if views.is_empty() && walk_to.is_none() && !no_mipmaps && !lod_tint => {
+        (None, None)
+            if views.is_empty() && walk_to.is_none() && !no_mipmaps && !lod_tint && !no_props =>
+        {
             Ok(Mode::Window)
         }
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
@@ -187,6 +199,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
             mipmaps: !no_mipmaps,
             walk_to,
             lod_tint,
+            props: !no_props,
         })),
         _ => Err(CliError::Incomplete),
     }
@@ -248,6 +261,7 @@ mod tests {
             mipmaps: true,
             walk_to: None,
             lod_tint: false,
+            props: true,
         });
         assert_eq!(
             parse_str("--frames 120 --capture out.bmp"),
@@ -368,6 +382,20 @@ mod tests {
         assert_eq!(
             parse_str("--frames 1 --lod-tint --lod-tint --capture a.bmp"),
             Err(CliError::Repeated("--lod-tint"))
+        );
+    }
+
+    /// Milestone 9: `--no-props` captures the bare terrain.
+    #[test]
+    fn no_props_leaves_the_props_out() {
+        let Ok(Mode::Capture(options)) = parse_str("--frames 1 --no-props --capture a.bmp") else {
+            panic!("expected a capture");
+        };
+        assert!(!options.props);
+        assert_eq!(parse_str("--no-props"), Err(CliError::Incomplete));
+        assert_eq!(
+            parse_str("--frames 1 --no-props --no-props --capture a.bmp"),
+            Err(CliError::Repeated("--no-props"))
         );
     }
 

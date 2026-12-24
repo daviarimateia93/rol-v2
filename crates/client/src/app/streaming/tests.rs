@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use rol_world::{CellRect, Ground};
+use rol_world::{CellRect, Ground, PropKind, PropPlacement};
 
 use super::*;
 use crate::render::terrain::LayerArray;
@@ -37,6 +37,7 @@ fn products(cell: CellCoord) -> CellProducts {
         drawn: cell_source(&bordered, &ground, splat, [1.0; LAYER_COUNT]).expect("valid"),
         bounds: cell_pyramid(&ground),
         ground,
+        props: Vec::new(),
     }
 }
 
@@ -65,6 +66,13 @@ struct ManualLoader {
     failing: BTreeSet<CellCoord>,
     panicking: BTreeSet<CellCoord>,
     lost: bool,
+    /// The props' kinds each cell has (milestone 9); none if absent.
+    cell_kinds: std::collections::BTreeMap<CellCoord, Vec<u16>>,
+    /// Prop kinds submitted, in order; loading; arrived; failing.
+    props_submitted: Vec<u16>,
+    props_pending: Vec<u16>,
+    props_arrived: VecDeque<Finished<u16, PropResult>>,
+    props_failing: BTreeSet<u16>,
 }
 
 impl ManualLoader {
@@ -85,9 +93,41 @@ impl ManualLoader {
                 reason: "not a cell file".to_owned(),
             }))
         } else {
-            Ok(Ok(products(cell)))
+            let mut products = products(cell);
+            for (index, &kind) in self.cell_kinds.get(&cell).into_iter().flatten().enumerate() {
+                products.props.push(PropPlacement {
+                    kind,
+                    position: [index as f32 * 0.5, 0.0, 1.0],
+                    yaw: 0.0,
+                    scale: 1.0,
+                });
+            }
+            Ok(Ok(products))
         };
         self.arrived.push_back(Finished { job: cell, output });
+    }
+
+    /// Prop kind `kind`'s load finishes now: a cube, or an error if it is failing.
+    fn deliver_prop(&mut self, kind: u16) {
+        let index = self
+            .props_pending
+            .iter()
+            .position(|&pending| pending == kind)
+            .unwrap_or_else(|| panic!("prop kind {kind} is not loading"));
+        self.props_pending.remove(index);
+        let output = if self.props_failing.contains(&kind) {
+            Err(crate::app::props::PropLoadError {
+                kind: format!("kind {kind}"),
+                file: format!("props/kind-{kind}.mesh"),
+                reason: "not a cooked mesh".to_owned(),
+            })
+        } else {
+            Ok(prop_products())
+        };
+        self.props_arrived.push_back(Finished {
+            job: kind,
+            output: Ok(output),
+        });
     }
 
     fn deliver_all(&mut self) {
@@ -132,6 +172,45 @@ impl Loader for ManualLoader {
 
     fn file(&self, cell: CellCoord) -> String {
         format!("cells/{}_{}.cell", cell.x, cell.z)
+    }
+
+    fn submit_prop(&mut self, kind: u16) {
+        self.props_submitted.push(kind);
+        self.props_pending.push(kind);
+    }
+
+    fn poll_prop(&mut self) -> Polled<Finished<u16, PropResult>> {
+        self.props_arrived
+            .pop_front()
+            .map_or(Polled::Pending, Polled::Ready)
+    }
+
+    fn wait_prop(&mut self) -> Option<Finished<u16, PropResult>> {
+        if self.props_arrived.is_empty()
+            && let Some(&first) = self.props_pending.first()
+        {
+            self.deliver_prop(first);
+        }
+        self.props_arrived.pop_front()
+    }
+
+    fn props_in_flight(&self) -> usize {
+        self.props_pending.len() + self.props_arrived.len()
+    }
+}
+
+/// A prop kind's products: a cube of one level and one material.
+fn prop_products() -> crate::app::props::PropKindProducts {
+    let mesh = crate::render::MeshData::cube();
+    crate::app::props::PropKindProducts {
+        bounds: mesh.bounds(),
+        mesh,
+        materials: vec![crate::render::Material {
+            base_color: None,
+            tint: glam::Vec3::ONE,
+            uv_scale: Vec2::ONE,
+        }],
+        level_errors: vec![0.0],
     }
 }
 
@@ -624,4 +703,200 @@ fn the_ring_loads_every_cell_level_2_reaches_with_a_margin() {
         "the ring loads to {} m, level 2 reaches {reach} m",
         RING.load_radius
     );
+}
+
+/// The prop table of the props tests: three kinds.
+fn prop_kinds() -> Vec<PropKind> {
+    ["rock", "tree", "bush"]
+        .iter()
+        .map(|&name| PropKind {
+            name: name.to_owned(),
+            draw_distance: 100.0,
+        })
+        .collect()
+}
+
+/// A streamer whose cells `kinds` names have props of those kinds.
+fn streamer_with_props(
+    settings: StreamingSettings,
+    kinds: &[(CellCoord, Vec<u16>)],
+) -> (Streamer<ManualLoader>, LoadedCells, Registry) {
+    let (streamer, ground, registry) = streamer(settings);
+    let mut streamer = streamer.with_prop_kinds(prop_kinds());
+    streamer.loader_mut().cell_kinds = kinds.iter().cloned().collect();
+    (streamer, ground, registry)
+}
+
+/// `[check: asset handle tests]`: two cells using a kind share one asset, loaded once, with
+/// one count per (cell, kind) taken when the cell's data arrives (before it is placed); the
+/// cell is placed with its terrain, its props drawn once the kind is ready (D10 (i)); the
+/// asset is freed in the prepare phase only when the last cell lets go, and a later load
+/// gets a new id.
+#[test]
+fn cells_share_a_kind_counted_once_each_and_free_it_with_the_last() {
+    let (a, b) = (CellCoord::new(0, 0), CellCoord::new(1, 0));
+    let (mut streamer, mut ground, mut registry) =
+        streamer_with_props(settings(), &[(a, vec![1, 1, 1]), (b, vec![1, 2])]);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    streamer.loader_mut().deliver(b);
+    // arrived: acquired at once, before being placed (the cap places one per frame)
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert_eq!(
+        streamer.loader_mut().props_submitted,
+        [1, 2],
+        "loaded once each"
+    );
+    let (count, first_id) = streamer.prop_assets().count(1).expect("acquired");
+    assert_eq!(count, 2, "one count per cell, not per prop");
+    assert_eq!(streamer.prop_assets().count(2).map(|(n, _)| n), Some(1));
+    // the cells are placed while their kinds load: props not drawn yet
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert!(loaded(&streamer).contains(&a) && loaded(&streamer).contains(&b));
+    assert!(streamer.prop_kind(1).is_none());
+    let cell_a = streamer
+        .cell_props()
+        .find(|cell| cell.corner == GRID.corner(a))
+        .expect("a");
+    assert_eq!(cell_a.bounds, None, "its kinds are not ready");
+    // the kinds arrive: registered under the cap (one per frame), then the boxes appear
+    streamer.loader_mut().deliver_prop(1);
+    streamer.loader_mut().deliver_prop(2);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    let mesh_bytes = crate::render::MeshData::cube().gpu_bytes();
+    assert_eq!(registry.memory().meshes, 2 * mesh_bytes);
+    let (drawn, distance) = streamer.prop_kind(1).expect("ready");
+    assert_eq!(distance, 100.0);
+    let mesh = drawn.mesh;
+    assert!(streamer.cell_props().all(|cell| cell.bounds.is_some()));
+    // the ring leaves both cells behind: the last release frees kind 1 in the prepare
+    let far = Vec2::new(-30.0, -30.0);
+    streamer.update(far, &mut ground);
+    assert_eq!(
+        streamer.prop_assets().count(1),
+        None,
+        "released by both cells"
+    );
+    assert_eq!(
+        registry.memory().meshes,
+        2 * mesh_bytes,
+        "not before the prepare"
+    );
+    streamer.prepare(&mut registry);
+    assert_eq!(registry.memory().meshes, 0);
+    assert_eq!(registry.mesh_bounds(mesh), None);
+    // back again: loaded anew, with a new id
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    let (_, second_id) = streamer.prop_assets().count(1).expect("acquired again");
+    assert_ne!(second_id, first_id, "ids are never reused");
+}
+
+/// A kind whose cells all leave while it loads is thrown away when it arrives; a cell
+/// thrown away before it is placed releases its kinds.
+#[test]
+fn a_kind_nobody_wants_any_more_is_thrown_away_when_it_arrives() {
+    let a = CellCoord::new(0, 0);
+    let (mut streamer, mut ground, mut registry) = streamer_with_props(settings(), &[(a, vec![0])]);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    streamer.update(CENTER, &mut ground);
+    assert_eq!(streamer.prop_assets().count(0).map(|(n, _)| n), Some(1));
+    // gone before its kind arrives
+    frame(
+        &mut streamer,
+        Vec2::new(-30.0, -30.0),
+        &mut ground,
+        &mut registry,
+    );
+    assert_eq!(streamer.prop_assets().count(0).map(|(n, _)| n), Some(0));
+    streamer.loader_mut().deliver_prop(0);
+    frame(
+        &mut streamer,
+        Vec2::new(-30.0, -30.0),
+        &mut ground,
+        &mut registry,
+    );
+    assert_eq!(streamer.prop_assets().count(0), None);
+    assert_eq!(registry.memory().meshes, 0, "never registered");
+}
+
+/// A kind that fails is logged naming its file, its props are not drawn, and nothing of
+/// it is freed (there is nothing); the cells keep their ground.
+#[test]
+fn a_failed_kind_is_not_drawn_and_never_freed() {
+    let a = CellCoord::new(0, 0);
+    let (mut streamer, mut ground, mut registry) =
+        streamer_with_props(settings(), &[(a, vec![2, 0])]);
+    streamer.loader_mut().props_failing.insert(2);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver_prop(2);
+    streamer.loader_mut().deliver_prop(0);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    let failed = streamer.prop_assets().failed();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].0, 2);
+    assert!(
+        failed[0].1.to_string().contains("props/kind-2.mesh"),
+        "{}",
+        failed[0].1
+    );
+    assert!(streamer.prop_kind(2).is_none());
+    assert!(streamer.prop_kind(0).is_some());
+    assert!(
+        ground.height(1.0, 1.0).is_some(),
+        "the cell keeps its ground"
+    );
+    // its box covers the props whose kind is ready
+    let cell = streamer.cell_props().next().expect("a cell with props");
+    assert!(cell.bounds.is_some());
+    let meshes = registry.memory().meshes;
+    frame(
+        &mut streamer,
+        Vec2::new(-30.0, -30.0),
+        &mut ground,
+        &mut registry,
+    );
+    assert_eq!(streamer.prop_assets().count(2), None);
+    assert_eq!(
+        registry.memory().meshes,
+        meshes - crate::render::MeshData::cube().gpu_bytes()
+    );
+}
+
+/// The kinds that arrive are registered by priority (the nearest cell that asked first), at
+/// most the cap per frame; the window's frame never waits for them, a capture's does.
+#[test]
+fn kinds_are_registered_by_priority_under_the_cap_and_only_captures_wait() {
+    let (near, far) = (CellCoord::new(0, 0), CellCoord::new(-2, 0));
+    let (mut streamer, mut ground, mut registry) =
+        streamer_with_props(settings(), &[(near, vec![2]), (far, vec![0])]);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(far);
+    streamer.loader_mut().deliver(near);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    // the window does not wait: nothing arrived, nothing registered
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert!(streamer.prop_kind(0).is_none() && streamer.prop_kind(2).is_none());
+    streamer.loader_mut().deliver_prop(0);
+    streamer.loader_mut().deliver_prop(2);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert!(
+        streamer.prop_kind(2).is_some(),
+        "the nearer cell's kind first"
+    );
+    assert!(streamer.prop_kind(0).is_none(), "one per frame");
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert!(streamer.prop_kind(0).is_some());
+    // a capture waits: its first frame has the kinds of the cells that arrived
+    let mut waiting = settings();
+    waiting.wait_for_loads = true;
+    let (mut capture, mut ground, mut registry) = streamer_with_props(waiting, &[(near, vec![1])]);
+    frame(&mut capture, CENTER, &mut ground, &mut registry);
+    assert!(capture.prop_kind(1).is_some());
+    assert_eq!(capture.report().props.ready, 1);
 }

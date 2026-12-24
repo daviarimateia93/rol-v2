@@ -10,7 +10,9 @@
 //! generator alone, never pass for cells with props.
 
 use rol_world::format::SPLAT_CHANNELS;
-use rol_world::{CellCoord, CellRect, HeightStep, RegionGrid, RegionManifest, TerrainLayer};
+use rol_world::{
+    CellCoord, CellRect, HeightStep, PropKind, RegionGrid, RegionManifest, TerrainLayer,
+};
 
 use super::stable_hash::StableHasher;
 use super::terrain::{GENERATOR_VERSION, SEED};
@@ -33,8 +35,8 @@ pub const HORIZON_STRIDE: u32 = 8;
 /// The global height step's exponent (milestone 7, D3): 2^-8 m = 1/256 m, about 4 mm.
 pub const HEIGHT_STEP_EXPONENT: i32 = -8;
 /// The scatter rules' version (milestone 9, D8 (i)): part of the stamp. Raise it whenever
-/// the props' placement changes.
-pub const SCATTER_RULES_VERSION: u32 = 1;
+/// the props' placement changes (2: the first props; 1 stamped the cells before them).
+pub const SCATTER_RULES_VERSION: u32 = 2;
 
 // The layers, in splat map channel order.
 /// Flat and gentle ground: milestone 4's ground texture, so the ground under the test
@@ -64,6 +66,8 @@ pub struct RegionDescription {
     pub grid: RegionGrid,
     pub layers: Vec<TerrainLayer>,
     pub horizon_stride: u32,
+    /// The prop kinds a cell's props name by index.
+    pub prop_kinds: Vec<PropKind>,
 }
 
 impl RegionDescription {
@@ -79,6 +83,7 @@ impl RegionDescription {
                 })
                 .collect(),
             horizon_stride: HORIZON_STRIDE,
+            prop_kinds: super::scatter::prop_table(),
         }
     }
 
@@ -92,6 +97,7 @@ impl RegionDescription {
             source: source(),
             layers: self.layers.clone(),
             horizon_stride: self.horizon_stride,
+            prop_kinds: self.prop_kinds.clone(),
         }
     }
 }

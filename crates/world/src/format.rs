@@ -27,7 +27,14 @@
 //! - `HGTS`, the heights: `(side + 2)^2` samples (`u16`), row by row, the cell's own with
 //!   **one ring of its neighbors' samples** around them (D4), so edge normals are central
 //!   differences identical in both cells;
-//! - `SPLT`, the splat map: `side^2` RGBA texels, one weight per terrain layer.
+//! - `SPLT`, the splat map: `side^2` RGBA texels, one weight per terrain layer;
+//! - `PROP`, the cell's props (milestone 9, D9 (a)): a count (`u32`), then each prop's kind
+//!   (`u16`, an index into the manifest's prop table), its position relative to the cell's
+//!   corner (three `f32`; y is its height, written, not recomputed from the ground, so an
+//!   editor or a burying depth can change it), its rotation about +y (`f32`, radians) and
+//!   its uniform scale (`f32`): 22 bytes each. A prop belongs to the cell whose half-open
+//!   square holds its position. Version 1 still: a reader that does not know the section
+//!   skips it (the server, which needs no props before milestone 14).
 //!
 //! Heights use **one global step** (a power of two, 1/256 m for the test region) and an
 //! **integer base per cell**: two neighbors decode their shared edge samples to exactly the
@@ -42,7 +49,11 @@
 //!
 //! - `LAYR`, the terrain's layers in splat channel order: a count (`u32`), then each one's
 //!   key (a length `u16` and UTF-8 bytes) and its repeat length in meters (`f32`);
-//! - `HRZN`, the horizon map's stride (`u32`): it takes every n-th sample of the cells.
+//! - `HRZN`, the horizon map's stride (`u32`): it takes every n-th sample of the cells;
+//! - `PRPS`, the prop table (milestone 9, D9 (a)): a count (`u32`), then each prop kind's
+//!   name (a length `u16` and UTF-8 bytes: its cooked files are `props/<name>.mesh`...) and
+//!   its draw distance in meters (`f32`, D11 (2)). A cell's props name kinds by their index
+//!   here. Absent: no props.
 //!
 //! The cooker owns the region's description and writes it here; the client reads it instead
 //! of keeping constants of its own. Every cell's header is checked against the manifest.
@@ -65,6 +76,10 @@ const HEIGHTS_TAG: [u8; 4] = *b"HGTS";
 const SPLAT_TAG: [u8; 4] = *b"SPLT";
 const LAYERS_TAG: [u8; 4] = *b"LAYR";
 const HORIZON_TAG: [u8; 4] = *b"HRZN";
+const PROPS_TAG: [u8; 4] = *b"PROP";
+const PROP_KINDS_TAG: [u8; 4] = *b"PRPS";
+/// A prop in the `PROP` section: kind (2), position (12), rotation (4), scale (4).
+const PROP_BYTES: usize = 22;
 /// RGBA: one weight per terrain layer.
 pub const SPLAT_CHANNELS: usize = 4;
 
@@ -164,6 +179,17 @@ pub enum FormatError {
     /// A section ends before its contents do, or holds more than they need.
     SectionLength {
         section: &'static str,
+    },
+    /// A cell's prop that cannot be: a bad value, a kind past the region's prop table, a
+    /// position outside the cell.
+    BadProp {
+        index: usize,
+        reason: String,
+    },
+    /// A prop kind of the manifest's table that cannot be.
+    BadPropKind {
+        index: usize,
+        reason: String,
     },
     /// A cell's header disagrees with its region's manifest.
     Disagrees {
@@ -284,6 +310,8 @@ impl fmt::Display for FormatError {
                     "the {section} section's length does not match its contents"
                 )
             }
+            Self::BadProp { index, reason } => write!(f, "prop {index}: {reason}"),
+            Self::BadPropKind { index, reason } => write!(f, "prop kind {index}: {reason}"),
             Self::Disagrees {
                 field,
                 cell,
@@ -348,6 +376,10 @@ pub enum CellEncodeError {
         found: usize,
     },
     BadSamplesPerSide(u32),
+    /// A prop with a value that is not finite or a scale that is not positive.
+    BadProp {
+        index: usize,
+    },
 }
 
 impl fmt::Display for CellEncodeError {
@@ -376,6 +408,10 @@ impl fmt::Display for CellEncodeError {
             Self::BadSamplesPerSide(side) => {
                 write!(f, "a cell has at least 2 samples per side, got {side}")
             }
+            Self::BadProp { index } => write!(
+                f,
+                "prop {index} has a value that is not finite or a scale that is not positive"
+            ),
         }
     }
 }
@@ -565,8 +601,40 @@ impl CellHeader {
     }
 }
 
+/// One prop placed in a cell (milestone 9, D9 (a)): its kind (an index into the region's
+/// prop table), its position relative to the cell's corner (y is its height), its rotation
+/// about +y in radians and its uniform scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PropPlacement {
+    pub kind: u16,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub scale: f32,
+}
+
+/// Which of a cell file's optional sections a reader wants (the heights it always reads):
+/// the client draws the splat map and the props; the server needs neither before milestone
+/// 14.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sections {
+    pub splat: bool,
+    pub props: bool,
+}
+
+impl Sections {
+    pub const ALL: Self = Self {
+        splat: true,
+        props: true,
+    };
+    /// The heights only.
+    pub const GROUND: Self = Self {
+        splat: false,
+        props: false,
+    };
+}
+
 /// One cell of a region as its file stores it: its header, its 16-bit heights with the
-/// border, and its splat map (a reader may leave it out).
+/// border, its splat map and its props (a reader may leave them out).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cell {
     header: CellHeader,
@@ -574,6 +642,8 @@ pub struct Cell {
     samples: Vec<u16>,
     /// `side^2` RGBA texels, if present.
     splat: Option<Vec<u8>>,
+    /// The props placed in the cell, if the file has them and the reader wanted them.
+    props: Option<Vec<PropPlacement>>,
 }
 
 impl Cell {
@@ -634,7 +704,28 @@ impl Cell {
             },
             samples,
             splat,
+            props: None,
         })
+    }
+
+    /// The same cell with its props (each refused if it is not finite or its scale is not
+    /// positive).
+    pub fn with_props(mut self, props: Vec<PropPlacement>) -> Result<Self, CellEncodeError> {
+        if let Some(index) = props.iter().position(|prop| !prop_is_valid(prop)) {
+            return Err(CellEncodeError::BadProp { index });
+        }
+        self.props = Some(props);
+        Ok(self)
+    }
+
+    /// The props placed in the cell, if it has them.
+    pub fn props(&self) -> Option<&[PropPlacement]> {
+        self.props.as_deref()
+    }
+
+    /// Takes the props out of the cell.
+    pub fn take_props(&mut self) -> Option<Vec<PropPlacement>> {
+        self.props.take()
     }
 
     pub fn header(&self) -> &CellHeader {
@@ -690,15 +781,28 @@ impl Cell {
         if let Some(splat) = &self.splat {
             write_section(&mut out, SPLAT_TAG, splat);
         }
+        if let Some(props) = &self.props {
+            let mut payload = Vec::with_capacity(4 + props.len() * PROP_BYTES);
+            let count = u32::try_from(props.len()).expect("fewer than 2^32 props");
+            payload.extend_from_slice(&count.to_le_bytes());
+            for prop in props {
+                payload.extend_from_slice(&prop.kind.to_le_bytes());
+                for value in prop.position.iter().chain([&prop.yaw, &prop.scale]) {
+                    payload.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            write_section(&mut out, PROPS_TAG, &payload);
+        }
         out
     }
 
-    /// Reads a cell file that should hold cell `expected`. `with_splat: false` skips the
-    /// splat map (the server needs none). Bad bytes are an error naming what is wrong.
+    /// Reads a cell file that should hold cell `expected`, with the optional sections
+    /// `sections` asks for (the others are skipped). Bad bytes are an error naming what is
+    /// wrong.
     pub fn decode(
         bytes: &[u8],
         expected: CellCoord,
-        with_splat: bool,
+        sections: Sections,
     ) -> Result<Self, FormatError> {
         let mut reader = Reader::new(bytes);
         let header = CellHeader::read(&mut reader)?;
@@ -710,7 +814,7 @@ impl Cell {
         }
         let side = header.samples_per_side as usize;
         let outer = side + 2;
-        let (mut samples, mut splat) = (None, None);
+        let (mut samples, mut splat, mut props) = (None, None, None);
         while reader.left() > 0 {
             let tag = reader.array::<4>("a section's tag")?;
             let length = reader.u32("a section's length")? as usize;
@@ -741,7 +845,8 @@ impl Cell {
                             .collect::<Vec<u16>>(),
                     );
                 }
-                SPLAT_TAG if with_splat => {
+                PROPS_TAG if sections.props => props = Some(read_props(payload)?),
+                SPLAT_TAG if sections.splat => {
                     let expected = side * side * SPLAT_CHANNELS;
                     if payload.len() != expected {
                         return Err(FormatError::SectionSize {
@@ -780,8 +885,52 @@ impl Cell {
             header,
             samples,
             splat,
+            props,
         })
     }
+}
+
+fn prop_is_valid(prop: &PropPlacement) -> bool {
+    prop.position
+        .iter()
+        .chain([&prop.yaw, &prop.scale])
+        .all(|v| v.is_finite())
+        && prop.scale > 0.0
+}
+
+/// The props of a `PROP` section.
+fn read_props(payload: &[u8]) -> Result<Vec<PropPlacement>, FormatError> {
+    let mut reader = Reader::new(payload);
+    let count = reader.u32("the prop count")? as usize;
+    let expected = 4 + count * PROP_BYTES;
+    if payload.len() != expected {
+        return Err(FormatError::SectionSize {
+            section: "props",
+            expected,
+            found: payload.len(),
+        });
+    }
+    let mut props = Vec::with_capacity(count);
+    for index in 0..count {
+        let prop = PropPlacement {
+            kind: reader.u16("a prop's kind")?,
+            position: [
+                reader.f32("a prop's position")?,
+                reader.f32("a prop's position")?,
+                reader.f32("a prop's position")?,
+            ],
+            yaw: reader.f32("a prop's rotation")?,
+            scale: reader.f32("a prop's scale")?,
+        };
+        if !prop_is_valid(&prop) {
+            return Err(FormatError::BadProp {
+                index,
+                reason: "a value is not finite, or its scale is not positive".to_owned(),
+            });
+        }
+        props.push(prop);
+    }
+    Ok(props)
 }
 
 pub(crate) fn write_section(out: &mut Vec<u8>, tag: [u8; 4], payload: &[u8]) {
@@ -807,6 +956,16 @@ pub struct RegionManifest {
     pub layers: Vec<TerrainLayer>,
     /// The horizon map takes every n-th sample of the cells.
     pub horizon_stride: u32,
+    /// The prop kinds the cells' props name by index (milestone 9).
+    pub prop_kinds: Vec<PropKind>,
+}
+
+/// One prop kind of a region's table (milestone 9): its name (its cooked files are
+/// `props/<name>.mesh` and its materials) and how far from the eye its props are drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropKind {
+    pub name: String,
+    pub draw_distance: f32,
 }
 
 /// One terrain layer as the manifest describes it: its color texture's asset key and how
@@ -895,7 +1054,44 @@ impl RegionManifest {
         }
         write_section(&mut out, LAYERS_TAG, &layers);
         write_section(&mut out, HORIZON_TAG, &self.horizon_stride.to_le_bytes());
+        if !self.prop_kinds.is_empty() {
+            let count = u32::try_from(self.prop_kinds.len()).expect("fewer than 2^32 kinds");
+            let mut kinds = count.to_le_bytes().to_vec();
+            for kind in &self.prop_kinds {
+                let length = u16::try_from(kind.name.len()).expect("a kind's name is short");
+                kinds.extend_from_slice(&length.to_le_bytes());
+                kinds.extend_from_slice(kind.name.as_bytes());
+                kinds.extend_from_slice(&kind.draw_distance.to_le_bytes());
+            }
+            write_section(&mut out, PROP_KINDS_TAG, &kinds);
+        }
         out
+    }
+
+    /// Whether a cell's props belong to this region: every kind in its prop table, every
+    /// position inside the cell (relative to its corner, the half-open square).
+    pub fn check_props(&self, props: &[PropPlacement]) -> Result<(), FormatError> {
+        let side = self.cell_size();
+        for (index, prop) in props.iter().enumerate() {
+            if usize::from(prop.kind) >= self.prop_kinds.len() {
+                return Err(FormatError::BadProp {
+                    index,
+                    reason: format!(
+                        "its kind {} is past the region's {} prop kinds",
+                        prop.kind,
+                        self.prop_kinds.len()
+                    ),
+                });
+            }
+            let [x, _, z] = prop.position;
+            if !((0.0..side).contains(&x) && (0.0..side).contains(&z)) {
+                return Err(FormatError::BadProp {
+                    index,
+                    reason: format!("its position ({x}, {z}) is outside the cell's {side} m"),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
@@ -917,7 +1113,7 @@ impl RegionManifest {
         let exponent = reader.i32("the height step")?;
         let step = HeightStep::new(exponent).ok_or(FormatError::BadStep(exponent))?;
         let source = reader.u64("the source's stamp")?;
-        let (mut layers, mut horizon_stride) = (None, None);
+        let (mut layers, mut horizon_stride, mut prop_kinds) = (None, None, Vec::new());
         while reader.left() > 0 {
             let (tag, payload) = reader.section()?;
             let mut section = Reader::new(payload);
@@ -933,6 +1129,10 @@ impl RegionManifest {
                     }
                     section.end("horizon")?;
                     horizon_stride = Some(stride);
+                }
+                PROP_KINDS_TAG => {
+                    prop_kinds = read_prop_kinds(&mut section)?;
+                    section.end("prop kinds")?;
                 }
                 // a section this reader does not need: skipped
                 _ => {}
@@ -951,8 +1151,36 @@ impl RegionManifest {
             source,
             layers: layers.ok_or(FormatError::MissingSection("layers"))?,
             horizon_stride: horizon_stride.ok_or(FormatError::MissingSection("horizon"))?,
+            prop_kinds,
         })
     }
+}
+
+/// The prop kinds of a manifest's `PRPS` section.
+fn read_prop_kinds(reader: &mut Reader<'_>) -> Result<Vec<PropKind>, FormatError> {
+    let count = reader.u32("the prop kind count")? as usize;
+    let mut kinds = Vec::new();
+    for index in 0..count {
+        let length = usize::from(reader.u16("a prop kind's name length")?);
+        let name = std::str::from_utf8(reader.take(length, "a prop kind's name")?)
+            .map_err(|_| FormatError::BadPropKind {
+                index,
+                reason: "its name is not valid UTF-8".to_owned(),
+            })?
+            .to_owned();
+        let draw_distance = reader.f32("a prop kind's draw distance")?;
+        if draw_distance.is_nan() || draw_distance <= 0.0 {
+            return Err(FormatError::BadPropKind {
+                index,
+                reason: format!("its draw distance {draw_distance} m is not positive"),
+            });
+        }
+        kinds.push(PropKind {
+            name,
+            draw_distance,
+        });
+    }
+    Ok(kinds)
 }
 
 /// The terrain layers of a manifest's `LAYR` section.
@@ -1014,7 +1242,7 @@ mod tests {
     fn a_small_cell_round_trips() {
         let cell = small(CellCoord::new(-2, 5));
         let bytes = cell.encode();
-        let decoded = Cell::decode(&bytes, CellCoord::new(-2, 5), true).expect("decodes");
+        let decoded = Cell::decode(&bytes, CellCoord::new(-2, 5), Sections::ALL).expect("decodes");
         assert_eq!(decoded, cell);
         assert_eq!(decoded.header().base, -2_000);
         // the header's range is the core's (the inner 3 x 3 of the 5 x 5)
@@ -1026,7 +1254,8 @@ mod tests {
         let header = CellHeader::decode(&bytes[..CELL_HEADER_SIZE]).expect("header");
         assert_eq!(&header, cell.header());
         // without the splat map
-        let ground_only = Cell::decode(&bytes, CellCoord::new(-2, 5), false).expect("decodes");
+        let ground_only =
+            Cell::decode(&bytes, CellCoord::new(-2, 5), Sections::GROUND).expect("decodes");
         assert_eq!(ground_only.splat(), None);
         assert_eq!(ground_only.samples(), cell.samples());
     }
@@ -1044,7 +1273,8 @@ mod tests {
             .collect();
         let cell = Cell::from_steps(CellCoord::new(3, -4), 257, step(), 7, &steps, Some(splat))
             .expect("valid");
-        let decoded = Cell::decode(&cell.encode(), CellCoord::new(3, -4), true).expect("decodes");
+        let decoded =
+            Cell::decode(&cell.encode(), CellCoord::new(3, -4), Sections::ALL).expect("decodes");
         assert_eq!(decoded, cell);
         let heights = decoded.bordered_heights();
         for (height, &steps) in heights.iter().zip(&steps) {
@@ -1097,7 +1327,7 @@ mod tests {
         let coord = CellCoord::new(1, 1);
         let good = small(coord).encode();
         let refused = |bytes: &[u8], expected: CellCoord, text: &str| {
-            let error = Cell::decode(bytes, expected, true).expect_err(text);
+            let error = Cell::decode(bytes, expected, Sections::ALL).expect_err(text);
             let message = error.to_string();
             assert!(message.contains(text), "{message} should mention {text:?}");
             error
@@ -1145,8 +1375,85 @@ mod tests {
     fn an_unknown_section_is_skipped() {
         let cell = small(CellCoord::new(0, 0));
         let mut bytes = cell.encode();
-        write_section(&mut bytes, *b"PROP", b"a future section");
-        assert_eq!(Cell::decode(&bytes, CellCoord::new(0, 0), true), Ok(cell));
+        write_section(&mut bytes, *b"NAVM", b"a future section");
+        assert_eq!(
+            Cell::decode(&bytes, CellCoord::new(0, 0), Sections::ALL),
+            Ok(cell)
+        );
+    }
+
+    /// The props section (milestone 9, D9 (a)): round-trips, is skipped by a reader that does
+    /// not want it, and its bad values are refused; the manifest checks the kinds and the
+    /// positions.
+    #[test]
+    fn a_cells_props_round_trip_and_are_checked() {
+        let props = vec![
+            PropPlacement {
+                kind: 1,
+                position: [10.5, -3.25, 255.75],
+                yaw: 1.5,
+                scale: 0.9,
+            },
+            PropPlacement {
+                kind: 0,
+                position: [0.0, 12.0, 0.0],
+                yaw: 0.0,
+                scale: 1.2,
+            },
+        ];
+        let cell = small(CellCoord::new(0, 0))
+            .with_props(props.clone())
+            .expect("valid");
+        let bytes = cell.encode();
+        let decoded = Cell::decode(&bytes, CellCoord::new(0, 0), Sections::ALL).expect("decodes");
+        assert_eq!(decoded.props(), Some(props.as_slice()));
+        let without = Sections {
+            splat: true,
+            props: false,
+        };
+        let skipped = Cell::decode(&bytes, CellCoord::new(0, 0), without).expect("decodes");
+        assert_eq!(skipped.props(), None);
+        assert_eq!(skipped.splat(), cell.splat());
+        // the manifest's checks
+        let manifest = manifest();
+        assert_eq!(manifest.check_props(&props), Ok(()));
+        let mut far_kind = props.clone();
+        far_kind[0].kind = 2;
+        let message = manifest
+            .check_props(&far_kind)
+            .expect_err("kind 2")
+            .to_string();
+        assert!(
+            message.contains("past the region's 2 prop kinds"),
+            "{message}"
+        );
+        let mut outside = props.clone();
+        outside[1].position[0] = 256.0;
+        let message = manifest.check_props(&outside).expect_err("256").to_string();
+        assert!(message.contains("outside the cell"), "{message}");
+        // bad values
+        let mut bad = props.clone();
+        bad[0].scale = 0.0;
+        assert_eq!(
+            small(CellCoord::new(0, 0)).with_props(bad),
+            Err(CellEncodeError::BadProp { index: 0 })
+        );
+        let mut nan = bytes.clone();
+        let last = nan.len() - 4;
+        nan[last..].copy_from_slice(&f32::NAN.to_le_bytes());
+        let message = Cell::decode(&nan, CellCoord::new(0, 0), Sections::ALL)
+            .expect_err("NaN")
+            .to_string();
+        assert!(message.contains("prop 1"), "{message}");
+        let mut short = cell.encode();
+        short.truncate(short.len() - 22);
+        let section_length_at = short.len() - (4 + 22) - 4;
+        short[section_length_at..section_length_at + 4]
+            .copy_from_slice(&(4 + 22_u32).to_le_bytes());
+        let message = Cell::decode(&short, CellCoord::new(0, 0), Sections::ALL)
+            .expect_err("one prop short")
+            .to_string();
+        assert!(message.contains("props section"), "{message}");
     }
 
     fn manifest() -> RegionManifest {
@@ -1167,6 +1474,16 @@ mod tests {
                 },
             ],
             horizon_stride: 8,
+            prop_kinds: vec![
+                PropKind {
+                    name: "rock".into(),
+                    draw_distance: 500.0,
+                },
+                PropKind {
+                    name: "bush é".into(),
+                    draw_distance: 150.0,
+                },
+            ],
         }
     }
 
@@ -1186,7 +1503,12 @@ mod tests {
 
     #[test]
     fn bad_manifest_bytes_are_refused_with_descriptive_errors() {
-        let good = manifest().encode();
+        // without props, so the horizon section is last
+        let bare = RegionManifest {
+            prop_kinds: Vec::new(),
+            ..manifest()
+        };
+        let good = bare.encode();
         let refused = |bytes: &[u8], text: &str| {
             let message = RegionManifest::decode(bytes).expect_err(text).to_string();
             assert!(message.contains(text), "{message} should mention {text:?}");
@@ -1222,8 +1544,19 @@ mod tests {
         refused(&longer, "horizon section's length");
         refused(&good[..horizon], "no horizon section");
         let mut unknown = good.clone();
-        write_section(&mut unknown, *b"PROP", b"a future section");
-        assert_eq!(RegionManifest::decode(&unknown), Ok(manifest()));
+        write_section(&mut unknown, *b"NAVM", b"a future section");
+        assert_eq!(RegionManifest::decode(&unknown), Ok(bare));
+        // the prop table: a draw distance that is not positive, a name cut short
+        let with_props = manifest().encode();
+        let mut distance = with_props.clone();
+        let last = distance.len() - 4;
+        distance[last..].copy_from_slice(&(-1.0f32).to_le_bytes());
+        refused(&distance, "prop kind 1: its draw distance -1 m");
+        let mut name = with_props.clone();
+        // the second kind's name length, 4 + 7 bytes (its name and distance) from the end
+        let at = name.len() - (4 + "bush é".len() + 2);
+        name[at] = 200;
+        refused(&name, "a prop kind's name");
     }
 
     #[test]

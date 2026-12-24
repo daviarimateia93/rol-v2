@@ -319,7 +319,7 @@ pub(crate) mod tests {
 
     fn read_cell(root: &Path, cell: CellCoord) -> Cell {
         let bytes = std::fs::read(path(root, &cell_key(REGION, cell))).expect("a cell file");
-        Cell::decode(&bytes, cell, true).expect("a valid cell")
+        Cell::decode(&bytes, cell, rol_world::Sections::ALL).expect("a valid cell")
     }
 
     fn read_horizon(root: &Path) -> HorizonMap {

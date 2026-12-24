@@ -69,6 +69,9 @@ pub struct Setup {
     /// A prop drawn alone at a fixed place with its level forced (milestone 9, scope item
     /// 11): the levels' acceptance test compares two of them.
     pub prop: Option<FixedProp>,
+    /// `false` leaves the region's props out (`--no-props`, milestone 9): the tests that
+    /// check the bare terrain.
+    pub props: bool,
 }
 
 /// A prop of kind `kind` drawn at `model`, at level `level`.
@@ -102,6 +105,7 @@ pub fn render_frames(
             sky: None,
             fog: None,
             prop: None,
+            props: true,
         },
     )
 }
@@ -121,6 +125,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     session.cameras.view = setup.view;
     session.mipmaps = setup.mipmaps;
     session.show_lod = setup.lod_tint;
+    session.show_props = setup.props;
     session.make_reproducible();
     if let Some(goal) = setup.walk_to {
         session.scene.character.walk_to(goal);
@@ -190,6 +195,7 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         sky: None,
         fog: None,
         prop: None,
+        props: options.props,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

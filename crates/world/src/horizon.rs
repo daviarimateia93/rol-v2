@@ -810,6 +810,7 @@ mod tests {
             source: SOURCE,
             layers: Vec::new(),
             horizon_stride: STRIDE,
+            prop_kinds: Vec::new(),
         }
     }
 

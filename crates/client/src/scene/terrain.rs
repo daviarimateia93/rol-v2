@@ -416,6 +416,7 @@ mod tests {
             source: 1,
             layers: Vec::new(),
             horizon_stride: 4,
+            prop_kinds: Vec::new(),
         };
         let layout = HorizonLayout::for_region(&manifest, 4).expect("4 divides 16");
         let mut builder = HorizonBuilder::new(layout, step, 1);

@@ -99,7 +99,7 @@ pub fn read_cell(
         resolve(root, &key).map_err(|error| cooked_error("cell", &key, None, error))?;
     let bytes =
         std::fs::read(&path).map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
-    let decoded = Cell::decode(&bytes, cell, true)
+    let decoded = Cell::decode(&bytes, cell, rol_world::Sections::ALL)
         .and_then(|decoded| manifest.check(decoded.header()).map(|()| decoded))
         .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
     Ok(decoded)

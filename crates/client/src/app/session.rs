@@ -43,10 +43,11 @@ use super::assets::{
 };
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
+use super::props::CookedFiles;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
 };
-use crate::debug::stats::{CellStats, FrameReport, FrameTimes, write_overlay};
+use crate::debug::stats::{CellStats, FrameReport, FrameTimes, PropOverlay, write_overlay};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::{
     GpuContext, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame, TerrainHorizonId,
@@ -55,7 +56,9 @@ use crate::render::{
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
-use crate::scene::props::PropKindDrawn;
+use crate::scene::props::{
+    PropCell, PropKindDrawn, PropStats, PropView, pixels_per_meter, select_props,
+};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
 use crate::scene::{Cameras, Character, Scene, TerrainDescription};
 
@@ -83,8 +86,10 @@ pub struct Session {
     pub show_unwalkable: bool,
     /// Debug setting (`C` in the window): outline the cells near the character, by state.
     pub show_cells: bool,
-    /// Debug setting (`L` in the window): tint the terrain by level of detail.
+    /// Debug setting (`L` in the window): tint the terrain and the props by level of detail.
     pub show_lod: bool,
+    /// Whether the region's props are drawn (`--no-props` in captures: the bare terrain).
+    pub show_props: bool,
     /// Streams the region's cells around the character.
     streamer: Streamer<ThreadedLoader>,
     /// The horizon map, registered, and its min/max pyramid (milestone 8).
@@ -100,6 +105,9 @@ pub struct Session {
     /// The frame's copies of meshes grouped into instanced draws: the scene's objects, the
     /// character and the props, rebuilt every frame in the same memory.
     meshes: MeshBatchBuilder,
+    /// What the props' selection did last frame, shown in the overlay (the statistics shown
+    /// are the latest known).
+    prop_stats: PropStats,
     /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
     /// milestone 9, scope item 11): the kind, where, at which level.
     fixed_props: Vec<(PropKindDrawn, Mat4, u32)>,
@@ -147,6 +155,17 @@ impl Session {
             &mut registrar,
         );
 
+        // the scene names its meshes by table index before registering them, so they come
+        // before the props' (milestone 9), which the spawn's ring registers
+        for (index, mesh) in scene.meshes.iter().enumerate() {
+            let id = registrar.add_mesh(mesh);
+            assert_eq!(
+                id,
+                MeshId::from_index(index as u32),
+                "mesh ids must equal the table's indices"
+            );
+        }
+
         // the region, as the cooker wrote it: its shared parts registered, the spawn's ring
         // loaded
         let cooked = cooked_root();
@@ -178,18 +197,33 @@ impl Session {
             layers.first().height,
             layers.first().levels.len()
         );
+        let prop_kinds = manifest.prop_kinds.clone();
+        log::info!(
+            "props: {} kind(s): {}",
+            prop_kinds.len(),
+            prop_kinds
+                .iter()
+                .map(|kind| kind.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let assets = Arc::new(CookedFiles {
+            root: cooked.clone(),
+        });
         let source = Arc::new(CookedCells {
             root: cooked,
             region: REGION.to_owned(),
             manifest,
             repeat_lengths: terrain.repeat_lengths,
         });
+        let names = prop_kinds.iter().map(|kind| kind.name.clone()).collect();
         let mut streamer = Streamer::new(
-            ThreadedLoader::new(source, LOADER_THREADS),
+            ThreadedLoader::with_props(source, assets, names, LOADER_THREADS),
             grid,
             StreamingSettings::default(),
             layers_id,
-        );
+        )
+        .with_prop_kinds(prop_kinds);
         scene.ground = LoadedCells::new(grid);
         streamer.load_ring_now(SPAWN, &mut scene.ground, &mut registrar);
         scene.character = Character::spawn(&scene.ground).ok_or_else(|| {
@@ -199,15 +233,6 @@ impl Session {
                 grid.cell_of(SPAWN.x, SPAWN.y)
             )
         })?;
-        // the scene names its meshes by table index before registering them
-        for (index, mesh) in scene.meshes.iter().enumerate() {
-            let id = registrar.add_mesh(mesh);
-            assert_eq!(
-                id,
-                MeshId::from_index(index as u32),
-                "mesh ids must equal the table's indices"
-            );
-        }
         Ok(Self {
             renderer,
             scene,
@@ -216,6 +241,7 @@ impl Session {
             show_unwalkable: false,
             show_cells: false,
             show_lod: false,
+            show_props: true,
             streamer,
             horizon: horizon_id,
             horizon_pyramid,
@@ -224,6 +250,7 @@ impl Session {
             elapsed: Duration::ZERO,
             meshes: MeshBatchBuilder::default(),
             fixed_props: Vec::new(),
+            prop_stats: PropStats::default(),
             cursor: None,
             pointed: None,
             image_size: Vec2::new(width as f32, height as f32),
@@ -279,10 +306,13 @@ impl Session {
         model: Mat4,
         level: u32,
     ) -> Result<(), String> {
-        let (mesh, materials) = super::props::read_prop_kind(&cooked_root(), kind)
-            .map_err(|error| error.to_string())?;
+        let source = super::props::CookedFiles {
+            root: cooked_root(),
+        };
+        let products =
+            super::props::load_prop_kind(&source, kind).map_err(|error| error.to_string())?;
         let mut registrar = self.renderer.registrar(&context.device, &context.queue);
-        let drawn = super::props::register_prop_kind(&mesh, &materials, &mut registrar);
+        let drawn = products.register(&mut registrar);
         self.fixed_props.push((drawn, model, level));
         Ok(())
     }
@@ -403,6 +433,13 @@ impl Session {
             lod_levels: LEVELS,
             lod_tinted: self.show_lod,
         });
+        self.report.props = Some(PropOverlay {
+            per_level: self.prop_stats.per_level,
+            culled: self.prop_stats.culled,
+            kinds_ready: streaming.props.ready,
+            kinds: self.streamer.prop_kind_count(),
+            bytes: streaming.props.bytes,
+        });
         write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
         self.lines.clear();
@@ -453,6 +490,28 @@ impl Session {
         for (kind, model, level) in &self.fixed_props {
             kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO);
         }
+        // the props of the loaded cells: culled, each at its level of detail (milestone 9)
+        let props = if self.show_props {
+            let streamer = &self.streamer;
+            select_props(
+                streamer.cell_props().map(|cell| PropCell {
+                    corner: cell.corner,
+                    props: &cell.placements,
+                    bounds: cell.bounds,
+                }),
+                |kind| streamer.prop_kind(kind),
+                &PropView {
+                    frustum: &frustum,
+                    eye: viewpoint.eye,
+                    pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
+                },
+                self.show_lod,
+                &mut self.meshes,
+            )
+        } else {
+            PropStats::default()
+        };
+        self.prop_stats = props;
         self.meshes.finish();
         self.renderer.prepare(
             device,

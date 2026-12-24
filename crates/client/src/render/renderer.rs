@@ -283,8 +283,9 @@ pub struct Renderer {
     /// Which id is what; `textures`, `materials` and `meshes` are indexed by those ids.
     registry: Registry,
     textures: Vec<GpuTexture>,
-    materials: Vec<GpuMaterial>,
-    meshes: Vec<GpuMesh>,
+    /// By id; `None` once removed (ids are never reused).
+    materials: Vec<Option<GpuMaterial>>,
+    meshes: Vec<Option<GpuMesh>>,
     /// The frame's copies of meshes, relative to the render origin: built in the same memory
     /// every frame, then uploaded to `instance_buffer`.
     instances: Vec<MeshInstanceGpu>,
@@ -451,10 +452,10 @@ impl Renderer {
             &texture.view,
             &uniform_buffer,
         );
-        self.materials.push(GpuMaterial {
+        self.materials.push(Some(GpuMaterial {
             _uniform_buffer: uniform_buffer,
             bind_group,
-        });
+        }));
         debug_assert_eq!(self.materials.len() - 1, id.index());
         id
     }
@@ -522,9 +523,28 @@ impl Renderer {
         }
         let id = self.registry.push_mesh(mesh);
         let label = format!("mesh {}", id.index());
-        self.meshes.push(GpuMesh::upload(device, &label, mesh));
+        self.meshes
+            .push(Some(GpuMesh::upload(device, &label, mesh)));
         debug_assert_eq!(self.meshes.len() - 1, id.index());
         id
+    }
+
+    /// Frees a mesh's GPU buffers (wgpu keeps them until the GPU is done with them); `false`
+    /// if the id names no registered mesh.
+    pub fn remove_mesh(&mut self, id: MeshId) -> bool {
+        let removed = self.registry.remove_mesh(id);
+        let freed = self.meshes.get_mut(id.index()).and_then(Option::take);
+        debug_assert_eq!(removed, freed.is_some());
+        removed
+    }
+
+    /// Frees a material's uniform and bind group; `false` if the id names no registered
+    /// material.
+    pub fn remove_material(&mut self, id: MaterialId) -> bool {
+        let removed = self.registry.remove_material(id);
+        let freed = self.materials.get_mut(id.index()).and_then(Option::take);
+        debug_assert_eq!(removed, freed.is_some());
+        removed
     }
 
     /// Registration through the [`Registrar`] trait, for code that also runs
@@ -599,6 +619,7 @@ impl Renderer {
             let parts = self
                 .meshes
                 .get(draw.mesh.index())
+                .and_then(Option::as_ref)
                 .map(|mesh| mesh.parts.len())
                 .unwrap_or_else(|| panic!("mesh draw with an unregistered mesh {:?}", draw.mesh));
             assert!(
@@ -686,7 +707,9 @@ impl Renderer {
             if draw.instances.is_empty() {
                 continue;
             }
-            let mesh = &self.meshes[draw.mesh.index()];
+            let mesh = self.meshes[draw.mesh.index()]
+                .as_ref()
+                .expect("checked in prepare");
             // switching buffers and bind groups has a cost: only when they change
             if bound_mesh != Some(draw.mesh) {
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
@@ -694,7 +717,10 @@ impl Renderer {
                 bound_mesh = Some(draw.mesh);
             }
             if bound_material != Some(draw.material) {
-                pass.set_bind_group(1, &self.materials[draw.material.index()].bind_group, &[]);
+                let material = self.materials[draw.material.index()]
+                    .as_ref()
+                    .expect("checked in prepare");
+                pass.set_bind_group(1, &material.bind_group, &[]);
                 bound_material = Some(draw.material);
             }
             // the part's indices, once for each instance of the range: the instance index
@@ -928,6 +954,14 @@ impl Registrar for RendererRegistrar<'_> {
 
     fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
         self.renderer.remove_terrain_cell(id)
+    }
+
+    fn remove_mesh(&mut self, id: MeshId) -> bool {
+        self.renderer.remove_mesh(id)
+    }
+
+    fn remove_material(&mut self, id: MaterialId) -> bool {
+        self.renderer.remove_material(id)
     }
 }
 

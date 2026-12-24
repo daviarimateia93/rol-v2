@@ -21,6 +21,9 @@
 //! - **The same samples on every platform**: only integer hashing and `+`, `-`, `*`, `/`
 //!   and `sqrt` on floats, which IEEE 754 rounds correctly.
 //!
+//! - **The props** (milestone 9, D8): scattered over the cell by `super::scatter`'s rules, from
+//!   its ground and splat map, written in its props section.
+//!
 //! **Cooked, not committed** (milestone 7, D2 (b)): the cooker writes the cells to
 //! `target/cooked/` (`super::cook`) when missing or stamped by another version of this
 //! generator. Moved from the client in milestone 9 (scope item 2), generating the same
@@ -37,6 +40,7 @@ use super::region::{
     DIRT_LAYER, GRASS_LAYER, MOSS_LAYER, ROCK_LAYER, SAMPLE_SPACING, SAMPLES_PER_SIDE, height_step,
     source,
 };
+use super::scatter::scatter_cell;
 
 /// The test region's seed.
 pub const SEED: u32 = 11;
@@ -154,7 +158,8 @@ fn splat_texel(slope: f32, height: f32) -> [u8; LAYER_COUNT] {
     texel
 }
 
-/// Generates one cell of the test region (see the module's documentation).
+/// Generates one cell of the test region (see the module's documentation): its heights, its
+/// splat map and its props.
 pub fn generate_cell(cell: CellCoord) -> Cell {
     let step = height_step();
     let steps: Vec<i32> = raw_heights(cell, SLOPE_FACTOR)
@@ -170,7 +175,7 @@ pub fn generate_cell(cell: CellCoord) -> Cell {
     let ground = Heightmap::with_border(SAMPLES_PER_SIDE, SAMPLE_SPACING, corner, heights)
         .expect("the generator makes a valid heightmap");
     let side = SAMPLES_PER_SIDE;
-    let splat = (0..side * side)
+    let splat: Vec<u8> = (0..side * side)
         .flat_map(|index| {
             let (i, j) = (index % side, index / side);
             let normal = ground.sample_normal(i, j);
@@ -178,7 +183,9 @@ pub fn generate_cell(cell: CellCoord) -> Cell {
             splat_texel(slope, ground.sample(i, j))
         })
         .collect();
+    let props = scatter_cell(cell, &ground, &splat);
     Cell::from_steps(cell, side, step, source(), &steps, Some(splat))
+        .and_then(|generated| generated.with_props(props))
         .expect("the test region's hills fit in 16 bits of steps")
 }
 

@@ -103,6 +103,7 @@ impl<J: Send + 'static, O: Send + 'static> Pool<J, O> {
     }
 
     /// Jobs submitted whose results were not taken yet.
+    #[cfg(test)]
     pub fn in_flight(&self) -> usize {
         self.in_flight
     }
