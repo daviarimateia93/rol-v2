@@ -5,7 +5,7 @@
 //! the character walking on the ground and its chase camera (milestone 6), their debug
 //! shapes, and the cameras that look at them. Later this is where the visual mirrors of
 //! server entities live. No GPU types here: the scene hands plain render data
-//! ([`MeshInstance`], [`TerrainInstance`]) to the renderer.
+//! ([`MeshInstance`], and the terrain's nodes chosen by [`lod`]) to the renderer.
 //!
 //! Its shapes are a **mesh table**, like the material table: the cube (mesh 0) and the
 //! character's capsule (mesh 1), registered by the application layer in that order.
@@ -22,6 +22,7 @@
 
 pub mod camera;
 pub mod character;
+pub mod lod;
 pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};
@@ -33,7 +34,7 @@ pub use terrain::{CellShown, TerrainDescription};
 
 use crate::debug::DebugLines;
 use crate::render::{
-    Bounds, Lighting, MaterialId, MeshData, MeshId, MeshInstance, transformed_bounds,
+    Bounds, Fog, Lighting, MaterialId, MeshData, MeshId, MeshInstance, Sky, transformed_bounds,
 };
 
 // Indices into `Scene::objects`, and into `Scene::materials` (one material each). The
@@ -131,6 +132,12 @@ pub struct Scene {
     /// cell under the spawn point.
     pub ground: LoadedCells,
     pub lighting: Lighting,
+    /// The sky behind everything (milestone 8, D9 (a)): provisional values, tuned with the
+    /// owner.
+    pub sky: Sky,
+    /// The haze fading distant terrain and meshes into the sky (milestone 8, D10 (b) with
+    /// (b2)): provisional values, tuned with the owner.
+    pub fog: Fog,
 }
 
 impl Default for Scene {
@@ -179,6 +186,23 @@ impl Default for Scene {
                 sun_color: Vec3::new(1.0, 0.95, 0.85),
                 ambient_sky: Vec3::new(0.22, 0.26, 0.34),
                 ambient_ground: Vec3::new(0.10, 0.08, 0.06),
+            },
+            // stylized and soft (DESIGN 14): a periwinkle zenith, a pale horizon, a muted
+            // blue-gray below it, a warm glow around the sun; green kept above half of
+            // blue so no sky pixel passes for the blue axis
+            sky: Sky {
+                zenith: Vec3::new(0.26, 0.42, 0.78),
+                horizon: Vec3::new(0.50, 0.66, 0.82),
+                below: Vec3::new(0.22, 0.27, 0.32),
+                sun_glow: Vec3::new(0.45, 0.35, 0.20),
+                glow_exponent: 12.0,
+            },
+            // a haze about 30% thick 1 km away at height 0, halving every 35 m up, and
+            // complete 3.9 km away: the 8 km region's edge seen from its middle is fogged
+            fog: Fog {
+                density: 0.00035,
+                falloff: 0.02,
+                end: 3900.0,
             },
         };
         scene.set_time(0.0);
@@ -376,5 +400,34 @@ mod tests {
         second.set_time(0.3);
         second.set_time(1.5);
         assert_eq!(first, second);
+    }
+
+    /// `[check: sky and fog tests]` with the scene's own fog (review of PR #18): the region's
+    /// edge seen from the spawn, at its nearest (about 4 083 m), is fully fogged whatever
+    /// its height, so the edge never cuts the sky.
+    #[test]
+    fn the_scenes_fog_hides_the_regions_edge_from_the_spawn() {
+        use crate::render::sky::fog_factor;
+        let scene = Scene::default();
+        let (low, high) = terrain::TEST_REGION.bounds();
+        let spawn = character::SPAWN;
+        let nearest = [
+            spawn.x - low.x,
+            high.x - spawn.x,
+            spawn.y - low.y,
+            high.y - spawn.y,
+        ]
+        .into_iter()
+        .fold(f32::INFINITY, f32::min);
+        assert!(nearest > 4000.0, "{nearest}");
+        for eye_height in [2.0, 16.6, 60.0] {
+            for rise in [-80.0, 0.0, 50.0, 300.0, 1000.0] {
+                let factor = fog_factor(&scene.fog, eye_height, nearest, rise);
+                assert!(
+                    factor >= 0.99,
+                    "eye {eye_height} m, rise {rise} m: the edge is only {factor} fogged"
+                );
+            }
+        }
     }
 }

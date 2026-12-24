@@ -40,6 +40,14 @@ pub enum TextureFormat {
     /// as the terrain's splat map (blending weights), later normal maps and masks.
     /// Decoding it as sRGB would bend the weights.
     Rgba8Linear,
+    /// One 32-bit float per texel: the terrain's heights in meters (milestone 8, D13 (b)),
+    /// the very values the ground queries read. Not filterable without an optional
+    /// feature; the vertex shader reads texels exactly (`textureLoad`), so it needs none.
+    R32Float,
+    /// Two signed 8-bit channels per texel, read as -1 to 1 (`c / 127`): the horizontal
+    /// components of the terrain's normals (milestone 8, D7 (b)); the up component is
+    /// rebuilt from them, so a normal takes two bytes.
+    Rg8Snorm,
 }
 
 impl TextureFormat {
@@ -47,14 +55,15 @@ impl TextureFormat {
     /// formats, 4 for the BC formats).
     pub fn block_size(self) -> u32 {
         match self {
-            Self::Rgba8Srgb | Self::Rgba8Linear => 1,
+            Self::Rgba8Srgb | Self::Rgba8Linear | Self::R32Float | Self::Rg8Snorm => 1,
         }
     }
 
     /// Bytes of one block.
     pub fn bytes_per_block(self) -> u32 {
         match self {
-            Self::Rgba8Srgb | Self::Rgba8Linear => 4,
+            Self::Rgba8Srgb | Self::Rgba8Linear | Self::R32Float => 4,
+            Self::Rg8Snorm => 2,
         }
     }
 
@@ -76,7 +85,7 @@ impl TextureFormat {
     pub fn is_srgb(self) -> bool {
         match self {
             Self::Rgba8Srgb => true,
-            Self::Rgba8Linear => false,
+            Self::Rgba8Linear | Self::R32Float | Self::Rg8Snorm => false,
         }
     }
 }
@@ -338,6 +347,64 @@ impl TextureData {
             format,
             levels: vec![rgba],
         })
+    }
+
+    /// A linear RGBA data texture of any size with its mip chain (milestone 8, D3 (a)):
+    /// each level half the one above, rounded down (257, 128, 64 ... 1, as the GPU sizes
+    /// them), each texel the average of the 2 x 2 texels above it. On an odd side the last
+    /// texel is left out of the next level, so a level's texel centers drift from the
+    /// samples by up to half of its texel: accepted for the terrain's splat maps, whose
+    /// smaller levels are only seen from far away.
+    pub fn linear_with_mipmaps(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<Self, TextureError> {
+        let format = TextureFormat::Rgba8Linear;
+        if width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
+            return Err(TextureError::TooLarge { width, height });
+        }
+        assert!(width > 0 && height > 0, "a texture has at least one texel");
+        assert_eq!(
+            rgba.len(),
+            format.level_bytes(width, height),
+            "the RGBA bytes do not match a {width} x {height} image"
+        );
+        Ok(Self {
+            width,
+            height,
+            format,
+            levels: mip_chain(width, height, format, rgba),
+        })
+    }
+
+    /// A texture from levels built by their own rule (the terrain's normal maps): every
+    /// level from `width` x `height` down to 1 x 1, each half the one above rounded down.
+    pub fn from_levels(
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        levels: Vec<Vec<u8>>,
+    ) -> Result<Self, TextureError> {
+        if width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
+            return Err(TextureError::TooLarge { width, height });
+        }
+        let texture = Self {
+            width,
+            height,
+            format,
+            levels,
+        };
+        assert_eq!(
+            texture.levels.len(),
+            width.max(height).ilog2() as usize + 1,
+            "a full mip chain"
+        );
+        for (level, bytes) in texture.levels.iter().enumerate() {
+            let (w, h) = texture.level_size(level);
+            assert_eq!(bytes.len(), format.level_bytes(w, h), "level {level}");
+        }
+        Ok(texture)
     }
 
     /// The size in texels of mip level `level`.

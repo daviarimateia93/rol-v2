@@ -1,20 +1,11 @@
 // Debug lines: one color per vertex, no lighting.
 //
-// Uses the same per-frame `Globals` as mesh.wgsl (same buffer, same bind group);
-// only `view_proj` is read here, and the texture sampler the group also holds
-// (binding 1) is simply not declared. The struct must stay identical to the one in
-// mesh.wgsl and to its Rust twin in src/render/renderer.rs: a test checks the layout.
+// Uses the same per-frame `Globals` as mesh.wgsl (same buffer, same bind group, from
+// common.wgsl); only `view_proj` is read here.
+//
+// needs common.wgsl
 
-struct Globals {
-    // camera-relative position -> clip space (camera rotation, then reversed-Z projection)
-    view_proj: mat4x4<f32>,
-    direction_to_sun: vec4<f32>,
-    sun_color: vec4<f32>,
-    ambient_sky: vec4<f32>,
-    ambient_ground: vec4<f32>,
-};
 
-@group(0) @binding(0) var<uniform> globals: Globals;
 
 // How far lines are pulled towards the camera, as a fraction of their distance
 // (0.1%: 1.2 cm at 12 m). Without it, a line lying on a surface (an axis on the

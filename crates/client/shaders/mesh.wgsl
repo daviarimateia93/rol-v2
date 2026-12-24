@@ -8,21 +8,13 @@
 // Every struct here has a Rust twin in src/render/ (renderer.rs, material.rs); a
 // test checks their byte layouts match.
 //
-// Camera-relative rendering: `model` already has the camera position subtracted
-// (on the CPU), and `view_proj` only rotates and projects. So "world_position"
-// below is really "position relative to the camera": small numbers, full precision.
+// Camera-relative rendering: `model` already has the render origin (the eye snapped to
+// the meter) subtracted on the CPU, and `view_proj` only moves the small rest of the way,
+// rotates and projects. So "world_position" below is really "position relative to the
+// render origin": small numbers, full precision.
+//
+// needs common.wgsl (the globals and the texture sampler, group 0)
 
-struct Globals {
-    // camera-relative position -> clip space (camera rotation, then reversed-Z projection)
-    view_proj: mat4x4<f32>,
-    // unit vector from the surface towards the sun; w unused (padding)
-    direction_to_sun: vec4<f32>,
-    // linear RGB; w unused
-    sun_color: vec4<f32>,
-    // ambient light coming from above (sky) and from below (ground bounce)
-    ambient_sky: vec4<f32>,
-    ambient_ground: vec4<f32>,
-};
 
 // What the surface is made of: the texture's color times the tint.
 struct Material {
@@ -34,17 +26,13 @@ struct Material {
 };
 
 struct Object {
-    // object space -> camera-relative space (scale, rotate, then move)
+    // object space -> space relative to the render origin (scale, rotate, then move)
     model: mat4x4<f32>,
     // inverse-transpose of `model`: transforms normals correctly even under
     // non-uniform scale. A mat4 instead of mat3 avoids mat3 padding rules.
     normal_matrix: mat4x4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> globals: Globals;
-// How texels are read: filtered between texels and between mip levels, repeating
-// outside 0..1. One for every texture, chosen per frame (mipmaps on or off).
-@group(0) @binding(1) var texture_sampler: sampler;
 // Color textures are in an sRGB format: sampling returns linear RGB.
 @group(1) @binding(0) var base_color_texture: texture_2d<f32>;
 @group(1) @binding(1) var<uniform> material: Material;
@@ -60,6 +48,8 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    // relative to the render origin: for the fog
+    @location(2) relative_position: vec3<f32>,
 };
 
 @vertex
@@ -68,6 +58,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
     var output: VertexOutput;
     output.clip_position = globals.view_proj * world_position;
+    output.relative_position = world_position.xyz;
     // w = 0: a direction, so the translation part of the matrix is ignored
     output.world_normal = (object.normal_matrix * vec4<f32>(input.normal, 0.0)).xyz;
     // scaling is linear, so it can be done per vertex and interpolated
@@ -95,5 +86,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let up_amount = normal.y * 0.5 + 0.5;
     let ambient = mix(globals.ambient_ground.rgb, globals.ambient_sky.rgb, up_amount);
 
-    return vec4<f32>(base_color * (direct + ambient), 1.0);
+    // the fog fades distant meshes into the sky as it does the terrain (milestone 8)
+    return vec4<f32>(fogged(base_color * (direct + ambient), input.relative_position), 1.0);
 }

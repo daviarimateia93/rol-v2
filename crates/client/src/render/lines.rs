@@ -10,7 +10,10 @@ use glam::Vec3;
 use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT};
 use super::stream_buffer::StreamBuffer;
 
-pub const LINE_SHADER: &str = include_str!("../../shaders/line.wgsl");
+pub const LINE_SHADER: &str = concat!(
+    include_str!("../../shaders/common.wgsl"),
+    include_str!("../../shaders/line.wgsl")
+);
 
 /// Vertices reserved up front: enough for the debug scene without growing.
 pub const INITIAL_VERTICES: usize = 4096;
@@ -108,19 +111,19 @@ impl LineRenderer {
         }
     }
 
-    /// Uploads the frame's lines, made relative to the camera at `eye` (the same
-    /// camera-relative rule as meshes: the GPU never sees world-sized numbers).
+    /// Uploads the frame's lines, made relative to the render `origin` (the same rule as
+    /// meshes: the GPU never sees world-sized numbers).
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         lines: &[LineVertex],
-        eye: Vec3,
+        origin: Vec3,
     ) {
         profiling::scope!("upload lines");
         self.relative.clear();
         self.relative.extend(lines.iter().map(|vertex| LineVertex {
-            position: (Vec3::from(vertex.position) - eye).to_array(),
+            position: (Vec3::from(vertex.position) - origin).to_array(),
             color: vertex.color,
         }));
         self.vertex_buffer

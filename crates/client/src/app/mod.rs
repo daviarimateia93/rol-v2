@@ -25,6 +25,8 @@ pub mod noise;
 mod profiler;
 pub mod session;
 pub mod streaming;
+#[cfg(test)]
+mod terrain_tests;
 mod window;
 
 use std::ffi::OsString;
