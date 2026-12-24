@@ -2,13 +2,18 @@
 //!
 //! The command line, the two modes (the interactive window and the verification
 //! mode that captures frames offscreen), the frame loop that runs the phases of a
-//! frame in order, input handling and the optional profiler. It wires the layers
+//! frame in order (with the fixed step of the simulation), input handling (telling a
+//! click from a drag) and the optional profiler. It wires the layers
 //! below together and is the only layer above `render` that may use wgpu and
 //! winit types.
 
 pub mod assets;
 pub mod capture;
+#[cfg(test)]
+mod chase_tests;
 pub mod cli;
+mod click;
+mod fixed_step;
 #[cfg(test)]
 pub mod generated_terrain;
 #[cfg(test)]

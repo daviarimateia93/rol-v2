@@ -5,8 +5,10 @@
 //!
 //! The phases of a frame (docs/CONVENTIONS.md, section 7.1, rule 3), in order:
 //! 1. **input**: applied to the cameras and the cursor by the caller (the window);
-//! 2. **update**: [`Session::update`] advances the world to a time and finds the ground
-//!    under the cursor;
+//! 2. **update**: [`Session::update`] advances the world by the frame's time: the
+//!    simulation in fixed ticks (`super::fixed_step`), then the character is placed between
+//!    its last two states, the chase camera follows it, and the ground under the cursor is
+//!    found;
 //! 3. **extract**: [`Session::render`] builds the frame's plain render data (a
 //!    `RenderFrame`) from the scene, the cameras and the debug tools;
 //! 4. **prepare**: the renderer uploads it to the GPU;
@@ -20,18 +22,21 @@
 //! **Mouse picking**: every frame the ray from the eye through the cursor's pixel
 //! (`Viewpoint::ray_through_pixel`, the inverse of the projection) is cast against the
 //! ground (`rol_world`'s raycast); the hit is marked with debug lines and shown in the
-//! overlay. Clicking on it is milestone 6's.
+//! overlay, and a click sends the character there ([`Session::walk_to`]).
 
 use std::time::Duration;
 
 use glam::{Vec2, Vec3};
 
 use super::assets::{asset_root, load_terrain, load_texture, or_fallback, register_materials};
+use super::fixed_step::FixedStep;
 use crate::debug::stats::{FrameReport, FrameTimes, write_overlay};
 use crate::debug::{DebugLines, DebugText};
-use crate::render::{GpuContext, Registrar, RenderFrame, Renderer, TextureFiltering};
-use crate::scene::terrain::draw_ground_marker;
-use crate::scene::{Cameras, Scene, TERRAIN};
+use crate::render::{
+    GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TextureFiltering,
+};
+use crate::scene::terrain::{MARKER_COLOR, draw_ground_marker};
+use crate::scene::{Cameras, Character, Scene, TERRAIN};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -52,6 +57,16 @@ pub struct Session {
     pub cameras: Cameras,
     /// Debug setting (`M` in the window): `false` turns mipmaps off.
     pub mipmaps: bool,
+    /// Debug setting (`G` in the window): outline the ground too steep to walk on near the
+    /// character.
+    pub show_unwalkable: bool,
+    /// Real time not simulated yet (the fixed step of the simulation).
+    fixed_step: FixedStep,
+    /// Real time since the start, in whole nanoseconds.
+    elapsed: Duration,
+    /// The frame's mesh instances: the scene's objects and the character, rebuilt every
+    /// frame in the same memory.
+    instances: Vec<MeshInstance>,
     /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
     /// outside the window and in captures.
     pub cursor: Option<Vec2>,
@@ -100,11 +115,25 @@ impl Session {
             "the scene's terrain id must be its registration's"
         );
         scene.ground = terrain.ground;
+        scene.character = Character::spawn(&scene.ground);
+        // the scene names its meshes by table index before registering them
+        for (index, mesh) in scene.meshes.iter().enumerate() {
+            let id = registrar.add_mesh(mesh);
+            assert_eq!(
+                id,
+                MeshId::from_index(index as u32),
+                "mesh ids must equal the table's indices"
+            );
+        }
         Self {
             renderer,
             scene,
             cameras: Cameras::default(),
             mipmaps: true,
+            show_unwalkable: false,
+            fixed_step: FixedStep::default(),
+            elapsed: Duration::ZERO,
+            instances: Vec::new(),
             cursor: None,
             pointed: None,
             image_size: Vec2::new(width as f32, height as f32),
@@ -144,13 +173,35 @@ impl Session {
         self.text.glyph_bounds()
     }
 
-    /// Advances the world to `seconds` after the start; `dt` is the time since the
-    /// previous frame (it drives the far view's own orbit). Then finds the ground under
-    /// the cursor, as seen from where the cameras now are.
-    pub fn update(&mut self, seconds: f32, dt: f32) {
+    /// Tells the character to walk to a point on the ground, from the next tick.
+    pub fn walk_to(&mut self, goal: Vec3) {
+        self.scene.character.walk_to(Vec2::new(goal.x, goal.z));
+    }
+
+    /// The ground point under the cursor, found by the last update: what a click walks to.
+    pub fn pointed(&self) -> Option<Vec3> {
+        self.pointed
+    }
+
+    /// Advances the world by `frame_time`, the time since the previous frame: the animated
+    /// objects and the far view's own orbit, then the simulation in fixed ticks; places the
+    /// character between its last two states and the chase camera behind it. Then finds the
+    /// ground under the cursor, as seen from where the cameras now are.
+    pub fn update(&mut self, frame_time: Duration) {
         profiling::scope!("update");
-        self.scene.set_time(seconds);
+        self.elapsed += frame_time;
+        let dt = frame_time.as_secs_f32();
+        self.scene.set_time(self.elapsed.as_secs_f32());
         self.cameras.advance(dt);
+        for _ in 0..self.fixed_step.advance(frame_time) {
+            self.scene.character.tick(&self.scene.ground);
+        }
+        self.scene
+            .character
+            .place(self.fixed_step.alpha(), &self.scene.ground);
+        self.cameras
+            .character
+            .follow(self.scene.character.aim_point(), &self.scene.ground, dt);
         self.pointed = self.cursor.and_then(|cursor| {
             let viewpoint = self.cameras.active().viewpoint();
             let direction = viewpoint.ray_through_pixel(cursor, self.image_size);
@@ -183,14 +234,32 @@ impl Session {
         self.report.gpu = self.renderer.gpu_time(device);
         self.report.mipmaps = self.mipmaps;
         self.report.ground = self.pointed;
+        let simulation = self.scene.character.simulation();
+        self.report.character = Some((
+            simulation.character().position(),
+            simulation.tick().number(),
+        ));
+        self.report.unwalkable = self.show_unwalkable;
         write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
         let viewpoint = self.cameras.active().viewpoint();
         self.lines.clear();
         self.scene.draw_debug(&mut self.lines);
         if let Some(point) = self.pointed {
-            draw_ground_marker(&mut self.lines, &self.scene.ground, point, viewpoint.eye);
+            draw_ground_marker(
+                &mut self.lines,
+                &self.scene.ground,
+                point,
+                viewpoint.eye,
+                MARKER_COLOR,
+            );
         }
+        self.scene.character.draw_debug(
+            &mut self.lines,
+            &self.scene.ground,
+            viewpoint.eye,
+            self.show_unwalkable,
+        );
         self.text.clear();
         self.text.text(
             self.text_origin(),
@@ -203,7 +272,11 @@ impl Session {
             TEXT_BACKDROP_COLOR,
         );
 
-        // extract: plain data only, the renderer sees nothing else of the game
+        // extract: plain data only, the renderer sees nothing else of the game. The
+        // character is not one of the scene's objects (cubes): it joins them here
+        self.instances.clear();
+        self.instances.extend_from_slice(&self.scene.objects);
+        self.instances.push(self.scene.character.instance());
         self.renderer.prepare(
             device,
             queue,
@@ -211,7 +284,7 @@ impl Session {
                 viewpoint,
                 lighting: &self.scene.lighting,
                 terrains: &self.scene.terrains,
-                meshes: &self.scene.objects,
+                meshes: &self.instances,
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,

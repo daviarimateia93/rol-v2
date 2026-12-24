@@ -1,5 +1,6 @@
-//! GPU acceptance tests of milestones 3, 4 and 5 (docs/milestones/03-groundwork-tools.md,
-//! docs/milestones/04-textures-materials.md, docs/milestones/05-terrain-one-cell.md).
+//! GPU acceptance tests of milestones 3 to 6 (docs/milestones/03-groundwork-tools.md,
+//! docs/milestones/04-textures-materials.md, docs/milestones/05-terrain-one-cell.md,
+//! docs/milestones/06-walking-terrain.md).
 //!
 //! Each test renders the scene offscreen at a fixed frame and size (the same
 //! function as the verification mode), then checks pixels at positions found by
@@ -13,21 +14,25 @@
 //! Since milestone 5 the ground is a cell of terrain: the milestone 3 and 4 tests read its
 //! flat area (layer 0, milestone 4's ground texture), and the terrain's own tests look at
 //! the whole cell from the overview, asking `rol_world`'s queries what each pixel shows.
+//!
+//! Milestone 6's tests walk the character to a point with a scripted walk (`--walk-to`'s
+//! path) and look at it from the chase camera.
 
 use glam::{Mat4, Vec2, Vec3};
 
 use crate::app::assets::{asset_root, load_splat_map};
-use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, render_frames};
+use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Setup, render, render_frames};
 use crate::app::generated_textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
 use crate::render::terrain::LAYER_COUNT;
 use crate::render::text::LINE_HEIGHT;
 use crate::render::{CLEAR_COLOR, Lighting};
+use crate::scene::camera::CHASE_START_DISTANCE;
 use crate::scene::terrain::{GRASS_LAYER, ROCK_LAYER, SAMPLES_PER_SIDE};
 use crate::scene::{
-    AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, FAR_CUBE, FAR_CUBE_COLOR, PILLAR,
-    Scene, ViewMode, cube_bounds, cube_corners,
+    AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, CHARACTER_COLOR, FAR_CUBE,
+    FAR_CUBE_COLOR, PILLAR, Scene, ViewMode, cube_bounds, cube_corners,
 };
 
 /// One second in, at the fixed step of 1/60 s.
@@ -995,5 +1000,152 @@ fn acceptance_terrain_is_lit_by_its_normals() {
         "slopes facing the sun ({}) should be clearly brighter than those facing away ({})",
         brightness[0],
         brightness[1]
+    );
+}
+
+// Milestone 6: walking on the terrain, seen from the chase camera.
+
+/// A point on a slope of the test cell (about 22°) that the character reaches from its
+/// spawn point in a straight line, in 46 ticks.
+const SLOPE_GOAL: Vec2 = Vec2::new(12.0, 24.0);
+/// A point of the test cell where a hill lies between the character and the chase camera
+/// at its default yaw and distance, looking down at 20°; reached in 204 ticks. The
+/// default 30° looks down too steeply for any hill of the test cell to come in between.
+const BEHIND_THE_HILL: Vec2 = Vec2::new(-34.0, -14.0);
+const HILL_PITCH: f32 = 0.35;
+
+/// The character view after `frames` frames of a walk to `goal` that started at frame 0.
+fn capture_walk(frames: u32, goal: Vec2, chase_pitch: Option<f32>) -> Capture {
+    let setup = Setup {
+        view: ViewMode::Character,
+        mipmaps: true,
+        walk_to: Some(goal),
+        chase_pitch,
+    };
+    render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
+}
+
+/// Whether a color has the capsule's hue (lighting changes its brightness, not much its
+/// hue), and none of the terrain layers'.
+fn looks_like_the_capsule(color: Vec3) -> bool {
+    let hue = |color: Vec3| color.normalize_or_zero();
+    let capsule = hue(color).distance(hue(CHARACTER_COLOR));
+    capsule < 0.2
+        && (0..LAYER_COUNT).all(|layer| hue(color).distance(hue(layer_average(layer))) > capsule)
+}
+
+/// The simulation has the character on the goal, standing on the ground, and it is drawn
+/// there (once arrived, the last two states are the same).
+fn assert_arrived(capture: &Capture, goal: Vec2) -> Vec3 {
+    let state = capture.scene.character.simulation().character();
+    assert!(!state.is_walking(), "still walking at {}", state.position());
+    let position = state.position();
+    assert_eq!(Vec2::new(position.x, position.z), goal);
+    assert_eq!(
+        capture.scene.ground.height(position.x, position.z),
+        Some(position.y)
+    );
+    assert_eq!(capture.scene.character.drawn(), position);
+    position
+}
+
+/// After a scripted walk to a point on a slope, the capsule is drawn where the simulation
+/// says, standing on the ground: the pixels at the projections of points on its axis, from
+/// just above its base to just below its top, show the capsule, and on its cylinder they
+/// have the color the mesh shader gives it there.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_character_stands_on_the_ground() {
+    // 60 ticks, 46 to arrive
+    let capture = capture_walk(180, SLOPE_GOAL, None);
+    let feet = assert_arrived(&capture, SLOPE_GOAL);
+    let slope = capture
+        .scene
+        .ground
+        .gradient(feet.x, feet.z)
+        .expect("on the cell")
+        .length();
+    assert!(
+        slope > 0.3,
+        "the goal should be on a slope, it rises {slope} per meter"
+    );
+
+    let eye = capture.camera.eye();
+    for k in 0..=16 {
+        let height = 0.1 + 1.6 * k as f32 / 16.0;
+        let point = feet + Vec3::Y * height;
+        let pixel = capture.project(point).expect("the character is in view");
+        let color = capture.color_at(pixel);
+        assert!(
+            looks_like_the_capsule(color),
+            "{height} m up its axis, pixel {pixel} shows {color}, not the capsule"
+        );
+    }
+    // on the cylinder (between its half-spheres, 0.35 to 1.45 m) the ray through an axis
+    // point meets the side whose normal points horizontally towards the eye
+    let toward_eye = Vec3::new(eye.x - feet.x, 0.0, eye.z - feet.z).normalize();
+    let expected = lit(CHARACTER_COLOR, toward_eye, &capture.scene.lighting);
+    for height in [0.2, 0.5, 0.8, 1.1] {
+        let pixel = capture
+            .project(feet + Vec3::Y * height)
+            .expect("the character is in view");
+        let color = capture.color_at(pixel);
+        assert!(
+            color.distance(expected) < 0.15 * expected.length(),
+            "{height} m up its axis: {color}, expected about {expected}"
+        );
+    }
+}
+
+/// After a scripted walk that leaves a hill between the character and where the camera
+/// would be, the chase camera has moved closer: the ground is between the aim point and
+/// the wanted eye, the camera's distance is shorter than the wanted one, the aim point
+/// projects to the image's center and the center pixel shows the capsule, not the terrain.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_chase_camera_sees_past_the_hill() {
+    // 213 ticks, 204 to arrive
+    let capture = capture_walk(640, BEHIND_THE_HILL, Some(HILL_PITCH));
+    assert_arrived(&capture, BEHIND_THE_HILL);
+    let chase = capture.chase;
+    let aim = capture.scene.character.aim_point();
+    assert_eq!(chase.orbit.target, aim);
+    assert_eq!(chase.wanted_distance, CHASE_START_DISTANCE);
+    assert_eq!(chase.orbit.yaw, crate::scene::camera::CHASE_START_YAW);
+
+    let toward_eye = (chase.orbit.eye() - aim).normalize();
+    let hill = capture
+        .scene
+        .ground
+        .raycast(aim, toward_eye, 0.0, chase.wanted_distance);
+    assert!(
+        hill.is_some(),
+        "no ground between the aim point and the wanted eye"
+    );
+    assert!(
+        chase.orbit.distance < chase.wanted_distance - 2.0,
+        "the camera is {} m away, it wants {}",
+        chase.orbit.distance,
+        chase.wanted_distance
+    );
+    // nothing between the aim point and the eye
+    assert!(
+        capture
+            .scene
+            .ground
+            .raycast(aim, toward_eye, 0.0, chase.orbit.distance)
+            .is_none()
+    );
+
+    let center = capture.image_size() / 2.0;
+    let projected = capture.project(aim).expect("the aim point is in view");
+    assert!(
+        projected.distance(center) < 1.0,
+        "the aim point projects to {projected}"
+    );
+    let color = capture.color_at(center);
+    assert!(
+        looks_like_the_capsule(color),
+        "the center shows {color}, not the capsule"
     );
 }

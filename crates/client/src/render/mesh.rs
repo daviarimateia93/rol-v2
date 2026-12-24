@@ -1,11 +1,57 @@
 //! Meshes: triangles described by a vertex list plus an index list.
 //!
 //! `MeshData` lives in CPU memory and is plain data (testable without a GPU).
-//! `GpuMesh` is the same data copied into GPU buffers, ready to draw.
+//! `GpuMesh` is the same data copied into GPU buffers, ready to draw. Meshes are
+//! registered with the renderer before the first frame, and a [`MeshId`] names one, as
+//! `MaterialId` names a material (milestone 6, D6): the step from one hard-coded cube to
+//! the many meshes the cooker brings (milestone 9).
+
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use wgpu::util::DeviceExt;
+
+/// A mesh registered with the renderer. Ids are given in registration order, starting
+/// at 0, so whoever registers a table of meshes in order can name them before
+/// registering them (the scene does: the cube is mesh 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MeshId(u32);
+
+impl MeshId {
+    /// The id the `index`-th registered mesh gets.
+    pub const fn from_index(index: u32) -> Self {
+        Self(index)
+    }
+
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// An axis-aligned bounding box: its (min, max) corners.
+pub type Bounds = (Vec3, Vec3);
+
+/// The bounding box of points (`(+inf, -inf)` for none).
+pub fn bounds_of(points: impl IntoIterator<Item = Vec3>) -> Bounds {
+    points.into_iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(min, max), point| (min.min(point), max.max(point)),
+    )
+}
+
+/// The world-space bounding box of a box in object space moved by `model`: the box of
+/// its 8 transformed corners (larger than the object when it is rotated).
+pub fn transformed_bounds(model: glam::Mat4, (min, max): Bounds) -> Bounds {
+    bounds_of((0..8).map(|corner| {
+        let pick = |bit: u32, low: f32, high: f32| if corner & bit == 0 { low } else { high };
+        model.transform_point3(Vec3::new(
+            pick(1, min.x, max.x),
+            pick(2, min.y, max.y),
+            pick(4, min.z, max.z),
+        ))
+    }))
+}
 
 /// One vertex as the GPU reads it. `repr(C)` fixes the field order and byte
 /// layout so it matches `Vertex::LAYOUT`; `Pod` lets us view a `&[Vertex]` as
@@ -38,6 +84,7 @@ impl Vertex {
     };
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     /// Every 3 indices form one triangle. u16 is enough up to 65 536 vertices
@@ -45,7 +92,98 @@ pub struct MeshData {
     pub indices: Vec<u16>,
 }
 
+/// Points around the capsule's axis.
+const CAPSULE_SEGMENTS: u32 = 24;
+/// Rows of points from a pole of the capsule to its equator (each half-sphere).
+const CAPSULE_RINGS: u32 = 8;
+
 impl MeshData {
+    /// The bounding box of its vertices, in object space: what tests and, later, culling
+    /// (milestones 9 and 10) know of its extent.
+    pub fn bounds(&self) -> Bounds {
+        bounds_of(
+            self.vertices
+                .iter()
+                .map(|vertex| Vec3::from(vertex.position)),
+        )
+    }
+
+    /// A capsule standing on the origin: a cylinder capped by two half-spheres of
+    /// `radius`, `height` tall from its base at y = 0 to its top, its axis along +y. The
+    /// origin is the center of its base, at the feet, as a skinned glTF character's is
+    /// (milestone 15), so an instance's translation is the point on the ground.
+    ///
+    /// Rows of points circle the axis, from the bottom pole up to the top one: the bottom
+    /// half-sphere's rows up to its equator at y = radius, then the top half-sphere's from
+    /// its equator at y = height - radius; the band between the two equators is the
+    /// cylinder. Each pole is one vertex with a fan of triangles, and no vertex is
+    /// repeated, so the mesh is closed. Normals point out from the axis (from the nearest
+    /// half-sphere's center), so the lighting is smooth all over. Every triangle is
+    /// counter-clockwise from outside. It is drawn with a flat material, so its UVs
+    /// (around the axis, and down its height) are only for completeness.
+    ///
+    /// # Panics
+    ///
+    /// If `height` is less than twice `radius`, or either is not positive.
+    pub fn capsule(height: f32, radius: f32) -> Self {
+        assert!(
+            radius > 0.0 && height >= 2.0 * radius,
+            "a capsule {height} m tall cannot have a radius of {radius} m"
+        );
+        let (segments, rings) = (CAPSULE_SEGMENTS, CAPSULE_RINGS);
+        let vertex = |center_y: f32, normal: Vec3| {
+            let position = Vec3::new(0.0, center_y, 0.0) + normal * radius;
+            Vertex {
+                position: position.to_array(),
+                normal: normal.to_array(),
+                uv: [0.0, 1.0 - position.y / height],
+            }
+        };
+        let mut vertices = vec![vertex(radius, Vec3::NEG_Y)];
+        // (center height, latitude) of each row: the bottom half-sphere from just above
+        // its pole to its equator, then the top one from its equator to just below its pole
+        let rows = (1..=rings)
+            .map(|ring| (radius, -FRAC_PI_2 + ring as f32 * FRAC_PI_2 / rings as f32))
+            .chain(
+                (0..rings).map(|ring| (height - radius, ring as f32 * FRAC_PI_2 / rings as f32)),
+            );
+        for (center_y, latitude) in rows {
+            let (sin_latitude, cos_latitude) = latitude.sin_cos();
+            for segment in 0..segments {
+                // around the axis from +z towards +x: seen from outside, to the right
+                let (sin_around, cos_around) = (segment as f32 * TAU / segments as f32).sin_cos();
+                let normal = Vec3::new(
+                    cos_latitude * sin_around,
+                    sin_latitude,
+                    cos_latitude * cos_around,
+                );
+                let mut v = vertex(center_y, normal);
+                v.uv[0] = segment as f32 / segments as f32;
+                vertices.push(v);
+            }
+        }
+        let top = vertices.len() as u16;
+        vertices.push(vertex(height - radius, Vec3::Y));
+
+        let row_count = 2 * rings;
+        let at = |row: u32, segment: u32| (1 + row * segments + segment % segments) as u16;
+        let mut indices = Vec::new();
+        for segment in 0..segments {
+            // seen from outside, a quad's lower-left, lower-right, upper-right, upper-left
+            // corners go counter-clockwise; at a pole the lower (or upper) edge is a point
+            indices.extend_from_slice(&[0, at(0, segment + 1), at(0, segment)]);
+            for row in 0..row_count - 1 {
+                let (low_left, low_right) = (at(row, segment), at(row, segment + 1));
+                let (high_left, high_right) = (at(row + 1, segment), at(row + 1, segment + 1));
+                indices.extend_from_slice(&[low_left, low_right, high_right]);
+                indices.extend_from_slice(&[low_left, high_right, high_left]);
+            }
+            let last = row_count - 1;
+            indices.extend_from_slice(&[at(last, segment), at(last, segment + 1), top]);
+        }
+        Self { vertices, indices }
+    }
+
     /// Cube from -1 to +1 on each axis (2 m wide), centered at the origin.
     ///
     /// It has 24 vertices, not 8: a corner is shared by 3 faces, but each face
@@ -217,6 +355,98 @@ mod tests {
             // the vertex sits on the face the normal points to
             assert_eq!(Vec3::from(vertex.position).dot(normal), 1.0);
         }
+    }
+
+    const HEIGHT: f32 = 1.8;
+    const RADIUS: f32 = 0.35;
+
+    /// The point of the capsule's axis nearest to `point`: "outside" is away from it.
+    fn axis_point(point: Vec3) -> Vec3 {
+        Vec3::new(0.0, point.y.clamp(RADIUS, HEIGHT - RADIUS), 0.0)
+    }
+
+    /// Every triangle's normal from its winding points away from the axis:
+    /// counter-clockwise from outside, so back-face culling keeps the outside.
+    #[test]
+    fn capsule_triangles_are_counter_clockwise_from_outside() {
+        let capsule = MeshData::capsule(HEIGHT, RADIUS);
+        let (triangles, rest) = capsule.indices.as_chunks::<3>();
+        assert!(rest.is_empty());
+        for triangle in triangles {
+            let [a, b, c] =
+                triangle.map(|index| Vec3::from(capsule.vertices[index as usize].position));
+            let winding = (b - a).cross(c - a);
+            assert!(
+                winding.length() > 0.0,
+                "triangle {triangle:?} is degenerate"
+            );
+            let center = (a + b + c) / 3.0;
+            assert!(
+                winding.dot(center - axis_point(center)) > 0.0,
+                "triangle {triangle:?} is clockwise from outside"
+            );
+        }
+    }
+
+    /// Closed: every edge is shared by exactly two triangles, so there is no hole and no
+    /// seam of repeated vertices.
+    #[test]
+    fn capsule_is_closed() {
+        let capsule = MeshData::capsule(HEIGHT, RADIUS);
+        let mut edges = std::collections::BTreeMap::new();
+        for triangle in capsule.indices.as_chunks::<3>().0 {
+            for k in 0..3 {
+                let (a, b) = (triangle[k], triangle[(k + 1) % 3]);
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        for (edge, count) in &edges {
+            assert_eq!(*count, 2, "edge {edge:?} is in {count} triangles");
+        }
+        assert!(
+            capsule
+                .indices
+                .iter()
+                .all(|&i| (i as usize) < capsule.vertices.len())
+        );
+    }
+
+    /// Its height and radius are the ones asked for, standing on the origin; its vertex
+    /// normals are unit and point out.
+    #[test]
+    fn capsule_has_its_size_and_normals_point_out() {
+        let capsule = MeshData::capsule(HEIGHT, RADIUS);
+        let (min, max) = capsule.bounds();
+        assert!(
+            min.distance(Vec3::new(-RADIUS, 0.0, -RADIUS)) < 1e-6,
+            "{min}"
+        );
+        assert!(
+            max.distance(Vec3::new(RADIUS, HEIGHT, RADIUS)) < 1e-6,
+            "{max}"
+        );
+        for vertex in &capsule.vertices {
+            let (position, normal) = (Vec3::from(vertex.position), Vec3::from(vertex.normal));
+            assert!((normal.length() - 1.0).abs() < 1e-6, "{vertex:?}");
+            let outwards = position - axis_point(position);
+            assert!((outwards.length() - RADIUS).abs() < 1e-5, "{vertex:?}");
+            assert!(normal.dot(outwards.normalize()) > 0.999, "{vertex:?}");
+        }
+    }
+
+    #[test]
+    fn bounds_of_the_cube_and_of_a_moved_box() {
+        assert_eq!(MeshData::cube().bounds(), (Vec3::NEG_ONE, Vec3::ONE));
+        let model = glam::Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0))
+            * glam::Mat4::from_rotation_y(0.7);
+        let (min, max) = transformed_bounds(model, (Vec3::NEG_ONE, Vec3::ONE));
+        for corner in [Vec3::NEG_ONE, Vec3::ONE, Vec3::new(1.0, -1.0, 1.0)] {
+            let point = model.transform_point3(corner);
+            assert!(point.cmpge(min - 1e-5).all() && point.cmple(max + 1e-5).all());
+        }
+        // a rotated box's bounds are wider than the box
+        assert!(max.x - min.x > 2.0);
+        assert_eq!(MeshId::from_index(3).index(), 3);
     }
 
     /// If this fails, back-face culling would hide the outside of the cube.

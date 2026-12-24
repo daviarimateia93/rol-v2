@@ -1,0 +1,29 @@
+//! The game's deterministic rules, shared by the client (which predicts with them,
+//! milestone 13) and the server (which is the authority, milestone 12). Today: walking on
+//! the ground, one tick at a time.
+//!
+//! A **functional core** (docs/CONVENTIONS.md, section 4): plain data and pure functions,
+//! the next state computed from the previous one. No IO, threads, clock or global state
+//! (section 6): time is the [`Tick`], a fixed step of 50 ms, never the system clock, and the
+//! same state with the same commands gives the same next state. Nothing here is DDD: the
+//! server's aggregates (milestone 12) will call these rules.
+//!
+//! **Floating-point practice.** Only glam's scalar types (`Vec2`, `Vec3`, never the SIMD
+//! `Vec3A` or `Vec4`) and only `+`, `-`, `*`, `/` and `sqrt`, which IEEE 754 rounds
+//! correctly, so every platform computes the same bits in practice; Rust never fuses a
+//! multiply and an add on its own. No `sin`, `acos` or `powf`, whose last bit may differ
+//! between platforms: the walkable slope is a tangent written as a literal and compared
+//! with a squared gradient. This makes the client and the server agree in practice;
+//! docs/CONVENTIONS.md, section 6, still promises nothing across platforms (the server is
+//! the authority and corrects the client).
+
+mod movement;
+mod simulation;
+mod tick;
+
+pub use movement::{Movement, PLAYER_SPEED, WALKABLE_SLOPE, is_walkable};
+pub use simulation::{Command, Order, Simulation};
+pub use tick::{TICK, TICKS_PER_SECOND, Tick};
+
+#[cfg(test)]
+mod test_ground;

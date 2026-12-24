@@ -1751,6 +1751,7 @@ dependencies = [
  "profiling",
  "puffin_http",
  "rol-protocol",
+ "rol-sim",
  "rol-world",
  "wgpu",
  "winit",
@@ -1761,6 +1762,14 @@ name = "rol-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rol-sim"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "rol-world",
 ]
 
 [[package]]

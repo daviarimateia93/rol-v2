@@ -2,14 +2,17 @@
 //! resulting [`Viewpoint`] (where the camera is and where it looks).
 //!
 //! The orbit camera circles a target point, like a third-person MMO camera. The
-//! ROSE-style chase camera of milestone 6 will be another controller producing a
-//! `Viewpoint` the same way, without touching the renderer.
+//! ROSE-style **chase camera** (milestone 6) is an orbit camera around the character's
+//! head that keeps out of the ground; it produces a `Viewpoint` the same way, without
+//! touching the renderer.
 
-use std::f32::consts::{FRAC_PI_4, TAU};
+use std::f32::consts::{FRAC_PI_4, FRAC_PI_6, TAU};
 
 use glam::Vec3;
+use rol_world::Heightmap;
 
 use super::FAR_CUBE_CENTER;
+use super::character::{AIM_HEIGHT, SPAWN};
 use crate::render::Viewpoint;
 
 pub const MIN_DISTANCE: f32 = 2.0;
@@ -39,6 +42,27 @@ pub const VERTICAL_FOV: f32 = FRAC_PI_4;
 const ORBIT_SENSITIVITY: f32 = 0.005;
 /// How fast the far view's camera circles by itself, in radians per second.
 pub const FAR_ORBIT_SPEED: f32 = 0.3;
+
+// The chase camera's numbers (docs/DESIGN.md, section 4; provisional feel numbers).
+/// How close and how far the wheel zooms, in meters. The maximum bounds what must be drawn
+/// in detail around the character (zoom as an LOD parameter, docs/PLAN.md, section 2).
+pub const CHASE_MIN_DISTANCE: f32 = 2.0;
+pub const CHASE_MAX_DISTANCE: f32 = 30.0;
+pub const CHASE_START_DISTANCE: f32 = 12.0;
+/// Looking down at 30° (roseonline-like's default) from behind the spawn.
+pub const CHASE_START_PITCH: f32 = FRAC_PI_6;
+pub const CHASE_START_YAW: f32 = 0.6;
+/// About 20° below the horizon (roseonline-like's chase camera allows -20°); up to the
+/// orbit camera's [`MAX_PITCH`] above it.
+pub const CHASE_MIN_PITCH: f32 = -0.35;
+/// How fast the camera goes back out after a hill pulled it in, in meters per second
+/// (roseonline-like's `CollidableChaseCamera`).
+pub const CHASE_RETURN_SPEED: f32 = 10.0;
+/// How far above the ground the line from the aim point to the eye stays, in meters
+/// (roseonline-like's `COLLISION_BUFFER`). The near plane is 0.1 m from the eye and its
+/// corners about 0.131 m away at 16:9 (0.145 m at 21:9); on the test cell's steepest
+/// slope, 48°, they need about 0.131 / cos 48° = 0.20 m of vertical clearance.
+pub const CHASE_GROUND_MARGIN: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitCamera {
@@ -103,9 +127,98 @@ impl OrbitCamera {
     }
 }
 
+/// The ROSE-style chase camera: an orbit around the character's head (the **aim point**),
+/// turned by dragging and zoomed by the wheel, that never goes into the ground.
+///
+/// Every frame, after the character is placed, [`Self::follow`] casts **one ray against
+/// the ground raised by a margin**: `rol-world`'s exact raycast from the aim point lowered
+/// by the margin, along the direction to the wanted eye, which is the same ray against
+/// `height(x, z) + margin`. The eye stops at the hit. The aim point is above that raised
+/// surface (1.6 m against 0.5 m), so the whole segment from the aim point to the eye stays
+/// at least a margin above the ground: a hill between the character and the camera, or
+/// ground just behind it, pulls the eye **closer along the same line**. It is never lifted
+/// straight up, which would move the aim point off the image's center; the view's
+/// direction keeps coming from the angles (milestone 3's rule, [`OrbitCamera::viewpoint`]).
+/// Pulling in is immediate (the camera is never inside a hill, even for one frame); going
+/// back out is gradual, at [`CHASE_RETURN_SPEED`], so the view does not jump.
+///
+/// Presentation: it reads the ground, it never changes the simulation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChaseCamera {
+    /// The orbit this frame: its target is the aim point, its distance the one the ground
+    /// allows (may be shorter than [`CHASE_MIN_DISTANCE`], or the camera would enter a hill
+    /// close behind the character).
+    pub orbit: OrbitCamera,
+    /// The distance the wheel chose, from [`CHASE_MIN_DISTANCE`] to [`CHASE_MAX_DISTANCE`].
+    pub wanted_distance: f32,
+    /// Whether the ground held the camera closer than wanted last frame: then it goes back
+    /// out gradually.
+    pulled_in: bool,
+}
+
+impl Default for ChaseCamera {
+    fn default() -> Self {
+        Self {
+            orbit: OrbitCamera {
+                target: Vec3::new(SPAWN.x, AIM_HEIGHT, SPAWN.y),
+                yaw: CHASE_START_YAW,
+                pitch: CHASE_START_PITCH,
+                distance: CHASE_START_DISTANCE,
+                max_distance: CHASE_MAX_DISTANCE,
+            },
+            wanted_distance: CHASE_START_DISTANCE,
+            pulled_in: false,
+        }
+    }
+}
+
+impl ChaseCamera {
+    /// Mouse drag in pixels, like the orbit camera, within the chase camera's pitch limits.
+    pub fn orbit(&mut self, delta_x: f32, delta_y: f32) {
+        self.orbit.orbit(delta_x, delta_y);
+        self.orbit.pitch = self.orbit.pitch.clamp(CHASE_MIN_PITCH, MAX_PITCH);
+    }
+
+    /// Scroll wheel in "lines": changes the wanted distance, not the pulled-in one.
+    pub fn zoom(&mut self, lines: f32) {
+        self.wanted_distance = (self.wanted_distance * 0.9_f32.powf(lines))
+            .clamp(CHASE_MIN_DISTANCE, CHASE_MAX_DISTANCE);
+    }
+
+    /// Follows the aim point (the character's head, where it was drawn this frame) and
+    /// keeps the line to the eye out of the ground; `dt` is the frame's time in seconds.
+    pub fn follow(&mut self, aim: Vec3, ground: &Heightmap, dt: f32) {
+        self.orbit.target = aim;
+        let clear = self.clear_distance(ground);
+        self.orbit.distance = if self.pulled_in {
+            (self.orbit.distance + CHASE_RETURN_SPEED * dt).min(clear)
+        } else {
+            clear
+        };
+        self.pulled_in = self.orbit.distance < self.wanted_distance;
+    }
+
+    /// How far from the aim point the eye may be along the view's line: the wanted
+    /// distance, or less where the line would come within the margin of the ground. Off the
+    /// cell there is no ground, so the ray (which leaves the cell) is the only check there.
+    pub fn clear_distance(&self, ground: &Heightmap) -> f32 {
+        let start = self.orbit.target - Vec3::Y * CHASE_GROUND_MARGIN;
+        ground
+            .raycast(
+                start,
+                self.orbit.offset_direction(),
+                0.0,
+                self.wanted_distance,
+            )
+            .map_or(self.wanted_distance, |hit| hit.distance)
+    }
+}
+
 /// What the camera looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
+    /// The chase camera following the character: the game.
+    Character,
     /// The test objects on the terrain's flat area.
     Main,
     /// The whole cell of terrain, from above at an angle.
@@ -118,25 +231,29 @@ impl ViewMode {
     /// How the statistics overlay names this view and the `F` key's effect.
     pub fn label(self) -> &'static str {
         match self {
+            Self::Character => "character (F: main scene)",
             Self::Main => "main scene (F: overview)",
             Self::Overview => "overview of the cell (F: far view)",
-            Self::Far => "far view, 8 km from the origin (F: main scene)",
+            Self::Far => "far view, 8 km from the origin (F: character)",
         }
     }
 
     /// The view `F` switches to.
     pub fn next(self) -> Self {
         match self {
+            Self::Character => Self::Main,
             Self::Main => Self::Overview,
             Self::Overview => Self::Far,
-            Self::Far => Self::Main,
+            Self::Far => Self::Character,
         }
     }
 }
 
-/// One orbit camera per view; `F` cycles through them.
+/// One camera per view; `F` cycles through them. The character view is the game and the
+/// start view; the others are developer views.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cameras {
+    pub character: ChaseCamera,
     pub main: OrbitCamera,
     pub overview: OrbitCamera,
     pub far: OrbitCamera,
@@ -146,6 +263,7 @@ pub struct Cameras {
 impl Default for Cameras {
     fn default() -> Self {
         Self {
+            character: ChaseCamera::default(),
             main: OrbitCamera::default(),
             overview: OVERVIEW,
             far: OrbitCamera {
@@ -153,31 +271,45 @@ impl Default for Cameras {
                 max_distance: FAR_MAX_DISTANCE,
                 ..OrbitCamera::default()
             },
-            view: ViewMode::Main,
+            view: ViewMode::Character,
         }
     }
 }
 
 impl Cameras {
+    /// The active view's orbit (for the chase camera, its orbit this frame).
     pub fn active(&self) -> &OrbitCamera {
         match self.view {
+            ViewMode::Character => &self.character.orbit,
             ViewMode::Main => &self.main,
             ViewMode::Overview => &self.overview,
             ViewMode::Far => &self.far,
         }
     }
 
-    pub fn active_mut(&mut self) -> &mut OrbitCamera {
+    /// The `F` key: character, main, overview, far, character...
+    pub fn cycle(&mut self) {
+        self.view = self.view.next();
+    }
+
+    /// Mouse drag in pixels: turns the active camera.
+    pub fn orbit(&mut self, delta_x: f32, delta_y: f32) {
         match self.view {
-            ViewMode::Main => &mut self.main,
-            ViewMode::Overview => &mut self.overview,
-            ViewMode::Far => &mut self.far,
+            ViewMode::Character => self.character.orbit(delta_x, delta_y),
+            ViewMode::Main => self.main.orbit(delta_x, delta_y),
+            ViewMode::Overview => self.overview.orbit(delta_x, delta_y),
+            ViewMode::Far => self.far.orbit(delta_x, delta_y),
         }
     }
 
-    /// The `F` key: main, overview, far, main...
-    pub fn cycle(&mut self) {
-        self.view = self.view.next();
+    /// Scroll wheel in "lines": zooms the active camera.
+    pub fn zoom(&mut self, lines: f32) {
+        match self.view {
+            ViewMode::Character => self.character.zoom(lines),
+            ViewMode::Main => self.main.zoom(lines),
+            ViewMode::Overview => self.overview.zoom(lines),
+            ViewMode::Far => self.far.zoom(lines),
+        }
     }
 
     /// Advances the camera motion that depends on time: in the far view the
@@ -241,11 +373,15 @@ mod tests {
     }
 
     /// Milestone 5: the main view zooms out to about 300 m, enough to look over the cell.
+    /// (Changed by design in milestone 6: the start view is the character's, so the test
+    /// selects the main view.)
     #[test]
     fn main_view_zooms_out_to_about_300_m() {
-        let mut cameras = Cameras::default();
-        cameras.active_mut().zoom(-1000.0);
-        assert_eq!(cameras.view, ViewMode::Main);
+        let mut cameras = Cameras {
+            view: ViewMode::Main,
+            ..Cameras::default()
+        };
+        cameras.zoom(-1000.0);
         assert!(
             (280.0..=320.0).contains(&cameras.main.distance),
             "{}",
@@ -253,34 +389,146 @@ mod tests {
         );
         // the far view keeps its milestone 3 limit
         cameras.view = ViewMode::Far;
-        cameras.active_mut().zoom(-1000.0);
+        cameras.zoom(-1000.0);
         assert_eq!(cameras.far.distance, FAR_MAX_DISTANCE);
         // and the overview, already further away, zooms on from where it is
         cameras.view = ViewMode::Overview;
-        cameras.active_mut().zoom(1.0);
+        cameras.zoom(1.0);
         assert!((cameras.overview.distance - OVERVIEW.distance * 0.9).abs() < 1e-3);
     }
 
+    /// Changed by design (milestone 6, D5): the character view starts the cycle.
     #[test]
-    fn f_cycles_main_overview_far() {
+    fn f_cycles_character_main_overview_far() {
         let mut cameras = Cameras::default();
         let mut seen = vec![cameras.view];
-        for _ in 0..3 {
+        for _ in 0..4 {
             cameras.cycle();
             seen.push(cameras.view);
         }
         assert_eq!(
             seen,
             [
+                ViewMode::Character,
                 ViewMode::Main,
                 ViewMode::Overview,
                 ViewMode::Far,
-                ViewMode::Main
+                ViewMode::Character
             ]
         );
-        for view in [ViewMode::Main, ViewMode::Overview, ViewMode::Far] {
+        for view in [
+            ViewMode::Character,
+            ViewMode::Main,
+            ViewMode::Overview,
+            ViewMode::Far,
+        ] {
             assert!(view.label().contains("F: "), "{view:?}");
         }
+    }
+
+    /// The spawn point is outside what the main view's default camera sees (milestone 6,
+    /// D5), so the acceptance tests of milestones 3 to 5 see no capsule: every corner of
+    /// the capsule's box projects outside the image or behind the eye.
+    #[test]
+    fn the_spawn_point_is_outside_the_main_view() {
+        use super::super::character::{CHARACTER_HEIGHT, CHARACTER_RADIUS};
+        let viewpoint = Cameras::default().main.viewpoint();
+        for aspect_ratio in [16.0 / 9.0, 21.0 / 9.0, 4.0 / 3.0] {
+            for corner in 0..8 {
+                let pick =
+                    |bit: u32, low: f32, high: f32| if corner & bit == 0 { low } else { high };
+                let point = Vec3::new(
+                    SPAWN.x + pick(1, -CHARACTER_RADIUS, CHARACTER_RADIUS),
+                    pick(2, 0.0, CHARACTER_HEIGHT),
+                    SPAWN.y + pick(4, -CHARACTER_RADIUS, CHARACTER_RADIUS),
+                );
+                let clip = viewpoint.view_proj_relative(aspect_ratio)
+                    * (point - viewpoint.eye).extend(1.0);
+                let ndc = clip.truncate() / clip.w;
+                assert!(
+                    clip.w <= 0.0 || ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0,
+                    "{point} projects to {ndc} at aspect {aspect_ratio}"
+                );
+            }
+        }
+    }
+
+    fn flat() -> Heightmap {
+        Heightmap::flat(129, 1.0, glam::Vec2::new(-64.0, -64.0), 0.0).expect("valid")
+    }
+
+    /// On flat ground nothing is pulled in, whatever the angle above the margin's reach.
+    #[test]
+    fn on_flat_ground_the_chase_camera_stays_at_the_wanted_distance() {
+        let ground = flat();
+        let mut chase = ChaseCamera::default();
+        chase.follow(Vec3::new(0.0, AIM_HEIGHT, 0.0), &ground, 1.0 / 60.0);
+        assert_eq!(chase.orbit.distance, CHASE_START_DISTANCE);
+        assert_eq!(chase.orbit.target, Vec3::new(0.0, AIM_HEIGHT, 0.0));
+        // looking up from low down the line meets the raised ground: at -20° the eye
+        // stops where the line from 1.1 m above the ground (1.6 - 0.5) reaches it
+        chase.orbit(0.0, -1_000_000.0);
+        chase.follow(Vec3::new(0.0, AIM_HEIGHT, 0.0), &ground, 1.0 / 60.0);
+        let expected = (AIM_HEIGHT - CHASE_GROUND_MARGIN) / (-CHASE_MIN_PITCH).sin();
+        assert!(
+            (chase.orbit.distance - expected).abs() < 1e-3,
+            "{}",
+            chase.orbit.distance
+        );
+    }
+
+    /// A wall of ground behind the character pulls the camera in at once; once the wall
+    /// is gone, it goes back out at its rate, never beyond the wanted distance.
+    #[test]
+    fn a_wall_pulls_the_camera_in_at_once_and_it_eases_back_out() {
+        // a wall 20 m high from 4 m behind the character (the camera is on its +z side at
+        // yaw 0) outwards
+        let wall = Heightmap::new(
+            65,
+            65,
+            1.0,
+            glam::Vec2::new(-32.0, -32.0),
+            (0..65 * 65)
+                .map(|index| if index / 65 >= 32 + 4 { 20.0 } else { 0.0 })
+                .collect(),
+        )
+        .expect("valid");
+        let mut chase = ChaseCamera::default();
+        chase.orbit.yaw = 0.0;
+        let aim = Vec3::new(0.0, AIM_HEIGHT, 0.0);
+        let dt = 0.1;
+        chase.follow(aim, &wall, dt);
+        let pulled = chase.orbit.distance;
+        assert!(pulled < 4.0 / CHASE_START_PITCH.cos(), "{pulled}");
+        assert!(pulled < CHASE_MIN_DISTANCE * 3.0);
+        // the wall is gone: back out at 10 m/s, one step per frame
+        let ground = flat();
+        chase.follow(aim, &ground, dt);
+        assert!((chase.orbit.distance - (pulled + CHASE_RETURN_SPEED * dt)).abs() < 1e-5);
+        for _ in 0..100 {
+            chase.follow(aim, &ground, dt);
+        }
+        assert_eq!(chase.orbit.distance, CHASE_START_DISTANCE);
+    }
+
+    #[test]
+    fn chase_zoom_and_pitch_are_clamped() {
+        let mut chase = ChaseCamera::default();
+        chase.zoom(1000.0);
+        assert_eq!(chase.wanted_distance, CHASE_MIN_DISTANCE);
+        chase.zoom(-1000.0);
+        assert_eq!(chase.wanted_distance, CHASE_MAX_DISTANCE);
+        chase.orbit(0.0, 1_000_000.0);
+        assert_eq!(chase.orbit.pitch, MAX_PITCH);
+        chase.orbit(0.0, -1_000_000.0);
+        assert_eq!(chase.orbit.pitch, CHASE_MIN_PITCH);
+        // the wheel changes the wanted distance only; the frame's comes from `follow`
+        assert_eq!(chase.orbit.distance, CHASE_START_DISTANCE);
+        // the cameras send the character view's input to the chase camera
+        let mut cameras = Cameras::default();
+        cameras.zoom(1000.0);
+        assert_eq!(cameras.character.wanted_distance, CHASE_MIN_DISTANCE);
+        assert_eq!(cameras.main, OrbitCamera::default());
     }
 
     /// The overview sees the whole cell: its corners, at the lowest and highest heights

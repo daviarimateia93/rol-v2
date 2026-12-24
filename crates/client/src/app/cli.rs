@@ -8,30 +8,39 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
+use glam::Vec2;
+
 use crate::scene::ViewMode;
 
 pub const USAGE: &str = "\
 usage: rol-client                                  open the window
-       rol-client --frames <N> --capture <file.bmp> [--far | --overview] [--no-mipmaps]
+       rol-client --frames <N> --capture <file.bmp> [--character | --far | --overview]
+                  [--walk-to <x>,<z>] [--no-mipmaps]
                                                    render N frames offscreen (1/60 s each),
                                                    write the last one as BMP and exit;
+                                                   without a view option, the main scene;
+                                                   --character follows the character,
                                                    --far looks at the cube 8 km away,
                                                    --overview at the whole cell of terrain,
+                                                   --walk-to tells the character to walk to
+                                                   that point at frame 0,
                                                    --no-mipmaps turns mipmaps off";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     Window,
     Capture(CaptureOptions),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CaptureOptions {
     pub frames: u32,
     pub path: PathBuf,
     pub view: ViewMode,
     /// `false` with `--no-mipmaps`: the mipmaps debug toggle off.
     pub mipmaps: bool,
+    /// `--walk-to <x>,<z>`: where the character walks from frame 0.
+    pub walk_to: Option<Vec2>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +48,8 @@ pub enum CliError {
     UnknownOption(String),
     MissingValue(&'static str),
     BadFrameCount(String),
+    /// `--walk-to` needs two finite numbers separated by a comma.
+    BadWalkTo(String),
     NotBmp(PathBuf),
     Repeated(&'static str),
     /// Two options that cannot go together.
@@ -58,6 +69,11 @@ impl fmt::Display for CliError {
                     "--frames needs a whole number of at least 1, got {value:?}"
                 )
             }
+            Self::BadWalkTo(value) => write!(
+                f,
+                "--walk-to needs a point on the ground as <x>,<z> (two numbers in meters), \
+                 got {value:?}"
+            ),
             Self::NotBmp(path) => write!(f, "--capture writes a .bmp file, got {path:?}"),
             Self::Repeated(option) => write!(f, "{option} was given twice"),
             Self::Conflicting(first, second) => {
@@ -65,11 +81,18 @@ impl fmt::Display for CliError {
             }
             Self::Incomplete => write!(
                 f,
-                "--far, --overview and --no-mipmaps need --frames and --capture, which go \
-                 together"
+                "--character, --far, --overview, --walk-to and --no-mipmaps need --frames and \
+                 --capture, which go together"
             ),
         }
     }
+}
+
+/// A point on the ground as `<x>,<z>`, both finite.
+fn parse_point(text: &str) -> Option<Vec2> {
+    let (x, z) = text.split_once(',')?;
+    let point = Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?);
+    point.is_finite().then_some(point)
 }
 
 /// Parses the arguments after the program name. They are `OsString`s, not
@@ -78,8 +101,9 @@ impl fmt::Display for CliError {
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError> {
     let mut frames = None;
     let mut path = None;
-    let mut far = false;
-    let mut overview = false;
+    // the view options given, in order: (option, view)
+    let mut views: Vec<(&'static str, ViewMode)> = Vec::new();
+    let mut walk_to = None;
     let mut no_mipmaps = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -107,17 +131,26 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                     return Err(CliError::Repeated("--capture"));
                 }
             }
-            "--far" => {
-                if far {
-                    return Err(CliError::Repeated("--far"));
+            option @ ("--character" | "--far" | "--overview") => {
+                let (option, view) = match option {
+                    "--character" => ("--character", ViewMode::Character),
+                    "--far" => ("--far", ViewMode::Far),
+                    _ => ("--overview", ViewMode::Overview),
+                };
+                if views.iter().any(|&(given, _)| given == option) {
+                    return Err(CliError::Repeated(option));
                 }
-                far = true;
+                views.push((option, view));
             }
-            "--overview" => {
-                if overview {
-                    return Err(CliError::Repeated("--overview"));
+            "--walk-to" => {
+                let value = args.next().ok_or(CliError::MissingValue("--walk-to"))?;
+                let point = value
+                    .to_str()
+                    .and_then(parse_point)
+                    .ok_or_else(|| CliError::BadWalkTo(value.to_string_lossy().into_owned()))?;
+                if walk_to.replace(point).is_some() {
+                    return Err(CliError::Repeated("--walk-to"));
                 }
-                overview = true;
             }
             "--no-mipmaps" => {
                 if no_mipmaps {
@@ -128,21 +161,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
             _ => return Err(CliError::UnknownOption(arg.to_string_lossy().into_owned())),
         }
     }
-    if far && overview {
-        return Err(CliError::Conflicting("--far", "--overview"));
+    if let [(first, _), (second, _), ..] = views[..] {
+        return Err(CliError::Conflicting(first, second));
     }
-    let view = match (far, overview) {
-        (true, _) => ViewMode::Far,
-        (_, true) => ViewMode::Overview,
-        _ => ViewMode::Main,
-    };
+    let view = views.first().map_or(ViewMode::Main, |&(_, view)| view);
     match (frames, path) {
-        (None, None) if view == ViewMode::Main && !no_mipmaps => Ok(Mode::Window),
+        (None, None) if views.is_empty() && walk_to.is_none() && !no_mipmaps => Ok(Mode::Window),
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
             frames,
             path,
             view,
             mipmaps: !no_mipmaps,
+            walk_to,
         })),
         _ => Err(CliError::Incomplete),
     }
@@ -202,6 +232,7 @@ mod tests {
             path: PathBuf::from("out.bmp"),
             view: ViewMode::Main,
             mipmaps: true,
+            walk_to: None,
         });
         assert_eq!(
             parse_str("--frames 120 --capture out.bmp"),
@@ -234,6 +265,69 @@ mod tests {
         assert_eq!(
             parse_str("--frames 1 --overview --overview --capture o.bmp"),
             Err(CliError::Repeated("--overview"))
+        );
+    }
+
+    #[test]
+    fn character_selects_the_chase_view() {
+        let Ok(Mode::Capture(options)) = parse_str("--frames 3 --character --capture c.bmp") else {
+            panic!("expected a capture");
+        };
+        assert_eq!(options.view, ViewMode::Character);
+        assert_eq!(options.walk_to, None);
+        for (args, first, second) in [
+            ("--character --far", "--character", "--far"),
+            ("--overview --character", "--overview", "--character"),
+        ] {
+            assert_eq!(
+                parse_str(&format!("--frames 1 {args} --capture o.bmp")),
+                Err(CliError::Conflicting(first, second)),
+                "{args}"
+            );
+        }
+        assert_eq!(parse_str("--character"), Err(CliError::Incomplete));
+        assert_eq!(
+            parse_str("--frames 1 --character --character --capture o.bmp"),
+            Err(CliError::Repeated("--character"))
+        );
+    }
+
+    #[test]
+    fn walk_to_parses_a_point_on_the_ground() {
+        let Ok(Mode::Capture(options)) =
+            parse_str("--frames 90 --character --walk-to 10,-5 --capture w.bmp")
+        else {
+            panic!("expected a capture");
+        };
+        assert_eq!(options.walk_to, Some(Vec2::new(10.0, -5.0)));
+        assert_eq!(options.view, ViewMode::Character);
+        let Ok(Mode::Capture(options)) =
+            parse_str("--walk-to -3.5,7.25 --frames 2 --capture w.bmp")
+        else {
+            panic!("expected a capture");
+        };
+        assert_eq!(options.walk_to, Some(Vec2::new(-3.5, 7.25)));
+        assert_eq!(options.view, ViewMode::Main);
+        for value in ["10", "a,b", "NaN,0", "1,inf", "1,2,3", ",4"] {
+            assert_eq!(
+                parse_str(&format!("--frames 1 --walk-to {value} --capture w.bmp")),
+                Err(CliError::BadWalkTo(value.into())),
+                "{value}"
+            );
+        }
+        assert!(
+            CliError::BadWalkTo("a,b".into())
+                .to_string()
+                .contains("<x>,<z>")
+        );
+        assert_eq!(parse_str("--walk-to 1,2"), Err(CliError::Incomplete));
+        assert_eq!(
+            parse_str("--frames 1 --walk-to"),
+            Err(CliError::MissingValue("--walk-to"))
+        );
+        assert_eq!(
+            parse_str("--frames 1 --walk-to 1,2 --walk-to 3,4 --capture w.bmp"),
+            Err(CliError::Repeated("--walk-to"))
         );
     }
 

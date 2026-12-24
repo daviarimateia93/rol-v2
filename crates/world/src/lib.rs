@@ -15,5 +15,5 @@
 mod heightmap;
 mod raycast;
 
-pub use heightmap::{HeightEncoding, Heightmap, HeightmapError};
+pub use heightmap::{HeightEncoding, Heightmap, HeightmapError, square_gradients};
 pub use raycast::RayHit;
