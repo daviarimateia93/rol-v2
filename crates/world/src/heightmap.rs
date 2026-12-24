@@ -57,6 +57,8 @@ pub enum HeightmapError {
     BadCorner(Vec2),
     /// A height is infinite or not a number.
     NotFinite { index: usize },
+    /// The bordered heights are not `(side + 2)^2`.
+    BorderCount { expected: usize, found: usize },
 }
 
 impl fmt::Display for HeightmapError {
@@ -82,6 +84,10 @@ impl fmt::Display for HeightmapError {
                 write!(f, "the heightmap's corner must be finite, got {corner}")
             }
             Self::NotFinite { index } => write!(f, "height number {index} is not finite"),
+            Self::BorderCount { expected, found } => write!(
+                f,
+                "a heightmap with a one-sample border needs {expected} heights, {found} were given"
+            ),
         }
     }
 }
@@ -143,6 +149,10 @@ pub struct Heightmap {
     corner: Vec2,
     /// World heights in meters, row by row (`j * side + i`).
     heights: Vec<f32>,
+    /// The same heights with one ring of the neighbor cells' samples around them
+    /// (milestone 7, D4), `side + 2` per row, or `None`: only the vertex normals on the
+    /// edge read the ring.
+    bordered: Option<Vec<f32>>,
     min_height: f32,
     max_height: f32,
 }
@@ -189,9 +199,49 @@ impl Heightmap {
             spacing,
             corner,
             heights,
+            bordered: None,
             min_height,
             max_height,
         })
+    }
+
+    /// A heightmap of `side` x `side` samples whose heights come with a **one-sample
+    /// border**: `bordered` holds `(side + 2)^2` heights, row by row, the heightmap's own
+    /// with one ring of its neighbors' samples around them (row `-1` first, column `-1`
+    /// first in each row). The queries answer on the `side` x `side` core; the ring only
+    /// gives the edge samples their central-difference normals, the same in both cells
+    /// sharing the edge (milestone 7, D4).
+    pub fn with_border(
+        side: u32,
+        spacing: f32,
+        corner: Vec2,
+        bordered: Vec<f32>,
+    ) -> Result<Self, HeightmapError> {
+        let outer = side as usize + 2;
+        if bordered.len() != outer * outer {
+            return Err(HeightmapError::BorderCount {
+                expected: outer * outer,
+                found: bordered.len(),
+            });
+        }
+        if let Some(index) = bordered.iter().position(|height| !height.is_finite()) {
+            return Err(HeightmapError::NotFinite { index });
+        }
+        let core = (1..=side as usize)
+            .flat_map(|j| {
+                bordered[j * outer + 1..j * outer + 1 + side as usize]
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        let mut map = Self::new(side, side, spacing, corner, core)?;
+        map.bordered = Some(bordered);
+        Ok(map)
+    }
+
+    /// Whether the heightmap carries its neighbors' ring of samples.
+    pub fn has_border(&self) -> bool {
+        self.bordered.is_some()
     }
 
     /// A heightmap from 16-bit samples (as a heightmap file stores them), turned into
@@ -337,17 +387,30 @@ impl Heightmap {
 
     /// The normal at sample `(i, j)`, from the slope of the heights around it: **central
     /// differences**, the height difference between the samples on either side divided by
-    /// their distance (exact on any plane). On the heightmap's edge, where one side is
-    /// missing, the difference is one-sided (the neighbor cell's samples are milestone 7's).
+    /// their distance (exact on any plane). On the heightmap's edge the sample beyond is
+    /// the border's ([`Self::with_border`]), so two cells sharing an edge give its samples
+    /// the same normal, bit for bit; without a border the difference there is one-sided.
     /// This is the normal the mesh's vertex there gets.
     pub fn sample_normal(&self, i: u32, j: u32) -> Vec3 {
-        let last = self.side - 1;
         let slope =
             |before: f32, after: f32, steps: u32| (after - before) / (steps as f32 * self.spacing);
-        let (left, right) = (i.saturating_sub(1), (i + 1).min(last));
-        let (back, front) = (j.saturating_sub(1), (j + 1).min(last));
-        let slope_x = slope(self.sample(left, j), self.sample(right, j), right - left);
-        let slope_z = slope(self.sample(i, back), self.sample(i, front), front - back);
+        let (slope_x, slope_z) = if let Some(bordered) = &self.bordered {
+            let outer = (self.side + 2) as usize;
+            let at = |bi: usize, bj: usize| bordered[bj * outer + bi];
+            let (bi, bj) = (i as usize + 1, j as usize + 1);
+            (
+                slope(at(bi - 1, bj), at(bi + 1, bj), 2),
+                slope(at(bi, bj - 1), at(bi, bj + 1), 2),
+            )
+        } else {
+            let last = self.side - 1;
+            let (left, right) = (i.saturating_sub(1), (i + 1).min(last));
+            let (back, front) = (j.saturating_sub(1), (j + 1).min(last));
+            (
+                slope(self.sample(left, j), self.sample(right, j), right - left),
+                slope(self.sample(i, back), self.sample(i, front), front - back),
+            )
+        };
         // the surface y = h(x, z) has the normal (-dh/dx, 1, -dh/dz), normalized
         Vec3::new(-slope_x, 1.0, -slope_z).normalize()
     }
@@ -619,6 +682,33 @@ pub(crate) mod tests {
         // and between samples
         let normal = map.normal(-1.3, 4.4).expect("inside");
         assert!(normal.distance(expected) < 1e-5);
+    }
+
+    /// With a border, the edge samples get central differences from the ring: on a ridge
+    /// along the edge the normal faces up, where the one-sided difference tilts it.
+    #[test]
+    fn a_border_gives_the_edge_samples_central_normals() {
+        // 5 x 5 bordered heights of a 3 x 3 heightmap: a ridge along x = 0 (column 1)
+        let bordered: Vec<f32> = (0..25)
+            .map(|index| if index % 5 == 1 { 2.0 } else { 0.0 })
+            .collect();
+        let map = Heightmap::with_border(3, 1.0, Vec2::ZERO, bordered).expect("valid");
+        assert!(map.has_border());
+        // the core is the inner 3 x 3
+        assert_eq!(map.heights(), [2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(map.sample_normal(0, 1), Vec3::Y);
+        // sample (1, 1): (0 - 2) / 2 along x
+        let inner = map.sample_normal(1, 1);
+        assert!(inner.distance(Vec3::new(1.0, 1.0, 0.0).normalize()) < 1e-6);
+        let error = Heightmap::with_border(3, 1.0, Vec2::ZERO, vec![0.0; 9]).expect_err("9");
+        assert_eq!(
+            error,
+            HeightmapError::BorderCount {
+                expected: 25,
+                found: 9
+            }
+        );
+        assert!(error.to_string().contains("25"), "{error}");
     }
 
     #[test]

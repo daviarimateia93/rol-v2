@@ -1,0 +1,1077 @@
+//! The cell format and the region manifest (milestone 7, D3 and D12): our own versioned,
+//! uncompressed binary files, encoded and decoded here by pure functions (this crate
+//! interprets bytes and never opens files). The client, the cooker (milestone 9) and the
+//! server (milestone 12) share this one reader.
+//!
+//! Both files start with a **magic tag** (8 bytes saying what the file is) and a **format
+//! version**; every number is **little-endian** (least significant byte first). A reader
+//! refuses another version instead of misreading it.
+//!
+//! **A cell file** (one per cell), version 1:
+//!
+//! | bytes | what |
+//! |---|---|
+//! | 8 | magic `ROLCELL\0` |
+//! | 4 | format version (`u32`) |
+//! | 4 + 4 | the cell's coordinate, x then z (`i32`) |
+//! | 4 | samples per side of the cell (`u32`, 257) |
+//! | 4 | the height step's exponent (`i32`): step = 2^exponent meters |
+//! | 4 | the cell's base, in steps (`i32`): height = (base + sample) x step |
+//! | 4 + 4 | the cell's lowest and highest height, in steps (`i32`), over its own samples |
+//! | 8 | the source's stamp (`u64`): which generator (or editor) made it |
+//!
+//! then **tagged sections** until the end: a 4-byte tag, a length (`u32`) and the payload.
+//! A reader skips a section it does not know or need, so later versions add sections
+//! (props, navmesh) without moving the others:
+//!
+//! - `HGTS`, the heights: `(side + 2)^2` samples (`u16`), row by row, the cell's own with
+//!   **one ring of its neighbors' samples** around them (D4), so edge normals are central
+//!   differences identical in both cells;
+//! - `SPLT`, the splat map: `side^2` RGBA texels, one weight per terrain layer.
+//!
+//! Heights use **one global step** (a power of two, 1/256 m for the test region) and an
+//! **integer base per cell**: two neighbors decode their shared edge samples to exactly the
+//! same heights. A (min, max) range per cell would not, and would open cracks. With 16 bits
+//! a cell spans at most 65 535 steps (256 m at 1/256 m): the encoder refuses a taller one.
+//!
+//! **The region manifest** (one per region), version 1: magic `ROLREGN\0`, the version,
+//! the region's extent in cells (min x and z as `i32`, width and depth as `u32`), samples
+//! per side (`u32`), the spacing between samples in meters (`f32`), the height step's
+//! exponent (`i32`), the source's stamp (`u64`) and the keys of the terrain's layers (a
+//! count `u32`, then each as a length `u16` and UTF-8 bytes). Every cell's header is checked
+//! against it.
+
+use std::fmt;
+
+use glam::Vec2;
+
+use super::grid::{CellCoord, CellRect, RegionGrid};
+use super::heightmap::{Heightmap, HeightmapError};
+
+/// The cell format's version this crate reads and writes.
+pub const CELL_FORMAT_VERSION: u32 = 1;
+/// The region manifest's version this crate reads and writes.
+pub const MANIFEST_FORMAT_VERSION: u32 = 1;
+
+const CELL_MAGIC: &[u8; 8] = b"ROLCELL\0";
+const MANIFEST_MAGIC: &[u8; 8] = b"ROLREGN\0";
+const HEIGHTS_TAG: [u8; 4] = *b"HGTS";
+const SPLAT_TAG: [u8; 4] = *b"SPLT";
+/// RGBA: one weight per terrain layer.
+pub const SPLAT_CHANNELS: usize = 4;
+
+/// The size of the cell header, in bytes: what a reader needs to check a cell without
+/// reading its sections.
+pub const CELL_HEADER_SIZE: usize = 48;
+
+/// The height step, a power of two meters: `2^exponent`. Built from its exponent, so
+/// every height `(base + sample) * step` is exact in `f32` by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeightStep(i32);
+
+impl HeightStep {
+    /// The exponents allowed: from about a micrometer to 64 m.
+    pub const EXPONENTS: std::ops::RangeInclusive<i32> = -20..=6;
+
+    /// `2^exponent` meters, or `None` outside [`Self::EXPONENTS`].
+    pub fn new(exponent: i32) -> Option<Self> {
+        Self::EXPONENTS
+            .contains(&exponent)
+            .then_some(Self(exponent))
+    }
+
+    pub fn exponent(self) -> i32 {
+        self.0
+    }
+
+    /// The step in meters: the float whose exponent bits are this one's and whose
+    /// mantissa is 0, exactly a power of two.
+    pub fn meters(self) -> f32 {
+        f32::from_bits(((127 + self.0) as u32) << 23)
+    }
+
+    /// A height given in steps, in meters: exact while `|steps| < 2^24`.
+    pub fn height(self, steps: i32) -> f32 {
+        steps as f32 * self.meters()
+    }
+}
+
+/// Why bytes are not a valid cell or manifest, or a cell does not belong to its region.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormatError {
+    /// The file does not start with the expected magic tag.
+    BadMagic {
+        expected: &'static str,
+        found: Vec<u8>,
+    },
+    UnsupportedVersion {
+        what: &'static str,
+        found: u32,
+        supported: u32,
+    },
+    /// The bytes end before `what` does.
+    Truncated {
+        what: &'static str,
+        needed: usize,
+        available: usize,
+    },
+    /// A section says it is longer than what is left of the file.
+    SectionPastEnd {
+        tag: [u8; 4],
+        length: usize,
+        available: usize,
+    },
+    /// A section's payload has the wrong size for the cell's samples.
+    SectionSize {
+        section: &'static str,
+        expected: usize,
+        found: usize,
+    },
+    MissingSection(&'static str),
+    /// The file holds another cell than the one asked for.
+    WrongCell {
+        expected: CellCoord,
+        found: CellCoord,
+    },
+    BadSamplesPerSide(u32),
+    BadStep(i32),
+    BadSpacing(f32),
+    /// The header's lowest and highest heights are not its samples' (in steps).
+    HeightRange {
+        header: (i32, i32),
+        samples: (i32, i32),
+    },
+    /// A decoded height is too large to be exact in `f32`.
+    HeightOutOfRange {
+        steps: i64,
+    },
+    BadLayerKey {
+        index: usize,
+    },
+    /// A cell's header disagrees with its region's manifest.
+    Disagrees {
+        field: &'static str,
+        cell: String,
+        manifest: String,
+    },
+    OutsideRegion {
+        cell: CellCoord,
+        extent: CellRect,
+    },
+}
+
+fn tag_text(tag: [u8; 4]) -> String {
+    tag.iter()
+        .map(|&byte| {
+            if byte.is_ascii_graphic() {
+                char::from(byte).to_string()
+            } else {
+                format!("\\x{byte:02x}")
+            }
+        })
+        .collect()
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadMagic { expected, found } => write!(
+                f,
+                "not a {expected} file: it starts with {:?}",
+                String::from_utf8_lossy(found)
+            ),
+            Self::UnsupportedVersion {
+                what,
+                found,
+                supported,
+            } => write!(
+                f,
+                "{what} format version {found} is not supported (this reader knows version \
+                 {supported})"
+            ),
+            Self::Truncated {
+                what,
+                needed,
+                available,
+            } => write!(
+                f,
+                "the file is truncated: {what} needs {needed} bytes, only {available} are left"
+            ),
+            Self::SectionPastEnd {
+                tag,
+                length,
+                available,
+            } => write!(
+                f,
+                "section {} says it has {length} bytes, only {available} are left in the file",
+                tag_text(*tag)
+            ),
+            Self::SectionSize {
+                section,
+                expected,
+                found,
+            } => write!(
+                f,
+                "the {section} section has {found} bytes, the cell's samples need {expected}"
+            ),
+            Self::MissingSection(section) => write!(f, "the cell has no {section} section"),
+            Self::WrongCell { expected, found } => write!(
+                f,
+                "the file holds cell {found}, cell {expected} was asked for"
+            ),
+            Self::BadSamplesPerSide(side) => write!(
+                f,
+                "a cell has at least 2 samples per side, the header says {side}"
+            ),
+            Self::BadStep(exponent) => write!(
+                f,
+                "the height step 2^{exponent} m is outside the allowed exponents {:?}",
+                HeightStep::EXPONENTS
+            ),
+            Self::BadSpacing(spacing) => write!(
+                f,
+                "the spacing between samples must be a positive number of meters, got {spacing}"
+            ),
+            Self::HeightRange { header, samples } => write!(
+                f,
+                "the header's height range {header:?} (in steps) does not match its heights, \
+                 {samples:?}"
+            ),
+            Self::HeightOutOfRange { steps } => write!(
+                f,
+                "a height of {steps} steps is too large to be exact in a 32-bit float"
+            ),
+            Self::BadLayerKey { index } => write!(f, "layer key {index} is not valid UTF-8"),
+            Self::Disagrees {
+                field,
+                cell,
+                manifest,
+            } => write!(
+                f,
+                "the cell's {field} is {cell}, its region's manifest says {manifest}"
+            ),
+            Self::OutsideRegion { cell, extent } => write!(
+                f,
+                "cell {cell} is outside its region, cells {} to {} (excluded)",
+                extent.min, extent.max
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+/// Why a cell cannot be encoded.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CellEncodeError {
+    /// Its heights span more than 16 bits of steps.
+    TooTall {
+        span_meters: f32,
+        limit_meters: f32,
+    },
+    /// Its heights are too far from 0 to be exact in `f32`.
+    TooHigh {
+        steps: i32,
+    },
+    SampleCount {
+        expected: usize,
+        found: usize,
+    },
+    SplatSize {
+        expected: usize,
+        found: usize,
+    },
+    BadSamplesPerSide(u32),
+}
+
+impl fmt::Display for CellEncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooTall {
+                span_meters,
+                limit_meters,
+            } => write!(
+                f,
+                "the cell's heights span {span_meters} m, more than the {limit_meters} m 16-bit \
+                 samples hold at this step"
+            ),
+            Self::TooHigh { steps } => write!(
+                f,
+                "a height of {steps} steps is too far from 0 to be exact in a 32-bit float"
+            ),
+            Self::SampleCount { expected, found } => write!(
+                f,
+                "the cell needs {expected} heights with its border, {found} were given"
+            ),
+            Self::SplatSize { expected, found } => write!(
+                f,
+                "the cell's splat map needs {expected} bytes, {found} were given"
+            ),
+            Self::BadSamplesPerSide(side) => {
+                write!(f, "a cell has at least 2 samples per side, got {side}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CellEncodeError {}
+
+/// Heights in steps must stay within this of 0 so `steps as f32` is exact.
+const EXACT_STEPS: i64 = 1 << 24;
+
+/// Reads little-endian numbers from bytes, naming what is missing when they end.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    fn left(&self) -> usize {
+        self.bytes.len() - self.at
+    }
+
+    fn take(&mut self, count: usize, what: &'static str) -> Result<&'a [u8], FormatError> {
+        if self.left() < count {
+            return Err(FormatError::Truncated {
+                what,
+                needed: count,
+                available: self.left(),
+            });
+        }
+        let taken = &self.bytes[self.at..self.at + count];
+        self.at += count;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self, what: &'static str) -> Result<[u8; N], FormatError> {
+        let mut array = [0; N];
+        array.copy_from_slice(self.take(N, what)?);
+        Ok(array)
+    }
+
+    fn u16(&mut self, what: &'static str) -> Result<u16, FormatError> {
+        Ok(u16::from_le_bytes(self.array(what)?))
+    }
+
+    fn u32(&mut self, what: &'static str) -> Result<u32, FormatError> {
+        Ok(u32::from_le_bytes(self.array(what)?))
+    }
+
+    fn i32(&mut self, what: &'static str) -> Result<i32, FormatError> {
+        Ok(i32::from_le_bytes(self.array(what)?))
+    }
+
+    fn u64(&mut self, what: &'static str) -> Result<u64, FormatError> {
+        Ok(u64::from_le_bytes(self.array(what)?))
+    }
+
+    fn f32(&mut self, what: &'static str) -> Result<f32, FormatError> {
+        Ok(f32::from_le_bytes(self.array(what)?))
+    }
+
+    /// The magic tag and the version, checked.
+    fn preamble(
+        &mut self,
+        magic: &'static [u8; 8],
+        what: &'static str,
+        supported: u32,
+    ) -> Result<(), FormatError> {
+        let found = self.take(magic.len().min(self.left()), "the magic tag")?;
+        if found != magic {
+            return Err(FormatError::BadMagic {
+                expected: what,
+                found: found.to_vec(),
+            });
+        }
+        let version = self.u32("the format version")?;
+        if version != supported {
+            return Err(FormatError::UnsupportedVersion {
+                what,
+                found: version,
+                supported,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// A cell's header: what a reader checks before using the cell's sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellHeader {
+    pub coord: CellCoord,
+    /// Samples per side of the cell itself (257), without the border.
+    pub samples_per_side: u32,
+    pub step: HeightStep,
+    /// The height of sample 0, in steps.
+    pub base: i32,
+    /// The lowest and highest heights of the cell's own samples, in steps: the cell's box
+    /// without reading its heights.
+    pub min_height: i32,
+    pub max_height: i32,
+    /// Which source made the cell (a generator's version and seed today).
+    pub source: u64,
+}
+
+impl CellHeader {
+    /// The lowest and highest heights, in meters.
+    pub fn height_range(&self) -> (f32, f32) {
+        (
+            self.step.height(self.min_height),
+            self.step.height(self.max_height),
+        )
+    }
+
+    /// Reads only the header of a cell file (its first [`CELL_HEADER_SIZE`] bytes).
+    pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
+        let mut reader = Reader::new(bytes);
+        Self::read(&mut reader)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, FormatError> {
+        reader.preamble(CELL_MAGIC, "cell", CELL_FORMAT_VERSION)?;
+        let coord = CellCoord::new(reader.i32("the cell's x")?, reader.i32("the cell's z")?);
+        let samples_per_side = reader.u32("samples per side")?;
+        if !(2..=1 << 14).contains(&samples_per_side) {
+            return Err(FormatError::BadSamplesPerSide(samples_per_side));
+        }
+        let exponent = reader.i32("the height step")?;
+        let step = HeightStep::new(exponent).ok_or(FormatError::BadStep(exponent))?;
+        Ok(Self {
+            coord,
+            samples_per_side,
+            step,
+            base: reader.i32("the cell's base")?,
+            min_height: reader.i32("the lowest height")?,
+            max_height: reader.i32("the highest height")?,
+            source: reader.u64("the source's stamp")?,
+        })
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(CELL_MAGIC);
+        out.extend_from_slice(&CELL_FORMAT_VERSION.to_le_bytes());
+        for value in [
+            self.coord.x,
+            self.coord.z,
+            self.samples_per_side as i32,
+            self.step.exponent(),
+            self.base,
+            self.min_height,
+            self.max_height,
+        ] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&self.source.to_le_bytes());
+    }
+}
+
+/// One cell of a region as its file stores it: its header, its 16-bit heights with the
+/// border, and its splat map (a reader may leave it out).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cell {
+    header: CellHeader,
+    /// `(side + 2)^2` samples, row by row, the border included.
+    samples: Vec<u16>,
+    /// `side^2` RGBA texels, if present.
+    splat: Option<Vec<u8>>,
+}
+
+impl Cell {
+    /// A cell from its heights given **in steps** (`(side + 2)^2` of them, the one-sample
+    /// border included, row by row), with the base chosen as the lowest of them. Refuses
+    /// heights spanning more than 16 bits of steps, and a splat map of the wrong size.
+    pub fn from_steps(
+        coord: CellCoord,
+        samples_per_side: u32,
+        step: HeightStep,
+        source: u64,
+        steps: &[i32],
+        splat: Option<Vec<u8>>,
+    ) -> Result<Self, CellEncodeError> {
+        if samples_per_side < 2 {
+            return Err(CellEncodeError::BadSamplesPerSide(samples_per_side));
+        }
+        let side = samples_per_side as usize;
+        let outer = side + 2;
+        if steps.len() != outer * outer {
+            return Err(CellEncodeError::SampleCount {
+                expected: outer * outer,
+                found: steps.len(),
+            });
+        }
+        if let Some(splat) = &splat
+            && splat.len() != side * side * SPLAT_CHANNELS
+        {
+            return Err(CellEncodeError::SplatSize {
+                expected: side * side * SPLAT_CHANNELS,
+                found: splat.len(),
+            });
+        }
+        if let Some(&far) = steps.iter().find(|&&s| i64::from(s).abs() >= EXACT_STEPS) {
+            return Err(CellEncodeError::TooHigh { steps: far });
+        }
+        let low = steps.iter().copied().min().unwrap_or(0);
+        let high = steps.iter().copied().max().unwrap_or(0);
+        if i64::from(high) - i64::from(low) > i64::from(u16::MAX) {
+            return Err(CellEncodeError::TooTall {
+                span_meters: step.height(high - low),
+                limit_meters: step.height(i32::from(u16::MAX)),
+            });
+        }
+        let samples = steps.iter().map(|&s| (s - low) as u16).collect();
+        let core = (1..=side).flat_map(|j| steps[j * outer + 1..j * outer + 1 + side].iter());
+        let (min_height, max_height) =
+            core.fold((i32::MAX, i32::MIN), |(a, b), &s| (a.min(s), b.max(s)));
+        Ok(Self {
+            header: CellHeader {
+                coord,
+                samples_per_side,
+                step,
+                base: low,
+                min_height,
+                max_height,
+                source,
+            },
+            samples,
+            splat,
+        })
+    }
+
+    pub fn header(&self) -> &CellHeader {
+        &self.header
+    }
+
+    /// The 16-bit samples with the border, row by row (`side + 2` per row).
+    pub fn samples(&self) -> &[u16] {
+        &self.samples
+    }
+
+    /// The splat map's RGBA texels, `side` per row, if the cell has one.
+    pub fn splat(&self) -> Option<&[u8]> {
+        self.splat.as_deref()
+    }
+
+    /// Takes the splat map out of the cell.
+    pub fn take_splat(&mut self) -> Option<Vec<u8>> {
+        self.splat.take()
+    }
+
+    /// Every height with the border, in meters, row by row: `(base + sample) * step`.
+    pub fn bordered_heights(&self) -> Vec<f32> {
+        let step = self.header.step;
+        self.samples
+            .iter()
+            .map(|&sample| step.height(self.header.base + i32::from(sample)))
+            .collect()
+    }
+
+    /// The cell's ground as a heightmap with its border, `spacing` meters between samples,
+    /// its first sample at `corner`.
+    pub fn heightmap(&self, spacing: f32, corner: Vec2) -> Result<Heightmap, HeightmapError> {
+        Heightmap::with_border(
+            self.header.samples_per_side,
+            spacing,
+            corner,
+            self.bordered_heights(),
+        )
+    }
+
+    /// The cell's file.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(
+            CELL_HEADER_SIZE
+                + 8
+                + self.samples.len() * 2
+                + self.splat.as_ref().map_or(0, |splat| 8 + splat.len()),
+        );
+        self.header.write(&mut out);
+        let heights: Vec<u8> = self.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        write_section(&mut out, HEIGHTS_TAG, &heights);
+        if let Some(splat) = &self.splat {
+            write_section(&mut out, SPLAT_TAG, splat);
+        }
+        out
+    }
+
+    /// Reads a cell file that should hold cell `expected`. `with_splat: false` skips the
+    /// splat map (the server needs none). Bad bytes are an error naming what is wrong.
+    pub fn decode(
+        bytes: &[u8],
+        expected: CellCoord,
+        with_splat: bool,
+    ) -> Result<Self, FormatError> {
+        let mut reader = Reader::new(bytes);
+        let header = CellHeader::read(&mut reader)?;
+        if header.coord != expected {
+            return Err(FormatError::WrongCell {
+                expected,
+                found: header.coord,
+            });
+        }
+        let side = header.samples_per_side as usize;
+        let outer = side + 2;
+        let (mut samples, mut splat) = (None, None);
+        while reader.left() > 0 {
+            let tag = reader.array::<4>("a section's tag")?;
+            let length = reader.u32("a section's length")? as usize;
+            if length > reader.left() {
+                return Err(FormatError::SectionPastEnd {
+                    tag,
+                    length,
+                    available: reader.left(),
+                });
+            }
+            let payload = reader.take(length, "a section")?;
+            match tag {
+                HEIGHTS_TAG => {
+                    let expected = outer * outer * 2;
+                    if payload.len() != expected {
+                        return Err(FormatError::SectionSize {
+                            section: "heights",
+                            expected,
+                            found: payload.len(),
+                        });
+                    }
+                    samples = Some(
+                        payload
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|&pair| u16::from_le_bytes(pair))
+                            .collect::<Vec<u16>>(),
+                    );
+                }
+                SPLAT_TAG if with_splat => {
+                    let expected = side * side * SPLAT_CHANNELS;
+                    if payload.len() != expected {
+                        return Err(FormatError::SectionSize {
+                            section: "splat map",
+                            expected,
+                            found: payload.len(),
+                        });
+                    }
+                    splat = Some(payload.to_vec());
+                }
+                // a section this reader does not need: skipped
+                _ => {}
+            }
+        }
+        let samples = samples.ok_or(FormatError::MissingSection("heights"))?;
+        // the decoded heights stay exact, and the header's range is the samples'
+        for steps in [header.base, header.base + i32::from(u16::MAX)] {
+            if i64::from(steps).abs() >= EXACT_STEPS {
+                return Err(FormatError::HeightOutOfRange {
+                    steps: i64::from(steps),
+                });
+            }
+        }
+        let core = (1..=side).flat_map(|j| samples[j * outer + 1..j * outer + 1 + side].iter());
+        let (low, high) = core.fold((u16::MAX, 0), |(a, b), &s| (a.min(s), b.max(s)));
+        let range = (header.base + i32::from(low), header.base + i32::from(high));
+        if range != (header.min_height, header.max_height) {
+            return Err(FormatError::HeightRange {
+                header: (header.min_height, header.max_height),
+                samples: range,
+            });
+        }
+        Ok(Self {
+            header,
+            samples,
+            splat,
+        })
+    }
+}
+
+fn write_section(out: &mut Vec<u8>, tag: [u8; 4], payload: &[u8]) {
+    out.extend_from_slice(&tag);
+    let length = u32::try_from(payload.len()).expect("a section is smaller than 4 GiB");
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(payload);
+}
+
+/// A region's manifest (D12): what every cell of the region shares, and which cells exist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionManifest {
+    pub extent: CellRect,
+    /// Samples per side of a cell (257).
+    pub samples_per_side: u32,
+    /// Meters between samples (1).
+    pub spacing: f32,
+    /// The global height step.
+    pub step: HeightStep,
+    /// Which source made the cells: a cell with another stamp is out of date.
+    pub source: u64,
+    /// The asset keys of the terrain's layers, in splat channel order.
+    pub layers: Vec<String>,
+}
+
+impl RegionManifest {
+    /// The side of a cell, in meters.
+    pub fn cell_size(&self) -> f32 {
+        (self.samples_per_side - 1) as f32 * self.spacing
+    }
+
+    pub fn grid(&self) -> RegionGrid {
+        RegionGrid {
+            extent: self.extent,
+            cell_size: self.cell_size(),
+        }
+    }
+
+    /// Whether a cell's header belongs to this region: inside it, with its samples, step
+    /// and source.
+    pub fn check(&self, header: &CellHeader) -> Result<(), FormatError> {
+        if !self.extent.contains(header.coord) {
+            return Err(FormatError::OutsideRegion {
+                cell: header.coord,
+                extent: self.extent,
+            });
+        }
+        let disagrees = |field, cell: String, manifest: String| {
+            Err(FormatError::Disagrees {
+                field,
+                cell,
+                manifest,
+            })
+        };
+        if header.samples_per_side != self.samples_per_side {
+            return disagrees(
+                "samples per side",
+                header.samples_per_side.to_string(),
+                self.samples_per_side.to_string(),
+            );
+        }
+        if header.step != self.step {
+            return disagrees(
+                "height step",
+                format!("2^{} m", header.step.exponent()),
+                format!("2^{} m", self.step.exponent()),
+            );
+        }
+        if header.source != self.source {
+            return disagrees(
+                "source stamp",
+                format!("{:#x}", header.source),
+                format!("{:#x}", self.source),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(MANIFEST_MAGIC);
+        out.extend_from_slice(&MANIFEST_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.extent.min.x.to_le_bytes());
+        out.extend_from_slice(&self.extent.min.z.to_le_bytes());
+        out.extend_from_slice(&self.extent.width().to_le_bytes());
+        out.extend_from_slice(&self.extent.depth().to_le_bytes());
+        out.extend_from_slice(&self.samples_per_side.to_le_bytes());
+        out.extend_from_slice(&self.spacing.to_le_bytes());
+        out.extend_from_slice(&self.step.exponent().to_le_bytes());
+        out.extend_from_slice(&self.source.to_le_bytes());
+        let count = u32::try_from(self.layers.len()).expect("fewer than 2^32 layers");
+        out.extend_from_slice(&count.to_le_bytes());
+        for key in &self.layers {
+            let length = u16::try_from(key.len()).expect("a layer key is shorter than 64 KiB");
+            out.extend_from_slice(&length.to_le_bytes());
+            out.extend_from_slice(key.as_bytes());
+        }
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
+        let mut reader = Reader::new(bytes);
+        reader.preamble(MANIFEST_MAGIC, "region manifest", MANIFEST_FORMAT_VERSION)?;
+        let min = CellCoord::new(reader.i32("the extent's x")?, reader.i32("the extent's z")?);
+        let (width, depth) = (
+            reader.u32("the extent's width")?,
+            reader.u32("the extent's depth")?,
+        );
+        let samples_per_side = reader.u32("samples per side")?;
+        if !(2..=1 << 14).contains(&samples_per_side) {
+            return Err(FormatError::BadSamplesPerSide(samples_per_side));
+        }
+        let spacing = reader.f32("the spacing")?;
+        if !(spacing.is_finite() && spacing > 0.0) {
+            return Err(FormatError::BadSpacing(spacing));
+        }
+        let exponent = reader.i32("the height step")?;
+        let step = HeightStep::new(exponent).ok_or(FormatError::BadStep(exponent))?;
+        let source = reader.u64("the source's stamp")?;
+        let count = reader.u32("the layer count")? as usize;
+        let mut layers = Vec::new();
+        for index in 0..count {
+            let length = usize::from(reader.u16("a layer key's length")?);
+            let key = reader.take(length, "a layer key")?;
+            let key = std::str::from_utf8(key).map_err(|_| FormatError::BadLayerKey { index })?;
+            layers.push(key.to_owned());
+        }
+        let width = i32::try_from(width).unwrap_or(i32::MAX);
+        let depth = i32::try_from(depth).unwrap_or(i32::MAX);
+        Ok(Self {
+            extent: CellRect {
+                min,
+                max: CellCoord::new(min.x.saturating_add(width), min.z.saturating_add(depth)),
+            },
+            samples_per_side,
+            spacing,
+            step,
+            source,
+            layers,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEP: i32 = -8;
+
+    fn step() -> HeightStep {
+        HeightStep::new(STEP).expect("valid")
+    }
+
+    /// A small cell (3 samples per side, 5 x 5 with its border) with known heights.
+    fn small(coord: CellCoord) -> Cell {
+        let steps: Vec<i32> = (0..25).map(|index| index * 300 - 2_000).collect();
+        let splat: Vec<u8> = (0..36).collect();
+        Cell::from_steps(coord, 3, step(), 0xABCD, &steps, Some(splat)).expect("valid")
+    }
+
+    #[test]
+    fn the_step_is_an_exact_power_of_two() {
+        assert_eq!(step().meters(), 1.0 / 256.0);
+        assert_eq!(HeightStep::new(0).expect("valid").meters(), 1.0);
+        assert_eq!(HeightStep::new(3).expect("valid").meters(), 8.0);
+        assert_eq!(
+            HeightStep::new(-20).expect("valid").meters(),
+            2f32.powi(-20)
+        );
+        assert_eq!(HeightStep::new(7), None);
+        // the test region's step decodes height 0 exactly
+        assert_eq!(step().height(0), 0.0);
+        assert_eq!(step().height(-16_384), -64.0);
+    }
+
+    #[test]
+    fn a_small_cell_round_trips() {
+        let cell = small(CellCoord::new(-2, 5));
+        let bytes = cell.encode();
+        let decoded = Cell::decode(&bytes, CellCoord::new(-2, 5), true).expect("decodes");
+        assert_eq!(decoded, cell);
+        assert_eq!(decoded.header().base, -2_000);
+        // the header's range is the core's (the inner 3 x 3 of the 5 x 5)
+        assert_eq!(
+            (decoded.header().min_height, decoded.header().max_height),
+            (6 * 300 - 2_000, 18 * 300 - 2_000)
+        );
+        // the header alone
+        let header = CellHeader::decode(&bytes[..CELL_HEADER_SIZE]).expect("header");
+        assert_eq!(&header, cell.header());
+        // without the splat map
+        let ground_only = Cell::decode(&bytes, CellCoord::new(-2, 5), false).expect("decodes");
+        assert_eq!(ground_only.splat(), None);
+        assert_eq!(ground_only.samples(), cell.samples());
+    }
+
+    /// A full cell: 259 x 259 heights with the border, 257 x 257 splat texels, every height
+    /// back bit for bit.
+    #[test]
+    fn a_full_cell_round_trips_bit_for_bit() {
+        let outer = 259;
+        let steps: Vec<i32> = (0..outer * outer)
+            .map(|index| ((index * 7919) % 60_000) as i32 - 30_000)
+            .collect();
+        let splat: Vec<u8> = (0..257 * 257 * 4)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let cell = Cell::from_steps(CellCoord::new(3, -4), 257, step(), 7, &steps, Some(splat))
+            .expect("valid");
+        let decoded = Cell::decode(&cell.encode(), CellCoord::new(3, -4), true).expect("decodes");
+        assert_eq!(decoded, cell);
+        let heights = decoded.bordered_heights();
+        for (height, &steps) in heights.iter().zip(&steps) {
+            assert_eq!(
+                height.to_bits(),
+                ((f64::from(steps) / 256.0) as f32).to_bits()
+            );
+        }
+        let map = decoded
+            .heightmap(1.0, Vec2::new(768.0, -1024.0))
+            .expect("valid");
+        assert_eq!(map.side(), 257);
+        assert!(map.has_border());
+        assert_eq!(map.sample(0, 0), heights[outer + 1]);
+        let (low, high) = decoded.header().height_range();
+        assert_eq!(map.height_range(), (low, high));
+    }
+
+    #[test]
+    fn a_cell_taller_than_16_bits_is_refused() {
+        let mut steps = vec![0; 25];
+        steps[3] = 65_535;
+        assert!(Cell::from_steps(CellCoord::new(0, 0), 3, step(), 0, &steps, None).is_ok());
+        steps[3] = 65_536;
+        let error = Cell::from_steps(CellCoord::new(0, 0), 3, step(), 0, &steps, None)
+            .expect_err("too tall");
+        assert!(
+            matches!(error, CellEncodeError::TooTall { .. }),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("256 m"), "{error}");
+        let error = Cell::from_steps(CellCoord::new(0, 0), 3, step(), 0, &[0; 9], None)
+            .expect_err("no border");
+        assert!(error.to_string().contains("25"), "{error}");
+        let error = Cell::from_steps(
+            CellCoord::new(0, 0),
+            3,
+            step(),
+            0,
+            &[0; 25],
+            Some(vec![0; 3]),
+        )
+        .expect_err("splat");
+        assert!(error.to_string().contains("36"), "{error}");
+    }
+
+    /// Every refusal names what is wrong.
+    #[test]
+    fn bad_cell_bytes_are_refused_with_descriptive_errors() {
+        let coord = CellCoord::new(1, 1);
+        let good = small(coord).encode();
+        let refused = |bytes: &[u8], expected: CellCoord, text: &str| {
+            let error = Cell::decode(bytes, expected, true).expect_err(text);
+            let message = error.to_string();
+            assert!(message.contains(text), "{message} should mention {text:?}");
+            error
+        };
+        let mut magic = good.clone();
+        magic[0] = b'X';
+        refused(&magic, coord, "not a cell file");
+        let mut version = good.clone();
+        version[8] = 2;
+        refused(&version, coord, "version 2");
+        refused(&good[..20], coord, "truncated");
+        refused(&good[..CELL_HEADER_SIZE + 6], coord, "truncated");
+        refused(&good, CellCoord::new(1, 2), "(1, 1)");
+        // a section longer than the file
+        let mut past_end = good.clone();
+        past_end[CELL_HEADER_SIZE + 4..CELL_HEADER_SIZE + 8]
+            .copy_from_slice(&999_999u32.to_le_bytes());
+        refused(&past_end, coord, "HGTS");
+        // a heights section of the wrong size
+        let mut short = good[..CELL_HEADER_SIZE].to_vec();
+        write_section(&mut short, HEIGHTS_TAG, &[0; 48]);
+        refused(&short, coord, "50");
+        // no heights at all
+        refused(&good[..CELL_HEADER_SIZE], coord, "no heights");
+        // a header whose range lies
+        let mut lying = good.clone();
+        lying[36..40].copy_from_slice(&0i32.to_le_bytes());
+        refused(&lying, coord, "height range");
+        // samples per side and step out of range
+        let mut side = good.clone();
+        side[20..24].copy_from_slice(&1u32.to_le_bytes());
+        refused(&side, coord, "at least 2");
+        let mut exponent = good.clone();
+        exponent[24..28].copy_from_slice(&40i32.to_le_bytes());
+        refused(&exponent, coord, "2^40");
+    }
+
+    #[test]
+    fn an_unknown_section_is_skipped() {
+        let cell = small(CellCoord::new(0, 0));
+        let mut bytes = cell.encode();
+        write_section(&mut bytes, *b"PROP", b"a future section");
+        assert_eq!(Cell::decode(&bytes, CellCoord::new(0, 0), true), Ok(cell));
+    }
+
+    fn manifest() -> RegionManifest {
+        RegionManifest {
+            extent: CellRect::new(CellCoord::new(-4, -4), 8, 8),
+            samples_per_side: 257,
+            spacing: 1.0,
+            step: step(),
+            source: 0x1_0000_000B,
+            layers: vec!["textures/ground.png".into(), "textures/rock é.png".into()],
+        }
+    }
+
+    #[test]
+    fn the_manifest_round_trips_and_has_a_version() {
+        let manifest = manifest();
+        let bytes = manifest.encode();
+        assert_eq!(&bytes[..8], MANIFEST_MAGIC);
+        assert_eq!(bytes[8..12], MANIFEST_FORMAT_VERSION.to_le_bytes());
+        assert_eq!(RegionManifest::decode(&bytes), Ok(manifest.clone()));
+        assert_eq!(manifest.cell_size(), 256.0);
+        assert_eq!(
+            manifest.grid().bounds(),
+            (Vec2::splat(-1024.0), Vec2::splat(1024.0))
+        );
+    }
+
+    #[test]
+    fn bad_manifest_bytes_are_refused_with_descriptive_errors() {
+        let good = manifest().encode();
+        let refused = |bytes: &[u8], text: &str| {
+            let message = RegionManifest::decode(bytes).expect_err(text).to_string();
+            assert!(message.contains(text), "{message} should mention {text:?}");
+        };
+        refused(
+            &small(CellCoord::new(0, 0)).encode(),
+            "not a region manifest",
+        );
+        let mut version = good.clone();
+        version[8] = 9;
+        refused(&version, "version 9");
+        refused(&good[..30], "truncated");
+        refused(&good[..good.len() - 3], "a layer key");
+        let mut spacing = good.clone();
+        spacing[32..36].copy_from_slice(&(-1.0f32).to_le_bytes());
+        refused(&spacing, "spacing");
+        let mut utf8 = good.clone();
+        let last = utf8.len() - 1;
+        utf8[last] = 0xFF;
+        refused(&utf8, "UTF-8");
+    }
+
+    #[test]
+    fn a_cell_disagreeing_with_its_manifest_is_refused() {
+        let manifest = manifest();
+        let steps = vec![0; 259 * 259];
+        let cell = |coord, exponent, source| {
+            let step = HeightStep::new(exponent).expect("valid");
+            *Cell::from_steps(coord, 257, step, source, &steps, None)
+                .expect("valid")
+                .header()
+        };
+        assert_eq!(
+            manifest.check(&cell(CellCoord::new(3, -4), STEP, manifest.source)),
+            Ok(())
+        );
+        for (header, text) in [
+            (
+                cell(CellCoord::new(4, 0), STEP, manifest.source),
+                "outside its region",
+            ),
+            (
+                cell(CellCoord::new(0, 0), -7, manifest.source),
+                "height step",
+            ),
+            (cell(CellCoord::new(0, 0), STEP, 12), "source stamp"),
+        ] {
+            let message = manifest.check(&header).expect_err(text).to_string();
+            assert!(message.contains(text), "{message}");
+        }
+        let small = *small(CellCoord::new(0, 0)).header();
+        let message = manifest.check(&small).expect_err("side").to_string();
+        assert!(message.contains("samples per side"), "{message}");
+    }
+}

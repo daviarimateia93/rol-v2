@@ -67,6 +67,31 @@ impl Heightmap {
         if !origin.is_finite() || t_min.is_nan() || t_max.is_nan() || t_min > t_max {
             return None;
         }
+        let t = self.raycast_piece(origin, direction, t_min, t_max, &mut None)?;
+        let position = origin + direction * t;
+        Some(RayHit {
+            position,
+            distance: t,
+            normal: self.clamped_normal(position.x, position.z),
+        })
+    }
+
+    /// The `t` of the first hit of the ray from `origin` along the unit `direction` between
+    /// `t_start` and `t_end`, inside this heightmap. `previous` is the "height above the
+    /// ground" where the ray's previous piece ended (`None` for a ray starting here): a
+    /// region-level raycast (milestone 7) drives each cell's with it, so the value carried
+    /// from square to square inside a cell is carried across cell borders too, and no
+    /// sign change is lost between two cells. On return it holds the value where this piece
+    /// ended, or `None` when the ray left the heights' box (the next piece starts fresh,
+    /// at least the padding away from the ground).
+    pub(crate) fn raycast_piece(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        t_start: f32,
+        t_end: f32,
+        previous: &mut Option<f32>,
+    ) -> Option<f32> {
         let spacing = self.spacing();
         let corner = self.corner();
         let ray = GridRay {
@@ -77,39 +102,48 @@ impl Heightmap {
             ),
             direction: Vec3::new(direction.x / spacing, direction.y, direction.z / spacing),
         };
-        let t = self.grid_raycast(&ray, t_min, t_max)?;
-        let position = origin + direction * t;
-        Some(RayHit {
-            position,
-            distance: t,
-            normal: self.clamped_normal(position.x, position.z),
-        })
+        self.grid_raycast(&ray, t_start, t_end, previous)
     }
 
     /// The `t` of the first hit, walking the squares in order.
-    fn grid_raycast(&self, ray: &GridRay, t_min: f32, t_max: f32) -> Option<f32> {
+    fn grid_raycast(
+        &self,
+        ray: &GridRay,
+        t_min: f32,
+        t_max: f32,
+        previous: &mut Option<f32>,
+    ) -> Option<f32> {
         let squares = self.side() - 1;
         let last = squares as f32;
         let (low, high) = self.height_range();
         let box_min = Vec3::new(0.0, low - HEIGHT_PADDING, 0.0);
         let box_max = Vec3::new(last, high + HEIGHT_PADDING, last);
 
-        // clip [t_min, t_max] to the box, one pair of parallel planes (a "slab") at a time
-        let (mut start, mut end) = (t_min, t_max);
-        for axis in 0..3 {
+        // clip [t_min, t_max] to the box, one pair of parallel planes (a "slab") at a time:
+        // first the heightmap's square in x and z, then its heights
+        let slab = |axis: usize, (start, end): (f32, f32)| -> Option<(f32, f32)> {
             let (o, d) = (ray.origin[axis], ray.direction[axis]);
             if d == 0.0 {
-                if o < box_min[axis] || o > box_max[axis] {
-                    return None;
-                }
-                continue;
+                return (o >= box_min[axis] && o <= box_max[axis]).then_some((start, end));
             }
             let (a, b) = ((box_min[axis] - o) / d, (box_max[axis] - o) / d);
-            start = start.max(a.min(b));
-            end = end.min(a.max(b));
-        }
-        if start > end || !start.is_finite() {
+            Some((start.max(a.min(b)), end.min(a.max(b))))
+        };
+        let square = slab(2, slab(0, (t_min, t_max))?)?;
+        if square.0 > square.1 || !square.0.is_finite() {
             return None;
+        }
+        // outside the heights' box the ray is clearly above (or below) the ground: no sign
+        // change there, and the value carried over would belong to another point
+        let Some((start, end)) =
+            slab(1, square).filter(|&(low_t, high_t)| low_t <= high_t && low_t.is_finite())
+        else {
+            *previous = None;
+            return None;
+        };
+        if start > square.0 {
+            // the piece enters the heights' box past its start: start fresh at its edge
+            *previous = None;
         }
 
         // the square where the clipped ray starts
@@ -121,27 +155,35 @@ impl Heightmap {
         let mut t = start;
         // "height above the ground" where the previous piece ended: the next piece starts
         // from the same value, so no sign change is lost between pieces
-        let mut previous: Option<f32> = None;
-        loop {
+        let hit = loop {
             // where the ray leaves this square through an x or a z border
             let leave_x = border_crossing(ray.origin.x, dx, i);
             let leave_z = border_crossing(ray.origin.z, dz, j);
             let square_end = leave_x.min(leave_z).min(end).max(t);
-            if let Some(hit) = self.walk_square(ray, i, j, t, square_end, &mut previous) {
-                return Some(hit);
+            if let Some(hit) = self.walk_square(ray, i, j, t, square_end, previous) {
+                break Some(hit);
             }
             if square_end >= end {
-                return None;
+                break None;
             }
             // through a vertex both borders are crossed at once
+            let mut moved = true;
             if leave_x <= leave_z {
-                i = step(i, dx, squares)?;
+                moved &= step(i, dx, squares).map(|next| i = next).is_some();
             }
             if leave_z <= leave_x {
-                j = step(j, dz, squares)?;
+                moved &= step(j, dz, squares).map(|next| j = next).is_some();
+            }
+            if !moved {
+                break None;
             }
             t = square_end;
+        };
+        if hit.is_none() && end < square.1 {
+            // the piece leaves the heights' box before the square's end
+            *previous = None;
         }
+        hit
     }
 
     /// Follows the ray across square `(i, j)` from `start` to `end`, through one or both of
