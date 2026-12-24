@@ -1,0 +1,483 @@
+# Milestone 8: terrain LOD up to the horizon, sky and fog
+
+Status: Draft
+
+## Goal
+
+The world stops ending 500 m away. Standing on the test region, the owner looks towards the horizon and sees
+terrain all the way to the region's edge, drawn with a **continuous level of detail** (D1): full detail around the
+character, coarser and coarser grids farther away, changing smoothly (no popping, no cracks between levels), with
+far fewer triangles than milestone 7 draws for its ring alone. Beyond the cells streamed in at full resolution, the
+terrain comes from a low-resolution map of the whole region, always in memory (D2), so the world never shows a
+hole while cells load. Above the terrain there is a **sky** (D9) instead of a flat dark background, and **fog** (D10)
+fades distant terrain into the sky's color at the horizon, the "atmospheric fog" of PLAN 1 that sells the size of the
+world. A debug key (`L`) tints the terrain by level of detail, so the owner sees the rings of detail follow the
+character, and the overlay shows how many triangles the terrain costs now.
+
+## Scope
+
+Where the code goes (CONVENTIONS 4 and 7.1): the low-resolution map of the region, its file format and its exact
+relation to the cells' samples in **`rol-world`** (data and pure functions, no IO); the choice of which pieces of
+terrain to draw at which level of detail (the **selection**, pure math over plain data) and the sky's and fog's
+values in **`scene`** (`scene::terrain`, and the scene's data next to `Lighting`); the terrain pipeline, the sky
+pipeline, the fog in the shaders and the GPU memory accounting in **`render`**; the cells' drawn data built on the
+loader threads, the cooking of the new file and the `L` key in **`app`**; the overlay's lines in **`debug::stats`**.
+This spec is written against milestone 7 as built (pull request #16, branch `m07-streaming-cells-rings`): the
+terrain pipeline (`render::gpu_terrain`) draws one `TerrainInstance` per loaded cell with a vertex buffer per cell
+(`TerrainCellData::vertices`, 66 049 vertices of 24 B, built on a loader thread by `scene::terrain::terrain_vertices`)
+and one shared index buffer of 131 072 triangles (`TerrainGridId`, `grid_indices`); `terrain.wgsl` keeps the
+texturing in `terrain_albedo(local_position, normal)` and the lighting in `lit`; cells are cooked by
+`app::cooked::ensure_region` into `target/cooked/region/` (8 x 8 cells, the size one constant, `TEST_REGION`), each
+with a 259 x 259 bordered heights section (`HGTS`, 16-bit samples, global step 1/256 m, an integer base per cell)
+and a 257 x 257 splat map without mipmaps (`SPLT`); `app::streaming::Streamer` loads a ring of 500 / 600 m around the
+character under a 64 MiB budget of logical bytes, keeping a cell's ground and its drawn data apart; the background
+is `render::CLEAR_COLOR`, which several acceptance tests read as "no terrain here".
+
+1. **Continuous terrain LOD** (D1; roadmap: "CDLOD or clipmaps"; PLAN 2: "Continuous terrain LOD up to the
+   horizon"): the CPU mesh per cell and the shared index buffer are replaced by **one small grid mesh** (a patch)
+   drawn many times, each time as a **node** of a quadtree over the region at some level of detail, its heights read
+   in the vertex shader from a texture (D1 (a), CDLOD, if chosen). The level of a node comes from its distance to the
+   LOD center (D5): the finest level (1 m between vertices, the cells' own samples) near it, each next level twice
+   as coarse and covering twice the distance (D4). Within a band at the end of each level's range the vertices
+   **morph** continuously towards the next coarser grid, so a level change never pops and two neighboring nodes of
+   different levels meet without cracks (no T-junctions). Nodes outside the view are not drawn (**frustum culling**
+   per node, with each node's box from the minimum and maximum heights it covers; PLAN 3: "by frustum on the CPU
+   first"). The selection runs every frame on the CPU in `scene::terrain`, without a GPU, and hands the renderer plain
+   render data (one instance per node: which heights it reads, where it is, its level and its morph range), extracted
+   into a reused buffer (CONVENTIONS 7.1, rule 1).
+2. **The finest level is the ground the queries answer** (PLAN 2: "the surface is the drawn triangles"; milestone 5's
+   note: "the GPU mesh must use the same diagonal as `rol-world`"): at the finest level and outside the morph band,
+   a patch's triangles are exactly `Heightmap::triangles`' (the same diagonal), at exactly the cells' heights (the
+   vertex shader decodes `(base + sample) x step` from the 16-bit samples, exact in `f32` as in `rol-world`), so the
+   character, the mouse marker and the chase camera's ray stand on what is drawn, as today. The finest level's range
+   (D4) covers at least the chase camera's 30 m around the character. Farther away the drawn surface is the coarser
+   grid's, by design: the ground queries keep answering on the full-resolution cells.
+3. **The far terrain, always loaded** (D2; milestone 5's note: "a coarse heightmap of the whole region for the
+   horizon (with 2^n + 1 the reduction is exact)"; milestone 7's note: "the region manifest is the place for a height
+   pyramid"): the whole region's heights at a low resolution (one sample every 8 m with D2 (a)), taken **exactly**
+   from the cells' samples (every 8th sample, never averaged, so a coarse vertex sits exactly on the full-resolution
+   surface and the coarse and fine levels meet without cracks), with the matching low-resolution splat (D3), in a
+   versioned file of its own read by `rol-world` (magic, version, extent, spacing, step, base, height range, source
+   stamp, tagged sections, refusals with descriptive errors: milestone 7's conventions). The generator writes it next
+   to the cells (`app::cooked::ensure_region`), from world positions, and a test checks that it equals the cells'
+   samples decimated. It is loaded before the first frame, registered once and never unloaded. A node whose cell is
+   not loaded at full resolution (beyond the ring, or still loading) is drawn from it at the coarsest level its
+   data allows: the world never shows a hole while cells stream in. Proposed name for the glossary (CONVENTIONS 1 and
+   14), for the owner to approve with the scope: **horizon map** (`HorizonMap`), "the whole region's heights and
+   splat at a low resolution, always loaded, drawn where the full-resolution cells are not".
+4. **Cells on the GPU as textures** (milestone 7's note: "the per-cell vertex buffers (1.51 MiB) and the CPU-built
+   vertices go away and a cell drops to about 0.4 MiB"): a cell's drawn data becomes its **bordered heights as a
+   texture** (259 x 259 16-bit unsigned integer samples, `R16Uint`, read with `textureLoad` in the vertex shader;
+   `R16Unorm` would need the optional `TEXTURE_FORMAT_16BIT_NORM` feature, checked in wgpu-types 31.0.1), its splat
+   map (D3) and its uniform (base, step): 134 162 + 264 196 B, about 0.38 MiB instead of 1.76 MiB, built on the
+   loader threads as today. How the cells' textures are bound is D6. `terrain_vertices` and the shared index
+   buffer go away; the 64 MiB budget, the ring and the registration by priority stay as they are (D4 says whether
+   the ring's radii change).
+5. **Normals** (D3 of milestone 7 kept the one-sample border for this milestone): how the drawn terrain gets its
+   normals at every level is D7; at the finest level they are the central differences `Heightmap::sample_normal`
+   gives (the border's on a cell's edge), so the lighting near the character does not change.
+6. **The far terrain's color** (D3; milestone 4's note: "the color of distant terrain is solved with a
+   low-resolution color texture per cell, baked offline"; milestone 5's note: "the splat map has no mipmaps (fine up
+   to milestone 5's 450 m overview); distant terrain needs them or the baked color"): the texturing stays
+   `terrain_albedo` (planar, layers in the texture array, weights from a splat map), with texture coordinates from a
+   position local to each node, whose corner is a multiple of every repeat length (milestone 5's note: "one origin
+   per draw, a multiple of every repeat length"), so they keep their precision 4 km away.
+7. **No cracks by construction** (D8; milestone 7, D13 (b): "camera-relative rounding on shared edges stays a known
+   risk to re-check with the LOD's patches"): every node is placed relative to the eye; the shared edges between
+   nodes and between levels are where a rounding difference would open a crack.
+8. **The sky** (D9; PLAN 2: "atmospheric sky and fog"; DESIGN 14: "stylized, colorful"): drawn behind everything,
+   where no geometry covers a pixel, as a function of the view direction only (it is infinitely far), with its
+   colors as scene data next to `Lighting` (the renderer has no default look: CONVENTIONS 7.1, rule 1). It replaces
+   `CLEAR_COLOR` as what "no terrain here" looks like.
+9. **Fog** (D10; milestone 7's note: "fog should hide the near ring's edge"): the terrain and the meshes (the
+   character, the test cubes) blend towards the sky's color at the horizon with distance, so the far terrain melts
+   into the sky instead of ending on a line; the debug lines and the text are not fogged (developer tools). The fog's
+   values are scene data too. The fog function is written once in WGSL and shared by the terrain and mesh shaders
+   (WGSL has no `#include`: for example one source prepended to both, validated by the shader test).
+10. **The test region's size** (D11; milestone 7, D2: "the size a constant, so the stress scene can grow it to
+    32 x 32"; PLAN 1: "terrain up to the region's edge"): whether the test region grows so the horizon is kilometers
+    away.
+11. **Seeing the LOD**: a debug key (`L`, off by default, like `C` and `G`) tints the terrain by level of detail (one
+    color per level, blended over the morph band, so the morph is visible too), carried as a debug setting of the
+    frame like milestone 4's `mipmaps`. The overlay shows the terrain's nodes per level, its triangles (milestone 3's
+    statistics already count draw calls and triangles) and the horizon map's memory as its own kind next to the
+    cells'.
+12. **Every view keeps working**: the character view (the game), the main view, the overview and the far view (the
+    cube 8 km away, outside the region: sky and fog only); `--walk-to` and the captures stay deterministic (the
+    selection depends only on the LOD center, the view and what is loaded, which captures already make
+    deterministic: milestone 7, D10).
+13. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the "World and LOD" rows: CDLOD or
+    clipmaps, the horizon map, the cells as textures, the render origin if D8 (a); the "Gameplay and presentation"
+    rows: sky and fog; PLAN 5's "CDLOD or clipmaps" question closed), adds the glossary term of item 3, updates
+    `docs/DESIGN.md` section 14 only if the owner fixes the look of the sky and fog there (D9, D10), and measures the
+    frame's GPU time and the terrain's triangles against milestone 7's (2.4 million triangles for the spawn's ring).
+
+## Out of scope
+
+- HDR, tonemapping and bloom (milestone 16); a physically based atmosphere and aerial perspective (needs HDR; a
+  research item); clouds, a day and night cycle, weather, water (PLAN 4, "Research and polish"); shadows
+  (milestone 11).
+- Mesh LOD and HLOD of props, impostors (milestones 9 and 10); GPU culling and indirect draws (milestone 10, PLAN 2:
+  "after measuring").
+- Ground queries beyond the full-resolution cells: clicking on far terrain does nothing (no ground there for the
+  mouse ray, as today beyond the ring); the server's view of the region (milestone 12).
+- Triplanar or biplanar mapping (milestone 5, D8: reconsidered with the art style and the stress scene); virtual
+  texturing (research only, milestone 4's note); different layer sets per cell (milestone 19).
+- The cooker writing the cells and the horizon map, compression and GPU formats (milestone 9); texture mip streaming
+  (milestone 7, D9).
+- Real mountains taller than a cell's 256 m span (milestone 19's note): the horizon map uses the cells' step.
+
+## Decisions needed before starting
+
+Each decision lists the options with the facts behind them and the drafter's recommendation, then the views of the
+later agents and the owner's choice. Facts checked on 2026-12-24 against the code of pull request #16 (branch
+`m07-streaming-cells-rings`) and the wgpu-types 31.0.1 sources. Sizes in MiB are 2^20 bytes. "Level k" is the
+level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples).
+
+- **D1. CDLOD or geometry clipmaps** [open] (PLAN 5: "CDLOD or clipmaps for the terrain, milestone 8, leaning: CDLOD
+  (fits cells and per-node culling)").
+  - **(a) CDLOD** (Strugar, "Continuous Distance-Dependent Level of Detail for Rendering Heightmaps", 2009): a
+    quadtree over the region; each frame the CPU selects the nodes to draw, each one instance of the same patch mesh,
+    at a level chosen by its **3D distance** to the center; vertices morph to the coarser grid in a band at the end of
+    each range, which keeps neighbors crack-free without stitching meshes. Fits what exists: a node lies inside one
+    cell up to the cell's size, so a loaded cell's texture is a node's data, and a node whose data is not loaded yet
+    is simply not subdivided (item 3); per-node frustum culling comes from each node's height range; the triangle
+    count follows the distance, not the view's height. Costs: the selection on the CPU each frame (a few hundred
+    nodes), heights read in the vertex shader (`textureLoad` is allowed in every stage), one draw per group of nodes
+    sharing a texture (D6).
+  - **(b) Geometry clipmaps** (Losasso and Hoppe 2004; GPU version in GPU Gems 2, chapter 2): nested square rings of
+    a fixed grid centered on the viewer, each level's heights in a texture updated toroidally (a strip of texels
+    rewritten as the viewer moves). A constant vertex count and very little CPU work, but the levels are chosen by
+    **2D** distance under the viewer: a high camera (the overview at 450 m, the main view at 300 m) spends its finest
+    level straight below it; every level needs its heights from a pyramid of the whole region (or a stream feeding
+    each level), which the cells do not give directly; culling is per block of the rings.
+  - **Recommendation: (a) CDLOD**, the plan's leaning: it maps onto the cells and the streamer as built, culls per
+    node with the boxes milestone 7 prepared (the header's height range), and behaves well for the overview and the
+    main view.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D2. Where the far terrain comes from** [open] (milestone 5's and 7's notes above; PLAN 1: "terrain up to the
+  region's edge"). The cells at full resolution cost about 0.38 MiB each on the GPU (item 4): 32 x 32 cells are
+  about 389 MiB, far over the 64 MiB budget.
+  - **(a) A horizon map: the whole region at one sample every 8 m, in one file, always loaded**: for an 8 km region
+    1 025 x 1 025 samples, 2.0 MiB of heights and 4.0 MiB of splat (16-bit samples and RGBA8); for today's 2 km region
+    257 x 257, 0.13 + 0.25 MiB. Levels 0 to 2 read the loaded cells, levels 3 and up the horizon map. The samples are
+    exact decimations of the cells' (every 8th sample, the same step and an integer base), so where level 2 morphs
+    into level 3 both read identical heights: no crack between the cells and the far terrain. One extra file, written
+    by the generator now and the cooker later; with the cells' 16-bit samples and step, the region must span at most
+    256 m of height, as a cell does (milestone 19's note). Other spacings: 4 m (2 049^2: 8 + 16 MiB) or 16 m
+    (513^2: 0.5 + 1 MiB). **The file**: its own (for example magic `ROLHRZN`), next to the manifest, which stays the
+    small file the server reads; or a section added to the manifest (a version 2), which milestone 7's note named
+    as the place for a pyramid.
+  - **(b) Coarse levels inside each cell's file**, loaded by more rings (for example 65 x 65 samples within 2 km,
+    17 x 17 beyond): the data streams as the cells do and scales to regions of any size, but a far node can then be
+    no larger than a cell (more nodes and draws far away), every far ring is another streaming state, and the
+    horizon shows holes until its cells arrive.
+  - **(c) Every cell at full resolution**: no new data, possible only for today's 2 km region (64 cells, about
+    24 MiB); not the "horizon" of an 8 km region.
+  - **Recommendation: (a), 8 m, in a file of its own**: small enough to keep whole for the largest region, no holes
+    while streaming, exact where it meets the cells, and the server never reads it. 8 m puts the hand-over between
+    the cells and the horizon map at level 3, about where milestone 7's 500 m ring ends with D4's ranges.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D3. The terrain's color at a distance** [open] (milestone 4's note: a low-resolution color texture baked
+  offline; milestone 5's note: the splat map has no mipmaps). Today a pixel samples the 257 x 257 splat map at full
+  resolution and the four layers with mipmaps. Beyond about 450 m (milestone 5's overview), a pixel covers several
+  splat texels and the splat map aliases (shimmers as the camera moves); 4 km away a pixel covers about 4 m (a 1 280
+  pixel wide image, 72.7° across). Milestone 4's mip builder takes power-of-two sides only; a 257-wide chain
+  (128, 64, ...) no longer puts texel centers on samples (half a texel off at level 1, about 0.5 m).
+  - **(a) Splat mipmaps for the cells, built on the loader threads, and the horizon map's splat averaged over each
+    8 m**: one shader path (splat weights and the layers' own mipmaps, which converge to each layer's average color),
+    the half-texel offset accepted (invisible where those levels are used: beyond about 100 m); about 0.08 MiB more per
+    cell. 8 m texels need no mipmaps up to 8 km.
+  - **(b) A color map baked from the splat and the layers' average colors**, for the horizon map (and, as milestone 4's
+    note says, per cell): one texture read per pixel far away instead of five, but baking needs the layer textures at
+    cooking time (the generator does not read them today) and a changed layer means re-baking; the cells' splat maps
+    near the hand-over still alias without mipmaps.
+  - **(c) No mipmaps; sample the splat map at the level the node's spacing suggests** (`textureSampleLevel`): cheaper
+    to build, but a level change of the node would change the color abruptly.
+  - **Recommendation: (a)**: the same shading everywhere, no baking step before milestone 9's cooker, and it fixes
+    the aliasing milestone 5 left; (b) is the cooker's optimization once the stress scene measures the fragment cost.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D4. The levels of detail: patch, ranges and the full-resolution ring** [open]. The quadtree's leaf is a node of
+  32 x 32 m at level 0 drawn with one patch of 32 x 32 quads (2 048 triangles); a node at level k covers
+  32 x 2^k m with the same patch. Level k is drawn up to `R0 x 2^k` meters from the LOD center, morphing over the last
+  third of its range (Strugar's usual band). Two neighbors differ by at most one level if each range grows by more
+  than a node's diagonal, so R0 must exceed about 91 m with 32 m leaves. The triangles drawn, before frustum culling
+  and in a full circle (fewer at the region's edge), are about `pi x R0^2 / 1 024` nodes for level 0 and
+  `0.75 x pi x R0^2 / 1 024` per further level:
+  - **(a) R0 = 128 m**: level 0 to 128 m, 1 to 256 m, 2 to 512 m, 3 to 1 km ... 6 to 8 km; about 50 + 38 per level
+    nodes, about 0.57 million triangles for an 8 km horizon (a quarter to a third after culling); a quad spans about
+    8 pixels at the end of its range in a 1 280 pixel wide image (16 on the owner's Retina screen).
+  - **(b) R0 = 256 m**: four times the nodes (about 2.2 million triangles before culling, near milestone 7's 2.4
+    million), quads of about 4 pixels.
+  - **The full-resolution ring**: levels 0 to 2 need the cells within 4 x R0 of the center: 512 m with (a), which
+    milestone 7's ring (load 500 m, unload 600 m) nearly covers; a node between 500 and 512 m whose cell is not
+    loaded is drawn from the horizon map at level 3 (item 3). With (b) the cells would be needed to 1 024 m (about 67
+    cells on average within 1 024 m, about 80 with a 100 m hysteresis: 25 to 30 MiB). Either way, the ground queries keep the same ring.
+  - **Recommendation: (a), with milestone 7's ring and budget unchanged**: about a quarter of today's triangles for a
+    horizon 16 times farther, the ring and budget as measured, and R0 one constant to raise if the owner sees the
+    detail drop too soon (the GPU time is an `[owner]` measurement).
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D5. The center of the levels of detail** [open]. Milestone 7's rings are centered on the character.
+  - **(a) The camera's eye** (the usual choice: detail where the viewer is): in the character view the eye is at
+    most 30 m from the character, so it barely differs from (b); in the developer views (main view up to 300 m,
+    overview at 450 m) the ground around the character and the origin is drawn at level 2, so milestone 5's overview
+    tests (silhouettes and normals compared with the 1 m ground query) see a 4 m grid and change by design.
+  - **(b) The character, as the rings**: the same center as the streaming, so the full-resolution data is exactly
+    where the finest levels are; the developer views see the rings of detail around the character from above (what
+    `L` is for), and milestone 5's overview tests keep comparing the image with the 1 m query near the origin; in the
+    game the screen error is up to 30 m off its ideal, irrelevant at these ranges.
+  - **Recommendation: (b)**: it keeps the finest levels and the full-resolution cells on one center, keeps the
+    earlier tests meaningful, and shows the LOD from the developer views; the camera can become the center once the
+    camera and the character can be far apart (never, in the game's chase camera).
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D6. How the cells' heights are bound** [open] (PLAN 5: "how materials are bound for GPU-driven rendering,
+  milestones 9 and 10: texture arrays work everywhere"). Up to 32 cells are loaded (milestone 7, D5).
+  - **(a) A bind group per cell, as today** (its heights, splat map and uniform), the nodes of one cell drawn by one
+    instanced draw, the horizon map's nodes by another: about one draw per visible loaded cell plus one, a few dozen;
+    the smallest change from milestone 7.
+  - **(b) A texture array of fixed slots** for the cells' heights and splat maps (for example 64 slots, `R16Uint` and
+    RGBA8 layers, within the default limit of 256 layers), every node one instance of a single draw that names its
+    slot: one draw for the whole terrain and the step towards GPU-driven rendering (milestone 10); the array's size
+    is allocated up front and becomes the budget.
+  - **Recommendation: (a)** now; (b) with milestone 10's indirect draws, when the draw count is measured to matter.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D7. The terrain's normals at every level** [open] (milestone 7's note: "if the LOD needs normals independent of
+  the mesh's resolution, a cooked normal map per cell may replace the vertex normals"; milestone 5's acceptance test
+  `acceptance_terrain_is_lit_by_its_normals` compares the image with `normal(x, z)` within 15%).
+  - **(a) Vertex normals computed in the vertex shader** from the height texture, by central differences at the
+    node's spacing (morphed with the vertex): no extra data; at level 0 exactly today's normals (the border's on a
+    cell's edge); farther away the lighting is as coarse as the grid (small hills lose their shading with distance,
+    smoothly over the morph band).
+  - **(b) A normal texture per cell, built on the loader thread from the bordered heights** (257 x 257, for example
+    RG8 signed, 0.13 MiB), and one for the horizon map, read per pixel: lighting independent of the level (far hills
+    keep their shading), no file change; at level 0 bilinear filtering of the normals differs a little from the
+    query's barycentric blend.
+  - **(c) A normal map cooked into the cell format** (a new section): as (b), computed once by the generator, later
+    the cooker; a format version and more cooking.
+  - **Recommendation: (a)**: no new data, exact at level 0, and the lighting change with distance is under the fog;
+    (b) is the upgrade if the owner sees flat distant hills.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D8. Cracks from camera-relative rounding** [open] (milestone 7, D13 (b): "a known risk to re-check with milestone
+  8's patches"). A vertex on an edge shared by two nodes is `fl(corner_A - eye) + 32` in one and
+  `fl(corner_A + 32 - eye)` in the other, which can differ by an ulp (0.24 mm between 2 and 4 km from the origin, 0.49 mm beyond); CDLOD adds hundreds of
+  such edges, between levels too, and they move every frame with the selection. Milestone 7's crack test found none
+  between cells.
+  - **(a) A render origin now**: the eye snapped to a grid of 1/1 024 m, `corner - origin` exact for every node corner
+    of an 8 km region (multiples of 1/1 024 m below 2^14 m, more than the region's 11.6 km diagonal, need at most 24
+    bits, an `f32`'s precision), the vertex's `+ local offset` exact as well, and the remainder (under 1 mm) carried by the view matrix: shared vertices become bit for bit identical,
+    with a `[check]` test over the region. A contained change in `render::viewpoint`.
+  - **(b) Only if the crack test shows it**, as milestone 7 decided.
+  - **Recommendation: (a)**: with patches the edges multiply and change every frame, a capture samples one view, and
+    the fix is small and testable without a GPU.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D9. The sky** [open] (PLAN 2: "atmospheric sky and fog", "forward rendering ... no global illumination"; DESIGN
+  14: "stylized, colorful"; no HDR before milestone 16, so colors stay in 0..1).
+  - **(a) A stylized gradient**: a horizon color, a zenith color and a color below the horizon, blended by the view
+    direction's height, plus a soft glow (and optionally a disk) around the sun's direction; drawn as one triangle
+    covering the screen at infinite depth (depth 0 with reversed-Z), behind everything. A few lines of WGSL, values as
+    scene data; the look tuned with the owner (provisional, like milestone 6's feel numbers). The default sun is about
+    59° high (`direction_to_sun` (0.5, 1, 0.35)) and the chase camera looks at most 20° up, so its glow is rarely in
+    view.
+  - **(b) An analytic physical sky** (Preetham 1999, or Hosek and Wilkie 2012): realistic colors from the sun's
+    position and the air's turbidity, needed for a day and night cycle later; without tonemapping its range must be
+    squeezed into 0..1 by hand, and its look is realistic rather than stylized.
+  - **(c) A precomputed atmosphere** (Bruneton 2008, Hillaire 2020: lookup textures computed on the GPU, aerial
+    perspective included): the reference of modern engines, several passes and textures; belongs with HDR.
+  - **Recommendation: (a)**: matches the stylized look, costs nothing, no HDR needed; (c) can replace it with
+    milestone 16's HDR if the owner wants a day and night cycle.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D10. The fog** [open] (milestone 7's note: "fog should hide the near ring's edge, where the world ends until the
+  far ring exists"; with D2 the far terrain reaches the region's edge, which the fog then hides).
+  - **(a) Distance fog**: `1 - exp(-density x distance)` towards the sky's horizon color; one parameter; valleys and
+    peaks fade alike.
+  - **(b) Exponential height fog** (as Unreal's "Exponential Height Fog"): the density falls with height,
+    `a x exp(-b x y)`, integrated in closed form along the ray from the eye; valleys are hazier than peaks, and
+    looking up the fog thins out, so the sky above the horizon stays clear; about ten lines of WGSL more than (a),
+    with a CPU twin for the tests; the color the sky's horizon color, optionally warmer towards the sun.
+  - **(c) Aerial perspective from a physical atmosphere**: only with D9 (c).
+  - Either way the fog applies to the terrain and the meshes, not to debug lines or text, and its values are scene
+    data tuned with the owner (for example the terrain at the region's edge fully fogged from the spawn).
+  - **Recommendation: (b)**: the look of BotW's distant hazy valleys that PLAN 1 points at, for little more than
+    (a); the parameters are two numbers.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D11. The test region's size** [open] (milestone 7, D2: "the size a constant"; PLAN 1: an 8 x 8 km region). Today
+  8 x 8 cells (2 km): the region's edge is about 1 km from the spawn, so the "horizon" is 1 km away and only levels 0
+  to 4 ever appear (the farthest corner is about 1.45 km from the spawn). Cooked size about 398 KB per cell; milestone 7 measured about 2 s for the heights alone of a
+  32 x 32 region (the ignored slope sweep), and the generator's constant slope factor (0.7) already keeps a 32 x 32
+  region under 48°. `cargo xtask check` cooks the test region too: `the_cooked_test_region_decodes_to_the_generator_samples`
+  compares every cell with the generator.
+  - **(a) 32 x 32 cells (8 km, PLAN 1's target)**: about 408 MB under `target/cooked/` (cloned instantly into each
+    worktree on APFS, copied on other filesystems), every level up to 6 in view, the first run cooking for some
+    seconds (to measure); the test comparing every cell samples some instead.
+  - **(b) 16 x 16 cells (4 km)**: about 102 MB, levels up to 5, the edge about 2 km away.
+  - **(c) 8 x 8 cells, as today**: nothing to cook; the horizon is the region's edge 1 km away, which the fog must
+    then hide at 1 km (a dense haze).
+  - **Recommendation: (a)**: the horizon this milestone is about, measured at the size the game targets; the cost is
+    disk in `target/` and a slower first run.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D12. Trimming the scope** [open]. Twelve scope items: a new LOD pipeline (selection, patch, morph, heights in
+  textures), a new file format and its generator, the cells' drawn data changed, a render origin, a sky pipeline,
+  fog in two shaders, a larger region; about milestone 7's size.
+  - **(a) Keep the whole scope.**
+  - **(b) Split in two milestones (or pull requests)**: **8a, terrain LOD up to the horizon** (items 1 to 7, 10 to 12)
+    and **8b, sky and fog** (items 8 and 9). 8a alone shows the horizon against the dark background, its far edge
+    abrupt; 8b is small.
+  - **(c) Trims inside one milestone**: D7 (a) and D6 (a) are already the smallest; D11 (c) keeps the region and
+    drops its cooking cost; the `L` tint (item 11) could become an outline of nodes with debug lines.
+  - **Recommendation: (a)**: the fog is what makes the LOD's far end look like a horizon, and the sky and fog are
+    small next to the LOD; the recommendations above already pick the smallest options.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+
+## Acceptance criteria
+
+Each criterion is tagged with how it is verified (`docs/milestones/README.md`). The milestone is done when
+`cargo xtask check` and `cargo xtask accept` pass and the owner ticked the `[owner]` items. Thresholds marked
+"for example" are fixed by the implementer with the measurement, before the test is written.
+
+- Seen from the character view looking towards the horizon (the chase camera's pitch a little above level), the
+  pixels whose ray hits the terrain (the loaded cells, or the horizon map beyond them, asked on the CPU) more than
+  1 km away show fogged terrain, not the sky: their color matches the CPU twin of the fog applied to the terrain's
+  color within a tolerance, and differs from the sky's color at that pixel. `[accept: acceptance_terrain_reaches_the_horizon]`
+- From a view that looks across several levels of detail (for example the main view zoomed out, with `L` off), no
+  terrain pixel away from the horizon's silhouette is pulled towards the sky's color compared with its neighbors, as
+  milestone 7's crack test does for cell borders: no crack between nodes or levels. `[accept: acceptance_lod_levels_meet_without_cracks]`
+- Above the terrain the image shows the sky: pixels whose ray hits nothing match the CPU twin of the sky at their
+  direction, and the sky is visibly different near the horizon and higher up. `[accept: acceptance_sky_is_drawn]`
+- Terrain pixels near the character keep their unfogged lit color within a tolerance, and farther pixels move towards
+  the fog's color as the CPU twin of the fog says. `[accept: acceptance_fog_fades_distant_terrain]`
+- Milestones 3 to 7's acceptance tests still pass, rewritten by design only where the sky replaces `CLEAR_COLOR` as
+  the "background" (its CPU twin at the pixel's direction), where pixels beyond the loaded cells now show the horizon
+  map's terrain instead of the background, and where the fog changes an expected color (its CPU twin applied):
+  `[accept: acceptance_axes_are_drawn]`, `[accept: acceptance_boxes_surround_the_cubes]`,
+  `[accept: acceptance_debug_text_is_drawn]`, `[accept: acceptance_msaa_smooths_edges]`,
+  `[accept: acceptance_far_view_renders_the_far_cube]`, `[accept: acceptance_capture_is_the_same_every_run]`,
+  `[accept: acceptance_depth_cuts_at_the_ground]`, `[accept: acceptance_texture_is_upright]`,
+  `[accept: acceptance_srgb_texture_is_decoded]`, `[accept: acceptance_mipmaps_smooth_the_distant_ground]`,
+  `[accept: acceptance_terrain_matches_the_ground_query]`, `[accept: acceptance_terrain_shows_its_layers]`,
+  `[accept: acceptance_terrain_is_lit_by_its_normals]`, `[accept: acceptance_character_stands_on_the_ground]`,
+  `[accept: acceptance_chase_camera_sees_past_the_hill]`, `[accept: acceptance_cells_meet_without_cracks]`,
+  `[accept: acceptance_character_walks_across_a_cell_border]`
+- The selection, without a GPU: the selected nodes cover every visible part of the region exactly once (no gap, no
+  overlap); a node's level follows its distance to the LOD center and D4's ranges; neighbors differ by at most one
+  level; the morph factor is 0 before the band and 1 at the range's end; nodes outside the frustum (by their height
+  boxes) are not selected; a node whose cell is not loaded at full resolution is drawn from the horizon map, never
+  left out; the order is deterministic. `[check: terrain LOD selection tests]`
+- At the finest level, the CPU twin of the vertex shader puts every patch vertex exactly on the cell's sample (the
+  `(base + sample) x step` decoding bit for bit equal to `rol-world`'s), the triangles follow `Heightmap::triangles`'
+  diagonal, and a vertex fully morphed lies exactly on the coarser level's grid and surface; the vertices of an edge
+  shared by two nodes of the same or neighboring levels are identical. `[check: terrain patch tests]`
+- With the spawn's view, the terrain's selected nodes draw fewer triangles than milestone 7's ring (2.4 million), for
+  example under a quarter of it. `[check: terrain triangle budget test]`
+- The horizon map: its file has a version and round-trips, bad bytes are refused with descriptive errors, its samples
+  equal the cells' samples at every 8th position (D2 (a)) bit for bit, its splat is the average D3 says, the
+  generator writes it with the cells and rewrites it when stale. `[check: horizon map tests]`
+- A cell's drawn data is its heights texture, its splat map (with its mipmaps if D3 (a)) and its uniform, built on a
+  loader thread; the memory accounting counts it (about 0.38 MiB, plus the mipmaps) and the horizon map as its own
+  kind. `[check: terrain cell data and registry tests]`
+- If D8 (a): `corner - origin` and every patch vertex's offset from the render origin are exact for every node of a
+  32 x 32 region and eyes anywhere over it. `[check: render origin test]`
+- The fog's CPU twin: 0 at the eye, growing with distance, towards 1 far away; with D10 (b), the closed form matches a
+  numerical integration of the density along rays, including horizontal ones. The sky's CPU twin is continuous across
+  the horizon. `[check: sky and fog tests]`
+- Every new shader and shader change validates with naga, and every new uniform and instance struct matches its WGSL
+  layout. `[check: shader and layout tests]`
+- `L` toggles the tint by level of detail; the overlay shows the nodes per level, the terrain's triangles and the
+  horizon map's memory. `[check: LOD tint and overlay text tests]`
+- `rol-world` still depends only on `glam`, and the client's new code respects the layers (the selection in `scene`,
+  no wgpu there). `[check: cargo xtask arch]`
+- `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
+- In the window, walking across the region and turning the camera towards the horizon: terrain reaches the
+  horizon, fading into the sky; levels of detail change without popping or cracks (watched with `L`); no hole while
+  cells stream in; the sky and fog look right for a stylized world (the provisional values approved or retuned).
+  `[owner]`
+- The frame's GPU time and the terrain's triangles in the character view are recorded in the pull request on the
+  owner's machine, against milestone 7's, and on the weakest machine of PLAN 1's targets (an integrated M1), or the
+  gap recorded if that machine is not at hand. `[owner]`
+
+## Tests
+
+`cargo xtask check` (no GPU):
+
+- `rol-world`, horizon map: a round trip; every refusal (magic, version, truncated, sizes, a height range or extent
+  that disagrees with the manifest) with its error naming what is wrong; an unknown section skipped; decimating a
+  region's cells by 8 gives the horizon map's samples bit for bit, on borders and corners shared by four cells.
+- Scene, selection: a flat and a hilly region, LOD centers at the origin, on a cell border and at the region's edge;
+  coverage exactly once over the visible area; the level by distance and D4's ranges; at most one level between
+  neighbors; the morph band; frustum culling by height boxes (a node behind the camera, a hill's node inside the view
+  while its base is not); the fall-back to the horizon map for a cell not loaded; determinism (the same inputs give
+  the same nodes in the same order); the triangle count at the spawn under the budget.
+- Scene, patch: the CPU twin of the vertex shader's position at levels 0 to 3: on the cell's samples at level 0
+  (bit for bit), the diagonal of `Heightmap::triangles`, full morph on the coarser grid, shared edges identical;
+  between level 2 (a cell) and level 3 (the horizon map), identical heights where they meet (D2 (a)).
+- Cells on the GPU: the drawn data built on the loader thread (heights as 16-bit samples, splat and its mipmaps per
+  D3, uniform with base and step); its bytes; the CPU vertices and `grid_indices` removed (their tests rewritten by
+  design, below).
+- Render origin (D8 (a)): exactness over a 32 x 32 region.
+- Sky and fog: the CPU twins (continuity, limits, the closed form against numerical integration).
+- Shaders: naga validation of the new and changed shaders (terrain, sky, mesh with fog, the shared fog source);
+  layouts of every new uniform and instance struct (`assert_layout_matches`, `assert_vertex_inputs_match`).
+- Overlay and keys: `L`'s tint flag reaches the frame; the overlay's new lines.
+- Generator and cooking: the horizon map generated from world positions equals the cells decimated; it is written
+  atomically and regenerated when stale; with D11 (a) the test that compared every cell with the generator samples a
+  fixed set of cells instead (rewritten by design).
+
+`cargo xtask accept` (GPU; each renders offscreen at a fixed frame and size, like milestones 3 to 7):
+
+- `acceptance_terrain_reaches_the_horizon` (character view, pitch a little above level).
+- `acceptance_lod_levels_meet_without_cracks` (a view across several levels).
+- `acceptance_sky_is_drawn`.
+- `acceptance_fog_fades_distant_terrain`.
+
+**Existing tests changed by design** (CONVENTIONS 11), with the reason in the commit: every acceptance test that
+reads `CLEAR_COLOR` as the background (`background()` becomes the sky's CPU twin at the pixel's direction);
+`acceptance_terrain_matches_the_ground_query` (beyond the loaded cells the image shows the horizon map's terrain:
+"terrain" is a hit on the cells or on the horizon map); the expected colors of `acceptance_terrain_shows_its_layers`,
+`acceptance_terrain_is_lit_by_its_normals` and `acceptance_cells_meet_without_cracks` (the fog's twin applied; with
+D5 (a) also the level 2 grid near the origin); `scene::camera`'s `overview_sees_the_area_around_the_origin_and_beyond_the_ring`
+(beyond the ring the overview sees the horizon map, not the background); in `scene::terrain`,
+`mesh_has_one_vertex_per_sample_and_two_triangles_per_square`, `vertices_sit_at_the_query_height_with_the_query_normal`
+and `triangles_are_counter_clockwise_and_follow_the_query_diagonal` (the CPU mesh is replaced by the patch, whose
+tests take their place); in `render::terrain`, `a_full_cell_owns_about_1_76_mib` (a cell owns about 0.38 MiB); in
+`app::cooked`, `the_cooked_test_region_decodes_to_the_generator_samples` (with D11 (a), a sample of cells).
+
+## New concepts
+
+Level of detail (LOD) and why the far terrain needs fewer triangles; a quadtree and selecting its nodes each frame;
+CDLOD and geometry clipmaps, and why distance in 3D or in 2D matters; one patch mesh drawn many times (instancing);
+reading heights in the vertex shader (vertex texture fetch, `textureLoad`, integer textures such as `R16Uint` and
+why `R16Unorm` is an optional feature); geomorphing (morphing vertices so a level change never pops) and T-junctions
+(why two grids of different density crack and how morphing closes them); frustum culling with bounding boxes;
+screen-space error (how many pixels a triangle covers); decimating heights versus averaging colors (exact samples
+for geometry, filtered ones for color); mipmaps of a data texture and aliasing far away; camera-relative rounding and
+a render origin (exact float arithmetic by construction); drawing the sky with one triangle at infinite depth; fog:
+Beer-Lambert extinction, exponential height fog and its closed-form integral along a ray; sharing WGSL code between
+shaders; why a physically based sky waits for HDR and tonemapping.
+
+## Notes for the plan
+
+Questions for later milestones and notes for later specs, moved into `docs/PLAN.md` by this milestone's pull
+request.
+
+- **Note for milestone 9 (cooker)**: the cooker writes the horizon map with the cells (D2), and its color for the far
+  terrain (D3 (b), a baked color map) if the stress scene finds the far fragments expensive; normal maps (D7 (c)) if
+  the owner wants distant hills fully shaded.
+- **Note for milestone 10 (GPU culling, HLOD)**: the terrain's nodes are the first candidates for GPU culling and
+  indirect draws; a texture array of cell slots (D6 (b)) makes the whole terrain one draw.
+- **Note for milestone 16 (HDR, bloom)**: a physically based sky and aerial perspective (D9 (c), D10 (c)) need HDR
+  and tonemapping; the sky's and fog's colors, and the ambient light, may then come from one atmosphere model.
+- **Note for milestone 19 (editor)**: editing a cell rewrites the horizon map's samples over it (every 8th sample)
+  and its averaged splat; mountains taller than 256 m need a larger step in the cells and the horizon map alike.
+- **Note for later (picking far away)**: the mouse ray has no ground beyond the loaded cells; a raycast against the
+  horizon map (a `Heightmap` with 8 m spacing answers it as it is) could let a click far away walk towards it.
