@@ -35,7 +35,10 @@ pub use mesh::{Bounds, MeshData, MeshId, transformed_bounds};
 #[cfg(test)]
 pub use material::Registry;
 pub use readback::OffscreenTarget;
-pub use renderer::{Lighting, MeshInstance, RenderFrame, Renderer, TerrainFrame, TextureFiltering};
+pub use renderer::{
+    Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement, RenderFrame, Renderer,
+    TerrainFrame, TextureFiltering,
+};
 pub use sky::{Fog, Sky};
 pub use terrain::{
     TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainNodeInstance,

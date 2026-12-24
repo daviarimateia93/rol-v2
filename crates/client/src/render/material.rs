@@ -184,12 +184,12 @@ impl Registry {
     pub fn push_mesh(&mut self, mesh: &MeshData) -> MeshId {
         let id = MeshId::from_index(self.mesh_bounds.len() as u32);
         self.mesh_bounds.push(mesh.bounds());
-        self.memory.meshes += (std::mem::size_of_val(mesh.vertices.as_slice())
-            + std::mem::size_of_val(mesh.indices.as_slice())) as u64;
+        self.memory.meshes += mesh.gpu_bytes();
         id
     }
 
     /// A registered mesh's bounding box, in object space.
+    #[cfg(test)]
     pub fn mesh_bounds(&self, id: MeshId) -> Option<Bounds> {
         self.mesh_bounds.get(id.index()).copied()
     }

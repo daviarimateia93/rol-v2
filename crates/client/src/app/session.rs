@@ -49,9 +49,10 @@ use super::streaming::{
 use crate::debug::stats::{CellStats, FrameReport, FrameTimes, write_overlay};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::{
-    GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TerrainFrame,
-    TerrainHorizonId, TextureFiltering,
+    GpuContext, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame, TerrainHorizonId,
+    TextureFiltering,
 };
+use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
@@ -95,9 +96,9 @@ pub struct Session {
     fixed_step: FixedStep,
     /// Real time since the start, in whole nanoseconds.
     elapsed: Duration,
-    /// The frame's mesh instances: the scene's objects and the character, rebuilt every
-    /// frame in the same memory.
-    instances: Vec<MeshInstance>,
+    /// The frame's copies of meshes grouped into instanced draws: the scene's objects and
+    /// the character, rebuilt every frame in the same memory.
+    meshes: MeshBatchBuilder,
     /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
     /// outside the window and in captures.
     pub cursor: Option<Vec2>,
@@ -217,7 +218,7 @@ impl Session {
             lod: TerrainLod::new(LodSettings::default()),
             fixed_step: FixedStep::default(),
             elapsed: Duration::ZERO,
-            instances: Vec::new(),
+            meshes: MeshBatchBuilder::default(),
             cursor: None,
             pointed: None,
             image_size: Vec2::new(width as f32, height as f32),
@@ -422,9 +423,12 @@ impl Session {
 
         // extract: plain data only, the renderer sees nothing else of the game. The
         // character is not one of the scene's objects (cubes): it joins them here
-        self.instances.clear();
-        self.instances.extend_from_slice(&self.scene.objects);
-        self.instances.push(self.scene.character.instance());
+        self.meshes.clear();
+        for object in &self.scene.objects {
+            self.meshes.push_instance(object);
+        }
+        self.meshes.push_instance(&self.scene.character.instance());
+        self.meshes.finish();
         self.renderer.prepare(
             device,
             queue,
@@ -439,7 +443,7 @@ impl Session {
                     lod_center: position,
                     tint_lod: self.show_lod,
                 },
-                meshes: &self.instances,
+                meshes: self.meshes.batch(),
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,

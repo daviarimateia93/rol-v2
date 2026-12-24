@@ -2,14 +2,24 @@
 //!
 //! `MeshData` lives in CPU memory and is plain data (testable without a GPU).
 //! `GpuMesh` is the same data copied into GPU buffers, ready to draw. Meshes are
-//! registered with the renderer before the first frame, and a [`MeshId`] names one, as
-//! `MaterialId` names a material (milestone 6, D6): the step from one hard-coded cube to
-//! the many meshes the cooker brings (milestone 9).
+//! registered with the renderer, and a [`MeshId`] names one, as `MaterialId` names a
+//! material (milestone 6, D6): the step from one hard-coded cube to the many meshes the
+//! cooker brings (milestone 9).
+//!
+//! A mesh has **parts** (milestone 9): ranges of its index list, each drawn with one
+//! material. The cube and the capsule have one part, their whole list; a cooked prop has
+//! one per (level of detail, submesh), its trunk and its crown at each level, all sharing
+//! one vertex buffer (D18 (a)).
+//!
+//! **Instancing** (milestone 9, D12 (a)): a draw names a mesh's part, a material and a range
+//! of instances ([`MeshInstanceGpu`], a vertex buffer the shader steps through once per
+//! instance): one draw places the part as many times as there are instances.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 /// A mesh registered with the renderer. Ids are given in registration order, starting
@@ -87,9 +97,70 @@ impl Vertex {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
-    /// Every 3 indices form one triangle. u16 is enough up to 65 536 vertices
-    /// and halves the index memory compared to u32.
-    pub indices: Vec<u16>,
+    /// Every 3 indices form one triangle. Uploaded as `u16` when every index fits (up to
+    /// 65 536 vertices), which halves the index memory, and as `u32` otherwise
+    /// (milestone 9, D19 (a)).
+    pub indices: Vec<u32>,
+    /// Ranges of `indices`, each a whole number of triangles drawn with one material.
+    pub parts: Vec<Range<u32>>,
+}
+
+/// One instance as the GPU reads it (milestone 9, D12 (a)): where a copy of a mesh's part
+/// is, relative to the render origin, and a debug tint. `repr(C)` and `Pod`, like
+/// [`Vertex`], so a `&[MeshInstanceGpu]` is uploaded as bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct MeshInstanceGpu {
+    /// The rows of the affine model matrix (object space to space relative to the render
+    /// origin): `model_x.xyz` is the first row of its 3 x 3 part and `model_x.w` the x of
+    /// its translation. Three rows are the whole matrix: its fourth is always (0, 0, 0, 1).
+    pub model_x: [f32; 4],
+    pub model_y: [f32; 4],
+    pub model_z: [f32; 4],
+    /// A color mixed into the surface's (linear RGB), by `w` (0: none): the level-of-detail
+    /// tint (`L`).
+    pub tint: [f32; 4],
+}
+
+impl MeshInstanceGpu {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+    ];
+
+    /// The instance buffer's layout: a new instance every 64 bytes, for each copy drawn
+    /// (`Instance`), not for each vertex. Locations 3 to 6, after the vertex's 0 to 2.
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: size_of::<MeshInstanceGpu>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &Self::ATTRIBUTES,
+    };
+
+    /// The direction `normal` (object space) takes under this instance, as the mesh shader
+    /// computes it (its CPU twin, for tests): the inverse transpose of the model's 3 x 3
+    /// part, from the cross products of its rows, times the sign of its determinant; not
+    /// normalized.
+    #[cfg(test)]
+    pub fn normal(&self, normal: Vec3) -> Vec3 {
+        let row = |r: [f32; 4]| Vec3::new(r[0], r[1], r[2]);
+        let (a, b, c) = (row(self.model_x), row(self.model_y), row(self.model_z));
+        let transformed = Vec3::new(
+            normal.dot(b.cross(c)),
+            normal.dot(c.cross(a)),
+            normal.dot(a.cross(b)),
+        );
+        transformed * a.dot(b.cross(c)).signum()
+    }
+
+    /// The instance of `model` (already relative to the render origin) with `tint`.
+    pub fn new(model: Mat4, tint: Vec4) -> Self {
+        let row = |i: usize| model.row(i).to_array();
+        Self {
+            model_x: row(0),
+            model_y: row(1),
+            model_z: row(2),
+            tint: tint.to_array(),
+        }
+    }
 }
 
 /// Points around the capsule's axis.
@@ -98,6 +169,54 @@ const CAPSULE_SEGMENTS: u32 = 24;
 const CAPSULE_RINGS: u32 = 8;
 
 impl MeshData {
+    /// A mesh of one part: its whole index list.
+    pub fn whole(vertices: Vec<Vertex>, indices: Vec<u32>) -> Self {
+        let parts = std::iter::once(0..indices.len() as u32).collect();
+        Self {
+            vertices,
+            indices,
+            parts,
+        }
+    }
+
+    /// Whether every index fits in 16 bits, so the index list uploads as `u16`.
+    pub fn fits_u16(&self) -> bool {
+        self.vertices.len() <= 1 << 16
+    }
+
+    /// The bytes its vertices and indices take on the GPU.
+    pub fn gpu_bytes(&self) -> u64 {
+        let index_size = if self.fits_u16() { 2 } else { 4 };
+        (std::mem::size_of_val(self.vertices.as_slice()) + self.indices.len() * index_size) as u64
+    }
+
+    /// Why the mesh cannot be drawn, if it cannot: an index past its vertices, a part outside
+    /// its index list or not a whole number of triangles.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(index) = self
+            .indices
+            .iter()
+            .find(|&&i| i as usize >= self.vertices.len())
+        {
+            return Err(format!(
+                "index {index} is past the mesh's {} vertices",
+                self.vertices.len()
+            ));
+        }
+        for part in &self.parts {
+            if part.start > part.end
+                || part.end as usize > self.indices.len()
+                || (part.end - part.start) % 3 != 0
+            {
+                return Err(format!(
+                    "part {part:?} is not whole triangles of the mesh's {} indices",
+                    self.indices.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The bounding box of its vertices, in object space: what tests and, later, culling
     /// (milestones 9 and 10) know of its extent.
     pub fn bounds(&self) -> Bounds {
@@ -162,11 +281,11 @@ impl MeshData {
                 vertices.push(v);
             }
         }
-        let top = vertices.len() as u16;
+        let top = vertices.len() as u32;
         vertices.push(vertex(height - radius, Vec3::Y));
 
         let row_count = 2 * rings;
-        let at = |row: u32, segment: u32| (1 + row * segments + segment % segments) as u16;
+        let at = |row: u32, segment: u32| 1 + row * segments + segment % segments;
         let mut indices = Vec::new();
         for segment in 0..segments {
             // seen from outside, a quad's lower-left, lower-right, upper-right, upper-left
@@ -181,7 +300,7 @@ impl MeshData {
             let last = row_count - 1;
             indices.extend_from_slice(&[at(last, segment), at(last, segment + 1), top]);
         }
-        Self { vertices, indices }
+        Self::whole(vertices, indices)
     }
 
     /// Cube from -1 to +1 on each axis (2 m wide), centered at the origin.
@@ -209,7 +328,7 @@ impl MeshData {
         let mut vertices = Vec::with_capacity(24);
         let mut indices = Vec::with_capacity(36);
         for (normal, right, up) in faces {
-            let first = vertices.len() as u16;
+            let first = vertices.len() as u32;
             // texture u grows to the right, v grows downwards (from the top edge)
             let corners = [
                 (-right - up, [0.0, 1.0]),
@@ -227,14 +346,15 @@ impl MeshData {
             indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
         }
 
-        Self { vertices, indices }
+        Self::whole(vertices, indices)
     }
 }
 
 pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
-    pub index_count: u32,
+    pub index_format: wgpu::IndexFormat,
+    pub parts: Vec<Range<u32>>,
 }
 
 impl GpuMesh {
@@ -244,15 +364,31 @@ impl GpuMesh {
             contents: bytemuck::cast_slice(&data.vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
+        let (contents, index_format) = if data.fits_u16() {
+            let narrow: Vec<u16> = data.indices.iter().map(|&i| i as u16).collect();
+            (
+                bytemuck::cast_slice(&narrow).to_vec(),
+                wgpu::IndexFormat::Uint16,
+            )
+        } else {
+            (
+                bytemuck::cast_slice(&data.indices).to_vec(),
+                wgpu::IndexFormat::Uint32,
+            )
+        };
+        // a buffer copied from the CPU is a multiple of 4 bytes: an odd count of u16 pads
+        let mut contents = contents;
+        contents.resize(contents.len().next_multiple_of(4), 0);
         let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&format!("{label} indices")),
-            contents: bytemuck::cast_slice(&data.indices),
+            contents: &contents,
             usage: wgpu::BufferUsages::INDEX,
         });
         Self {
             vertex_buffer,
             index_buffer,
-            index_count: data.indices.len() as u32,
+            index_format,
+            parts: data.parts.clone(),
         }
     }
 }
@@ -260,6 +396,87 @@ impl GpuMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_is_four_vec4s_after_the_vertex() {
+        assert_eq!(size_of::<MeshInstanceGpu>(), 64);
+        assert_eq!(MeshInstanceGpu::LAYOUT.array_stride, 64);
+        let locations: Vec<u32> = MeshInstanceGpu::ATTRIBUTES
+            .iter()
+            .map(|attribute| attribute.shader_location)
+            .collect();
+        assert_eq!(locations, [3, 4, 5, 6]);
+        // the rows of the matrix: a point moved by the rows is the point moved by the matrix
+        let model = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0))
+            * Mat4::from_rotation_y(0.5)
+            * Mat4::from_scale(Vec3::new(2.0, 1.0, 0.5));
+        let instance = MeshInstanceGpu::new(model, Vec4::ZERO);
+        let point = Vec3::new(0.3, -1.0, 2.0).extend(1.0);
+        let moved = Vec3::new(
+            Vec4::from(instance.model_x).dot(point),
+            Vec4::from(instance.model_y).dot(point),
+            Vec4::from(instance.model_z).dot(point),
+        );
+        assert!(moved.distance(model.transform_point3(point.truncate())) < 1e-5);
+    }
+
+    /// Stretching an object (non-uniform scale) must not tilt its normals: the top of a
+    /// flattened box still has to face straight up. Moved from the per-object normal matrix
+    /// to the instance (milestone 9): the shader computes it from the model's rows. A
+    /// mirroring matrix keeps normals pointing out.
+    #[test]
+    fn instance_normals_stay_perpendicular_under_non_uniform_scale_and_mirroring() {
+        let model = Mat4::from_scale(Vec3::new(4.0, 0.25, 1.0)) * Mat4::from_rotation_z(0.3);
+        let instance = MeshInstanceGpu::new(model, Vec4::ZERO);
+        // a surface along `tangent` with normal `normal` (perpendicular in object space)
+        let tangent = Vec3::new(1.0, 1.0, 0.0).normalize();
+        let normal = Vec3::new(-1.0, 1.0, 0.0).normalize();
+        let world_tangent = model.transform_vector3(tangent);
+        let world_normal = instance.normal(normal).normalize();
+        assert!(world_tangent.dot(world_normal).abs() < 1e-5);
+        // and it is the inverse transpose's direction, not the opposite
+        let expected = model
+            .inverse()
+            .transpose()
+            .transform_vector3(normal)
+            .normalize();
+        assert!(world_normal.dot(expected) > 0.9999);
+        // the naive way (using `model` for normals) gets this wrong
+        assert!(world_tangent.dot(model.transform_vector3(normal)).abs() > 0.1);
+        // mirrored in x: the face pointing +x now points -x, outwards still
+        let mirror = MeshInstanceGpu::new(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)), Vec4::ZERO);
+        assert!(mirror.normal(Vec3::X).normalize().distance(Vec3::NEG_X) < 1e-6);
+    }
+
+    #[test]
+    fn the_cube_and_the_capsule_are_one_valid_part_each() {
+        for mesh in [MeshData::cube(), MeshData::capsule(1.8, 0.35)] {
+            assert_eq!(mesh.parts.len(), 1);
+            assert_eq!(mesh.parts[0], 0..mesh.indices.len() as u32);
+            assert_eq!(mesh.check(), Ok(()));
+            assert!(mesh.fits_u16());
+        }
+        let mut bad = MeshData::cube();
+        bad.parts.push(0..4);
+        assert!(
+            bad.check()
+                .expect_err("4 indices")
+                .contains("whole triangles")
+        );
+        let mut past = MeshData::cube();
+        past.indices[0] = 24;
+        assert!(past.check().expect_err("index 24").contains("index 24"));
+        // 65 536 vertices still fit 16-bit indices (0 to 65 535), one more does not
+        let mut large = MeshData::cube();
+        large.vertices = vec![large.vertices[0]; 1 << 16];
+        assert!(large.fits_u16());
+        large.vertices.push(large.vertices[0]);
+        assert!(!large.fits_u16());
+        assert_eq!(
+            large.gpu_bytes(),
+            ((1 << 16) + 1) as u64 * 32 + large.indices.len() as u64 * 4
+        );
+    }
 
     #[test]
     fn vertex_is_tightly_packed() {
