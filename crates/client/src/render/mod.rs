@@ -9,6 +9,7 @@
 //! loop.
 
 mod context;
+mod gpu_sky;
 mod gpu_terrain;
 mod gpu_texture;
 mod gpu_timer;
@@ -18,6 +19,7 @@ mod material;
 mod mesh;
 mod readback;
 mod renderer;
+pub mod sky;
 mod stream_buffer;
 pub mod terrain;
 pub mod text;
@@ -33,13 +35,12 @@ pub use mesh::{Bounds, MeshData, MeshId, transformed_bounds};
 #[cfg(test)]
 pub use material::Registry;
 pub use readback::OffscreenTarget;
-pub use renderer::{
-    Lighting, MeshInstance, RenderFrame, Renderer, TerrainInstance, TextureFiltering,
+pub use renderer::{Lighting, MeshInstance, RenderFrame, Renderer, TerrainFrame, TextureFiltering};
+pub use sky::{Fog, Sky};
+pub use terrain::{
+    TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainNodeInstance,
+    TerrainSource,
 };
-pub use terrain::{TerrainCellId, TerrainGridId, TerrainLayersId};
-pub use texture::TextureData;
-// the background color, which the acceptance tests compare pixels against
-#[cfg(test)]
-pub use renderer::CLEAR_COLOR;
 pub use text::GlyphInstance;
+pub use texture::TextureData;
 pub use viewpoint::Viewpoint;

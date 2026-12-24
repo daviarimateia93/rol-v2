@@ -17,12 +17,14 @@
 //!    and presents (or reads the image back).
 //!
 //! Before the first frame, [`Session::new`] loads the scene's textures from disk, cooks
-//! the test region if needed and loads the ring of cells around the spawn point, waiting
+//! the test region if needed, reads its horizon map (milestone 8: without it the start
+//! fails, naming its file) and loads the ring of cells around the spawn point, waiting
 //! for them: the only time the window's frame thread may wait for the disk
 //! (docs/CONVENTIONS.md, section 9). From then on the cells stream around the character
 //! (`super::streaming`): the update places the finished cells in the ground (a few per
 //! frame) and takes the dropped ones out; the prepare uploads and frees their GPU data; the
-//! extract draws one terrain instance per loaded cell.
+//! extract selects the terrain's nodes (`scene::lod`, milestone 8): the loaded cells near
+//! the character, the horizon map beyond them, each at its level of detail.
 //!
 //! **Mouse picking**: every frame the ray from the eye through the cursor's pixel
 //! (`Viewpoint::ray_through_pixel`, the inverse of the projection) is cast against the
@@ -33,12 +35,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{Vec2, Vec3};
-use rol_world::{CellLookup, LoadedCells};
+use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{
     asset_root, cooked_root, load_layers, load_texture, or_fallback, register_materials,
 };
-use super::cooked::{REGION, ensure_region};
+use super::cooked::{REGION, ensure_region, read_horizon_map};
 use super::fixed_step::FixedStep;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
@@ -47,13 +49,12 @@ use crate::debug::stats::{CellStats, FrameReport, FrameTimes, write_overlay};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::terrain::LAYER_COUNT;
 use crate::render::{
-    GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TerrainInstance,
-    TextureFiltering,
+    GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TerrainFrame,
+    TerrainHorizonId, TextureFiltering,
 };
 use crate::scene::character::SPAWN;
-use crate::scene::terrain::{
-    MARKER_COLOR, draw_cell_outlines, draw_ground_marker, extract_cells, grid_indices,
-};
+use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
+use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
 use crate::scene::{Cameras, Character, Scene};
 
 /// Debug text color, linear RGB.
@@ -80,11 +81,16 @@ pub struct Session {
     pub show_unwalkable: bool,
     /// Debug setting (`C` in the window): outline the cells near the character, by state.
     pub show_cells: bool,
+    /// Debug setting (`L` in the window): tint the terrain by level of detail.
+    pub show_lod: bool,
     /// Streams the region's cells around the character.
     streamer: Streamer<ThreadedLoader>,
-    /// The frame's terrain instances, one per loaded cell, rebuilt every frame in the same
-    /// memory.
-    terrain_instances: Vec<TerrainInstance>,
+    /// The horizon map, registered, and its min/max pyramid (milestone 8).
+    horizon: TerrainHorizonId,
+    horizon_pyramid: RangePyramid,
+    /// The terrain's level of detail: the frame's nodes, selected in the same memory every
+    /// frame.
+    lod: TerrainLod,
     /// Real time not simulated yet (the fixed step of the simulation).
     fixed_step: FixedStep,
     /// Real time since the start, in whole nanoseconds.
@@ -109,7 +115,8 @@ pub struct Session {
 
 impl Session {
     /// Loads everything before the first frame (see the module's documentation). Fails when
-    /// the region cannot be cooked or the spawn point's cell has no ground (D14).
+    /// the region cannot be cooked, its horizon map cannot be read (milestone 8, D15) or the
+    /// spawn point's cell has no ground (milestone 7, D14).
     pub fn new(
         context: &GpuContext,
         color_format: wgpu::TextureFormat,
@@ -151,9 +158,21 @@ impl Session {
                     keys.len()
                 )
             })?;
+        let horizon =
+            read_horizon_map(&cooked, REGION, &manifest).map_err(|error| error.to_string())?;
+        let (low, high) = horizon.header().height_range();
+        log::info!(
+            "horizon map: {} x {} samples {} m apart, heights {low} to {high} m",
+            horizon.layout().samples_x(),
+            horizon.layout().samples_z(),
+            horizon.layout().spacing(manifest.spacing)
+        );
         let layers = load_layers(&keys, |key| load_texture(&root, key));
         let layers_id = registrar.add_terrain_layers(&layers);
-        let grid_id = registrar.add_terrain_grid(&grid_indices(manifest.samples_per_side));
+        let (horizon_data, horizon_pyramid) =
+            horizon_source(&horizon, manifest.spacing, scene.terrain.repeat_lengths)
+                .map_err(|error| format!("the horizon map cannot be drawn: {error}"))?;
+        let horizon_id = registrar.add_terrain_horizon(&horizon_data, layers_id);
         let grid = manifest.grid();
         log::info!(
             "region: {} x {} cells of {} m; terrain layers {} x {}, {} mip levels",
@@ -175,7 +194,6 @@ impl Session {
             grid,
             StreamingSettings::default(),
             layers_id,
-            grid_id,
         );
         scene.ground = LoadedCells::new(grid);
         streamer.load_ring_now(SPAWN, &mut scene.ground, &mut registrar);
@@ -201,8 +219,11 @@ impl Session {
             mipmaps: true,
             show_unwalkable: false,
             show_cells: false,
+            show_lod: false,
             streamer,
-            terrain_instances: Vec::new(),
+            horizon: horizon_id,
+            horizon_pyramid,
+            lod: TerrainLod::new(LodSettings::default()),
             fixed_step: FixedStep::default(),
             elapsed: Duration::ZERO,
             instances: Vec::new(),
@@ -317,6 +338,19 @@ impl Session {
             .prepare(&mut self.renderer.registrar(device, queue));
         let position = self.scene.character.simulation().character().position();
         let center = Vec2::new(position.x, position.z);
+        let viewpoint = self.cameras.active().viewpoint();
+
+        // extract (the terrain's part): the nodes drawn and how finely, around the LOD center,
+        // which is the streaming's (the character, D5 (b)), within the view
+        let frustum = Frustum::of_view(&viewpoint, self.image_size.x / self.image_size.y);
+        let streamer = &self.streamer;
+        let sources = LodSources {
+            grid: *self.scene.ground.grid(),
+            horizon: self.horizon,
+            horizon_pyramid: &self.horizon_pyramid,
+            cell: |cell| streamer.cell(cell),
+        };
+        self.lod.select(&sources, &frustum, position);
 
         // the statistics shown are the latest known: CPU and draw counts from the
         // previous frame, GPU time from a frame or two before (it arrives later)
@@ -345,11 +379,18 @@ impl Session {
             textures: memory.textures,
             layers: memory.terrain_layers,
             meshes: memory.meshes,
+            horizon: memory.terrain_horizon,
             outlined: self.show_cells,
+            lod_nodes: {
+                let mut counts = [0; 8];
+                counts[..LEVELS].copy_from_slice(&self.lod.nodes_per_level());
+                counts
+            },
+            lod_levels: LEVELS,
+            lod_tinted: self.show_lod,
         });
         write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
-        let viewpoint = self.cameras.active().viewpoint();
         self.lines.clear();
         self.scene.draw_debug(&mut self.lines);
         if let Some(point) = self.pointed {
@@ -393,18 +434,20 @@ impl Session {
         self.instances.clear();
         self.instances.extend_from_slice(&self.scene.objects);
         self.instances.push(self.scene.character.instance());
-        extract_cells(
-            self.scene.ground.grid(),
-            self.streamer.loaded(),
-            &mut self.terrain_instances,
-        );
         self.renderer.prepare(
             device,
             queue,
             &RenderFrame {
                 viewpoint,
                 lighting: &self.scene.lighting,
-                terrains: &self.terrain_instances,
+                sky: &self.scene.sky,
+                fog: &self.scene.fog,
+                terrain: TerrainFrame {
+                    batches: self.lod.batches(),
+                    nodes: self.lod.nodes(),
+                    lod_center: position,
+                    tint_lod: self.show_lod,
+                },
                 meshes: &self.instances,
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),

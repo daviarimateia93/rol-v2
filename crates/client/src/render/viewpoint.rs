@@ -17,6 +17,15 @@
 //!   multiplying a matrix by a point 8 km away is not (each product rounds at the
 //!   scale of 8000, about half a millimeter), and that rounding changes every frame
 //!   as the camera moves: vertex jitter.
+//! - **A render origin** (milestone 8, D8 (a)): what the renderer uploads is measured not
+//!   from the eye itself but from the eye **snapped to the meter** ([`Viewpoint::render_origin`],
+//!   each coordinate rounded down). The terrain's vertices sit on whole meters (node corners
+//!   and samples), so measured from a whole-meter origin they stay whole numbers, exact in
+//!   `f32`: a vertex shared by two nodes, or by a cell and the horizon map, is computed
+//!   from identical numbers in both and lands on the same bits, where `corner - eye` would
+//!   round differently for each corner (cracks of a fraction of a millimeter between
+//!   pieces drawn separately). The remainder, `origin - eye` (under 1 m on each axis), goes
+//!   into the view-projection matrix ([`Viewpoint::view_proj_from`]).
 //! - **Reversed-Z with an infinite far plane.** Depth is 1 at the near plane and goes
 //!   towards 0 far away (`depth = near / distance`), never reaching 0 at any finite
 //!   distance. A normal projection spends almost all of the [0, 1] range right in front
@@ -69,6 +78,18 @@ impl Viewpoint {
         self.projection(aspect_ratio) * self.rotation()
     }
 
+    /// The render origin: the eye snapped to the meter (each coordinate rounded down).
+    pub fn render_origin(&self) -> Vec3 {
+        self.eye.floor()
+    }
+
+    /// The view-projection of positions measured from `origin` (`world_position - origin`):
+    /// first moved by `origin - eye` (the small remainder) so they are measured from the eye,
+    /// then rotated and projected.
+    pub fn view_proj_from(&self, origin: Vec3, aspect_ratio: f32) -> Mat4 {
+        self.view_proj_relative(aspect_ratio) * Mat4::from_translation(origin - self.eye)
+    }
+
     /// The direction (world space, unit length) of the ray from the eye through `pixel`
     /// (in pixels from the image's top-left corner) of an image of `image_size` pixels:
     /// every point `eye + direction * t`, `t > 0`, projects onto that pixel.
@@ -92,12 +113,12 @@ impl Viewpoint {
     }
 }
 
-/// Makes an object's model matrix camera-relative: the same scale and rotation,
-/// with the translation measured from the eye instead of the world origin.
-/// The subtraction is the only step that sees world-sized numbers, and it is exact.
-pub fn relative_to_eye(model: Mat4, eye: Vec3) -> Mat4 {
+/// Makes an object's model matrix relative to `origin` (the eye, or the render origin): the
+/// same scale and rotation, with the translation measured from `origin` instead of the
+/// world origin. The subtraction is the only step that sees world-sized numbers.
+pub fn relative_to(model: Mat4, origin: Vec3) -> Mat4 {
     let mut relative = model;
-    relative.w_axis = (model.w_axis.truncate() - eye).extend(1.0);
+    relative.w_axis = (model.w_axis.truncate() - origin).extend(1.0);
     relative
 }
 
@@ -193,7 +214,7 @@ mod tests {
         let model = Mat4::from_translation(Vec3::new(1.5, 0.5, -2.0)) * Mat4::from_rotation_y(0.7);
         let view_proj_absolute = viewpoint.projection(1.5) * absolute_view(&viewpoint);
         let view_proj_relative = viewpoint.view_proj_relative(1.5);
-        let model_relative = relative_to_eye(model, viewpoint.eye);
+        let model_relative = relative_to(model, viewpoint.eye);
         for corner in [Vec3::ONE, Vec3::NEG_ONE, Vec3::new(1.0, -1.0, 1.0)] {
             let point = corner.extend(1.0);
             let absolute: Vec4 = view_proj_absolute * (model * point);
@@ -246,7 +267,7 @@ mod tests {
                         Mat4::from_translation(center) * Mat4::from_rotation_y(step as f32 * 0.05);
                     let absolute_view = absolute_view(&viewpoint);
                     let relative_view = viewpoint.rotation();
-                    let model_relative = relative_to_eye(model, viewpoint.eye);
+                    let model_relative = relative_to(model, viewpoint.eye);
                     for &corner in &corners {
                         let exact = exact_view_position(viewpoint.eye, yaw, pitch, model, corner);
                         // what the GPU does in each path: model first, then the view
@@ -317,6 +338,63 @@ mod tests {
             // the center of the image looks straight ahead
             let center = viewpoint.ray_through_pixel(size / 2.0, size);
             assert!(center.distance(viewpoint.forward) < 1e-5);
+        }
+    }
+
+    /// D8 (a), `[check: render origin test]`: measured from the render origin, every node
+    /// corner of a 32 x 32 region (every 16 m, the smallest quarter node) and every patch
+    /// vertex offset from it (whole meters for a cell, 8 m steps for the horizon map, up to
+    /// a 2 km root) is exact in `f32` (equal to the f64 difference), for eyes anywhere over
+    /// the region, whole or fractional; and the origin's view-projection agrees with the
+    /// eye's.
+    #[test]
+    fn positions_from_the_render_origin_are_exact_over_a_32_by_32_region() {
+        let eyes = [
+            Vec3::new(9.0, 1.6, 13.0),
+            Vec3::new(-4095.73, 312.9, 4093.18),
+            Vec3::new(4094.999, -30.25, -2048.5),
+            Vec3::new(1234.567, 88.8, -3210.123),
+            Vec3::new(-0.3, 0.7, -0.9),
+        ];
+        let offsets: Vec<f32> = (0..=256)
+            .map(|step| step as f32)
+            .chain((0..=256).map(|step| step as f32 * 8.0))
+            .collect();
+        for eye in eyes {
+            let viewpoint = Viewpoint {
+                eye,
+                forward: Vec3::new(0.3, -0.2, -0.9).normalize(),
+                vertical_fov: FRAC_PI_4,
+            };
+            let origin = viewpoint.render_origin();
+            assert_eq!(origin, eye.floor());
+            assert!((eye - origin).max_element() < 1.0 && (eye - origin).min_element() >= 0.0);
+            for z in (-4096..=4096).step_by(16) {
+                for x in (-4096..=4096).step_by(16) {
+                    let corner = Vec3::new(x as f32, 0.0, z as f32);
+                    let relative = corner - origin;
+                    let exact = corner.as_dvec3() - origin.as_dvec3();
+                    assert_eq!(relative.as_dvec3(), exact, "corner {corner}");
+                }
+            }
+            // a patch vertex: a corner plus whole-meter offsets, then its height
+            for &dx in &offsets {
+                for &dz in offsets.iter().step_by(37) {
+                    let corner = Vec3::new(-4096.0, 0.0, -4096.0) - origin;
+                    let vertex = corner + Vec3::new(dx, 12.5625, dz);
+                    let exact = DVec3::new(-4096.0, 0.0, -4096.0) - origin.as_dvec3()
+                        + DVec3::new(f64::from(dx), 12.5625, f64::from(dz));
+                    assert_eq!(vertex.as_dvec3(), exact, "offset ({dx}, {dz})");
+                }
+            }
+            // the same clip position from the origin as from the eye
+            let point = Vec3::new(37.0, 5.0, -120.0) + eye;
+            let from_eye = viewpoint.view_proj_relative(1.5) * (point - eye).extend(1.0);
+            let from_origin = viewpoint.view_proj_from(origin, 1.5) * (point - origin).extend(1.0);
+            assert!(
+                (from_eye - from_origin).abs().max_element() < 1e-3,
+                "{from_eye} vs {from_origin}"
+            );
         }
     }
 

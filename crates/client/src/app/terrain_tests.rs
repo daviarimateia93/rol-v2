@@ -1,0 +1,117 @@
+//! The terrain's level of detail over the real test region (milestone 8): what the spawn's
+//! view costs, with the cells of the spawn's ring and the horizon map cooked by the
+//! generator. No GPU.
+
+use std::collections::BTreeMap;
+
+use glam::Vec3;
+use rol_world::{CellCoord, LoadedCells, RangePyramid};
+
+use super::assets::cooked_root;
+use super::cooked::tests::cooked_test_region;
+use super::cooked::{REGION, read_cell, read_horizon_map};
+use super::streaming::RING;
+use crate::render::{TerrainCellId, TerrainHorizonId};
+use crate::scene::character::SPAWN;
+use crate::scene::lod::{Frustum, LodSettings, LodSources, TerrainLod};
+use crate::scene::terrain::cell_pyramid;
+use crate::scene::{Cameras, Character};
+
+/// Milestone 7's spawn ring drew every loaded cell whole: 18 cells of 131 072 triangles.
+const MILESTONE_7_TRIANGLES: u32 = 2_359_296;
+
+/// The spawn's ring loaded (its ground and its pyramids) and the horizon map's pyramid.
+fn spawn_ring() -> (
+    LoadedCells,
+    BTreeMap<CellCoord, (TerrainCellId, RangePyramid)>,
+    RangePyramid,
+) {
+    let root = cooked_root();
+    let manifest = cooked_test_region();
+    let grid = manifest.grid();
+    let mut ground = LoadedCells::new(grid);
+    let mut loaded = BTreeMap::new();
+    for (number, cell) in manifest
+        .extent
+        .cells()
+        .filter(|&cell| grid.distance_to(SPAWN, cell) <= RING.load_radius)
+        .enumerate()
+    {
+        let read = read_cell(&root, REGION, manifest, cell).expect("the cell reads");
+        let map = read
+            .heightmap(manifest.spacing, grid.corner(cell))
+            .expect("a valid cell");
+        loaded.insert(
+            cell,
+            (TerrainCellId::from_raw(number as u64), cell_pyramid(&map)),
+        );
+        ground.insert(cell, map).expect("its cell");
+    }
+    let horizon = read_horizon_map(&root, REGION, manifest).expect("the horizon map reads");
+    (ground, loaded, horizon.pyramid())
+}
+
+/// `[check: terrain triangle budget test]`: in the spawn's character view the selected
+/// nodes draw under a quarter of milestone 7's triangles, and so does the whole region
+/// around the spawn without any culling (every node a view could select).
+#[test]
+fn the_spawns_terrain_draws_under_a_quarter_of_milestone_7s_triangles() {
+    let (ground, loaded, horizon) = spawn_ring();
+    assert_eq!(loaded.len(), 18, "milestone 7's spawn ring");
+    let sources = LodSources {
+        grid: *ground.grid(),
+        horizon: TerrainHorizonId::from_raw(0),
+        horizon_pyramid: &horizon,
+        cell: |cell: CellCoord| loaded.get(&cell).map(|(id, pyramid)| (*id, pyramid)),
+    };
+    let character = Character::spawn(&ground).expect("ground at the spawn");
+    let mut cameras = Cameras::default();
+    cameras
+        .character
+        .follow(character.aim_point(), &ground, 1.0 / 60.0);
+    let center = Vec3::new(
+        SPAWN.x,
+        ground.height(SPAWN.x, SPAWN.y).expect("ground"),
+        SPAWN.y,
+    );
+    let mut lod = TerrainLod::new(LodSettings::default());
+    let frustum = Frustum::of_view(&cameras.character.orbit.viewpoint(), 16.0 / 9.0);
+    lod.select(&sources, &frustum, center);
+    let in_view = lod.triangles();
+    lod.select(&sources, &Frustum::everything(), center);
+    let everything = lod.triangles();
+    assert!(
+        in_view < MILESTONE_7_TRIANGLES / 4 && everything < MILESTONE_7_TRIANGLES / 4,
+        "the character view draws {in_view} triangles, the whole region around the spawn \
+         {everything}; milestone 7 drew {MILESTONE_7_TRIANGLES}"
+    );
+    assert!(in_view > 0 && in_view < everything);
+}
+
+/// `[check: terrain cell data and registry tests]`: the test region's horizon map, drawn,
+/// costs about 12 MiB (1 025 x 1 025: heights 4 MiB, splat 4 MiB and its mipmaps, normals
+/// 2 MiB and theirs), counted as its own kind of memory outside the cells' budget.
+#[test]
+fn the_horizon_map_costs_about_12_mib_as_its_own_kind() {
+    use crate::render::Registrar;
+    use crate::render::Registry;
+    use crate::render::terrain::LayerArray;
+    use crate::scene::TerrainDescription;
+    use crate::scene::terrain::horizon_source;
+
+    let manifest = cooked_test_region();
+    let horizon =
+        read_horizon_map(&cooked_root(), REGION, manifest).expect("the horizon map reads");
+    let repeat_lengths = TerrainDescription::test_region().repeat_lengths;
+    let (data, _) = horizon_source(&horizon, manifest.spacing, repeat_lengths).expect("valid");
+    let mib = data.gpu_bytes() as f64 / f64::from(1 << 20);
+    assert!((11.5..12.5).contains(&mib), "{mib} MiB");
+    assert_eq!(data.heights.width, 1025);
+    let mut registry = Registry::default();
+    let layers = registry.add_terrain_layers(
+        &LayerArray::new(vec![crate::render::TextureData::white(); 4]).expect("valid"),
+    );
+    registry.add_terrain_horizon(&data, layers);
+    assert_eq!(registry.memory().terrain_horizon, data.gpu_bytes());
+    assert_eq!(registry.memory().terrain_cells, 0);
+}

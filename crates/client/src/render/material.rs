@@ -21,7 +21,7 @@ use glam::{Vec2, Vec3};
 
 use super::mesh::{Bounds, MeshData, MeshId};
 use super::terrain::{
-    LayerArray, TerrainCellData, TerrainCellId, TerrainGridId, TerrainLayersId, grid_bytes,
+    LayerArray, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainSourceData,
 };
 use super::texture::TextureData;
 
@@ -91,18 +91,21 @@ impl MaterialUniform {
 pub struct MemoryUsage {
     /// Color textures, every mip level.
     pub textures: u64,
-    /// Meshes' vertices and indices, and the terrain grids' shared indices.
+    /// Meshes' vertices and indices.
     pub meshes: u64,
     /// The terrain's layer arrays.
     pub terrain_layers: u64,
-    /// The terrain cells' own data: vertices, splat maps and uniforms.
+    /// The terrain cells' own data: heights, splat and normal maps, uniforms.
     pub terrain_cells: u64,
+    /// The horizon maps' (milestone 8): always loaded, outside the cells' budget.
+    pub terrain_horizon: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
 /// mesh's bounding box, and counts the bytes uploaded. The renderer keeps one next to its
-/// GPU resources. Textures, materials, meshes, layer arrays and grids are never removed, so
-/// their ids are indices; terrain cells come and go, and their ids are never reused.
+/// GPU resources. Textures, materials, meshes, layer arrays and horizon maps are never
+/// removed, so their ids are indices; terrain cells come and go, and their ids are never
+/// reused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registry {
     texture_count: u32,
@@ -111,11 +114,11 @@ pub struct Registry {
     /// The bounding box of each registered mesh, in object space, by id.
     mesh_bounds: Vec<Bounds>,
     layer_sets: u32,
-    grids: u32,
+    horizons: u32,
     /// The next terrain cell's id: only goes up.
     next_cell: u64,
-    /// Each terrain cell registered and not removed: its bytes, layers and grid.
-    cells: BTreeMap<u64, (u64, TerrainLayersId, TerrainGridId)>,
+    /// Each terrain cell registered and not removed: its bytes and layers.
+    cells: BTreeMap<u64, (u64, TerrainLayersId)>,
     memory: MemoryUsage,
 }
 
@@ -128,7 +131,7 @@ impl Default for Registry {
             materials: Vec::new(),
             mesh_bounds: Vec::new(),
             layer_sets: 0,
-            grids: 0,
+            horizons: 0,
             next_cell: 0,
             cells: BTreeMap::new(),
             memory: MemoryUsage {
@@ -198,30 +201,38 @@ impl Registry {
         id
     }
 
-    pub fn push_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId {
-        let id = TerrainGridId(self.grids);
-        self.grids += 1;
-        self.memory.meshes += grid_bytes(indices);
+    /// Registers a horizon map drawn with `layers` (registered) and gives its id.
+    pub fn push_terrain_horizon(
+        &mut self,
+        horizon: &TerrainSourceData,
+        layers: TerrainLayersId,
+    ) -> TerrainHorizonId {
+        assert!(
+            layers.0 < self.layer_sets,
+            "horizon map with unregistered layers {layers:?}"
+        );
+        let id = TerrainHorizonId(self.horizons);
+        self.horizons += 1;
+        self.memory.terrain_horizon += horizon.gpu_bytes();
         id
     }
 
-    /// Registers a terrain cell made of `layers` and `grid` (both registered) and gives its
-    /// id: one never given before.
+    /// Registers a terrain cell drawn with `layers` (registered) and gives its id: one never
+    /// given before.
     pub fn push_terrain_cell(
         &mut self,
-        cell: &TerrainCellData,
+        cell: &TerrainSourceData,
         layers: TerrainLayersId,
-        grid: TerrainGridId,
     ) -> TerrainCellId {
         // ids only come from this registry, so an unknown one is a bug
         assert!(
-            layers.0 < self.layer_sets && grid.0 < self.grids,
-            "terrain cell with unregistered layers {layers:?} or grid {grid:?}"
+            layers.0 < self.layer_sets,
+            "terrain cell with unregistered layers {layers:?}"
         );
         let id = TerrainCellId(self.next_cell);
         self.next_cell += 1;
         let bytes = cell.gpu_bytes();
-        self.cells.insert(id.0, (bytes, layers, grid));
+        self.cells.insert(id.0, (bytes, layers));
         self.memory.terrain_cells += bytes;
         id
     }
@@ -243,15 +254,10 @@ impl Registry {
         self.cells.contains_key(&id.0)
     }
 
-    /// The shared parts a registered cell is drawn with.
+    /// The layers a registered cell is drawn with.
     #[cfg(test)]
-    pub fn terrain_cell_parts(
-        &self,
-        id: TerrainCellId,
-    ) -> Option<(TerrainLayersId, TerrainGridId)> {
-        self.cells
-            .get(&id.0)
-            .map(|&(_, layers, grid)| (layers, grid))
+    pub fn terrain_cell_layers(&self, id: TerrainCellId) -> Option<TerrainLayersId> {
+        self.cells.get(&id.0).map(|&(_, layers)| layers)
     }
 
     /// The bytes uploaded, by kind, of everything registered and not removed.
@@ -277,16 +283,19 @@ pub trait Registrar {
     fn add_texture(&mut self, texture: &TextureData) -> TextureId;
     fn add_material(&mut self, material: Material) -> MaterialId;
     fn add_mesh(&mut self, mesh: &MeshData) -> MeshId;
-    /// A layer array the cells using its layers share.
+    /// A layer array the sources using its layers share.
     fn add_terrain_layers(&mut self, layers: &LayerArray) -> TerrainLayersId;
-    /// An index buffer every cell with this grid shares.
-    fn add_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId;
-    /// A cell's own data, drawn with `layers` and `grid`.
+    /// A horizon map, drawn with `layers`.
+    fn add_terrain_horizon(
+        &mut self,
+        horizon: &TerrainSourceData,
+        layers: TerrainLayersId,
+    ) -> TerrainHorizonId;
+    /// A cell's own data, drawn with `layers`.
     fn add_terrain_cell(
         &mut self,
-        cell: &TerrainCellData,
+        cell: &TerrainSourceData,
         layers: TerrainLayersId,
-        grid: TerrainGridId,
     ) -> TerrainCellId;
     /// Frees a cell's own data; `false` if the id names no registered cell.
     fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool;
@@ -309,17 +318,20 @@ impl Registrar for Registry {
         self.push_terrain_layers(layers)
     }
 
-    fn add_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId {
-        self.push_terrain_grid(indices)
+    fn add_terrain_horizon(
+        &mut self,
+        horizon: &TerrainSourceData,
+        layers: TerrainLayersId,
+    ) -> TerrainHorizonId {
+        self.push_terrain_horizon(horizon, layers)
     }
 
     fn add_terrain_cell(
         &mut self,
-        cell: &TerrainCellData,
+        cell: &TerrainSourceData,
         layers: TerrainLayersId,
-        grid: TerrainGridId,
     ) -> TerrainCellId {
-        self.push_terrain_cell(cell, layers, grid)
+        self.push_terrain_cell(cell, layers)
     }
 
     fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
@@ -416,11 +428,22 @@ mod tests {
         });
     }
 
-    fn cell(side: u32) -> TerrainCellData {
-        use crate::render::terrain::{LAYER_COUNT, TerrainVertex, splat_map_of_layer_0};
-        TerrainCellData {
-            vertices: vec![TerrainVertex::zeroed(); (side * side) as usize],
-            splat_map: splat_map_of_layer_0(side, side),
+    /// A source of `side` x `side` samples, its heights bordered.
+    fn cell(side: u32) -> TerrainSourceData {
+        use crate::render::terrain::{LAYER_COUNT, heights_texture, normal_map};
+        let outer = side + 2;
+        TerrainSourceData {
+            heights: heights_texture(outer, outer, &vec![0.0; (outer * outer) as usize])
+                .expect("valid"),
+            height_offset: 1,
+            splat_map: TextureData::linear_with_mipmaps(
+                side,
+                side,
+                [255, 0, 0, 0].repeat((side * side) as usize),
+            )
+            .expect("valid"),
+            normal_map: normal_map(side, side, &vec![Vec3::Y; (side * side) as usize])
+                .expect("valid"),
             repeat_lengths: [1.0; LAYER_COUNT],
             sample_spacing: 1.0,
         }
@@ -452,12 +475,13 @@ mod tests {
         let layers = LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid");
         let layers_id = registry.add_terrain_layers(&layers);
         assert_eq!(registry.memory().terrain_layers, 16);
-        let grid = registry.add_terrain_grid(&[0, 1, 2, 2, 1, 3]);
-        assert_eq!(registry.memory().meshes, cube_bytes + 24);
+        let horizon = cell(9);
+        registry.add_terrain_horizon(&horizon, layers_id);
+        assert_eq!(registry.memory().terrain_horizon, horizon.gpu_bytes());
 
         let (small, large) = (cell(3), cell(5));
-        let first = registry.add_terrain_cell(&small, layers_id, grid);
-        let second = registry.add_terrain_cell(&large, layers_id, grid);
+        let first = registry.add_terrain_cell(&small, layers_id);
+        let second = registry.add_terrain_cell(&large, layers_id);
         assert_eq!(
             registry.memory().terrain_cells,
             small.gpu_bytes() + large.gpu_bytes()
@@ -469,7 +493,7 @@ mod tests {
         // removed: detected, and never given again
         assert!(!registry.remove_terrain_cell(first));
         let later: Vec<_> = (0..10)
-            .map(|_| registry.add_terrain_cell(&small, layers_id, grid))
+            .map(|_| registry.add_terrain_cell(&small, layers_id))
             .collect();
         assert!(later.iter().all(|&id| id != first && id != second));
         assert!(!registry.has_terrain_cell(first));
@@ -479,5 +503,6 @@ mod tests {
         assert_eq!(registry.memory().terrain_cells, 0);
         // what is never removed stays counted
         assert_eq!(registry.memory().terrain_layers, 16);
+        assert_eq!(registry.memory().terrain_horizon, horizon.gpu_bytes());
     }
 }
