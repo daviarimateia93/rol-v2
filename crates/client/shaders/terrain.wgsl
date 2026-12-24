@@ -7,6 +7,8 @@
 // with a normal map. The CPU twins are in src/render/terrain.rs (`patch_vertex`,
 // `decode_normal`, `blend_weights`), the layouts' Rust twins too; tests check they match.
 //
+// needs common.wgsl (the globals and the texture sampler, group 0)
+//
 // Bind groups:
 //   group 0 = per frame   (the same globals and texture sampler as every pipeline, so the
 //                          `M` mipmap toggle applies to the layers here too)
@@ -18,18 +20,6 @@
 // Vertices along a side of the patch: its vertex index is j * PATCH_SIDE + i.
 const PATCH_SIDE: u32 = 33u;
 
-struct Globals {
-    // position relative to the render origin (the eye snapped to the meter) -> clip
-    // space: the small move to the eye, the camera rotation, then reversed-Z projection
-    view_proj: mat4x4<f32>,
-    // unit vector from the surface towards the sun; w unused (padding)
-    direction_to_sun: vec4<f32>,
-    // linear RGB; w unused
-    sun_color: vec4<f32>,
-    // ambient light coming from above (sky) and from below (ground bounce)
-    ambient_sky: vec4<f32>,
-    ambient_ground: vec4<f32>,
-};
 
 struct Terrain {
     // meters per repeat of each layer's texture (x = layer 0 ... w = layer 3)
@@ -52,9 +42,6 @@ struct Draw {
     lod_center: vec4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> globals: Globals;
-// filtered, repeating, anisotropic: the layers tile
-@group(0) @binding(1) var texture_sampler: sampler;
 // four layers of equal size and format (sRGB: sampling returns linear RGB)
 @group(1) @binding(0) var layers: texture_2d_array<f32>;
 // heights in meters, read texel by texel (R32Float, not filterable)

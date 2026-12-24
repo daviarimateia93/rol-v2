@@ -13,7 +13,7 @@ use glam::Vec2;
 use super::cli::CaptureOptions;
 use super::session::Session;
 use super::streaming::StreamingReport;
-use crate::render::{GpuContext, Image, OffscreenTarget};
+use crate::render::{GpuContext, Image, OffscreenTarget, Sky};
 use crate::scene::{ChaseCamera, OrbitCamera, Scene, ViewMode};
 
 /// The time of a frame in the verification mode: 1/60 s, which is not a whole number of
@@ -56,10 +56,14 @@ pub struct Setup {
     pub walk_to: Option<Vec2>,
     /// `true` tints the terrain by level of detail (`L`, milestone 8).
     pub lod_tint: bool,
-    /// The chase camera's pitch from frame 0, instead of its default (30°): the acceptance
-    /// test of the hill looks from lower down, since the test region has no hill steep
-    /// enough to come between the character and a camera looking down at 30°.
-    pub chase_pitch: Option<f32>,
+    /// The active view's camera pitch from frame 0, instead of its default: the acceptance
+    /// test of the hill looks from lower down (the chase camera at 17°, since the test
+    /// region has no hill steep enough to come between the character and a camera looking
+    /// down at 30°), the sky's looks up (milestone 8).
+    pub pitch: Option<f32>,
+    /// A sky other than the scene's (milestone 8): the crack tests look for the sky showing
+    /// through the terrain, which a dark, even sky makes unmistakable.
+    pub sky: Option<Sky>,
 }
 
 /// Renders frames `0..frames` of `view` at `width` x `height` and returns the last.
@@ -81,7 +85,8 @@ pub fn render_frames(
             mipmaps,
             walk_to: None,
             lod_tint: false,
-            chase_pitch: None,
+            pitch: None,
+            sky: None,
         },
     )
 }
@@ -105,8 +110,18 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     if let Some(goal) = setup.walk_to {
         session.scene.character.walk_to(goal);
     }
-    if let Some(pitch) = setup.chase_pitch {
-        session.cameras.character.orbit.pitch = pitch;
+    if let Some(pitch) = setup.pitch {
+        let cameras = &mut session.cameras;
+        let orbit = match setup.view {
+            ViewMode::Character => &mut cameras.character.orbit,
+            ViewMode::Main => &mut cameras.main,
+            ViewMode::Overview => &mut cameras.overview,
+            ViewMode::Far => &mut cameras.far,
+        };
+        orbit.pitch = pitch;
+    }
+    if let Some(sky) = setup.sky {
+        session.scene.sky = sky;
     }
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
@@ -150,7 +165,8 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         mipmaps: options.mipmaps,
         walk_to: options.walk_to,
         lod_tint: options.lod_tint,
-        chase_pitch: None,
+        pitch: None,
+        sky: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

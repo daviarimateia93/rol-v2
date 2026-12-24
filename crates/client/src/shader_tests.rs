@@ -2,12 +2,25 @@
 //! shader compiler wgpu uses at runtime. A shader error then shows up in
 //! `cargo test` (with file, line and column) instead of as a crash when the
 //! game creates the pipeline. No GPU or window needed.
+//!
+//! A shader that says `needs common.wgsl` is validated with `common.wgsl` prepended, as
+//! the renderer builds it (milestone 8: WGSL has no #include); `common.wgsl` alone too.
 
 use std::path::Path;
 
+/// The marker of a shader built after `common.wgsl`.
+const NEEDS_COMMON: &str = "needs common.wgsl";
+
 fn validate(path: &Path) -> Result<(), String> {
-    let source = std::fs::read_to_string(path).map_err(|error| format!("cannot read: {error}"))?;
+    let mut source =
+        std::fs::read_to_string(path).map_err(|error| format!("cannot read: {error}"))?;
     let path_text = path.display().to_string();
+    if source.contains(NEEDS_COMMON) {
+        let common = path.with_file_name("common.wgsl");
+        let common = std::fs::read_to_string(&common)
+            .map_err(|error| format!("cannot read {}: {error}", common.display()))?;
+        source = common + &source;
+    }
 
     let module = naga::front::wgsl::parse_str(&source)
         .map_err(|error| error.emit_to_string_with_path(&source, &path_text))?;

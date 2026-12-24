@@ -32,7 +32,10 @@ use super::terrain::{
     TerrainSourceData, TerrainUniform, patch_indices,
 };
 
-pub const TERRAIN_SHADER: &str = include_str!("../../shaders/terrain.wgsl");
+pub const TERRAIN_SHADER: &str = concat!(
+    include_str!("../../shaders/common.wgsl"),
+    include_str!("../../shaders/terrain.wgsl")
+);
 
 /// A layer array on the GPU, shared by the sources using its layers.
 struct GpuLayers {
@@ -468,9 +471,7 @@ mod tests {
     use std::mem::offset_of;
 
     use super::*;
-    use crate::render::renderer::{
-        GlobalsUniform, assert_layout_matches, assert_vertex_inputs_match,
-    };
+    use crate::render::renderer::{assert_layout_matches, assert_vertex_inputs_match};
 
     #[test]
     fn terrain_node_matches_the_shader_inputs() {
@@ -500,9 +501,9 @@ mod tests {
         );
     }
 
-    /// The batch's uniform (group 2), and the globals shared with the other pipelines.
+    /// The batch's uniform (group 2); the globals are common.wgsl's, checked once.
     #[test]
-    fn terrain_draw_and_globals_layouts_match_wgsl() {
+    fn terrain_draw_layout_matches_wgsl() {
         assert_layout_matches(
             "terrain.wgsl",
             TERRAIN_SHADER,
@@ -511,22 +512,6 @@ mod tests {
             &[
                 ("corner", offset_of!(TerrainDrawUniform, corner)),
                 ("lod_center", offset_of!(TerrainDrawUniform, lod_center)),
-            ],
-        );
-        assert_layout_matches(
-            "terrain.wgsl",
-            TERRAIN_SHADER,
-            "Globals",
-            size_of::<GlobalsUniform>(),
-            &[
-                ("view_proj", offset_of!(GlobalsUniform, view_proj)),
-                (
-                    "direction_to_sun",
-                    offset_of!(GlobalsUniform, direction_to_sun),
-                ),
-                ("sun_color", offset_of!(GlobalsUniform, sun_color)),
-                ("ambient_sky", offset_of!(GlobalsUniform, ambient_sky)),
-                ("ambient_ground", offset_of!(GlobalsUniform, ambient_ground)),
             ],
         );
     }

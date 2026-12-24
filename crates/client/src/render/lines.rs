@@ -10,7 +10,10 @@ use glam::Vec3;
 use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT};
 use super::stream_buffer::StreamBuffer;
 
-pub const LINE_SHADER: &str = include_str!("../../shaders/line.wgsl");
+pub const LINE_SHADER: &str = concat!(
+    include_str!("../../shaders/common.wgsl"),
+    include_str!("../../shaders/line.wgsl")
+);
 
 /// Vertices reserved up front: enough for the debug scene without growing.
 pub const INITIAL_VERTICES: usize = 4096;

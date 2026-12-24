@@ -34,7 +34,7 @@ pub use terrain::{CellShown, TerrainDescription};
 
 use crate::debug::DebugLines;
 use crate::render::{
-    Bounds, Lighting, MaterialId, MeshData, MeshId, MeshInstance, transformed_bounds,
+    Bounds, Lighting, MaterialId, MeshData, MeshId, MeshInstance, Sky, transformed_bounds,
 };
 
 // Indices into `Scene::objects`, and into `Scene::materials` (one material each). The
@@ -132,6 +132,9 @@ pub struct Scene {
     /// cell under the spawn point.
     pub ground: LoadedCells,
     pub lighting: Lighting,
+    /// The sky behind everything (milestone 8, D9 (a)): provisional values, tuned with the
+    /// owner.
+    pub sky: Sky,
 }
 
 impl Default for Scene {
@@ -180,6 +183,16 @@ impl Default for Scene {
                 sun_color: Vec3::new(1.0, 0.95, 0.85),
                 ambient_sky: Vec3::new(0.22, 0.26, 0.34),
                 ambient_ground: Vec3::new(0.10, 0.08, 0.06),
+            },
+            // stylized and soft (DESIGN 14): a periwinkle zenith, a pale horizon, a muted
+            // blue-gray below it, a warm glow around the sun; green kept above half of
+            // blue so no sky pixel passes for the blue axis
+            sky: Sky {
+                zenith: Vec3::new(0.26, 0.42, 0.78),
+                horizon: Vec3::new(0.50, 0.66, 0.82),
+                below: Vec3::new(0.22, 0.27, 0.32),
+                sun_glow: Vec3::new(0.45, 0.35, 0.20),
+                glow_exponent: 12.0,
             },
         };
         scene.set_time(0.0);

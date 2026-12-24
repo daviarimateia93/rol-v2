@@ -8,22 +8,13 @@
 // Every struct here has a Rust twin in src/render/ (renderer.rs, material.rs); a
 // test checks their byte layouts match.
 //
-// Camera-relative rendering: `model` already has the camera position subtracted
-// (on the CPU), and `view_proj` only rotates and projects. So "world_position"
-// below is really "position relative to the camera": small numbers, full precision.
+// Camera-relative rendering: `model` already has the render origin (the eye snapped to
+// the meter) subtracted on the CPU, and `view_proj` only moves the small rest of the way,
+// rotates and projects. So "world_position" below is really "position relative to the
+// render origin": small numbers, full precision.
+//
+// needs common.wgsl (the globals and the texture sampler, group 0)
 
-struct Globals {
-    // position relative to the render origin (the eye snapped to the meter) -> clip
-    // space: the small move to the eye, the camera rotation, then reversed-Z projection
-    view_proj: mat4x4<f32>,
-    // unit vector from the surface towards the sun; w unused (padding)
-    direction_to_sun: vec4<f32>,
-    // linear RGB; w unused
-    sun_color: vec4<f32>,
-    // ambient light coming from above (sky) and from below (ground bounce)
-    ambient_sky: vec4<f32>,
-    ambient_ground: vec4<f32>,
-};
 
 // What the surface is made of: the texture's color times the tint.
 struct Material {
@@ -42,10 +33,6 @@ struct Object {
     normal_matrix: mat4x4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> globals: Globals;
-// How texels are read: filtered between texels and between mip levels, repeating
-// outside 0..1. One for every texture, chosen per frame (mipmaps on or off).
-@group(0) @binding(1) var texture_sampler: sampler;
 // Color textures are in an sRGB format: sampling returns linear RGB.
 @group(1) @binding(0) var base_color_texture: texture_2d<f32>;
 @group(1) @binding(1) var<uniform> material: Material;

@@ -440,6 +440,7 @@ impl Session {
             &RenderFrame {
                 viewpoint,
                 lighting: &self.scene.lighting,
+                sky: &self.scene.sky,
                 terrain: TerrainFrame {
                     batches: self.lod.batches(),
                     nodes: self.lod.nodes(),

@@ -1,5 +1,5 @@
-//! Draws the frame: the terrain, lit meshes, then lines, then text, all in one render
-//! pass ("the main pass").
+//! Draws the frame: the terrain, lit meshes, the sky where nothing else is (milestone 8),
+//! then lines, then text, all in one render pass ("the main pass").
 //!
 //! The renderer draws a [`RenderFrame`]: plain data built fresh every frame by the
 //! layers above (a viewpoint, mesh instances, line vertices, glyphs). It never
@@ -44,6 +44,7 @@ use glam::{Mat4, Vec3};
 
 use wgpu::util::DeviceExt;
 
+use super::gpu_sky::SkyRenderer;
 use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
@@ -52,6 +53,7 @@ use super::material::{
     Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, Vertex};
+use super::sky::Sky;
 use super::terrain::{
     LayerArray, TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId,
     TerrainNodeInstance, TerrainSourceData,
@@ -60,7 +62,13 @@ use super::text::{GlyphInstance, TextRenderer};
 use super::texture::TextureData;
 use super::viewpoint::{Viewpoint, relative_to};
 
-pub const MESH_SHADER: &str = include_str!("../../shaders/mesh.wgsl");
+/// What every 3D shader starts with: the globals and the atmosphere (milestone 8).
+#[cfg(test)]
+pub const COMMON_SHADER: &str = include_str!("../../shaders/common.wgsl");
+pub const MESH_SHADER: &str = concat!(
+    include_str!("../../shaders/common.wgsl"),
+    include_str!("../../shaders/mesh.wgsl")
+);
 
 /// MSAA samples per pixel. 4 is supported for our formats on every backend
 /// (WebGPU guarantees it), and is the usual balance between quality and cost.
@@ -70,8 +78,9 @@ pub const SAMPLE_COUNT: u32 = 4;
 /// reversed-Z it keeps precision even kilometers away.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Background (linear RGB, like every color the GPU works with: an sRGB target
-/// converts to screen colors when the pixel is written).
+/// What the color target is cleared to (linear RGB, like every color the GPU works with:
+/// an sRGB target converts to screen colors when the pixel is written). Since milestone 8
+/// the sky covers every pixel nothing else does, so this never shows.
 pub const CLEAR_COLOR: wgpu::Color = wgpu::Color {
     r: 0.04,
     g: 0.05,
@@ -82,17 +91,25 @@ pub const CLEAR_COLOR: wgpu::Color = wgpu::Color {
 /// Reversed-Z: 0 is infinitely far away, so at the start everything is closer.
 const DEPTH_CLEAR: f32 = 0.0;
 
-/// Rust twin of `Globals` in mesh.wgsl and line.wgsl. vec3 values travel as
-/// `[f32; 4]` because in a WGSL uniform a vec3 takes 16 bytes anyway (alignment rule).
+/// Rust twin of `Globals` in common.wgsl. vec3 values travel as `[f32; 4]` because in a
+/// WGSL uniform a vec3 takes 16 bytes anyway (alignment rule).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct GlobalsUniform {
-    /// Camera-relative position to clip space.
+    /// Position relative to the render origin to clip space.
     pub view_proj: [[f32; 4]; 4],
     pub direction_to_sun: [f32; 4],
     pub sun_color: [f32; 4],
     pub ambient_sky: [f32; 4],
     pub ambient_ground: [f32; 4],
+    /// Clip space to the direction seen through a point (the inverse of the eye's
+    /// rotation and projection), for the sky.
+    pub clip_to_direction: [[f32; 4]; 4],
+    pub sky_zenith: [f32; 4],
+    pub sky_horizon: [f32; 4],
+    pub sky_below: [f32; 4],
+    /// The sun's glow color, and in w its exponent.
+    pub sun_glow: [f32; 4],
 }
 
 /// Rust twin of `Object` in mesh.wgsl. The color is the material's now.
@@ -151,6 +168,8 @@ pub struct TerrainFrame<'a> {
 pub struct RenderFrame<'a> {
     pub viewpoint: Viewpoint,
     pub lighting: &'a Lighting,
+    /// What the sky looks like where nothing else is drawn.
+    pub sky: &'a Sky,
     pub terrain: TerrainFrame<'a>,
     pub meshes: &'a [MeshInstance],
     /// In world space; made camera-relative on upload.
@@ -260,6 +279,7 @@ pub struct Renderer {
     draw_order: Vec<usize>,
     mipmaps: bool,
     terrain: TerrainRenderer,
+    sky: SkyRenderer,
     lines: LineRenderer,
     text: TextRenderer,
     timer: Option<GpuTimer>,
@@ -378,6 +398,7 @@ impl Renderer {
             draw_order: Vec::new(),
             mipmaps: true,
             terrain,
+            sky: SkyRenderer::new(device, color_format, &globals_layout),
             lines: LineRenderer::new(device, color_format, &globals_layout),
             text: TextRenderer::new(device, color_format),
             timer: GpuTimer::new(device, queue),
@@ -509,7 +530,7 @@ impl Renderer {
         profiling::scope!("prepare frame");
         let origin = frame.viewpoint.render_origin();
         let aspect_ratio = self.targets.width as f32 / self.targets.height as f32;
-        let lighting = frame.lighting;
+        let (lighting, sky) = (frame.lighting, frame.sky);
         let globals = GlobalsUniform {
             view_proj: frame
                 .viewpoint
@@ -519,6 +540,15 @@ impl Renderer {
             sun_color: lighting.sun_color.extend(1.0).to_array(),
             ambient_sky: lighting.ambient_sky.extend(1.0).to_array(),
             ambient_ground: lighting.ambient_ground.extend(1.0).to_array(),
+            clip_to_direction: frame
+                .viewpoint
+                .view_proj_relative(aspect_ratio)
+                .inverse()
+                .to_cols_array_2d(),
+            sky_zenith: sky.zenith.extend(1.0).to_array(),
+            sky_horizon: sky.horizon.extend(1.0).to_array(),
+            sky_below: sky.below.extend(1.0).to_array(),
+            sun_glow: sky.sun_glow.extend(sky.glow_exponent).to_array(),
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
@@ -642,6 +672,11 @@ impl Renderer {
             counts.draw_calls += 1;
             counts.triangles += mesh.index_count / 3;
         }
+
+        // the sky where nothing opaque is: after the meshes and the terrain (it tests their
+        // depth), before the lines, which write no depth and would be painted over
+        counts.triangles += self.sky.draw(&mut pass, globals);
+        counts.draw_calls += 1;
 
         // lines read the same globals (group 0), still bound; their pipeline layout
         // has only group 0, and their shader does not use the sampler
@@ -1022,40 +1057,42 @@ mod tests {
     use crate::render::lines::LINE_SHADER;
     use crate::render::text::{ScreenUniform, TEXT_SHADER};
 
-    fn globals_offsets() -> [(&'static str, usize); 5] {
-        [
-            ("view_proj", offset_of!(GlobalsUniform, view_proj)),
-            (
-                "direction_to_sun",
-                offset_of!(GlobalsUniform, direction_to_sun),
-            ),
-            ("sun_color", offset_of!(GlobalsUniform, sun_color)),
-            ("ambient_sky", offset_of!(GlobalsUniform, ambient_sky)),
-            ("ambient_ground", offset_of!(GlobalsUniform, ambient_ground)),
-        ]
-    }
-
+    /// The globals every 3D pipeline binds, defined once in common.wgsl (milestone 8).
     #[test]
     fn globals_layout_matches_wgsl() {
         assert_layout_matches(
-            "mesh.wgsl",
-            MESH_SHADER,
+            "common.wgsl",
+            COMMON_SHADER,
             "Globals",
             size_of::<GlobalsUniform>(),
-            &globals_offsets(),
+            &[
+                ("view_proj", offset_of!(GlobalsUniform, view_proj)),
+                (
+                    "direction_to_sun",
+                    offset_of!(GlobalsUniform, direction_to_sun),
+                ),
+                ("sun_color", offset_of!(GlobalsUniform, sun_color)),
+                ("ambient_sky", offset_of!(GlobalsUniform, ambient_sky)),
+                ("ambient_ground", offset_of!(GlobalsUniform, ambient_ground)),
+                (
+                    "clip_to_direction",
+                    offset_of!(GlobalsUniform, clip_to_direction),
+                ),
+                ("sky_zenith", offset_of!(GlobalsUniform, sky_zenith)),
+                ("sky_horizon", offset_of!(GlobalsUniform, sky_horizon)),
+                ("sky_below", offset_of!(GlobalsUniform, sky_below)),
+                ("sun_glow", offset_of!(GlobalsUniform, sun_glow)),
+            ],
         );
-    }
-
-    /// The line pipeline binds the very same globals buffer.
-    #[test]
-    fn line_globals_layout_matches_wgsl() {
-        assert_layout_matches(
-            "line.wgsl",
-            LINE_SHADER,
-            "Globals",
-            size_of::<GlobalsUniform>(),
-            &globals_offsets(),
-        );
+        // every 3D shader starts with it
+        for (name, shader) in [
+            ("mesh.wgsl", MESH_SHADER),
+            ("line.wgsl", LINE_SHADER),
+            ("terrain.wgsl", super::super::gpu_terrain::TERRAIN_SHADER),
+            ("sky.wgsl", super::super::gpu_sky::SKY_SHADER),
+        ] {
+            assert!(shader.starts_with(COMMON_SHADER), "{name}");
+        }
     }
 
     #[test]

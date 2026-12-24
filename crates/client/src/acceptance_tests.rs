@@ -41,9 +41,10 @@ use crate::app::cooked::{REGION, read_horizon_map};
 use crate::app::generated_textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
+use crate::render::sky::sky_color;
 use crate::render::terrain::LAYER_COUNT;
 use crate::render::text::LINE_HEIGHT;
-use crate::render::{CLEAR_COLOR, Lighting};
+use crate::render::{Lighting, Sky};
 use crate::scene::camera::CHASE_START_DISTANCE;
 use crate::scene::terrain::{GRASS_LAYER, ROCK_LAYER, SAMPLES_PER_SIDE};
 use crate::scene::{
@@ -63,6 +64,35 @@ fn capture_with(view: ViewMode, mipmaps: bool) -> Capture {
         .expect("the acceptance tests need a GPU")
 }
 
+/// A capture of `view` as `setup` changes it (milestone 8: the sky's looks up, the crack
+/// tests' have a dark sky).
+fn capture_setup(setup: Setup) -> Capture {
+    render(FRAMES, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
+}
+
+/// The setup of a plain capture of `view`.
+fn plain(view: ViewMode) -> Setup {
+    Setup {
+        view,
+        mipmaps: true,
+        walk_to: None,
+        lod_tint: false,
+        pitch: None,
+        sky: None,
+    }
+}
+
+/// A dark, even sky for the crack tests (milestone 8): what shows through a crack is then
+/// unmistakable, as milestone 7's dark background was. The scene's light, bluish sky is
+/// close to the color of rock and of the blue axis, which would read as cracks.
+const CRACK_TEST_SKY: Sky = Sky {
+    zenith: Vec3::new(0.04, 0.05, 0.08),
+    horizon: Vec3::new(0.04, 0.05, 0.08),
+    below: Vec3::new(0.04, 0.05, 0.08),
+    sun_glow: Vec3::ZERO,
+    glow_exponent: 1.0,
+};
+
 /// The horizon map's ground (8 m between samples), read once per test process: what the
 /// terrain beyond the loaded cells is drawn from (milestone 8).
 fn horizon_ground() -> &'static LoadedCells {
@@ -75,12 +105,9 @@ fn horizon_ground() -> &'static LoadedCells {
     })
 }
 
-fn background() -> Vec3 {
-    Vec3::new(
-        CLEAR_COLOR.r as f32,
-        CLEAR_COLOR.g as f32,
-        CLEAR_COLOR.b as f32,
-    )
+/// The center of pixel `(x, y)`.
+fn center_of(x: u32, y: u32) -> Vec2 {
+    Vec2::new(x as f32 + 0.5, y as f32 + 0.5)
 }
 
 /// sRGB-encoded byte (what the image stores) to linear (what the shaders compute).
@@ -468,8 +495,13 @@ fn acceptance_msaa_smooths_edges() {
                 .transform_point3(Vec3::ZERO),
         )
         .expect("the far cube is in view");
-    let background = background();
-    let is_background = |color: Vec3| color.distance(background) < 0.01;
+    // changed by design (milestone 8): the background is the sky, a gradient
+    let is_background = |(x, y): (u32, u32)| {
+        capture
+            .color(x, y)
+            .distance(capture.background_at(center_of(x, y)))
+            < 0.01
+    };
     let area_colors = area_colors(&capture);
     let is_area_color = |(x, y): (u32, u32)| {
         let pixel = capture.image.pixel(x, y);
@@ -494,8 +526,9 @@ fn acceptance_msaa_smooths_edges() {
             if walked.last() == Some(&pixel) {
                 continue; // a diagonal step can stay in the same pixel
             }
-            if is_background(capture.color(pixel.0, pixel.1)) {
+            if is_background(pixel) {
                 if let [.., inside, edge] = walked[..] {
+                    let background = capture.background_at(center_of(edge.0, edge.1));
                     let inside_color = capture.color(inside.0, inside.1);
                     let edge_color = capture.color(edge.0, edge.1);
                     if looks_like(inside_color, FAR_CUBE_COLOR) {
@@ -830,6 +863,20 @@ impl Capture {
             .map(|hit| hit.position)
     }
 
+    /// The background at `pixel` (milestone 8): the sky's CPU twin in the direction of the
+    /// ray through it. Changed by design: the sky replaced milestone 3's one background
+    /// color (`CLEAR_COLOR`), so what "nothing drawn here" looks like depends on the pixel.
+    fn background_at(&self, pixel: Vec2) -> Vec3 {
+        let viewpoint = self.camera.viewpoint();
+        let direction = viewpoint.ray_through_pixel(pixel, self.image_size());
+        let lighting = &self.scene.lighting;
+        sky_color(
+            &self.scene.sky,
+            lighting.direction_to_sun.normalize(),
+            direction,
+        )
+    }
+
     /// What the terrain drawn at `pixel` is, asked on the CPU (milestone 8): the loaded
     /// cells where the ray meets them, the horizon map (8 m between samples) beyond them.
     /// `None` where the ray meets neither.
@@ -912,7 +959,6 @@ fn single_layer_pixels(capture: &Capture, layer: usize) -> Vec<(Vec3, Vec2)> {
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_terrain_matches_the_ground_query() {
     let capture = capture(ViewMode::Overview);
-    let background = background();
     let excluded = object_rectangles(&capture);
     let (width, height) = (capture.image.width, capture.image.height);
     let (mut terrain, mut beyond_cells, mut sky) = (0, 0, 0);
@@ -937,7 +983,7 @@ fn acceptance_terrain_matches_the_ground_query() {
                 continue;
             }
             let color = capture.color(x, y);
-            let shows_background = color.distance(background) < 0.01;
+            let shows_background = color.distance(capture.background_at(pixel)) < 0.01;
             match seen {
                 Some((_, true)) => beyond_cells += 1,
                 Some((_, false)) => terrain += 1,
@@ -1085,13 +1131,14 @@ const BEHIND_THE_HILL: Vec2 = Vec2::new(-34.0, -14.0);
 const HILL_PITCH: f32 = 0.3;
 
 /// The character view after `frames` frames of a walk to `goal` that started at frame 0.
-fn capture_walk(frames: u32, goal: Vec2, chase_pitch: Option<f32>) -> Capture {
+fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
     let setup = Setup {
         view: ViewMode::Character,
         mipmaps: true,
         walk_to: Some(goal),
         lod_tint: false,
-        chase_pitch,
+        pitch,
+        sky: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -1232,9 +1279,13 @@ fn acceptance_chase_camera_sees_past_the_hill() {
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_cells_meet_without_cracks() {
-    let capture = capture(ViewMode::Overview);
+    // changed by design (milestone 8): the dark sky of the crack tests, as milestone 7's
+    // background
+    let capture = capture_setup(Setup {
+        sky: Some(CRACK_TEST_SKY),
+        ..plain(ViewMode::Overview)
+    });
     let ground = &capture.scene.ground;
-    let background = background();
     let excluded = object_rectangles(&capture);
     let loaded = |x: f32, z: f32| matches!(ground.locate(x, z), CellLookup::Loaded(_));
     let (mut checked, mut worst) = (0, (0.0_f32, Vec2::ZERO));
@@ -1283,7 +1334,8 @@ fn acceptance_cells_meet_without_cracks() {
                 continue;
             }
             let reference = (capture.color_at(sides[0]) + capture.color_at(sides[1])) / 2.0;
-            let toward_background = background - reference;
+            // a crack shows what is behind the ground there: the sky (milestone 8)
+            let toward_background = capture.background_at(pixel) - reference;
             let pull = (capture.color_at(pixel) - reference).dot(toward_background)
                 / toward_background.length_squared();
             checked += 1;
@@ -1357,4 +1409,109 @@ fn acceptance_character_walks_across_a_cell_border() {
         color.distance(expected) < 0.15 * expected.length(),
         "its cylinder shows {color}, expected about {expected}"
     );
+}
+
+// Milestone 8: terrain LOD up to the horizon, sky and fog.
+
+/// `[accept: acceptance_sky_is_drawn]`: in the far view (the cube 8 km away, outside the
+/// region: sky above the horizon and below it), every pixel whose ray meets nothing (no
+/// cell, no horizon map, no object, no text) shows the sky's CPU twin at its direction, and
+/// the sky is visibly different near the horizon and higher up.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_sky_is_drawn() {
+    // looking up at the far cube, from below it: the sky above the horizon and below it
+    let capture = capture_setup(Setup {
+        pitch: Some(-0.25),
+        ..plain(ViewMode::Far)
+    });
+    let excluded = object_rectangles(&capture);
+    let (width, height) = (capture.image.width, capture.image.height);
+    let (mut checked, mut wrong) = (0, Vec::new());
+    let (mut highest, mut nearest_horizon) = ((f32::MIN, Vec3::ZERO), (f32::MAX, Vec3::ZERO));
+    let viewpoint = capture.camera.viewpoint();
+    for y in (2..height - 2).step_by(6) {
+        for x in (2..width - 2).step_by(6) {
+            let pixel = center_of(x, y);
+            if capture.under_text(pixel)
+                || inside_any(&excluded, pixel)
+                || capture.terrain_at_pixel(pixel).is_some()
+            {
+                continue;
+            }
+            let expected = capture.background_at(pixel);
+            let color = capture.color(x, y);
+            checked += 1;
+            if color.distance(expected) > 0.012 {
+                wrong.push((x, y, color, expected));
+            }
+            let up = viewpoint.ray_through_pixel(pixel, capture.image_size()).y;
+            if up > highest.0 {
+                highest = (up, color);
+            }
+            if up.abs() < nearest_horizon.0.abs() {
+                nearest_horizon = (up, color);
+            }
+        }
+    }
+    assert!(checked >= 5000, "only {checked} sky pixels");
+    assert!(
+        wrong.is_empty(),
+        "{} of {checked} sky pixels differ from the sky's twin (x, y, color, twin): {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(10)]
+    );
+    assert!(
+        highest.0 > 0.1 && nearest_horizon.0.abs() < 0.01,
+        "the view sees from {} to {} up",
+        nearest_horizon.0,
+        highest.0
+    );
+    assert!(
+        highest.1.distance(nearest_horizon.1) > 0.05,
+        "the sky at the horizon {} and higher up {} look the same",
+        nearest_horizon.1,
+        highest.1
+    );
+}
+
+/// `[check: sky palette keeps the color checks meaningful]`: no color of the sky, in any
+/// direction (sun glow included), passes for a color milestone 3's checks look for: an
+/// axis, the boxes, the text, the far cube. Otherwise a check could pass on sky pixels.
+#[test]
+fn sky_palette_keeps_the_color_checks_meaningful() {
+    let scene = Scene::default();
+    let sun = scene.lighting.direction_to_sun.normalize();
+    for elevation in (-90..=90).step_by(2) {
+        for azimuth in (0..360).step_by(10) {
+            let (elevation, azimuth) = (
+                (elevation as f32).to_radians(),
+                (azimuth as f32).to_radians(),
+            );
+            let direction = Vec3::new(
+                elevation.cos() * azimuth.cos(),
+                elevation.sin(),
+                elevation.cos() * azimuth.sin(),
+            );
+            let shown = sky_color(&scene.sky, sun, direction);
+            for axis in [AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR] {
+                assert!(
+                    !mostly(shown, axis),
+                    "sky {shown} at {direction} is mostly {axis}"
+                );
+            }
+            assert!(
+                shown.distance(BOX_COLOR) > 0.3,
+                "sky {shown} is near the box color"
+            );
+            assert!(
+                shown.distance(TEXT_COLOR) > 0.3,
+                "sky {shown} is near the text color"
+            );
+            assert!(
+                !looks_like(shown, FAR_CUBE_COLOR),
+                "sky {shown} at {direction} has the far cube's hue"
+            );
+        }
+    }
 }
