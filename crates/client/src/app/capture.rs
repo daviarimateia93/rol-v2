@@ -54,6 +54,8 @@ pub struct Setup {
     pub mipmaps: bool,
     /// Where the character is told to walk at frame 0 (x, z), if anywhere.
     pub walk_to: Option<Vec2>,
+    /// `true` tints the terrain by level of detail (`L`, milestone 8).
+    pub lod_tint: bool,
     /// The chase camera's pitch from frame 0, instead of its default (30°): the acceptance
     /// test of the hill looks from lower down, since the test region has no hill steep
     /// enough to come between the character and a camera looking down at 30°.
@@ -78,6 +80,7 @@ pub fn render_frames(
             view,
             mipmaps,
             walk_to: None,
+            lod_tint: false,
             chase_pitch: None,
         },
     )
@@ -97,6 +100,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     )?;
     session.cameras.view = setup.view;
     session.mipmaps = setup.mipmaps;
+    session.show_lod = setup.lod_tint;
     session.make_reproducible();
     if let Some(goal) = setup.walk_to {
         session.scene.character.walk_to(goal);
@@ -134,16 +138,18 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
 pub fn run_capture(options: &CaptureOptions) -> ExitCode {
     log::info!(
         "rendering {} frame(s) of the {:?} view offscreen at {CAPTURE_WIDTH}x{CAPTURE_HEIGHT}, \
-         mipmaps {}, walking to {:?}",
+         mipmaps {}, walking to {:?}, LOD tint {}",
         options.frames,
         options.view,
         if options.mipmaps { "on" } else { "off" },
-        options.walk_to
+        options.walk_to,
+        if options.lod_tint { "on" } else { "off" }
     );
     let setup = Setup {
         view: options.view,
         mipmaps: options.mipmaps,
         walk_to: options.walk_to,
+        lod_tint: options.lod_tint,
         chase_pitch: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {

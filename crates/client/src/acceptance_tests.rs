@@ -1,6 +1,7 @@
-//! GPU acceptance tests of milestones 3 to 7 (docs/milestones/03-groundwork-tools.md,
+//! GPU acceptance tests of milestones 3 to 8 (docs/milestones/03-groundwork-tools.md,
 //! docs/milestones/04-textures-materials.md, docs/milestones/05-terrain-one-cell.md,
-//! docs/milestones/06-walking-terrain.md, docs/milestones/07-streaming-cells-rings.md).
+//! docs/milestones/06-walking-terrain.md, docs/milestones/07-streaming-cells-rings.md,
+//! docs/milestones/08-terrain-lod-sky-fog.md).
 //!
 //! Each test renders the scene offscreen at a fixed frame and size (the same
 //! function as the verification mode), then checks pixels at positions found by
@@ -22,13 +23,21 @@
 //! the tests ask are the region's), streamed around the character; a capture waits for
 //! every cell in flight, so it stays the same every run. The terrain tests look at the area
 //! of milestone 5's test cell, around the origin, where four cells meet.
+//!
+//! Since milestone 8 the terrain reaches the region's edge: beyond the loaded cells it is
+//! drawn from the horizon map, which the tests ask on the CPU too (its ground, 8 m between
+//! samples: `horizon_ground`).
 
 use glam::{Mat4, Vec2, Vec3};
 
-use rol_world::{CellCoord, CellLookup};
+use std::sync::OnceLock;
 
+use rol_world::{CellCoord, CellLookup, LoadedCells};
+
+use crate::app::assets::cooked_root;
 use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Setup, render, render_frames};
-use crate::app::cooked::tests::cooked_cell;
+use crate::app::cooked::tests::{cooked_cell, cooked_test_region};
+use crate::app::cooked::{REGION, read_horizon_map};
 use crate::app::generated_textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
@@ -52,6 +61,18 @@ fn capture(view: ViewMode) -> Capture {
 fn capture_with(view: ViewMode, mipmaps: bool) -> Capture {
     render_frames(FRAMES, CAPTURE_WIDTH, CAPTURE_HEIGHT, view, mipmaps)
         .expect("the acceptance tests need a GPU")
+}
+
+/// The horizon map's ground (8 m between samples), read once per test process: what the
+/// terrain beyond the loaded cells is drawn from (milestone 8).
+fn horizon_ground() -> &'static LoadedCells {
+    static GROUND: OnceLock<LoadedCells> = OnceLock::new();
+    GROUND.get_or_init(|| {
+        let manifest = cooked_test_region();
+        read_horizon_map(&cooked_root(), REGION, manifest)
+            .expect("the horizon map reads")
+            .ground(manifest.spacing)
+    })
 }
 
 fn background() -> Vec3 {
@@ -808,6 +829,20 @@ impl Capture {
             .raycast(viewpoint.eye, direction, 0.0, f32::INFINITY)
             .map(|hit| hit.position)
     }
+
+    /// What the terrain drawn at `pixel` is, asked on the CPU (milestone 8): the loaded
+    /// cells where the ray meets them, the horizon map (8 m between samples) beyond them.
+    /// `None` where the ray meets neither.
+    fn terrain_at_pixel(&self, pixel: Vec2) -> Option<(Vec3, bool)> {
+        if let Some(cells) = self.ground_at_pixel(pixel) {
+            return Some((cells, false));
+        }
+        let viewpoint = self.camera.viewpoint();
+        let direction = viewpoint.ray_through_pixel(pixel, self.image_size());
+        horizon_ground()
+            .raycast(viewpoint.eye, direction, 0.0, f32::INFINITY)
+            .map(|hit| (hit.position, true))
+    }
 }
 
 /// The cells around the origin, where milestone 5's test cell was.
@@ -869,6 +904,10 @@ fn single_layer_pixels(capture: &Capture, layer: usize) -> Vec<(Vec3, Vec2)> {
 
 /// The overview: the ray through each pixel decides "terrain" or "background", and the
 /// image agrees. Pixels on a silhouette (where a neighbor's ray disagrees) are skipped.
+/// Changed by design (milestone 8): beyond the loaded cells the image shows the horizon
+/// map's terrain instead of the background, so "terrain" is a hit on the cells or on the
+/// horizon map, and the view, which now reaches the region's edge 4 km away, must show
+/// the horizon map's terrain (not the background) beyond the ring.
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_terrain_matches_the_ground_query() {
@@ -876,7 +915,7 @@ fn acceptance_terrain_matches_the_ground_query() {
     let background = background();
     let excluded = object_rectangles(&capture);
     let (width, height) = (capture.image.width, capture.image.height);
-    let (mut terrain, mut sky) = (0, 0);
+    let (mut terrain, mut beyond_cells, mut sky) = (0, 0, 0);
     let mut wrong = Vec::new();
     for y in (4..height - 4).step_by(8) {
         for x in (4..width - 4).step_by(8) {
@@ -884,21 +923,25 @@ fn acceptance_terrain_matches_the_ground_query() {
             if capture.under_text(pixel) || inside_any(&excluded, pixel) {
                 continue;
             }
-            let hits = capture.ground_at_pixel(pixel).is_some();
+            let seen = capture.terrain_at_pixel(pixel);
+            let hits = seen.is_some();
             let silhouette = [(-3.0, 0.0), (3.0, 0.0), (0.0, -3.0), (0.0, 3.0)]
                 .iter()
                 .any(|&(dx, dy)| {
-                    capture.ground_at_pixel(pixel + Vec2::new(dx, dy)).is_some() != hits
+                    capture
+                        .terrain_at_pixel(pixel + Vec2::new(dx, dy))
+                        .is_some()
+                        != hits
                 });
             if silhouette {
                 continue;
             }
             let color = capture.color(x, y);
             let shows_background = color.distance(background) < 0.01;
-            if hits {
-                terrain += 1;
-            } else {
-                sky += 1;
+            match seen {
+                Some((_, true)) => beyond_cells += 1,
+                Some((_, false)) => terrain += 1,
+                None => sky += 1,
             }
             if hits == shows_background {
                 wrong.push((x, y, hits, color));
@@ -906,14 +949,14 @@ fn acceptance_terrain_matches_the_ground_query() {
         }
     }
     assert!(
-        terrain >= 1000 && sky >= 200,
-        "{terrain} terrain and {sky} sky pixels"
+        terrain >= 1000 && beyond_cells >= 200,
+        "{terrain} pixels of the cells, {beyond_cells} of the horizon map, {sky} of sky"
     );
     assert!(
         wrong.is_empty(),
         "{} of {} pixels disagree with the ground query (x, y, query hits, color): {:?}",
         wrong.len(),
-        terrain + sky,
+        terrain + beyond_cells + sky,
         &wrong[..wrong.len().min(10)]
     );
 }
@@ -1047,6 +1090,7 @@ fn capture_walk(frames: u32, goal: Vec2, chase_pitch: Option<f32>) -> Capture {
         view: ViewMode::Character,
         mipmaps: true,
         walk_to: Some(goal),
+        lod_tint: false,
         chase_pitch,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")

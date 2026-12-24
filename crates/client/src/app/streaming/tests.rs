@@ -9,8 +9,9 @@ use std::time::Duration;
 use rol_world::{CellRect, Ground};
 
 use super::*;
-use crate::render::Registry;
-use crate::render::terrain::{LayerArray, splat_map_of_layer_0};
+use crate::render::terrain::LayerArray;
+use crate::render::{Registry, TextureData};
+use crate::scene::terrain::{cell_pyramid, cell_source};
 
 /// Cells of 4 m (5 x 5 samples), a region of 16 x 16 of them around the origin.
 const SIDE: u32 = 5;
@@ -27,14 +28,14 @@ const TEST_RING: Ring = Ring {
 /// A cell's products: flat ground at a height telling the cells apart.
 fn products(cell: CellCoord) -> CellProducts {
     let height = (cell.x * 100 + cell.z) as f32;
-    let ground = Heightmap::flat(SIDE, 1.0, GRID.corner(cell), height).expect("a valid cell");
+    let outer = (SIDE + 2) as usize;
+    let bordered = vec![height; outer * outer];
+    let ground = Heightmap::with_border(SIDE, 1.0, GRID.corner(cell), bordered.clone())
+        .expect("a valid cell");
+    let splat = [255, 0, 0, 0].repeat((SIDE * SIDE) as usize);
     CellProducts {
-        drawn: TerrainCellData {
-            vertices: terrain_vertices(&ground),
-            splat_map: splat_map_of_layer_0(SIDE, SIDE),
-            repeat_lengths: [1.0; LAYER_COUNT],
-            sample_spacing: 1.0,
-        },
+        drawn: cell_source(&bordered, &ground, splat, [1.0; LAYER_COUNT]).expect("valid"),
+        bounds: cell_pyramid(&ground),
         ground,
     }
 }
@@ -140,8 +141,7 @@ fn streamer(settings: StreamingSettings) -> (Streamer<ManualLoader>, LoadedCells
     let layers = registry.push_terrain_layers(
         &LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid"),
     );
-    let grid = registry.push_terrain_grid(&crate::scene::terrain::grid_indices(SIDE));
-    let streamer = Streamer::new(ManualLoader::default(), GRID, settings, layers, grid);
+    let streamer = Streamer::new(ManualLoader::default(), GRID, settings, layers);
     (streamer, LoadedCells::new(GRID), registry)
 }
 
@@ -370,25 +370,27 @@ fn the_verification_mode_waits_for_every_load_and_keeps_the_cap() {
     assert_eq!(streamer.in_flight(), 0);
 }
 
-/// Every loaded cell is registered with the shared layer array and grid, and the extract
-/// draws each once at its corner.
+/// Every loaded cell is registered with the shared layer array, and the terrain's level of
+/// detail reads each loaded cell's id and pyramid (milestone 8; changed by design: the
+/// shared grid of milestone 7 and the one instance per cell are gone).
 #[test]
-fn loaded_cells_share_one_grid_and_one_layer_array_and_are_each_drawn_once() {
+fn loaded_cells_share_one_layer_array_and_give_the_lod_their_bounds() {
     let (mut streamer, mut ground, mut registry) = streamer(settings());
     streamer.load_ring_now(CENTER, &mut ground, &mut registry);
-    let parts: BTreeSet<_> = streamer
+    let layers: BTreeSet<_> = streamer
         .loaded()
-        .map(|(_, id)| registry.terrain_cell_parts(id).expect("registered"))
+        .map(|(_, id)| registry.terrain_cell_layers(id).expect("registered"))
         .collect();
-    assert_eq!(parts.len(), 1, "{parts:?}");
-    let mut instances = Vec::new();
-    crate::scene::terrain::extract_cells(&GRID, streamer.loaded(), &mut instances);
-    assert_eq!(instances.len(), ground.len());
-    for ((cell, id), instance) in streamer.loaded().zip(&instances) {
-        assert_eq!(instance.cell, id);
-        let corner = GRID.corner(cell);
-        assert_eq!(instance.corner, glam::Vec3::new(corner.x, 0.0, corner.y));
+    assert_eq!(layers.len(), 1, "{layers:?}");
+    assert_eq!(streamer.loaded().count(), ground.len());
+    for (cell, id) in streamer.loaded() {
+        let (found, pyramid) = streamer.cell(cell).expect("loaded");
+        assert_eq!(found, id);
+        let height = (cell.x * 100 + cell.z) as f32;
+        assert_eq!(pyramid.whole(), (height, height));
     }
+    // a cell not loaded has nothing for the LOD: it is drawn from the horizon map
+    assert_eq!(streamer.cell(CellCoord::new(7, 7)), None);
 }
 
 /// D6: when the next cell would go over the budget, farther cells are unloaded first,
@@ -485,14 +487,13 @@ fn threaded(
     let layers = registry.push_terrain_layers(
         &LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid"),
     );
-    let grid = registry.push_terrain_grid(&crate::scene::terrain::grid_indices(SIDE));
     let settings = StreamingSettings {
         wait_for_loads: wait,
         ..settings()
     };
     let loader = ThreadedLoader::new(source, LOADER_THREADS);
     (
-        Streamer::new(loader, GRID, settings, layers, grid),
+        Streamer::new(loader, GRID, settings, layers),
         LoadedCells::new(GRID),
         registry,
     )
@@ -566,7 +567,6 @@ fn real_cells_stream_along_a_path_and_the_ground_answers_everywhere() {
     let layers = registry.push_terrain_layers(
         &LayerArray::new(vec![TextureData::white(); LAYER_COUNT]).expect("valid"),
     );
-    let grid_id = registry.push_terrain_grid(&crate::scene::terrain::grid_indices(257));
     let settings = StreamingSettings {
         ring: Ring {
             load_radius: 60.0,
@@ -581,7 +581,6 @@ fn real_cells_stream_along_a_path_and_the_ground_answers_everywhere() {
         grid,
         settings,
         layers,
-        grid_id,
     );
     let mut ground = LoadedCells::new(grid);
     let (mut ever_loaded, mut unloads) = (BTreeSet::new(), 0);
@@ -605,4 +604,20 @@ fn real_cells_stream_along_a_path_and_the_ground_answers_everywhere() {
 
 fn loaded_cells<L: Loader>(streamer: &Streamer<L>) -> BTreeSet<CellCoord> {
     streamer.loaded().map(|(cell, _)| cell).collect()
+}
+
+/// Milestone 8, D4 (a): every cell levels 0 to 2 read (within 4 x R0 = 480 m of the LOD
+/// center, the character) is inside the ring's load radius with a margin, so a cell the
+/// selection splits is loaded and no lasting crack opens at the ring's edge. The 3D
+/// distance is never less than the 2D one, so a 2D radius is enough.
+#[test]
+fn the_ring_loads_every_cell_level_2_reaches_with_a_margin() {
+    use crate::scene::lod::{CELL_LEVEL, LodSettings};
+    let reach = LodSettings::default().range(CELL_LEVEL - 1);
+    assert_eq!(reach, 480.0);
+    assert!(
+        RING.load_radius >= reach + 20.0,
+        "the ring loads to {} m, level 2 reaches {reach} m",
+        RING.load_radius
+    );
 }

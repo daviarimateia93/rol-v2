@@ -10,7 +10,9 @@
 //! - **Ground**: the point of the ground under the mouse (milestone 5), or "none".
 //! - **Cells** (milestone 7): the terrain cells loaded and loading, their GPU memory against
 //!   the budget, the cell the character is in, and the GPU memory of the other assets
-//!   (logical bytes uploaded).
+//!   (logical bytes uploaded), the horizon map's on its own (milestone 8).
+//! - **Levels of detail** (milestone 8): the terrain's nodes drawn at each level, 0 the
+//!   finest, and whether `L` tints them.
 
 use std::collections::VecDeque;
 use std::fmt::Write;
@@ -73,12 +75,18 @@ pub struct CellStats {
     pub budget: u64,
     /// The cell the character is in.
     pub character_cell: Option<(i32, i32)>,
-    /// GPU bytes of textures, terrain layers and meshes.
+    /// GPU bytes of textures, terrain layers, meshes and the horizon map.
     pub textures: u64,
     pub layers: u64,
     pub meshes: u64,
+    pub horizon: u64,
     /// Whether the cells are outlined (`C`).
     pub outlined: bool,
+    /// The terrain's nodes drawn at each level of detail, the first `lod_levels` of them.
+    pub lod_nodes: [usize; 8],
+    pub lod_levels: usize,
+    /// Whether the terrain is tinted by level of detail (`L`).
+    pub lod_tinted: bool,
 }
 
 /// Everything the overlay shows about one frame.
@@ -143,11 +151,30 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             }
         })
     };
-    let _ = writeln!(
+    let _ = write!(
         out,
         "{} draw calls, {} triangles",
         report.draw_calls, report.triangles
     );
+    // the levels of detail share the draws' line: the overlay keeps its height
+    let _ = match &report.cells {
+        Some(cells) => {
+            let _ = write!(out, "; LOD");
+            for count in &cells.lod_nodes[..cells.lod_levels.min(8)] {
+                let _ = write!(out, " {count}");
+            }
+            writeln!(
+                out,
+                " ({})",
+                if cells.lod_tinted {
+                    "L: no tint"
+                } else {
+                    "L: tint"
+                }
+            )
+        }
+        None => writeln!(out),
+    };
     // mipmaps and the ground under the cursor share a line, so the overlay keeps the height
     // milestone 6's had (the acceptance tests read the scene below it)
     let _ = write!(
@@ -196,10 +223,11 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
         };
         let _ = writeln!(
             out,
-            "memory: textures {:.1} MiB, layers {:.1} MiB, meshes {:.1} MiB; {}",
+            "MiB: textures {:.1}, layers {:.1}, meshes {:.1}, horizon {:.1}; {}",
             mib(cells.textures),
             mib(cells.layers),
             mib(cells.meshes),
+            mib(cells.horizon),
             if cells.outlined {
                 "C: hide cells"
             } else {
@@ -341,7 +369,9 @@ mod tests {
     }
 
     /// Milestone 7: the cells loaded and loading, their memory against the budget, the
-    /// character's cell and the other assets' memory.
+    /// character's cell and the other assets' memory. Changed by design (milestone 8): the
+    /// horizon map's memory joins the other assets' (the line shortened to fit), and the
+    /// terrain's nodes by level of detail join the draws' line.
     #[test]
     fn overlay_shows_the_cells_their_memory_and_the_characters_cell() {
         let mut out = String::new();
@@ -355,7 +385,11 @@ mod tests {
                 textures: 1 << 20,
                 layers: (13 << 20) / 10,
                 meshes: 1 << 19,
+                horizon: 12 << 20,
                 outlined: false,
+                lod_nodes: [24, 36, 42, 30, 20, 12, 4, 0],
+                lod_levels: 7,
+                lod_tinted: false,
             }),
             ..FrameReport::default()
         };
@@ -365,7 +399,11 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("memory: textures 1.0 MiB, layers 1.3 MiB, meshes 0.5 MiB; C: show cells"),
+            out.contains("MiB: textures 1.0, layers 1.3, meshes 0.5, horizon 12.0; C: show cells"),
+            "{out}"
+        );
+        assert!(
+            out.contains("0 draw calls, 0 triangles; LOD 24 36 42 30 20 12 4 (L: tint)"),
             "{out}"
         );
         // no line longer than the 1280-pixel capture holds at text scale 2 (16 px a glyph)

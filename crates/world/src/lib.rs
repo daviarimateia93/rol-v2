@@ -19,6 +19,7 @@ pub mod grid;
 mod ground;
 mod heightmap;
 pub mod horizon;
+mod pyramid;
 mod raycast;
 mod region;
 mod rings;
@@ -31,6 +32,7 @@ pub use horizon::{
     HorizonBuildError, HorizonBuilder, HorizonContribution, HorizonHeader, HorizonLayout,
     HorizonMap,
 };
+pub use pyramid::RangePyramid;
 pub use raycast::RayHit;
 pub use region::{CellLookup, InsertError, LoadedCells};
 pub use rings::{Ring, RingChanges, priority};

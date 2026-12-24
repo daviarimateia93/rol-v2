@@ -52,7 +52,10 @@ use super::material::{
     Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, Vertex};
-use super::terrain::{LayerArray, TerrainCellData, TerrainCellId, TerrainGridId, TerrainLayersId};
+use super::terrain::{
+    LayerArray, TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId,
+    TerrainNodeInstance, TerrainSourceData,
+};
 use super::text::{GlyphInstance, TextRenderer};
 use super::texture::TextureData;
 use super::viewpoint::{Viewpoint, relative_to_eye};
@@ -129,13 +132,18 @@ pub struct MeshInstance {
     pub material: MaterialId,
 }
 
-/// One cell of terrain to draw: a registered cell placed with its corner at `corner`, in
-/// world space. Where it is drawn is the frame's data, as an object's matrix is; the
-/// registered cell holds only what is uploaded.
+/// The terrain a frame draws (milestone 8): the nodes the scene selected, grouped by
+/// source. Where each source is drawn is the frame's data, as an object's matrix is; the
+/// registered sources hold only what is uploaded.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TerrainInstance {
-    pub cell: TerrainCellId,
-    pub corner: Vec3,
+pub struct TerrainFrame<'a> {
+    /// The sources drawn, each with its ranges of `nodes`.
+    pub batches: &'a [TerrainBatch],
+    pub nodes: &'a [TerrainNodeInstance],
+    /// Where the levels of detail are measured from (the character), in world space.
+    pub lod_center: Vec3,
+    /// Debug setting (`L`): tint the terrain by level of detail.
+    pub tint_lod: bool,
 }
 
 /// Everything one frame draws, extracted from the game's state by the layers
@@ -143,8 +151,7 @@ pub struct TerrainInstance {
 pub struct RenderFrame<'a> {
     pub viewpoint: Viewpoint,
     pub lighting: &'a Lighting,
-    /// Every loaded cell, each at its corner.
-    pub terrains: &'a [TerrainInstance],
+    pub terrain: TerrainFrame<'a>,
     pub meshes: &'a [MeshInstance],
     /// In world space; made camera-relative on upload.
     pub lines: &'a [LineVertex],
@@ -346,7 +353,8 @@ impl Renderer {
             cache: None,
         });
 
-        let terrain = TerrainRenderer::new(device, color_format, &globals_layout, &object_layout);
+        let terrain =
+            TerrainRenderer::new(device, color_format, &globals_layout, filtering.anisotropy);
         let registry = Registry::default();
         // the registry's built-in white texture is the first one
         let white = GpuTexture::upload(device, queue, "white texture", &TextureData::white());
@@ -416,7 +424,7 @@ impl Renderer {
         id
     }
 
-    /// Uploads a layer array the cells using its layers share, and gives its id.
+    /// Uploads a layer array the sources using its layers share, and gives its id.
     pub fn add_terrain_layers(
         &mut self,
         device: &wgpu::Device,
@@ -428,24 +436,29 @@ impl Renderer {
         id
     }
 
-    /// Uploads the indices every cell of a grid shares, and gives its id.
-    pub fn add_terrain_grid(&mut self, device: &wgpu::Device, indices: &[u32]) -> TerrainGridId {
-        let id = self.registry.push_terrain_grid(indices);
-        self.terrain.add_grid(device, id, indices);
+    /// Uploads a horizon map (its textures and uniform) and gives its id.
+    pub fn add_terrain_horizon(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        horizon: &TerrainSourceData,
+        layers: TerrainLayersId,
+    ) -> TerrainHorizonId {
+        let id = self.registry.push_terrain_horizon(horizon, layers);
+        self.terrain.add_horizon(device, queue, id, horizon, layers);
         id
     }
 
-    /// Uploads a cell's own data (vertices, splat map, uniform) and gives its id.
+    /// Uploads a cell's own data (heights, splat and normal maps, uniform) and gives its id.
     pub fn add_terrain_cell(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        cell: &TerrainCellData,
+        cell: &TerrainSourceData,
         layers: TerrainLayersId,
-        grid: TerrainGridId,
     ) -> TerrainCellId {
-        let id = self.registry.push_terrain_cell(cell, layers, grid);
-        self.terrain.add_cell(device, queue, id, cell, layers, grid);
+        let id = self.registry.push_terrain_cell(cell, layers);
+        self.terrain.add_cell(device, queue, id, cell, layers);
         id
     }
 
@@ -548,16 +561,7 @@ impl Renderer {
         self.draw_order.sort_by_key(|&object| draws[object]);
         self.mipmaps = frame.mipmaps;
 
-        self.terrain.prepare(
-            device,
-            queue,
-            &self.object_layout,
-            frame
-                .terrains
-                .iter()
-                .map(|instance| (instance.cell, Mat4::from_translation(instance.corner))),
-            eye,
-        );
+        self.terrain.prepare(device, queue, &frame.terrain, eye);
         self.lines.prepare(device, queue, frame.lines, eye);
         self.text.prepare(
             device,
@@ -859,18 +863,22 @@ impl Registrar for RendererRegistrar<'_> {
             .add_terrain_layers(self.device, self.queue, layers)
     }
 
-    fn add_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId {
-        self.renderer.add_terrain_grid(self.device, indices)
+    fn add_terrain_horizon(
+        &mut self,
+        horizon: &TerrainSourceData,
+        layers: TerrainLayersId,
+    ) -> TerrainHorizonId {
+        self.renderer
+            .add_terrain_horizon(self.device, self.queue, horizon, layers)
     }
 
     fn add_terrain_cell(
         &mut self,
-        cell: &TerrainCellData,
+        cell: &TerrainSourceData,
         layers: TerrainLayersId,
-        grid: TerrainGridId,
     ) -> TerrainCellId {
         self.renderer
-            .add_terrain_cell(self.device, self.queue, cell, layers, grid)
+            .add_terrain_cell(self.device, self.queue, cell, layers)
     }
 
     fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
@@ -990,6 +998,10 @@ fn wgsl_vertex_format(inner: &naga::TypeInner) -> Option<wgpu::VertexFormat> {
     match *inner {
         TypeInner::Scalar(Scalar::F32) => Some(wgpu::VertexFormat::Float32),
         TypeInner::Scalar(Scalar::U32) => Some(wgpu::VertexFormat::Uint32),
+        TypeInner::Vector {
+            size: VectorSize::Bi,
+            scalar: Scalar::U32,
+        } => Some(wgpu::VertexFormat::Uint32x2),
         TypeInner::Vector {
             size,
             scalar: Scalar::F32,

@@ -1,15 +1,17 @@
 //! The terrain's presentation: what the test region is made of, as data the application
-//! loads, how a cell's heightmap becomes vertices, where each loaded cell is drawn, and the
-//! debug outlines of the cells (`C`). The heights and their queries live in `rol_world`;
-//! the renderer only receives vertices, indices and textures.
+//! loads, and the debug outlines of the cells (`C`). Which pieces of terrain are drawn,
+//! and how finely, is `super::lod`. The heights and their queries live in `rol_world`; the
+//! renderer only receives node instances and textures.
 
 use glam::{Vec2, Vec3};
-use rol_world::{CellCoord, CellRect, Ground, Heightmap, RegionGrid};
+use rol_world::{CellCoord, CellRect, Ground, Heightmap, HorizonMap, RangePyramid, RegionGrid};
 
 use super::GROUND_TEXTURE;
+use super::lod::LEAF_SIZE;
 use crate::debug::DebugLines;
-use crate::render::terrain::{LAYER_COUNT, TerrainVertex};
-use crate::render::{TerrainCellId, TerrainInstance};
+use crate::render::TextureData;
+use crate::render::terrain::{LAYER_COUNT, TerrainSourceData, heights_texture, normal_map};
+use crate::render::texture::TextureError;
 
 /// A cell (milestone 5, D1): 256 m at 1 m spacing, 257 x 257 samples.
 pub const CELL_SIZE: f32 = 256.0;
@@ -98,51 +100,80 @@ impl TerrainDescription {
     }
 }
 
-/// A cell's heightmap as vertices (milestone 5, D5; per cell since milestone 7): one per
-/// sample, positioned relative to the cell's corner with the sample's normal (central
-/// differences, the border's on the edges). The triangles are [`grid_indices`], shared.
-pub fn terrain_vertices(ground: &Heightmap) -> Vec<TerrainVertex> {
+/// A loaded cell's drawn data (milestone 8, scope item 4), built on a loader thread: its
+/// bordered heights as an `R32Float` texture (`bordered`, `(side + 2)^2` heights, the very
+/// values its ground holds: D13 (b)), its splat map with mipmaps (D3 (a)) and its normal
+/// map with mipmaps (D7 (b): each texel the central differences of `ground`'s sample, the
+/// border's on an edge, so an edge texel is the same in both cells).
+pub fn cell_source(
+    bordered: &[f32],
+    ground: &Heightmap,
+    splat: Vec<u8>,
+    repeat_lengths: [f32; LAYER_COUNT],
+) -> Result<TerrainSourceData, TextureError> {
     let side = ground.side();
-    let spacing = ground.spacing();
-    (0..side * side)
+    let normals: Vec<Vec3> = (0..side * side)
+        .map(|index| ground.sample_normal(index % side, index / side))
+        .collect();
+    Ok(TerrainSourceData {
+        heights: heights_texture(side + 2, side + 2, bordered)?,
+        height_offset: 1,
+        splat_map: TextureData::linear_with_mipmaps(side, side, splat)?,
+        normal_map: normal_map(side, &normals)?,
+        repeat_lengths,
+        sample_spacing: ground.spacing(),
+    })
+}
+
+/// A loaded cell's min/max pyramid (85 ranges, 32 m leaves): the boxes of its nodes.
+pub fn cell_pyramid(ground: &Heightmap) -> RangePyramid {
+    let leaf = (LEAF_SIZE / ground.spacing()) as u32;
+    RangePyramid::new(ground.side(), ground.side(), ground.heights(), leaf)
+}
+
+/// The horizon map's drawn data (milestone 8, D2 (a)), built before the first frame: its
+/// heights as `R32Float` meters, its averaged splat map with mipmaps, and its normal map
+/// with mipmaps from its own 8 m samples (D7 (b)). Its pyramid comes with it.
+pub fn horizon_source(
+    horizon: &HorizonMap,
+    cell_spacing: f32,
+    repeat_lengths: [f32; LAYER_COUNT],
+) -> Result<(TerrainSourceData, RangePyramid), TextureError> {
+    let layout = horizon.layout();
+    let (samples_x, samples_z) = (layout.samples_x(), layout.samples_z());
+    assert_eq!(samples_x, samples_z, "a square region's horizon map");
+    let ground = horizon.ground(cell_spacing);
+    let squares = layout.squares_per_cell;
+    let extent = layout.extent;
+    // a sample on a cell's edge has the same normal in both cells: take the cell whose
+    // half-open square holds it (the last one on the region's far edges)
+    let normals: Vec<Vec3> = (0..samples_x * samples_z)
         .map(|index| {
-            let (i, j) = (index % side, index / side);
-            TerrainVertex {
-                position: [i as f32 * spacing, ground.sample(i, j), j as f32 * spacing],
-                normal: ground.sample_normal(i, j).to_array(),
-            }
+            let (x, z) = (index % samples_x, index / samples_x);
+            let (cx, cz) = (
+                (x / squares).min(extent.width() - 1),
+                (z / squares).min(extent.depth() - 1),
+            );
+            let cell = CellCoord::new(extent.min.x + cx as i32, extent.min.z + cz as i32);
+            ground
+                .get(cell)
+                .expect("the horizon map's ground has every cell")
+                .sample_normal(x - cx * squares, z - cz * squares)
         })
-        .collect()
-}
-
-/// The triangles of every cell of `side` samples per side, split along the same diagonal
-/// as the height query (`Heightmap::grid_triangles`): one index buffer for all the cells.
-pub fn grid_indices(side: u32) -> Vec<u32> {
-    Heightmap::grid_triangles(side).flatten().collect()
-}
-
-/// Where a loaded cell is drawn: its corner (heights are world heights, so y is 0).
-pub fn cell_instance(grid: &RegionGrid, coord: CellCoord, cell: TerrainCellId) -> TerrainInstance {
-    let corner = grid.corner(coord);
-    TerrainInstance {
-        cell,
-        corner: Vec3::new(corner.x, 0.0, corner.y),
-    }
-}
-
-/// The extract phase's terrain (milestone 7): one instance per loaded cell, each at its
-/// corner, written into `out` (cleared first and reused between frames).
-pub fn extract_cells(
-    grid: &RegionGrid,
-    cells: impl IntoIterator<Item = (CellCoord, TerrainCellId)>,
-    out: &mut Vec<TerrainInstance>,
-) {
-    out.clear();
-    out.extend(
-        cells
-            .into_iter()
-            .map(|(coord, cell)| cell_instance(grid, coord, cell)),
-    );
+        .collect();
+    let data = TerrainSourceData {
+        heights: heights_texture(samples_x, samples_z, &horizon.heights())?,
+        height_offset: 0,
+        splat_map: TextureData::linear_with_mipmaps(
+            samples_x,
+            samples_z,
+            horizon.splat().to_vec(),
+        )?,
+        normal_map: normal_map(samples_x, &normals)?,
+        repeat_lengths,
+        sample_spacing: layout.spacing(cell_spacing),
+    };
+    Ok((data, horizon.pyramid()))
 }
 
 /// How a cell is outlined by `C`.
@@ -238,58 +269,6 @@ mod tests {
         Heightmap::new(side, side, 0.5, corner, heights).expect("valid")
     }
 
-    #[test]
-    fn mesh_has_one_vertex_per_sample_and_two_triangles_per_square() {
-        let ground = hills();
-        let n = ground.side() as usize - 1;
-        assert_eq!(terrain_vertices(&ground).len(), (n + 1) * (n + 1));
-        assert_eq!(grid_indices(ground.side()).len(), 3 * 2 * n * n);
-        // 32-bit indices: a full cell has more vertices than 16 bits can name
-        let full =
-            Heightmap::flat(SAMPLES_PER_SIDE, SAMPLE_SPACING, Vec2::ZERO, 0.0).expect("valid");
-        assert_eq!(terrain_vertices(&full).len(), 66_049);
-        assert!(
-            grid_indices(SAMPLES_PER_SIDE)
-                .iter()
-                .any(|&index| index > u32::from(u16::MAX))
-        );
-    }
-
-    #[test]
-    fn vertices_sit_at_the_query_height_with_the_query_normal() {
-        let ground = hills();
-        let corner = ground.corner();
-        for vertex in terrain_vertices(&ground) {
-            let [x, y, z] = vertex.position;
-            let (world_x, world_z) = (corner.x + x, corner.y + z);
-            assert_eq!(ground.height(world_x, world_z), Some(y), "({x}, {z})");
-            let normal = ground.normal(world_x, world_z).expect("inside");
-            assert!(Vec3::from(vertex.normal).distance(normal) < 1e-6);
-        }
-    }
-
-    /// Counter-clockwise seen from above, and split along the query's diagonal: the
-    /// center of every triangle has the query's height on the triangle's plane.
-    #[test]
-    fn triangles_are_counter_clockwise_and_follow_the_query_diagonal() {
-        let ground = hills();
-        let corner = ground.corner();
-        let vertices = terrain_vertices(&ground);
-        for triangle in grid_indices(ground.side()).as_chunks::<3>().0 {
-            let [a, b, c] = triangle.map(|index| Vec3::from(vertices[index as usize].position));
-            assert!((b - a).cross(c - a).y > 0.0, "{triangle:?} is clockwise");
-            let center = (a + b + c) / 3.0;
-            let height = ground
-                .height(corner.x + center.x, corner.y + center.z)
-                .expect("inside");
-            assert!(
-                (height - center.y).abs() < 1e-5,
-                "{triangle:?}: the query gives {height} at its center, its plane {}",
-                center.y
-            );
-        }
-    }
-
     /// Changed by design (milestone 8, D11 (a)): the test region grew from 8 x 8 to 32 x 32
     /// cells of 256 m around the origin, 8 x 8 km.
     #[test]
@@ -307,46 +286,6 @@ mod tests {
         for length in description.repeat_lengths {
             assert_eq!(CELL_SIZE % length, 0.0, "{length}");
         }
-    }
-
-    /// Milestone 7: every loaded cell is drawn at its corner.
-    #[test]
-    fn a_cell_is_drawn_at_its_corner() {
-        let instance = cell_instance(
-            &TEST_REGION,
-            CellCoord::new(-2, 3),
-            TerrainCellId::from_raw(7),
-        );
-        assert_eq!(instance.corner, Vec3::new(-512.0, 0.0, 768.0));
-        assert_eq!(instance.cell, TerrainCellId::from_raw(7));
-    }
-
-    /// Milestone 7: the extract draws every loaded cell once, at its corner, in the buffer
-    /// it reuses.
-    #[test]
-    fn every_loaded_cell_is_extracted_once_at_its_corner() {
-        let cells = [(-1, 0), (0, 0), (2, -3)]
-            .map(|(x, z)| CellCoord::new(x, z))
-            .into_iter()
-            .zip((10..).map(TerrainCellId::from_raw));
-        let mut out = vec![cell_instance(
-            &TEST_REGION,
-            CellCoord::new(3, 3),
-            TerrainCellId::from_raw(1),
-        )];
-        extract_cells(&TEST_REGION, cells, &mut out);
-        let corners: Vec<_> = out
-            .iter()
-            .map(|instance| (instance.cell, instance.corner))
-            .collect();
-        assert_eq!(
-            corners,
-            [
-                (TerrainCellId::from_raw(10), Vec3::new(-256.0, 0.0, 0.0)),
-                (TerrainCellId::from_raw(11), Vec3::ZERO),
-                (TerrainCellId::from_raw(12), Vec3::new(512.0, 0.0, -768.0)),
-            ]
-        );
     }
 
     /// Milestone 7: `C` outlines exactly the borders of the cells given, inset in each cell,

@@ -5,7 +5,7 @@
 //! the character walking on the ground and its chase camera (milestone 6), their debug
 //! shapes, and the cameras that look at them. Later this is where the visual mirrors of
 //! server entities live. No GPU types here: the scene hands plain render data
-//! ([`MeshInstance`], [`TerrainInstance`]) to the renderer.
+//! ([`MeshInstance`], and the terrain's nodes chosen by [`lod`]) to the renderer.
 //!
 //! Its shapes are a **mesh table**, like the material table: the cube (mesh 0) and the
 //! character's capsule (mesh 1), registered by the application layer in that order.
@@ -22,6 +22,7 @@
 
 pub mod camera;
 pub mod character;
+pub mod lod;
 pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};

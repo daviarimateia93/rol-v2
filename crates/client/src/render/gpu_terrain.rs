@@ -1,10 +1,17 @@
-//! The terrain pipeline: uploads the terrain's shared parts (layer arrays, grids of
-//! triangles) and its cells (vertices, splat map, uniform), removes cells, and draws them.
-//! What a terrain is, as plain data, is in `render::terrain`.
+//! The terrain pipeline: uploads the terrain's shared parts (layer arrays, the patch) and
+//! its sources (a cell's or the horizon map's textures and uniform), removes cells, and
+//! draws the frame's nodes. What a terrain is, as plain data, is in `render::terrain`.
 //!
-//! Removing a cell drops its buffers and textures here at once: wgpu keeps a resource
-//! alive until the last submitted commands using it have finished on the GPU, so freeing
-//! it on the CPU side is safe (the GPU memory itself is released a little later).
+//! **Instancing** (milestone 8): every node is the same patch, so the frame's nodes are
+//! written into one **instance buffer** (one [`TerrainNodeInstance`] each, the vertex
+//! stage reading it once per instance instead of once per vertex) and each source is drawn
+//! with at most two instanced draws: its whole nodes, then its quarter nodes (the first
+//! quarter of the patch's indices). The patch has no vertex buffer: the shader computes
+//! each vertex from its index (`@builtin(vertex_index)`) and the instance.
+//!
+//! Removing a cell drops its textures here at once: wgpu keeps a resource alive until the
+//! last submitted commands using it have finished on the GPU, so freeing it on the CPU
+//! side is safe (the GPU memory itself is released a little later).
 //!
 //! A **texture array** is created like a 2D texture with `depth_or_array_layers` set to
 //! the number of layers, each layer written with its own `write_texture` (the copy's
@@ -13,61 +20,61 @@
 
 use std::collections::BTreeMap;
 
+use glam::Vec3;
 use wgpu::util::DeviceExt;
 
 use super::gpu_texture::{GpuTexture, wgpu_format};
-use super::renderer::{DEPTH_FORMAT, ObjectUniform, SAMPLE_COUNT, uniform_buffer, uniform_entry};
+use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT, TerrainFrame, uniform_buffer, uniform_entry};
+use super::stream_buffer::StreamBuffer;
 use super::terrain::{
-    LayerArray, TerrainCellData, TerrainCellId, TerrainGridId, TerrainLayersId, TerrainUniform,
-    TerrainVertex,
+    LayerArray, PATCH_INDEX_COUNT, QUARTER_INDEX_COUNT, TerrainBatch, TerrainCellId,
+    TerrainDrawUniform, TerrainHorizonId, TerrainLayersId, TerrainNodeInstance, TerrainSource,
+    TerrainSourceData, TerrainUniform, patch_indices,
 };
-use super::viewpoint::relative_to_eye;
 
 pub const TERRAIN_SHADER: &str = include_str!("../../shaders/terrain.wgsl");
 
-/// A layer array on the GPU, shared by the cells using its layers.
+/// A layer array on the GPU, shared by the sources using its layers.
 struct GpuLayers {
-    // kept alive by the views and the cells' bind groups too; held so its lifetime is clear
+    // kept alive by the views and the sources' bind groups too; held so its lifetime is clear
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
 
-/// A grid of triangles on the GPU: the index buffer every cell of that size shares.
-struct GpuGrid {
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
-}
-
-/// A cell on the GPU: what it owns.
-struct GpuCell {
-    vertex_buffer: wgpu::Buffer,
-    grid: TerrainGridId,
+/// A source on the GPU: what it owns.
+struct GpuSource {
     // kept alive by the bind group too; held here so their lifetime is explicit
+    _heights: GpuTexture,
     _splat_map: GpuTexture,
+    _normal_map: GpuTexture,
     _uniform_buffer: wgpu::Buffer,
-    /// Group 1: the shared layers, its splat map, the sampler and its uniform.
+    /// Group 1: the shared layers, its textures, the data sampler and its uniform.
     bind_group: wgpu::BindGroup,
 }
 
-/// Where one cell is drawn this frame: the cell's uniform (group 2), reused between
-/// frames.
-struct CellDraw {
+/// Where one batch is drawn this frame: its uniform (group 2), reused between frames.
+struct BatchDraw {
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
 
 pub struct TerrainRenderer {
     pipeline: wgpu::RenderPipeline,
-    terrain_layout: wgpu::BindGroupLayout,
-    /// Clamp-to-edge, for the splat map.
-    splat_sampler: wgpu::Sampler,
+    source_layout: wgpu::BindGroupLayout,
+    draw_layout: wgpu::BindGroupLayout,
+    /// Clamp-to-edge, trilinear and anisotropic: for the splat and normal maps.
+    data_sampler: wgpu::Sampler,
+    /// The patch's triangles, by quarter.
+    patch: wgpu::Buffer,
     layers: Vec<GpuLayers>,
-    grids: Vec<GpuGrid>,
     /// The registered cells by id (ids are never reused, so a map, not a list).
-    cells: BTreeMap<TerrainCellId, GpuCell>,
-    draws: Vec<CellDraw>,
-    /// The cell each draw of the current frame shows.
-    drawn_cells: Vec<TerrainCellId>,
+    cells: BTreeMap<TerrainCellId, GpuSource>,
+    horizons: Vec<GpuSource>,
+    /// The frame's nodes, every batch's, in one buffer.
+    instances: StreamBuffer,
+    draws: Vec<BatchDraw>,
+    /// The batches of the current frame.
+    batches: Vec<TerrainBatch>,
 }
 
 impl TerrainRenderer {
@@ -75,9 +82,13 @@ impl TerrainRenderer {
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         globals_layout: &wgpu::BindGroupLayout,
-        object_layout: &wgpu::BindGroupLayout,
+        anisotropy: u16,
     ) -> Self {
-        let terrain_layout = terrain_layout(device);
+        let source_layout = source_layout(device);
+        let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terrain draw layout"),
+            entries: &[uniform_entry::<TerrainDrawUniform>(0)],
+        });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terrain shader"),
             source: wgpu::ShaderSource::Wgsl(TERRAIN_SHADER.into()),
@@ -86,8 +97,8 @@ impl TerrainRenderer {
             label: Some("terrain pipeline layout"),
             bind_group_layouts: &[
                 Some(globals_layout),
-                Some(&terrain_layout),
-                Some(object_layout),
+                Some(&source_layout),
+                Some(&draw_layout),
             ],
             immediate_size: 0,
         });
@@ -97,7 +108,7 @@ impl TerrainRenderer {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(TerrainVertex::LAYOUT)],
+                buffers: &[Some(TerrainNodeInstance::LAYOUT)],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -128,27 +139,45 @@ impl TerrainRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let splat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("splat map sampler"),
+        let data_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("terrain data sampler"),
             // the hardware clamps exactly at the texel edge, for free
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
-            // blend the 4 nearest weights: smooth transitions between layers
+            // blend the 4 nearest weights (smooth transitions between layers) and the two
+            // nearest mip levels (milestone 8, D3 (a)): far away a pixel covers many texels;
+            // anisotropic filtering, which wgpu allows only with all three filters linear,
+            // follows the long footprint of a pixel at grazing angles
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: anisotropy.clamp(1, 16),
             ..Default::default()
+        });
+        let patch = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("terrain patch"),
+            contents: bytemuck::cast_slice(&patch_indices()),
+            usage: wgpu::BufferUsages::INDEX,
         });
         Self {
             pipeline,
-            terrain_layout,
-            splat_sampler,
+            source_layout,
+            draw_layout,
+            data_sampler,
+            patch,
             layers: Vec::new(),
-            grids: Vec::new(),
             cells: BTreeMap::new(),
+            horizons: Vec::new(),
+            // about a thousand nodes before it grows
+            instances: StreamBuffer::new(
+                device,
+                "terrain nodes",
+                wgpu::BufferUsages::VERTEX,
+                1024 * size_of::<TerrainNodeInstance>() as u64,
+            ),
             draws: Vec::new(),
-            drawn_cells: Vec::new(),
+            batches: Vec::new(),
         }
     }
 
@@ -169,81 +198,86 @@ impl TerrainRenderer {
         });
     }
 
-    /// Uploads a grid's indices; its index in the list is its id's.
-    pub fn add_grid(&mut self, device: &wgpu::Device, id: TerrainGridId, indices: &[u32]) {
-        debug_assert_eq!(id.0 as usize, self.grids.len());
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("terrain grid {}", id.0)),
-            contents: bytemuck::cast_slice(indices),
-            usage: wgpu::BufferUsages::INDEX,
+    fn upload_source(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        source: &TerrainSourceData,
+        layers: TerrainLayersId,
+    ) -> GpuSource {
+        let texture =
+            |name: &str, data| GpuTexture::upload(device, queue, &format!("{label} {name}"), data);
+        let heights = texture("heights", &source.heights);
+        let splat_map = texture("splat map", &source.splat_map);
+        let normal_map = texture("normal map", &source.normal_map);
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(&TerrainUniform::new(source)),
+            usage: wgpu::BufferUsages::UNIFORM,
         });
-        self.grids.push(GpuGrid {
-            index_buffer,
-            index_count: indices.len() as u32,
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.source_layout,
+            entries: &[
+                view(0, &self.layers[layers.0 as usize].view),
+                view(1, &heights.view),
+                view(2, &splat_map.view),
+                view(3, &normal_map.view),
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.data_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+            ],
         });
+        GpuSource {
+            _heights: heights,
+            _splat_map: splat_map,
+            _normal_map: normal_map,
+            _uniform_buffer: uniform_buffer,
+            bind_group,
+        }
     }
 
-    /// Uploads a cell's own data, drawn with registered `layers` and `grid`.
+    /// Uploads a cell's own data, drawn with registered `layers`.
     pub fn add_cell(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         id: TerrainCellId,
-        cell: &TerrainCellData,
+        cell: &TerrainSourceData,
         layers: TerrainLayersId,
-        grid: TerrainGridId,
     ) {
-        let label = format!("terrain cell {}", id.0);
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("{label} vertices")),
-            contents: bytemuck::cast_slice(&cell.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let splat_map = GpuTexture::upload(
+        let source = self.upload_source(
             device,
             queue,
-            &format!("{label} splat map"),
-            &cell.splat_map,
+            &format!("terrain cell {}", id.0),
+            cell,
+            layers,
         );
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&label),
-            contents: bytemuck::bytes_of(&TerrainUniform::new(cell)),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(&label),
-            layout: &self.terrain_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.layers[layers.0 as usize].view,
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&splat_map.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.splat_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-            ],
-        });
-        self.cells.insert(
-            id,
-            GpuCell {
-                vertex_buffer,
-                grid,
-                _splat_map: splat_map,
-                _uniform_buffer: uniform_buffer,
-                bind_group,
-            },
-        );
+        self.cells.insert(id, source);
+    }
+
+    /// Uploads a horizon map; its index in the list is its id's.
+    pub fn add_horizon(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: TerrainHorizonId,
+        horizon: &TerrainSourceData,
+        layers: TerrainLayersId,
+    ) {
+        debug_assert_eq!(id.0 as usize, self.horizons.len());
+        let source = self.upload_source(device, queue, "horizon map", horizon, layers);
+        self.horizons.push(source);
     }
 
     /// Frees a cell's own data; `false` if it was not registered.
@@ -251,98 +285,118 @@ impl TerrainRenderer {
         self.cells.remove(&id).is_some()
     }
 
-    /// Uploads where each cell is drawn this frame, relative to the camera at `eye`.
+    fn source(&self, source: TerrainSource) -> Option<&GpuSource> {
+        match source {
+            TerrainSource::Cell(id) => self.cells.get(&id),
+            TerrainSource::Horizon(id) => self.horizons.get(id.0 as usize),
+        }
+    }
+
+    /// Uploads the frame's nodes and where each batch is, relative to the camera at `eye`.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        object_layout: &wgpu::BindGroupLayout,
-        cells: impl ExactSizeIterator<Item = (TerrainCellId, glam::Mat4)>,
-        eye: glam::Vec3,
+        frame: &TerrainFrame,
+        eye: Vec3,
     ) {
-        while self.draws.len() < cells.len() {
-            let label = format!("terrain draw {}", self.draws.len());
-            let uniform_buffer = uniform_buffer::<ObjectUniform>(device, &label);
+        let batches = frame.batches;
+        while self.draws.len() < batches.len() {
+            let label = format!("terrain batch {}", self.draws.len());
+            let uniform_buffer = uniform_buffer::<TerrainDrawUniform>(device, &label);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(&label),
-                layout: object_layout,
+                layout: &self.draw_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: uniform_buffer.as_entire_binding(),
                 }],
             });
-            self.draws.push(CellDraw {
+            self.draws.push(BatchDraw {
                 uniform_buffer,
                 bind_group,
             });
         }
-        self.drawn_cells.clear();
-        for ((cell, model), draw) in cells.zip(&self.draws) {
+        self.batches.clear();
+        let center = (frame.lod_center - eye).extend(if frame.tint_lod { 1.0 } else { 0.0 });
+        for (batch, draw) in batches.iter().zip(&self.draws) {
             // ids only come from registration and are never reused: an unknown one is a
             // removed cell still drawn, a bug
             assert!(
-                self.cells.contains_key(&cell),
-                "terrain instance of a removed or unregistered cell {cell:?}"
+                self.source(batch.source).is_some(),
+                "terrain batch of a removed or unregistered source {:?}",
+                batch.source
             );
-            let uniform = ObjectUniform::new(relative_to_eye(model, eye));
+            let uniform = TerrainDrawUniform {
+                corner: (batch.corner - eye).extend(0.0).to_array(),
+                lod_center: center.to_array(),
+            };
             queue.write_buffer(&draw.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
-            self.drawn_cells.push(cell);
+            self.batches.push(*batch);
         }
+        self.instances
+            .write(device, queue, bytemuck::cast_slice(frame.nodes));
     }
 
     /// Records the frame's terrain draws, with `globals` at group 0. Returns the draw
     /// calls and triangles.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, globals: &wgpu::BindGroup) -> (u32, u32) {
-        if self.drawn_cells.is_empty() {
+        if self.batches.is_empty() {
             return (0, 0);
         }
+        let instances = self.instances.buffer();
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, globals, &[]);
+        pass.set_index_buffer(self.patch.slice(..), wgpu::IndexFormat::Uint16);
+        pass.set_vertex_buffer(0, instances.slice(..));
         let (mut draws, mut triangles) = (0, 0);
-        let mut bound_grid = None;
-        for (draw, id) in self.draws.iter().zip(&self.drawn_cells) {
-            let cell = &self.cells[id];
-            let grid = &self.grids[cell.grid.0 as usize];
-            // the index buffer is shared: set only when it changes
-            if bound_grid != Some(cell.grid) {
-                pass.set_index_buffer(grid.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                bound_grid = Some(cell.grid);
-            }
-            pass.set_bind_group(1, &cell.bind_group, &[]);
+        for (batch, draw) in self.batches.iter().zip(&self.draws) {
+            let source = self.source(batch.source).expect("checked in prepare");
+            pass.set_bind_group(1, &source.bind_group, &[]);
             pass.set_bind_group(2, &draw.bind_group, &[]);
-            pass.set_vertex_buffer(0, cell.vertex_buffer.slice(..));
-            pass.draw_indexed(0..grid.index_count, 0, 0..1);
-            draws += 1;
-            triangles += grid.index_count / 3;
+            for ((first, count), indices) in [
+                (batch.whole, PATCH_INDEX_COUNT),
+                (batch.quarters, QUARTER_INDEX_COUNT),
+            ] {
+                if count > 0 {
+                    pass.draw_indexed(0..indices, 0, first..first + count);
+                    draws += 1;
+                    triangles += indices / 3 * count;
+                }
+            }
         }
         (draws, triangles)
     }
 }
 
-/// Group 1 of the terrain pipeline.
-fn terrain_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let texture = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
+/// Group 1 of the terrain pipeline: one source.
+fn source_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let texture = |binding, view_dimension, filterable, visibility| wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility,
         ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            sample_type: wgpu::TextureSampleType::Float { filterable },
             view_dimension,
             multisampled: false,
         },
         count: None,
     };
+    let (d2, fragment) = (wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("terrain layout"),
+        label: Some("terrain source layout"),
         entries: &[
-            texture(0, wgpu::TextureViewDimension::D2Array),
-            texture(1, wgpu::TextureViewDimension::D2),
+            texture(0, wgpu::TextureViewDimension::D2Array, true, fragment),
+            // R32Float: read texel by texel in the vertex stage, never filtered
+            texture(1, d2, false, wgpu::ShaderStages::VERTEX),
+            texture(2, d2, true, fragment),
+            texture(3, d2, true, fragment),
             wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                binding: 4,
+                visibility: fragment,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
-            uniform_entry::<TerrainUniform>(3),
+            uniform_entry::<TerrainUniform>(5),
         ],
     })
 }
@@ -418,12 +472,12 @@ mod tests {
     };
 
     #[test]
-    fn terrain_vertex_matches_the_shader_inputs() {
+    fn terrain_node_matches_the_shader_inputs() {
         assert_vertex_inputs_match(
             "terrain.wgsl",
             TERRAIN_SHADER,
             "vs_main",
-            TerrainVertex::LAYOUT.attributes,
+            TerrainNodeInstance::LAYOUT.attributes,
         );
     }
 
@@ -438,21 +492,24 @@ mod tests {
                 ("repeat_lengths", offset_of!(TerrainUniform, repeat_lengths)),
                 ("splat_scale", offset_of!(TerrainUniform, splat_scale)),
                 ("splat_offset", offset_of!(TerrainUniform, splat_offset)),
+                ("sample_spacing", offset_of!(TerrainUniform, sample_spacing)),
+                ("height_offset", offset_of!(TerrainUniform, height_offset)),
+                ("unused", offset_of!(TerrainUniform, unused)),
             ],
         );
     }
 
-    /// The cell's uniform is the objects' (group 2), and the globals are shared.
+    /// The batch's uniform (group 2), and the globals shared with the other pipelines.
     #[test]
-    fn terrain_cell_and_globals_layouts_match_wgsl() {
+    fn terrain_draw_and_globals_layouts_match_wgsl() {
         assert_layout_matches(
             "terrain.wgsl",
             TERRAIN_SHADER,
-            "Object",
-            size_of::<ObjectUniform>(),
+            "Draw",
+            size_of::<TerrainDrawUniform>(),
             &[
-                ("model", offset_of!(ObjectUniform, model)),
-                ("normal_matrix", offset_of!(ObjectUniform, normal_matrix)),
+                ("corner", offset_of!(TerrainDrawUniform, corner)),
+                ("lod_center", offset_of!(TerrainDrawUniform, lod_center)),
             ],
         );
         assert_layout_matches(

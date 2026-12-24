@@ -14,6 +14,8 @@ pub fn wgpu_format(format: TextureFormat) -> wgpu::TextureFormat {
     match format {
         TextureFormat::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         TextureFormat::Rgba8Linear => wgpu::TextureFormat::Rgba8Unorm,
+        TextureFormat::R32Float => wgpu::TextureFormat::R32Float,
+        TextureFormat::Rg8Snorm => wgpu::TextureFormat::Rg8Snorm,
     }
 }
 
@@ -85,7 +87,12 @@ mod tests {
     /// GPU format it maps to.
     #[test]
     fn formats_match_wgpu_blocks() {
-        for format in [TextureFormat::Rgba8Srgb, TextureFormat::Rgba8Linear] {
+        for format in [
+            TextureFormat::Rgba8Srgb,
+            TextureFormat::Rgba8Linear,
+            TextureFormat::R32Float,
+            TextureFormat::Rg8Snorm,
+        ] {
             let gpu = wgpu_format(format);
             assert_eq!(
                 gpu.block_dimensions(),

@@ -15,7 +15,7 @@ use crate::scene::ViewMode;
 pub const USAGE: &str = "\
 usage: rol-client                                  open the window
        rol-client --frames <N> --capture <file.bmp> [--character | --far | --overview]
-                  [--walk-to <x>,<z>] [--no-mipmaps]
+                  [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint]
                                                    render N frames offscreen (1/60 s each),
                                                    write the last one as BMP and exit;
                                                    without a view option, the main scene;
@@ -24,7 +24,9 @@ usage: rol-client                                  open the window
                                                    --overview at the terrain around the origin,
                                                    --walk-to tells the character to walk to
                                                    that point at frame 0,
-                                                   --no-mipmaps turns mipmaps off";
+                                                   --no-mipmaps turns mipmaps off,
+                                                   --lod-tint tints the terrain by level of
+                                                   detail (L in the window)";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
@@ -41,6 +43,8 @@ pub struct CaptureOptions {
     pub mipmaps: bool,
     /// `--walk-to <x>,<z>`: where the character walks from frame 0.
     pub walk_to: Option<Vec2>,
+    /// `true` with `--lod-tint`: the terrain tinted by level of detail (milestone 8).
+    pub lod_tint: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,8 +85,8 @@ impl fmt::Display for CliError {
             }
             Self::Incomplete => write!(
                 f,
-                "--character, --far, --overview, --walk-to and --no-mipmaps need --frames and \
-                 --capture, which go together"
+                "--character, --far, --overview, --walk-to, --no-mipmaps and --lod-tint need \
+                 --frames and --capture, which go together"
             ),
         }
     }
@@ -105,6 +109,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut views: Vec<(&'static str, ViewMode)> = Vec::new();
     let mut walk_to = None;
     let mut no_mipmaps = false;
+    let mut lod_tint = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str().unwrap_or_default() {
@@ -158,6 +163,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                 }
                 no_mipmaps = true;
             }
+            "--lod-tint" => {
+                if lod_tint {
+                    return Err(CliError::Repeated("--lod-tint"));
+                }
+                lod_tint = true;
+            }
             _ => return Err(CliError::UnknownOption(arg.to_string_lossy().into_owned())),
         }
     }
@@ -166,13 +177,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     }
     let view = views.first().map_or(ViewMode::Main, |&(_, view)| view);
     match (frames, path) {
-        (None, None) if views.is_empty() && walk_to.is_none() && !no_mipmaps => Ok(Mode::Window),
+        (None, None) if views.is_empty() && walk_to.is_none() && !no_mipmaps && !lod_tint => {
+            Ok(Mode::Window)
+        }
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
             frames,
             path,
             view,
             mipmaps: !no_mipmaps,
             walk_to,
+            lod_tint,
         })),
         _ => Err(CliError::Incomplete),
     }
@@ -233,6 +247,7 @@ mod tests {
             view: ViewMode::Main,
             mipmaps: true,
             walk_to: None,
+            lod_tint: false,
         });
         assert_eq!(
             parse_str("--frames 120 --capture out.bmp"),
@@ -339,6 +354,21 @@ mod tests {
         };
         assert!(!options.mipmaps);
         assert_eq!(options.view, ViewMode::Main);
+    }
+
+    /// Milestone 8: `--lod-tint` captures the terrain tinted by level of detail, as `L`
+    /// shows it in the window.
+    #[test]
+    fn lod_tint_tints_the_capture() {
+        let Ok(Mode::Capture(options)) = parse_str("--frames 1 --lod-tint --capture a.bmp") else {
+            panic!("expected a capture");
+        };
+        assert!(options.lod_tint && options.mipmaps);
+        assert_eq!(parse_str("--lod-tint"), Err(CliError::Incomplete));
+        assert_eq!(
+            parse_str("--frames 1 --lod-tint --lod-tint --capture a.bmp"),
+            Err(CliError::Repeated("--lod-tint"))
+        );
     }
 
     #[test]

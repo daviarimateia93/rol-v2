@@ -33,10 +33,11 @@ pub use mesh::{Bounds, MeshData, MeshId, transformed_bounds};
 #[cfg(test)]
 pub use material::Registry;
 pub use readback::OffscreenTarget;
-pub use renderer::{
-    Lighting, MeshInstance, RenderFrame, Renderer, TerrainInstance, TextureFiltering,
+pub use renderer::{Lighting, MeshInstance, RenderFrame, Renderer, TerrainFrame, TextureFiltering};
+pub use terrain::{
+    TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainNodeInstance,
+    TerrainSource,
 };
-pub use terrain::{TerrainCellId, TerrainGridId, TerrainLayersId};
 pub use texture::TextureData;
 // the background color, which the acceptance tests compare pixels against
 #[cfg(test)]

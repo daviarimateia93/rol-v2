@@ -45,7 +45,10 @@ use super::format::{
     Cell, EXACT_STEPS, FormatError, HeightStep, Reader, RegionManifest, SPLAT_CHANNELS,
     write_section,
 };
-use super::grid::{CellCoord, CellRect};
+use super::grid::{CellCoord, CellRect, RegionGrid};
+use super::heightmap::Heightmap;
+use super::pyramid::RangePyramid;
+use super::region::LoadedCells;
 
 /// The horizon map's format version this crate reads and writes.
 pub const HORIZON_FORMAT_VERSION: u32 = 1;
@@ -556,6 +559,90 @@ impl HorizonMap {
             .collect()
     }
 
+    /// The height of horizon sample `(x, z)`, extended in a straight line past the
+    /// region's edge (through the edge sample and the one inside it).
+    fn extended_height(&self, heights: &[f32], x: i64, z: i64) -> f32 {
+        let layout = self.layout();
+        let (last_x, last_z) = (
+            i64::from(layout.samples_x()) - 1,
+            i64::from(layout.samples_z()) - 1,
+        );
+        let line = |edge: f32, inside: f32| 2.0 * edge - inside;
+        if x < 0 {
+            line(
+                self.extended_height(heights, 0, z),
+                self.extended_height(heights, 1, z),
+            )
+        } else if x > last_x {
+            line(
+                self.extended_height(heights, last_x, z),
+                self.extended_height(heights, last_x - 1, z),
+            )
+        } else if z < 0 {
+            line(
+                self.extended_height(heights, x, 0),
+                self.extended_height(heights, x, 1),
+            )
+        } else if z > last_z {
+            line(
+                self.extended_height(heights, x, last_z),
+                self.extended_height(heights, x, last_z - 1),
+            )
+        } else {
+            heights[(z * (last_x + 1) + x) as usize]
+        }
+    }
+
+    /// The horizon map's ground, for cells `cell_spacing` meters between samples: one
+    /// heightmap per cell of the region (`squares_per_cell + 1` samples per side,
+    /// `stride x cell_spacing` meters apart), each with a one-sample border, its neighbors'
+    /// samples or, on the region's edge, the line through the edge sample and the one
+    /// inside extended (the central difference there is then the one-sided one). It
+    /// answers the ground queries and the raycast at the horizon map's resolution, and its
+    /// sample normals are identical on both sides of a cell's edge, as the cells' are.
+    pub fn ground(&self, cell_spacing: f32) -> LoadedCells {
+        let layout = self.layout();
+        let spacing = layout.spacing(cell_spacing);
+        let grid = RegionGrid {
+            extent: layout.extent,
+            cell_size: layout.squares_per_cell as f32 * spacing,
+        };
+        let heights = self.heights();
+        let side = layout.squares_per_cell + 1;
+        let mut ground = LoadedCells::new(grid);
+        for cell in layout.extent.cells() {
+            let (first_x, first_z) = layout.first_sample(cell);
+            let bordered = (-1..=i64::from(side))
+                .flat_map(|j| (-1..=i64::from(side)).map(move |i| (i, j)))
+                .map(|(i, j)| {
+                    self.extended_height(
+                        heights.as_slice(),
+                        i64::from(first_x) + i,
+                        i64::from(first_z) + j,
+                    )
+                })
+                .collect();
+            let map = Heightmap::with_border(side, spacing, grid.corner(cell), bordered)
+                .expect("a horizon map's heights are finite");
+            ground
+                .insert(cell, map)
+                .expect("each cell's heightmap is placed at its corner");
+        }
+        ground
+    }
+
+    /// The min/max pyramid of the horizon map's heights, a cell per leaf: the boxes of the
+    /// terrain drawn from it (its levels from 3 up, a cell and larger).
+    pub fn pyramid(&self) -> RangePyramid {
+        let layout = self.layout();
+        RangePyramid::new(
+            layout.samples_x(),
+            layout.samples_z(),
+            &self.heights(),
+            layout.squares_per_cell,
+        )
+    }
+
     /// The horizon map's file.
     pub fn encode(&self) -> Vec<u8> {
         let mut out =
@@ -955,6 +1042,58 @@ mod tests {
             .expect_err("no splat")
             .to_string();
         assert!(message.contains("no splat map"), "{message}");
+    }
+
+    /// The horizon map's ground answers on its samples, its edge normals are the same in
+    /// both cells sharing an edge, and on the region's edge the normal is the one-sided
+    /// difference's.
+    #[test]
+    fn the_horizon_maps_ground_answers_on_its_samples() {
+        let map = region();
+        let ground = map.ground(1.0);
+        let layout = map.layout();
+        assert_eq!(ground.len(), 6);
+        assert_eq!(ground.grid().cell_size, 16.0);
+        let heights = map.heights();
+        for z in 0..layout.samples_z() {
+            for x in 0..layout.samples_x() {
+                let (wx, wz) = horizon_world(x, z);
+                let found = ground.height(wx as f32, wz as f32);
+                let at = (z * layout.samples_x() + x) as usize;
+                assert_eq!(found, Some(heights[at]), "sample ({x}, {z})");
+            }
+        }
+        // the edge between cells (-1, -1) and (0, -1): the same normal on both sides
+        let left = ground.get(CellCoord::new(-1, -1)).expect("loaded");
+        let right = ground.get(CellCoord::new(0, -1)).expect("loaded");
+        for j in 0..5 {
+            assert_eq!(
+                left.sample_normal(4, j),
+                right.sample_normal(0, j),
+                "row {j}"
+            );
+        }
+        // the region's -x edge: the one-sided difference
+        let h = |x: u32, z: u32| heights[(z * layout.samples_x() + x) as usize];
+        let one_sided = (h(1, 2) - h(0, 2)) / 4.0;
+        let normal = left.sample_normal(0, 2);
+        assert!(
+            (-normal.x / normal.y - one_sided).abs() < 1e-4,
+            "{normal} against a slope of {one_sided}"
+        );
+    }
+
+    #[test]
+    fn the_horizon_maps_pyramid_has_a_cell_per_leaf() {
+        let map = region();
+        let pyramid = map.pyramid();
+        assert_eq!(pyramid.blocks(0), (3, 2));
+        let cell = map
+            .ground(1.0)
+            .get(CellCoord::new(0, -1))
+            .expect("loaded")
+            .height_range();
+        assert_eq!(pyramid.range(0, 1, 0), Some(cell));
     }
 
     #[test]

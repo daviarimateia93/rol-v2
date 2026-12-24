@@ -10,10 +10,12 @@
 //!    and unloads what it drops: a loaded cell leaves the ground and the renderer, a cell
 //!    still loading is **discarded** when it arrives;
 //! 2. sends each wanted cell to the **loader** (a pool of threads reading its file,
-//!    decoding it and building its vertices), never twice;
+//!    decoding it and building its textures and its min/max pyramid), never twice;
 //! 3. collects the cells that finished **without waiting** (`try_recv`); a cell that failed
 //!    to load, or whose thread panicked, is logged with an error naming its file and has
-//!    **no ground** (D14): treated as not loaded, drawn as missing;
+//!    **no ground** (D14): treated as not loaded, and drawn from the horizon map like any
+//!    cell not loaded (milestone 8, D15 (a): the horizon map is real data, not invented
+//!    ground);
 //! 4. places the finished cells in the ground **by priority** (distance to the center,
 //!    then coordinates; never in the order they arrived, which depends on the threads) at
 //!    most the **upload cap** per frame, under the **memory budget** (D6): when the next
@@ -23,9 +25,10 @@
 //! The prepare registers the cells placed this frame with the renderer and frees the GPU
 //! data of the cells unloaded, so a cell is drawn from the frame its ground appears.
 //!
-//! A cell's two products are kept apart (expert review on D5): its **ground** (the
-//! heightmap the queries answer from) and its **drawn data** (what the renderer uploads),
-//! since milestone 8 loads them at different radii.
+//! A cell's products are kept apart (expert review on D5): its **ground** (the heightmap
+//! the queries answer from), its **drawn data** (what the renderer uploads) and its
+//! **bounds** (the min/max pyramid the terrain's level of detail selects with). One ring
+//! serves them all (milestone 8: the horizon map draws everything beyond it).
 //!
 //! Before the first frame the whole ring around the spawn is loaded on the same path,
 //! waiting and with no cap ([`Streamer::load_ring_now`]). In the verification mode (D10)
@@ -42,16 +45,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use glam::Vec2;
-use rol_world::{CellCoord, Heightmap, LoadedCells, RegionGrid, RegionManifest, Ring, priority};
+use rol_world::{
+    CellCoord, Heightmap, LoadedCells, RangePyramid, RegionGrid, RegionManifest, Ring, priority,
+};
 
 pub use pool::{Finished, Polled, Pool};
 
 use super::cooked::read_cell;
-use crate::render::terrain::{LAYER_COUNT, TerrainCellData};
-use crate::render::texture::TextureFormat;
-use crate::render::{Registrar, TerrainCellId, TerrainGridId, TerrainLayersId, TextureData};
+use crate::render::terrain::{LAYER_COUNT, TerrainSourceData};
+use crate::render::{Registrar, TerrainCellId, TerrainLayersId};
 use crate::scene::CellShown;
-use crate::scene::terrain::terrain_vertices;
+use crate::scene::terrain::{cell_pyramid, cell_source};
 
 /// The rings of D5: load within 500 m of the character, unload beyond 600 m.
 pub const RING: Ring = Ring {
@@ -60,19 +64,21 @@ pub const RING: Ring = Ring {
 };
 /// The terrain cells' GPU memory budget (D6 (a)): 64 MiB of logical bytes uploaded.
 pub const BUDGET: u64 = 64 << 20;
-/// Cells registered with the renderer per frame at most (D7 (i)): one cell, about 1.76 MiB
-/// uploaded. A constant the pull request measures.
+/// Cells registered with the renderer per frame at most (D7 (i)): one cell, about 0.76 MiB
+/// uploaded since milestone 8. A constant the pull request measures.
 pub const UPLOAD_CAP: usize = 1;
 /// Loader threads.
 pub const LOADER_THREADS: usize = 2;
 
-/// What a cell becomes once loaded: its ground and its drawn data, kept apart.
+/// What a cell becomes once loaded: its ground, its drawn data and its bounds, kept apart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellProducts {
     /// Its heights, for the ground queries.
     pub ground: Heightmap,
     /// What the renderer uploads.
-    pub drawn: TerrainCellData,
+    pub drawn: TerrainSourceData,
+    /// Its min/max pyramid, for the terrain's level of detail.
+    pub bounds: RangePyramid,
 }
 
 /// A cell that could not be loaded, naming its file and why.
@@ -134,19 +140,19 @@ impl CellSource for CookedCells {
         let ground = read
             .heightmap(self.manifest.spacing, corner)
             .map_err(|reason| error(reason.to_string()))?;
-        let side = self.manifest.samples_per_side;
         let splat = read
             .take_splat()
             .ok_or_else(|| error("the cell has no splat map to draw it with".to_owned()))?;
-        let splat_map = TextureData::single_level(side, side, TextureFormat::Rgba8Linear, splat)
-            .map_err(|reason| error(reason.to_string()))?;
+        let drawn = cell_source(
+            &read.bordered_heights(),
+            &ground,
+            splat,
+            self.repeat_lengths,
+        )
+        .map_err(|reason| error(reason.to_string()))?;
         Ok(CellProducts {
-            drawn: TerrainCellData {
-                vertices: terrain_vertices(&ground),
-                splat_map,
-                repeat_lengths: self.repeat_lengths,
-                sample_spacing: self.manifest.spacing,
-            },
+            drawn,
+            bounds: cell_pyramid(&ground),
             ground,
         })
     }
@@ -223,12 +229,14 @@ enum CellState {
     Ready(Box<CellProducts>),
     /// In the ground since this frame's update; its drawn data waits for the prepare phase.
     Placed {
-        drawn: Box<TerrainCellData>,
+        drawn: Box<TerrainSourceData>,
         bytes: u64,
+        bounds: RangePyramid,
     },
     Loaded {
         id: TerrainCellId,
         bytes: u64,
+        bounds: RangePyramid,
     },
     /// Could not be loaded: no ground. Not asked for again until it leaves the ring. The
     /// error is logged when the cell fails and kept here for the tests to check.
@@ -277,7 +285,6 @@ pub struct Streamer<L: Loader> {
     grid: RegionGrid,
     settings: StreamingSettings,
     layers: TerrainLayersId,
-    grid_id: TerrainGridId,
     cells: BTreeMap<CellCoord, CellState>,
     /// The GPU bytes of the cells placed or loaded: what the renderer holds after the next
     /// prepare.
@@ -288,21 +295,19 @@ pub struct Streamer<L: Loader> {
 }
 
 impl<L: Loader> Streamer<L> {
-    /// Streams `grid`'s cells through `loader`, registering them drawn with `layers` and
-    /// `grid_id` (registered before).
+    /// Streams `grid`'s cells through `loader`, registering them drawn with `layers`
+    /// (registered before).
     pub fn new(
         loader: L,
         grid: RegionGrid,
         settings: StreamingSettings,
         layers: TerrainLayersId,
-        grid_id: TerrainGridId,
     ) -> Self {
         Self {
             loader,
             grid,
             settings,
             layers,
-            grid_id,
             cells: BTreeMap::new(),
             memory: 0,
             removals: Vec::new(),
@@ -348,9 +353,15 @@ impl<L: Loader> Streamer<L> {
             .map(|(&cell, _)| cell)
             .collect();
         for cell in placed {
-            if let Some(CellState::Placed { drawn, bytes }) = self.cells.remove(&cell) {
-                let id = registrar.add_terrain_cell(&drawn, self.layers, self.grid_id);
-                self.cells.insert(cell, CellState::Loaded { id, bytes });
+            if let Some(CellState::Placed {
+                drawn,
+                bytes,
+                bounds,
+            }) = self.cells.remove(&cell)
+            {
+                let id = registrar.add_terrain_cell(&drawn, self.layers);
+                self.cells
+                    .insert(cell, CellState::Loaded { id, bytes, bounds });
             }
         }
     }
@@ -432,7 +443,7 @@ impl<L: Loader> Streamer<L> {
     /// Memory is freed, so the cells that did not fit are asked for again.
     fn unload(&mut self, cell: CellCoord, ground: &mut LoadedCells) {
         let bytes = match self.cells.remove(&cell) {
-            Some(CellState::Loaded { id, bytes }) => {
+            Some(CellState::Loaded { id, bytes, .. }) => {
                 self.removals.push(id);
                 bytes
             }
@@ -535,7 +546,11 @@ impl<L: Loader> Streamer<L> {
                 }
             }
         }
-        let CellProducts { ground: map, drawn } = *products;
+        let CellProducts {
+            ground: map,
+            drawn,
+            bounds,
+        } = *products;
         if let Err(error) = ground.insert(cell, map) {
             let error = CellLoadError {
                 cell,
@@ -552,17 +567,29 @@ impl<L: Loader> Streamer<L> {
             CellState::Placed {
                 drawn: Box::new(drawn),
                 bytes,
+                bounds,
             },
         );
     }
 
     /// The loaded cells and their renderer ids, by coordinate (after the prepare, every cell
     /// with ground).
+    #[cfg(test)]
     pub fn loaded(&self) -> impl Iterator<Item = (CellCoord, TerrainCellId)> + '_ {
         self.cells.iter().filter_map(|(&cell, state)| match state {
             CellState::Loaded { id, .. } => Some((cell, *id)),
             _ => None,
         })
+    }
+
+    /// A loaded cell's renderer id and min/max pyramid, or `None` when it is not loaded (or
+    /// only placed, its drawn data not registered yet): what the terrain's level of detail
+    /// reads.
+    pub fn cell(&self, cell: CellCoord) -> Option<(TerrainCellId, &RangePyramid)> {
+        match self.cells.get(&cell)? {
+            CellState::Loaded { id, bounds, .. } => Some((*id, bounds)),
+            _ => None,
+        }
     }
 
     /// The cells to outline (`C`): loaded, or on their way (loading or arrived).
