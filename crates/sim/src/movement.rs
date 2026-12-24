@@ -7,7 +7,7 @@
 //! one tick's move before them (docs/DESIGN.md, section 4).
 
 use glam::{Vec2, Vec3};
-use rol_world::Heightmap;
+use rol_world::Ground;
 
 use crate::tick::TICKS_PER_SECOND;
 
@@ -44,15 +44,16 @@ pub struct Movement {
 
 /// The ground at a point, as the walking rule sees it.
 #[derive(Debug, Clone, Copy)]
-struct Ground {
+struct GroundPoint {
     height: f32,
     gradient: Vec2,
 }
 
-/// The ground at `(x, z)`, or `None` outside it. Every query the walking rule makes goes
-/// through here, so milestone 7 swaps the single cell for a region-level query in one place.
-fn ground_at(ground: &Heightmap, point: Vec2) -> Option<Ground> {
-    Some(Ground {
+/// The ground at `(x, z)`, or `None` where there is none (outside the ground, or in a cell
+/// of a region that is not loaded, milestone 7). Every query the walking rule makes goes
+/// through here; `ground` is one heightmap or the loaded cells of a region.
+fn ground_at(ground: &(impl Ground + ?Sized), point: Vec2) -> Option<GroundPoint> {
+    Some(GroundPoint {
         height: ground.height(point.x, point.y)?,
         gradient: ground.gradient(point.x, point.y)?,
     })
@@ -63,7 +64,7 @@ fn ground_at(ground: &Heightmap, point: Vec2) -> Option<Ground> {
 /// ways. A character already on steep ground (a spawn, a teleport, a knockback, an edited
 /// terrain) may move only where it does not climb, so it can always get off but never
 /// further up (milestone 6, D8 (c)).
-fn may_enter(from: Ground, to: Ground) -> bool {
+fn may_enter(from: GroundPoint, to: GroundPoint) -> bool {
     if is_walkable(to.gradient) {
         true
     } else if is_walkable(from.gradient) {
@@ -75,14 +76,14 @@ fn may_enter(from: Ground, to: Ground) -> bool {
 
 impl Movement {
     /// A character standing still on the ground at `(x, z)` with this speed, or `None` if
-    /// the point is outside the ground.
+    /// there is no ground there.
     ///
     /// # Panics
     ///
     /// If `speed` is not a positive, finite number of meters per second (a programming
     /// error: speeds come from the game's constants). Once speeds come from data tables
     /// (milestone 17), a bad one is bad data and becomes a `Result` instead.
-    pub fn standing(ground: &Heightmap, at: Vec2, speed: f32) -> Option<Self> {
+    pub fn standing(ground: &(impl Ground + ?Sized), at: Vec2, speed: f32) -> Option<Self> {
         assert!(
             speed.is_finite() && speed > 0.0,
             "a speed must be a positive number of meters per second, got {speed}"
@@ -130,9 +131,10 @@ impl Movement {
     /// The state one tick later. Without a goal nothing changes. Otherwise it moves in a
     /// straight line towards the goal, the same distance (speed times the tick) in every
     /// direction, and stops exactly on the goal when it is no further than one tick's move.
-    /// A tick that would end outside the ground, or on ground it may not enter (see
-    /// [`is_walkable`]), does not move it and clears its goal: it stops where it is.
-    pub fn step(self, ground: &Heightmap) -> Self {
+    /// A tick that would end where there is no ground (outside it, or in a cell of a region
+    /// that is not loaded), or on ground it may not enter (see [`is_walkable`]), does not
+    /// move it and clears its goal: it stops where it is.
+    pub fn step(self, ground: &(impl Ground + ?Sized)) -> Self {
         let Some(goal) = self.move_goal else {
             return self;
         };
@@ -171,8 +173,10 @@ impl Movement {
 
 #[cfg(test)]
 mod tests {
+    use rol_world::{CellCoord, Heightmap};
+
     use super::*;
-    use crate::test_ground::{from_function, ramp};
+    use crate::test_ground::{Hash, cut_into_cells, from_function, ramp, random_ground};
 
     /// One tick's move at the player's speed: 5 m/s / 20 = 0.25 m, exact in binary.
     const STRIDE: f32 = 0.25;
@@ -340,5 +344,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Milestone 7: a seeded walk crossing cell borders over a 2 x 2 region gives exactly
+    /// the same states, tick by tick and bit for bit, as over one heightmap holding the same
+    /// samples (cornered at (0, 0), where a cell's local coordinates are exact).
+    #[test]
+    fn walking_across_borders_gives_the_same_states_as_one_heightmap() {
+        let uncut = random_ground(97, 31);
+        let cells = cut_into_cells(&uncut, 48);
+        let mut hash = Hash::new(5);
+        let start = Vec2::new(47.5, 49.25);
+        let (mut one, mut region) = (
+            Movement::standing(&uncut, start, PLAYER_SPEED).expect("on the ground"),
+            Movement::standing(&cells, start, PLAYER_SPEED).expect("on the ground"),
+        );
+        assert_eq!(one, region);
+        let (mut crossings, mut ticks) = (0, 0);
+        for _ in 0..60 {
+            let goal = Vec2::new(hash.next_f32() * 96.0, hash.next_f32() * 96.0);
+            one = one.walk_to(goal);
+            region = region.walk_to(goal);
+            while one.is_walking() && ticks < 20_000 {
+                let before = one.position();
+                one = one.step(&uncut);
+                region = region.step(&cells);
+                ticks += 1;
+                let bits = |m: &Movement| m.position().to_array().map(f32::to_bits);
+                assert_eq!(bits(&one), bits(&region), "tick {ticks}");
+                assert_eq!(one.move_goal(), region.move_goal(), "tick {ticks}");
+                let after = one.position();
+                let side = |v: f32| v >= 48.0;
+                if side(before.x) != side(after.x) || side(before.z) != side(after.z) {
+                    crossings += 1;
+                }
+            }
+        }
+        assert!(crossings >= 10, "only {crossings} border crossings");
+        assert!(region.is_walking() || ticks > 1000);
+    }
+
+    /// A tick that would end in a cell that is not loaded does not move the character and
+    /// clears its goal, as at the edge of the ground.
+    #[test]
+    fn a_walk_into_a_cell_not_loaded_stops_with_its_goal_cleared() {
+        let uncut = from_function(65, Vec2::ZERO, |_, _| 0.0);
+        let mut cells = cut_into_cells(&uncut, 32);
+        cells.remove(CellCoord::new(1, 0));
+        let walking = Movement::standing(&cells, Vec2::new(20.0, 7.0), PLAYER_SPEED)
+            .expect("on the ground")
+            .walk_to(Vec2::new(50.0, 7.0));
+        let mut movement = walking;
+        let mut ticks = 0;
+        while movement.is_walking() {
+            movement = movement.step(&cells);
+            ticks += 1;
+        }
+        // 48 ticks of 0.25 m reach x = 32, the last point of cell (0, 0) before the border
+        // (on the border itself the point belongs to cell (1, 0), not loaded)
+        assert_eq!(movement.move_goal(), None);
+        assert!(movement.position().x < 32.0, "{}", movement.position());
+        assert!(
+            movement.position().x >= 32.0 - 0.25,
+            "{}",
+            movement.position()
+        );
+        assert!(ticks < 60);
     }
 }

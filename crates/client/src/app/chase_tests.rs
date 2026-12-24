@@ -1,18 +1,26 @@
-//! The character and its chase camera over the real test cell: the committed heightmap,
-//! read as milestone 5's tests read it (only `app` opens files, so these tests live here).
+//! The character and its chase camera over the real test region: the cooked cells around
+//! the origin, read as the game reads them (only `app` opens files, so these tests live
+//! here). Changed by design (milestone 7): milestone 6's test cell became the four cells
+//! around the origin, so the camera's rays cross cell borders too.
 
 use std::f32::consts::TAU;
 
 use glam::Vec3;
+use rol_world::{CellCoord, CellRect, LoadedCells};
 
-use super::assets::{asset_root, load_heightmap};
+use super::cooked::tests::cooked_ground;
 use super::generated_terrain::FLAT_RADIUS;
-use super::generated_textures::hash;
+use super::noise::hash;
+use crate::scene::ChaseCamera;
 use crate::scene::camera::{
     CHASE_GROUND_MARGIN, CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, MAX_PITCH,
 };
 use crate::scene::character::{AIM_HEIGHT, CHARACTER_RADIUS, SPAWN};
-use crate::scene::{ChaseCamera, TerrainDescription};
+
+/// The four cells around the origin.
+fn central_ground() -> LoadedCells {
+    cooked_ground(CellRect::new(CellCoord::new(-1, -1), 2, 2))
+}
 
 /// The near plane's distance from the eye (`render::Viewpoint`'s projection).
 const NEAR: f32 = 0.1;
@@ -22,19 +30,18 @@ fn uniform(index: u32, seed: u32) -> f32 {
     (hash(index, 0, seed) >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// For many seeded positions, yaws, pitches and wanted distances over the test cell: the
-/// eye is never below the ground plus the margin where it is over the cell, the ray from
-/// the aim point to the eye meets no ground, and the aim point projects to the image's
-/// center.
+/// For many seeded positions, yaws, pitches and wanted distances over the four cells around
+/// the origin: the eye is never below the ground plus the margin where it is over them, the
+/// ray from the aim point to the eye meets no ground, and the aim point projects to the
+/// image's center.
 #[test]
-fn the_chase_camera_keeps_out_of_the_test_cell_and_centered_on_the_character() {
-    let ground = load_heightmap(&asset_root(), &TerrainDescription::test_cell())
-        .expect("the committed heightmap loads");
+fn the_chase_camera_keeps_out_of_the_region_and_centered_on_the_character() {
+    let ground = central_ground();
     let (mut pulled_in, mut checked_center) = (0, 0);
     for index in 0..3000 {
-        let x = -126.0 + 252.0 * uniform(index, 1);
-        let z = -126.0 + 252.0 * uniform(index, 2);
-        let feet = ground.height(x, z).expect("inside the cell");
+        let x = -250.0 + 500.0 * uniform(index, 1);
+        let z = -250.0 + 500.0 * uniform(index, 2);
+        let feet = ground.height(x, z).expect("inside the cells");
         let aim = Vec3::new(x, feet + AIM_HEIGHT, z);
         let mut chase = ChaseCamera::default();
         chase.orbit.yaw = TAU * uniform(index, 3);
@@ -83,13 +90,11 @@ fn the_chase_camera_keeps_out_of_the_test_cell_and_centered_on_the_character() {
     );
 }
 
-/// The spawn point is on the test cell's flat area at height 0: the committed heightmap is
-/// exactly 0 and flat under the whole capsule, which stands inside the generator's flat
-/// radius.
+/// The spawn point is on the region's flat area at height 0: the cooked cells are exactly 0
+/// and flat under the whole capsule, which stands inside the generator's flat radius.
 #[test]
-fn the_spawn_point_is_on_the_flat_area_of_the_test_cell() {
-    let ground = load_heightmap(&asset_root(), &TerrainDescription::test_cell())
-        .expect("the committed heightmap loads");
+fn the_spawn_point_is_on_the_flat_area_of_the_region() {
+    let ground = central_ground();
     assert!(SPAWN.length() + CHARACTER_RADIUS < FLAT_RADIUS);
     for dx in [-CHARACTER_RADIUS, 0.0, CHARACTER_RADIUS] {
         for dz in [-CHARACTER_RADIUS, 0.0, CHARACTER_RADIUS] {

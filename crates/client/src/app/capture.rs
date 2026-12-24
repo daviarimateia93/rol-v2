@@ -12,6 +12,7 @@ use glam::Vec2;
 
 use super::cli::CaptureOptions;
 use super::session::Session;
+use super::streaming::StreamingReport;
 use crate::render::{GpuContext, Image, OffscreenTarget};
 use crate::scene::{ChaseCamera, OrbitCamera, Scene, ViewMode};
 
@@ -41,6 +42,8 @@ pub struct Capture {
     /// The rectangle (top-left, bottom-right, pixels) covered by the debug text.
     pub text_bounds: Option<(glam::Vec2, glam::Vec2)>,
     pub text_scale: u32,
+    /// The cells loaded and loading at the last frame.
+    pub streaming: StreamingReport,
 }
 
 /// What a capture shows.
@@ -52,7 +55,7 @@ pub struct Setup {
     /// Where the character is told to walk at frame 0 (x, z), if anywhere.
     pub walk_to: Option<Vec2>,
     /// The chase camera's pitch from frame 0, instead of its default (30°): the acceptance
-    /// test of the hill looks from lower down, since the test cell has no hill steep
+    /// test of the hill looks from lower down, since the test region has no hill steep
     /// enough to come between the character and a camera looking down at 30°.
     pub chase_pitch: Option<f32>,
 }
@@ -91,7 +94,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         width,
         height,
         CAPTURE_TEXT_SCALE,
-    );
+    )?;
     session.cameras.view = setup.view;
     session.mipmaps = setup.mipmaps;
     session.make_reproducible();
@@ -123,6 +126,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         chase: session.cameras.character,
         text_bounds: session.text_bounds(),
         text_scale: CAPTURE_TEXT_SCALE,
+        streaming: session.streaming(),
     })
 }
 

@@ -1,6 +1,6 @@
-//! GPU acceptance tests of milestones 3 to 6 (docs/milestones/03-groundwork-tools.md,
+//! GPU acceptance tests of milestones 3 to 7 (docs/milestones/03-groundwork-tools.md,
 //! docs/milestones/04-textures-materials.md, docs/milestones/05-terrain-one-cell.md,
-//! docs/milestones/06-walking-terrain.md).
+//! docs/milestones/06-walking-terrain.md, docs/milestones/07-streaming-cells-rings.md).
 //!
 //! Each test renders the scene offscreen at a fixed frame and size (the same
 //! function as the verification mode), then checks pixels at positions found by
@@ -17,11 +17,18 @@
 //!
 //! Milestone 6's tests walk the character to a point with a scripted walk (`--walk-to`'s
 //! path) and look at it from the chase camera.
+//!
+//! Since milestone 7 the ground is the region's loaded cells (changed by design: the queries
+//! the tests ask are the region's), streamed around the character; a capture waits for
+//! every cell in flight, so it stays the same every run. The terrain tests look at the area
+//! of milestone 5's test cell, around the origin, where four cells meet.
 
 use glam::{Mat4, Vec2, Vec3};
 
-use crate::app::assets::{asset_root, load_splat_map};
+use rol_world::{CellCoord, CellLookup};
+
 use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Setup, render, render_frames};
+use crate::app::cooked::tests::cooked_cell;
 use crate::app::generated_textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
@@ -803,40 +810,57 @@ impl Capture {
     }
 }
 
-/// Points of the test cell where one layer has nearly all the weight: height samples
-/// whose own and 8 neighbors' splat weights give `layer` at least 95%, so the filtered
-/// splat map gives it that much all around. With each, its pixel in the overview, when
-/// that pixel shows the point (the ray through it meets the ground within 0.7 m) and
-/// nothing else is drawn over it.
+/// The cells around the origin, where milestone 5's test cell was.
+const CENTRAL_CELLS: [CellCoord; 4] = [
+    CellCoord::new(-1, -1),
+    CellCoord::new(0, -1),
+    CellCoord::new(-1, 0),
+    CellCoord::new(0, 0),
+];
+
+/// Points of milestone 5's test cell area (128 m around the origin) where one layer has
+/// nearly all the weight: height samples whose own and 8 neighbors' splat weights give
+/// `layer` at least 95%, so the filtered splat map gives it that much all around. With
+/// each, its pixel in the overview, when that pixel shows the point (the ray through it
+/// meets the ground within 0.7 m) and nothing else is drawn over it.
 fn single_layer_pixels(capture: &Capture, layer: usize) -> Vec<(Vec3, Vec2)> {
-    let splat_map = load_splat_map(&asset_root(), &capture.scene.terrain)
-        .expect("the committed splat map loads");
-    let texels = &splat_map.levels[0];
-    let weight = |i: u32, j: u32| {
-        f32::from(texels[((j * SAMPLES_PER_SIDE + i) * 4) as usize + layer]) / 255.0
-    };
     let excluded = object_rectangles(capture);
-    let ground = &capture.scene.ground;
     let mut found = Vec::new();
-    for j in (1..SAMPLES_PER_SIDE - 1).step_by(2) {
-        for i in (1..SAMPLES_PER_SIDE - 1).step_by(2) {
-            let single = (j - 1..=j + 1).all(|nj| (i - 1..=i + 1).all(|ni| weight(ni, nj) >= 0.95));
-            if !single {
-                continue;
-            }
-            let point = ground.sample_position(i, j);
-            let Some(pixel) = capture.project(point) else {
-                continue;
-            };
-            let pixel = pixel.floor() + 0.5;
-            if capture.under_text(pixel) || inside_any(&excluded, pixel) {
-                continue;
-            }
-            let shows_it = capture
-                .ground_at_pixel(pixel)
-                .is_some_and(|seen| Vec2::new(seen.x - point.x, seen.z - point.z).length() < 0.7);
-            if shows_it {
-                found.push((point, pixel));
+    for coord in CENTRAL_CELLS {
+        let map = capture
+            .scene
+            .ground
+            .get(coord)
+            .expect("the cells around the origin are loaded");
+        let cell = cooked_cell(coord);
+        let texels = cell.splat().expect("the cell has a splat map");
+        let weight = |i: u32, j: u32| {
+            f32::from(texels[((j * SAMPLES_PER_SIDE + i) * 4) as usize + layer]) / 255.0
+        };
+        for j in (1..SAMPLES_PER_SIDE - 1).step_by(2) {
+            for i in (1..SAMPLES_PER_SIDE - 1).step_by(2) {
+                let point = map.sample_position(i, j);
+                if point.x.abs() > 128.0 || point.z.abs() > 128.0 {
+                    continue;
+                }
+                let single =
+                    (j - 1..=j + 1).all(|nj| (i - 1..=i + 1).all(|ni| weight(ni, nj) >= 0.95));
+                if !single {
+                    continue;
+                }
+                let Some(pixel) = capture.project(point) else {
+                    continue;
+                };
+                let pixel = pixel.floor() + 0.5;
+                if capture.under_text(pixel) || inside_any(&excluded, pixel) {
+                    continue;
+                }
+                let shows_it = capture.ground_at_pixel(pixel).is_some_and(|seen| {
+                    Vec2::new(seen.x - point.x, seen.z - point.z).length() < 0.7
+                });
+                if shows_it {
+                    found.push((point, pixel));
+                }
             }
         }
     }
@@ -1008,11 +1032,14 @@ fn acceptance_terrain_is_lit_by_its_normals() {
 /// A point on a slope of the test cell (about 22°) that the character reaches from its
 /// spawn point in a straight line, in 46 ticks.
 const SLOPE_GOAL: Vec2 = Vec2::new(12.0, 24.0);
-/// A point of the test cell where a hill lies between the character and the chase camera
-/// at its default yaw and distance, looking down at 20°; reached in 204 ticks. The
-/// default 30° looks down too steeply for any hill of the test cell to come in between.
+/// A point near the origin where a hill lies between the character and the chase camera
+/// at its default yaw and distance, looking down at 17°; reached in 204 ticks. The
+/// default 30° looks down too steeply for any hill there to come in between. Changed by
+/// design (milestone 7): the region's hills keep their places but are 8% lower (one
+/// constant slope factor, 0.7, instead of the test cell's 0.764), so the camera looks from
+/// 17° instead of milestone 6's 20°.
 const BEHIND_THE_HILL: Vec2 = Vec2::new(-34.0, -14.0);
-const HILL_PITCH: f32 = 0.35;
+const HILL_PITCH: f32 = 0.3;
 
 /// The character view after `frames` frames of a walk to `goal` that started at frame 0.
 fn capture_walk(frames: u32, goal: Vec2, chase_pitch: Option<f32>) -> Capture {
@@ -1147,5 +1174,143 @@ fn acceptance_chase_camera_sees_past_the_hill() {
     assert!(
         looks_like_the_capsule(color),
         "the center shows {color}, not the capsule"
+    );
+}
+
+// Milestone 7: streaming cells in rings.
+
+/// Seen from the overview, where four cells meet at the origin: every pixel along the
+/// projected borders x = 0 and z = 0 that shows the border (its ray meets the ground there,
+/// both sides loaded, no test object or text over it) has the terrain's color, not pulled
+/// towards the background compared with its neighbors off the border. A crack covering one
+/// of the four MSAA samples blends about 25% of the background in; the existing "distance <
+/// 0.01 from the background" check would miss it.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_cells_meet_without_cracks() {
+    let capture = capture(ViewMode::Overview);
+    let ground = &capture.scene.ground;
+    let background = background();
+    let excluded = object_rectangles(&capture);
+    let loaded = |x: f32, z: f32| matches!(ground.locate(x, z), CellLookup::Loaded(_));
+    let (mut checked, mut worst) = (0, (0.0_f32, Vec2::ZERO));
+    let mut cracks = Vec::new();
+    for along_z in [true, false] {
+        for k in 0..=1920 {
+            let t = -480.0 + k as f32 * 0.5;
+            let (x, z) = if along_z { (0.0, t) } else { (t, 0.0) };
+            let across = if along_z { Vec2::X } else { Vec2::Y };
+            let (low, high) = (Vec2::new(x, z) - across, Vec2::new(x, z) + across);
+            if !loaded(low.x, low.y) || !loaded(high.x, high.y) {
+                continue;
+            }
+            let Some(height) = ground.height(x, z) else {
+                continue;
+            };
+            let point = Vec3::new(x, height, z);
+            let Some(pixel) = capture.project(point) else {
+                continue;
+            };
+            let pixel = pixel.floor() + 0.5;
+            if capture.under_text(pixel) || inside_any(&excluded, pixel) {
+                continue;
+            }
+            // the pixel shows the border (no hill in front of it)
+            let shows_it = capture
+                .ground_at_pixel(pixel)
+                .is_some_and(|seen| Vec2::new(seen.x - x, seen.z - z).length() < 1.5);
+            if !shows_it {
+                continue;
+            }
+            // off the border on screen: across the border line's projection, 3 pixels away
+            let along = if along_z { Vec3::Z } else { Vec3::X };
+            let Some(next) = capture.project_anywhere(point + along) else {
+                continue;
+            };
+            let direction = (next - pixel).normalize_or_zero();
+            let off = Vec2::new(-direction.y, direction.x) * 3.0;
+            let sides = [pixel + off, pixel - off];
+            if sides.iter().any(|&side| {
+                capture.pixel_at(side).is_none()
+                    || capture.ground_at_pixel(side).is_none()
+                    || capture.under_text(side)
+                    || inside_any(&excluded, side)
+            }) {
+                continue;
+            }
+            let reference = (capture.color_at(sides[0]) + capture.color_at(sides[1])) / 2.0;
+            let toward_background = background - reference;
+            let pull = (capture.color_at(pixel) - reference).dot(toward_background)
+                / toward_background.length_squared();
+            checked += 1;
+            if pull > worst.0 {
+                worst = (pull, pixel);
+            }
+            if pull > 0.15 {
+                cracks.push((pixel, pull));
+            }
+        }
+    }
+    assert!(checked >= 300, "only {checked} border pixels checked");
+    assert!(
+        cracks.is_empty(),
+        "{} of {checked} border pixels are pulled towards the background (pixel, fraction): \
+         {:?}",
+        cracks.len(),
+        &cracks[..cracks.len().min(10)]
+    );
+    // the worst seen stays well below a quarter of the background
+    assert!(worst.0 < 0.15, "worst pull {} at {}", worst.0, worst.1);
+}
+
+/// A point of cell (-1, 0), across the border x = 0 from the spawn point (cell (0, 0)), on
+/// the flat area: reached in a straight line in 62 ticks.
+const ACROSS_THE_BORDER: Vec2 = Vec2::new(-6.0, 16.0);
+
+/// After a scripted walk from the spawn point to a point in a neighbor cell, seen from the
+/// chase camera: the character stands on the goal, on the region's ground, and the pixels
+/// on its axis show the capsule.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_character_walks_across_a_cell_border() {
+    // 80 ticks, 62 to arrive
+    let capture = capture_walk(240, ACROSS_THE_BORDER, None);
+    let ground = &capture.scene.ground;
+    let grid = ground.grid();
+    let spawn = crate::scene::character::SPAWN;
+    assert_eq!(grid.cell_of(spawn.x, spawn.y), Some(CellCoord::new(0, 0)));
+    assert_eq!(
+        grid.cell_of(ACROSS_THE_BORDER.x, ACROSS_THE_BORDER.y),
+        Some(CellCoord::new(-1, 0))
+    );
+    let feet = assert_arrived(&capture, ACROSS_THE_BORDER);
+    // the spawn's ring was loaded before the first frame: nothing left to load
+    assert_eq!(capture.streaming.loading, 0);
+    assert_eq!(capture.streaming.loaded, ground.len());
+    assert!(matches!(
+        ground.locate(feet.x, feet.z),
+        CellLookup::Loaded(CellCoord { x: -1, z: 0 })
+    ));
+    for k in 0..=16 {
+        let height = 0.1 + 1.6 * k as f32 / 16.0;
+        let pixel = capture
+            .project(feet + Vec3::Y * height)
+            .expect("the character is in view");
+        let color = capture.color_at(pixel);
+        assert!(
+            looks_like_the_capsule(color),
+            "{height} m up its axis, pixel {pixel} shows {color}, not the capsule"
+        );
+    }
+    let eye = capture.camera.eye();
+    let toward_eye = Vec3::new(eye.x - feet.x, 0.0, eye.z - feet.z).normalize();
+    let expected = lit(CHARACTER_COLOR, toward_eye, &capture.scene.lighting);
+    let center = capture
+        .project(feet + Vec3::Y * 0.8)
+        .expect("the character is in view");
+    let color = capture.color_at(center);
+    assert!(
+        color.distance(expected) < 0.15 * expected.length(),
+        "its cylinder shows {color}, expected about {expected}"
     );
 }

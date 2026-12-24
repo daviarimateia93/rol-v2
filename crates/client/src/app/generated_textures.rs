@@ -15,6 +15,7 @@ use crate::scene::terrain::{DIRT_TEXTURE, MOSS_TEXTURE, ROCK_TEXTURE};
 use crate::scene::{GROUND_TEXTURE, TEST_TEXTURE, TILES_TEXTURE};
 
 use super::assets::{asset_root, resolve};
+use super::noise::{hash, lattice_noise, unit};
 
 /// Every generated texture is this many texels per side: a power of two, and a
 /// multiple of the 4 x 4 blocks of GPU-compressed formats.
@@ -29,43 +30,6 @@ pub const QUADRANT_COLORS: [[u8; 3]; 4] = [
     [60, 170, 50],  // green
     [150, 60, 190], // purple
 ];
-
-/// A well-mixed integer hash: the same inputs always give the same "random" bits.
-pub(super) fn hash(x: u32, y: u32, seed: u32) -> u32 {
-    let mut h = x.wrapping_mul(0x8DA6_B343) ^ y.wrapping_mul(0xD816_3841) ^ seed;
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x2C1B_3C6D);
-    h ^= h >> 12;
-    h = h.wrapping_mul(0x297A_2D39);
-    h ^= h >> 15;
-    h
-}
-
-/// A hash as a number in 0..1 (24 bits, exact in an `f32`).
-pub(super) fn unit(h: u32) -> f32 {
-    (h >> 8) as f32 / (1 << 24) as f32
-}
-
-/// The smoothstep curve, 3t^2 - 2t^3: 0 at 0, 1 at 1, flat at both ends.
-pub(super) fn smooth(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// **Value noise**: random values (from [`hash`]) on a lattice of points `cell` units
-/// apart, blended smoothly between the four around `(x, y)`. The lattice wraps around
-/// every `period` cells, so a texture of `period * cell` texels tiles. Only `+`, `-`,
-/// `*` and `/`, which IEEE 754 rounds correctly: the same result on every platform.
-pub(super) fn lattice_noise(x: u32, y: u32, cell: u32, period: u32, seed: u32) -> f32 {
-    let (cx, cy) = (x / cell, y / cell);
-    let (fx, fy) = (
-        smooth((x % cell) as f32 / cell as f32),
-        smooth((y % cell) as f32 / cell as f32),
-    );
-    let corner = |dx: u32, dy: u32| unit(hash((cx + dx) % period, (cy + dy) % period, seed));
-    let top = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * fx;
-    let bottom = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * fx;
-    top + (bottom - top) * fy
-}
 
 /// Smooth random blotches `cell` texels wide that tile across the texture's edges.
 fn value_noise(x: u32, y: u32, cell: u32, seed: u32) -> f32 {

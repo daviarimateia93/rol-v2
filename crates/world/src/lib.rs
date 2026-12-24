@@ -4,16 +4,27 @@
 //!
 //! Plain data and pure functions (docs/CONVENTIONS.md, sections 4 and 6): no IO, no
 //! threads, no global state, the same answer for the same input. The crate interprets
-//! bytes but never opens files: whoever reads a file hands the samples over.
+//! bytes but never opens files: whoever reads a file hands the bytes over.
 //!
 //! World convention: right-handed, +Y up, 1 unit = 1 meter.
 //!
-//! For now the world is one [`Heightmap`]: the heights of one cell of terrain. Later
-//! milestones grow it into the `Cell` of the glossary (props, navmesh, zones) and a grid
-//! of cells streamed in rings (milestone 7).
+//! The world is a region: a grid of cells ([`grid`]), each stored in a versioned cell file
+//! ([`format`]) and its ground one [`Heightmap`]. The cells loaded now answer the ground
+//! queries together ([`LoadedCells`]), and the [`Ring`] says which cells to load around a
+//! center (milestone 7).
 
+pub mod format;
+pub mod grid;
+mod ground;
 mod heightmap;
 mod raycast;
+mod region;
+mod rings;
 
+pub use format::{Cell, CellHeader, FormatError, HeightStep, RegionManifest};
+pub use grid::{CellCoord, CellRect, RegionGrid};
+pub use ground::Ground;
 pub use heightmap::{HeightEncoding, Heightmap, HeightmapError, square_gradients};
 pub use raycast::RayHit;
+pub use region::{CellLookup, InsertError, LoadedCells};
+pub use rings::{Ring, RingChanges, priority};

@@ -48,9 +48,11 @@ use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
 use super::lines::{LineRenderer, LineVertex};
-use super::material::{Material, MaterialId, MaterialUniform, Registrar, Registry, TextureId};
+use super::material::{
+    Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
+};
 use super::mesh::{GpuMesh, MeshData, MeshId, Vertex};
-use super::terrain::{TerrainData, TerrainId};
+use super::terrain::{LayerArray, TerrainCellData, TerrainCellId, TerrainGridId, TerrainLayersId};
 use super::text::{GlyphInstance, TextRenderer};
 use super::texture::TextureData;
 use super::viewpoint::{Viewpoint, relative_to_eye};
@@ -127,12 +129,12 @@ pub struct MeshInstance {
     pub material: MaterialId,
 }
 
-/// One terrain to draw: a registered terrain placed with its corner at `corner`, in
+/// One cell of terrain to draw: a registered cell placed with its corner at `corner`, in
 /// world space. Where it is drawn is the frame's data, as an object's matrix is; the
-/// registered terrain holds only what is uploaded.
+/// registered cell holds only what is uploaded.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TerrainInstance {
-    pub terrain: TerrainId,
+    pub cell: TerrainCellId,
     pub corner: Vec3,
 }
 
@@ -141,7 +143,7 @@ pub struct TerrainInstance {
 pub struct RenderFrame<'a> {
     pub viewpoint: Viewpoint,
     pub lighting: &'a Lighting,
-    /// One cell for now; milestone 7 streams many without changing this.
+    /// Every loaded cell, each at its corner.
     pub terrains: &'a [TerrainInstance],
     pub meshes: &'a [MeshInstance],
     /// In world space; made camera-relative on upload.
@@ -381,7 +383,7 @@ impl Renderer {
         queue: &wgpu::Queue,
         texture: &TextureData,
     ) -> TextureId {
-        let id = self.registry.next_texture_id();
+        let id = self.registry.push_texture(texture);
         let label = format!("texture {}", id.index());
         self.textures
             .push(GpuTexture::upload(device, queue, &label, texture));
@@ -414,22 +416,55 @@ impl Renderer {
         id
     }
 
-    /// Uploads a terrain (mesh, layers, splat map) and gives its id.
-    pub fn add_terrain(
+    /// Uploads a layer array the cells using its layers share, and gives its id.
+    pub fn add_terrain_layers(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        terrain: &TerrainData,
-    ) -> TerrainId {
-        let id = self.registry.next_terrain_id();
-        self.terrain.add(device, queue, terrain);
-        debug_assert_eq!(self.terrain.count() - 1, id.index());
+        layers: &LayerArray,
+    ) -> TerrainLayersId {
+        let id = self.registry.push_terrain_layers(layers);
+        self.terrain.add_layers(device, queue, id, layers);
         id
+    }
+
+    /// Uploads the indices every cell of a grid shares, and gives its id.
+    pub fn add_terrain_grid(&mut self, device: &wgpu::Device, indices: &[u32]) -> TerrainGridId {
+        let id = self.registry.push_terrain_grid(indices);
+        self.terrain.add_grid(device, id, indices);
+        id
+    }
+
+    /// Uploads a cell's own data (vertices, splat map, uniform) and gives its id.
+    pub fn add_terrain_cell(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cell: &TerrainCellData,
+        layers: TerrainLayersId,
+        grid: TerrainGridId,
+    ) -> TerrainCellId {
+        let id = self.registry.push_terrain_cell(cell, layers, grid);
+        self.terrain.add_cell(device, queue, id, cell, layers, grid);
+        id
+    }
+
+    /// Frees a cell's own data; `false` if the id names no registered cell.
+    pub fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
+        let removed = self.registry.remove_terrain_cell(id);
+        let freed = self.terrain.remove_cell(id);
+        debug_assert_eq!(removed, freed);
+        removed
+    }
+
+    /// The bytes uploaded to the GPU, by kind.
+    pub fn memory(&self) -> MemoryUsage {
+        self.registry.memory()
     }
 
     /// Uploads a mesh and gives its id.
     pub fn add_mesh(&mut self, device: &wgpu::Device, mesh: &MeshData) -> MeshId {
-        let id = self.registry.push_mesh(mesh.bounds());
+        let id = self.registry.push_mesh(mesh);
         let label = format!("mesh {}", id.index());
         self.meshes.push(GpuMesh::upload(device, &label, mesh));
         debug_assert_eq!(self.meshes.len() - 1, id.index());
@@ -517,12 +552,10 @@ impl Renderer {
             device,
             queue,
             &self.object_layout,
-            frame.terrains.iter().map(|instance| {
-                (
-                    instance.terrain.index(),
-                    Mat4::from_translation(instance.corner),
-                )
-            }),
+            frame
+                .terrains
+                .iter()
+                .map(|instance| (instance.cell, Mat4::from_translation(instance.corner))),
             eye,
         );
         self.lines.prepare(device, queue, frame.lines, eye);
@@ -817,12 +850,31 @@ impl Registrar for RendererRegistrar<'_> {
         self.renderer.add_material(self.device, material)
     }
 
-    fn add_terrain(&mut self, terrain: &TerrainData) -> TerrainId {
-        self.renderer.add_terrain(self.device, self.queue, terrain)
-    }
-
     fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
         self.renderer.add_mesh(self.device, mesh)
+    }
+
+    fn add_terrain_layers(&mut self, layers: &LayerArray) -> TerrainLayersId {
+        self.renderer
+            .add_terrain_layers(self.device, self.queue, layers)
+    }
+
+    fn add_terrain_grid(&mut self, indices: &[u32]) -> TerrainGridId {
+        self.renderer.add_terrain_grid(self.device, indices)
+    }
+
+    fn add_terrain_cell(
+        &mut self,
+        cell: &TerrainCellData,
+        layers: TerrainLayersId,
+        grid: TerrainGridId,
+    ) -> TerrainCellId {
+        self.renderer
+            .add_terrain_cell(self.device, self.queue, cell, layers, grid)
+    }
+
+    fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
+        self.renderer.remove_terrain_cell(id)
     }
 }
 

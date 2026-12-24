@@ -9,7 +9,7 @@
 use std::f32::consts::{FRAC_PI_4, FRAC_PI_6, TAU};
 
 use glam::Vec3;
-use rol_world::Heightmap;
+use rol_world::Ground;
 
 use super::FAR_CUBE_CENTER;
 use super::character::{AIM_HEIGHT, SPAWN};
@@ -22,9 +22,9 @@ pub const MAX_DISTANCE: f32 = 300.0;
 /// How far the far view zooms out (unchanged since milestone 3: there is only the far
 /// cube to look at there).
 pub const FAR_MAX_DISTANCE: f32 = 30.0;
-/// The overview of the cell: from above at an angle, far enough that the whole 256 m
-/// cell, hills included, fits in a 16:9 image, with the background visible above its far
-/// edge. It looks across the sunlight (the sun shines from its right), so slopes facing
+/// The overview around the origin: from above at an angle, far enough that milestone 5's
+/// 256 m test cell, hills included, fits in a 16:9 image, with the background visible
+/// beyond the loaded cells. It looks across the sunlight (the sun shines from its right), so slopes facing
 /// the sun and slopes facing away are both in view. Fixed, so the acceptance tests know
 /// what it shows.
 pub const OVERVIEW: OrbitCamera = OrbitCamera {
@@ -187,7 +187,7 @@ impl ChaseCamera {
 
     /// Follows the aim point (the character's head, where it was drawn this frame) and
     /// keeps the line to the eye out of the ground; `dt` is the frame's time in seconds.
-    pub fn follow(&mut self, aim: Vec3, ground: &Heightmap, dt: f32) {
+    pub fn follow(&mut self, aim: Vec3, ground: &(impl Ground + ?Sized), dt: f32) {
         self.orbit.target = aim;
         let clear = self.clear_distance(ground);
         self.orbit.distance = if self.pulled_in {
@@ -199,9 +199,9 @@ impl ChaseCamera {
     }
 
     /// How far from the aim point the eye may be along the view's line: the wanted
-    /// distance, or less where the line would come within the margin of the ground. Off the
-    /// cell there is no ground, so the ray (which leaves the cell) is the only check there.
-    pub fn clear_distance(&self, ground: &Heightmap) -> f32 {
+    /// distance, or less where the line would come within the margin of the ground. Where
+    /// there is no ground (outside the loaded cells) the ray is the only check there.
+    pub fn clear_distance(&self, ground: &(impl Ground + ?Sized)) -> f32 {
         let start = self.orbit.target - Vec3::Y * CHASE_GROUND_MARGIN;
         ground
             .raycast(
@@ -221,7 +221,7 @@ pub enum ViewMode {
     Character,
     /// The test objects on the terrain's flat area.
     Main,
-    /// The whole cell of terrain, from above at an angle.
+    /// The area around the origin, from above at an angle.
     Overview,
     /// The cube 8 km from the origin.
     Far,
@@ -233,7 +233,7 @@ impl ViewMode {
         match self {
             Self::Character => "character (F: main scene)",
             Self::Main => "main scene (F: overview)",
-            Self::Overview => "overview of the cell (F: far view)",
+            Self::Overview => "overview around the origin (F: far view)",
             Self::Far => "far view, 8 km from the origin (F: character)",
         }
     }
@@ -323,6 +323,8 @@ impl Cameras {
 
 #[cfg(test)]
 mod tests {
+    use rol_world::Heightmap;
+
     use super::*;
 
     /// NDC position of a world point seen by `camera`.
@@ -531,10 +533,13 @@ mod tests {
         assert_eq!(cameras.main, OrbitCamera::default());
     }
 
-    /// The overview sees the whole cell: its corners, at the lowest and highest heights
-    /// the test cell may have, project inside the image (16:9, the capture's shape).
+    /// The overview sees the area around the origin, milestone 5's test cell: its corners,
+    /// at the lowest and highest heights the hills may have, project inside the image (16:9,
+    /// the capture's shape). Changed by design (milestone 7): the terrain is a region of
+    /// cells streamed around the character, so the top of the image must look past the
+    /// cells the spawn's ring loads, at the background.
     #[test]
-    fn overview_sees_the_whole_cell() {
+    fn overview_sees_the_area_around_the_origin_and_beyond_the_ring() {
         let camera = Cameras::default().overview;
         for x in [-128.0, 128.0] {
             for z in [-128.0, 128.0] {
@@ -547,16 +552,17 @@ mod tests {
                 }
             }
         }
-        // and the top of the image looks beyond the cell, at the background: its ray
-        // reaches the ground plane farther than the cell's far corner
+        // the top of the image meets the ground plane beyond every cell the spawn's ring
+        // loads: at most the unload radius from the spawn, plus a cell's diagonal
         let top_pitch = camera.pitch - VERTICAL_FOV / 2.0;
         assert!(top_pitch > 0.0);
         let eye = camera.eye();
         let reach = eye.y / top_pitch.tan();
-        let farthest_corner = eye.x.hypot(eye.z) + 128.0 * 2.0_f32.sqrt();
+        let ring = SPAWN.length() + 600.0 + 256.0 * 2.0_f32.sqrt();
+        let farthest = eye.x.hypot(eye.z) + ring;
         assert!(
-            reach > farthest_corner,
-            "the top of the image meets the ground {reach} m away, inside the cell"
+            reach > farthest,
+            "the top of the image meets the ground {reach} m away, inside the loaded cells"
         );
     }
 

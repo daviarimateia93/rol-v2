@@ -3,7 +3,7 @@
 //! new dependency); `rol-sim` never reads the test cell's asset.
 
 use glam::Vec2;
-use rol_world::Heightmap;
+use rol_world::{CellCoord, CellRect, Heightmap, LoadedCells, RegionGrid};
 
 /// A heightmap of `side` x `side` samples 1 m apart, its first sample at `corner`, with the
 /// heights `f(x, z)` at each sample's world position.
@@ -67,4 +67,27 @@ pub fn random_ground(side: u32, seed: u32) -> Heightmap {
         let far = at(a, b + 1) + (at(a + 1, b + 1) - at(a, b + 1)) * fx;
         near + (far - near) * fz
     })
+}
+
+/// The same samples as `uncut` (cornered at (0, 0), 1 m apart) cut into the 2 x 2 region of
+/// cells 0 and 1, `squares` squares per side each, sharing their edge samples (milestone 7).
+pub fn cut_into_cells(uncut: &Heightmap, squares: u32) -> LoadedCells {
+    assert_eq!(uncut.corner(), Vec2::ZERO);
+    assert_eq!(uncut.side(), 2 * squares + 1);
+    let grid = RegionGrid {
+        extent: CellRect::new(CellCoord::new(0, 0), 2, 2),
+        cell_size: squares as f32,
+    };
+    let mut cells = LoadedCells::new(grid);
+    for cell in grid.extent.cells() {
+        let corner = grid.corner(cell);
+        let (i0, j0) = (corner.x as u32, corner.y as u32);
+        let side = squares + 1;
+        let heights = (0..side * side)
+            .map(|index| uncut.sample(i0 + index % side, j0 + index / side))
+            .collect();
+        let map = Heightmap::new(side, side, 1.0, corner, heights).expect("a valid cell");
+        cells.insert(cell, map).expect("its own cell");
+    }
+    cells
 }
