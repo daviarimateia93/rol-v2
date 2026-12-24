@@ -1563,18 +1563,31 @@ fn sky_palette_keeps_the_color_checks_meaningful() {
     }
 }
 
-/// A view towards the horizon, with the scene's fog or `fog` instead: the overview's camera
-/// (450 m from the origin) lowered to 6° above level, its eye 45 m up. The spec's criterion
-/// looks from the character view, but from the spawn the chase camera's eye is about 2 m
-/// above the ground and the nearby hills hide every terrain pixel beyond 1 km (measured:
-/// none at pitches from -0.1 to 0.2); from here about 2 000 pixels lie beyond 1 km and 650
-/// beyond 2 km.
+/// A summit 300 m north of the spawn, 30 m up, reached in a straight line on walkable ground
+/// (found by a search of the test region: the highest such point within 300 m).
+const SUMMIT: Vec2 = Vec2::new(13.0, 313.0);
+/// Frames until the character stands on the summit: 300 m at 5 m/s is 60 s, 3 600 frames,
+/// and a second more to arrive and settle.
+const SUMMIT_FRAMES: u32 = 3_700;
+
+/// The character view looking towards the horizon from the summit: the character walks
+/// there (62 s at 5 m/s), and the chase camera's pitch is a little above level (3°). From
+/// the spawn the chase camera's eye is about 2 m up and the nearby hills hide every terrain
+/// pixel beyond 1 km; from the summit about 1 100 lie beyond 1 km and 300 beyond 2 km. With
+/// the scene's fog, or `fog` instead.
 fn horizon_view(fog: Option<Fog>) -> Capture {
-    capture_setup(Setup {
-        pitch: Some(0.1),
-        fog,
-        ..plain(ViewMode::Overview)
-    })
+    render(
+        SUMMIT_FRAMES,
+        CAPTURE_WIDTH,
+        CAPTURE_HEIGHT,
+        Setup {
+            walk_to: Some(SUMMIT),
+            pitch: Some(0.05),
+            fog,
+            ..plain(ViewMode::Character)
+        },
+    )
+    .expect("the acceptance tests need a GPU")
 }
 
 /// A terrain pixel of the horizon view seen by both captures (fogged and without fog): its
@@ -1636,8 +1649,8 @@ fn fogged_pixels(fogged: &Capture, clear: &Capture) -> Vec<FoggedPixel> {
     found
 }
 
-/// `[accept: acceptance_terrain_reaches_the_horizon]`: seen towards the horizon
-/// (`horizon_view`), the pixels whose ray meets the terrain (the loaded cells, or the
+/// `[accept: acceptance_terrain_reaches_the_horizon]`: seen from the character view looking
+/// towards the horizon (from a summit: `horizon_view`), the pixels whose ray meets the terrain (the loaded cells, or the
 /// horizon map beyond them, asked on the CPU) between 1 km and where the fog's twin reaches
 /// 0.8, 4 pixels from any silhouette, show fogged terrain, not the sky: the same pixel
 /// without fog blended towards the fog's color as the twin says, and not the sky's color.
@@ -1671,10 +1684,10 @@ fn acceptance_terrain_reaches_the_horizon() {
 }
 
 /// `[accept: acceptance_fog_fades_distant_terrain]`: terrain pixels near the character
-/// (seen from the character view, within the chase camera's 30 m) keep their color without
-/// fog (the twin is below 1% there), and farther
-/// ones (seen towards the horizon, beyond 300 m) move towards the fog's color by as much as
-/// the fog's twin says.
+/// (seen from the character view at the spawn, within the chase camera's 30 m) keep their
+/// color without fog (the twin is below 1% there), and farther ones (seen towards the
+/// horizon from the summit, beyond 300 m) move towards the fog's color by as much as the
+/// fog's twin says.
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_fog_fades_distant_terrain() {

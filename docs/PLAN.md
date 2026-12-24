@@ -437,7 +437,11 @@ and gets networking in phase 3.
       stylized sky drawn where nothing else is, exponential height fog with a distance term, `L` and `--lod-tint`;
       4 new GPU acceptance tests (21 in total). Measured at the spawn: 37 376 terrain triangles in the character
       view, 585 728 for the whole region without culling (milestone 7: 2.36 million); horizon map 12 MiB; the 1 024
-      cells generated in 0.43 s on 10 cores (writing them about 3 s more, `sync_all` included)
+      cells generated in 0.43 s on 10 cores (writing them about 3 s more, `sync_all` included). GPU time on the M1
+      Pro, offscreen at 1280 x 720, both milestones measured the same way: character view at the spawn 0.17 ms
+      (milestone 7: 0.90 ms), overview 0.48 ms (1.52 ms), looking at the horizon from a summit 0.98 ms with 164 351
+      triangles (8 km in view, where milestone 7 showed 500 m). The integrated M1, the weakest target, is not
+      measured yet
 - [ ] 9. **Asset cooker** (the `rol-assets` crate: glTF to the game format, LOD chain) + instanced props with
       culling.
       *Notes from milestone 7*: the cooker writes milestone 7's cell format (adding sections for props and their
