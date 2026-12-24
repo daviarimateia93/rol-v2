@@ -7,13 +7,12 @@ Status: Draft
 The world stops being one cell. The owner walks the character across a **region** of terrain made of many 256 m
 cells, and never sees a loading screen or a stall: the cells around the character are read from disk and prepared
 on **loader threads**, appear before the character gets near them, and the ones left far behind are **unloaded**,
-so memory stays bounded and is shown in the overlay (a **budget**, as D6 decides). Neighbor cells meet without
+so memory stays bounded and is shown in the overlay (a **budget** of 64 MiB, D6). Neighbor cells meet without
 cracks or seams in the lighting, and the character, the chase camera and the mouse cross cell borders as if the
 ground were one piece. Each cell is a file in a **versioned cell format** that `rol-world` reads (the server will
 read the same files in milestone 12), and the GPU data of an unloaded cell is freed and can never be named again
-(ids or **handles**, as D8 decides). Unless D11 trims it, a debug key outlines the cells and their state, so the
-rings can be watched as they move. (This paragraph, like the scope, is rewritten for the owner's answers; D11 (e)
-would split it into two milestones.)
+(ids that are never reused, D8; counted handles come with milestone 9). A debug key (`C`) outlines the cells and
+their state, so the rings can be watched as they move.
 
 ## Scope
 
@@ -39,18 +38,30 @@ ray, the `G` lines and the ground marker; one terrain registered before the firs
    edges today); the index comes from `floor`, never from truncating towards zero, which would make the cell at 0
    511 m wide (expert review). The region's own outer edges on the +x and +z sides are **closed**, as the single
    cell's are today, so the last row and column of samples have ground (found by the planner review). A region has
-   an extent in cells (D2 decides the test region's, D12 where it is written). Where the region's origin sits is D1.
+   an extent in cells, written in its manifest (D12); the test region is 8 × 8 cells, indices −4 to 3 (D2). The
+   region is centered on the origin and cell (0, 0)'s corner is at the origin (D1 (a)): cell `(i, k)` covers
+   `[256 i, 256 (i + 1))` in x and `[256 k, 256 (k + 1))` in z.
 2. **The cell format** (D3; roadmap: "versioned cell format"; CONVENTIONS 8: "every file format has a version
    number and a loading test"): one file per cell, encoded and decoded by pure functions of `rol-world` (it
-   interprets bytes and never opens files: milestone 5, D4), with a header naming the format, its version and the
-   cell's coordinates, then the cell's heights and its splat map. Heights use the **compact encoding** milestone 5
+   interprets bytes and never opens files: milestone 5, D4), our own uncompressed binary format (D3 (a)): a header with a magic tag, the format version,
+   the cell's signed `i32` coordinates, samples per side, the height step as a power-of-two exponent, the cell's
+   base as an integer number of steps, the cell's minimum and maximum height (they clip the raycast and give the
+   cell's box for culling) and the source's stamp; then **tagged sections** (a tag, a length, the payload) that a
+   reader may skip (the server needs no splat map): the cell's heights (little-endian 16-bit) and its splat map
+   (8-bit RGBA). Heights use the **compact encoding** milestone 5
    left for this milestone (its note on D2): one **global step** (1/256 m, the test cell's) and an **integer base
    per cell**, both exact, never a (min, max) range per cell, which would decode the duplicated edge samples to
    different heights and open cracks; with 16 bits at 1/256 m a cell spans 256 m of height, so the encoder refuses
    a cell whose heights do not fit (expert review). Bad bytes (wrong magic, unknown version, truncated data, sizes
    that do not match, coordinates other than the file's) are a `Result` with a descriptive error, never a panic
    (CONVENTIONS 10).
-   The heights' edge layout depends on D4 (a one-sample border or not).
+   The heights carry a **one-sample border** (D4 (a)): 259 × 259 samples, the cell's 257 × 257 plus one ring of its
+   neighbors' samples, so every edge normal is a central difference identical in both cells; the ground queries
+   answer on the 257 × 257 core.
+   **A region manifest** (D12 (a)): one small versioned file read by the same reader, with the extent in cells, the
+   cell size, samples per side, the spacing, the global height step, the source's stamp (the generator's version and
+   seed) and the keys of the layer set; every cell's header is checked against it, it tells "outside the region"
+   from "a missing cell", and it marks the cooked cells of D2 (b) as out of date.
 3. **The ground of a region** (`rol-world`; milestone 6's note: "walking across a cell's border needs a
    region-level height and slope query"): a type holding the cells loaded now, by coordinate, that answers
    `height`, `gradient`, `normal` and `raycast` over the whole region with the same meaning as `Heightmap`'s: the
@@ -61,7 +72,7 @@ ray, the `G` lines and the ground marker; one terrain registered before the firs
    the cells in order along the ray and keeps it watertight across borders: the "height above the ground" carried
    from piece to piece inside a cell (milestone 5, D11) is carried across cell borders too, or a ray touching the
    ground exactly on a border could slip between two cells (milestone 5's note); it keeps the `[t_min, t_max]`
-   interval and skips cells that are not loaded. Normals on a cell's edge come from D4. Its name is **not**
+   interval and skips cells that are not loaded. Normals on a cell's edge come from the border samples (D4 (a)). Its name is **not**
    `Region`: the glossary's region is the whole map a space simulates, and this type holds only the cells loaded
    now (expert review). Proposed for the glossary, which a new concept enters first (CONVENTIONS 1 and 14), for the
    owner to approve with the scope: **loaded cells** (`LoadedCells`), "the cells of a region in memory now, which
@@ -82,8 +93,11 @@ ray, the `G` lines and the ground marker; one terrain registered before the firs
    their edge) nor over the region (its size would change every height, and one cell could not be regenerated
    alone), chosen so a 32 × 32 region stays under the generator's limit, with a test; and the noise's lattice
    coordinates become **signed** (`div_euclid`, `rem_euclid`), since `lattice_noise` takes `u32` and wrapping
-   negative positions would put a cliff near x = −128. Each cell is then a function of world positions only. If
-   D2 (b), the cooked files are written atomically (a temporary file, then a rename), since parallel tests and two
+   negative positions would put a cliff near x = −128. Each cell is then a function of world positions only. The
+   cooked files (D2 (b)) live in a subdirectory of `target/` (for example `target/cooked/region/`: ignored by git,
+   cloned into every worktree, cleaned by `cargo clean`), reached through a **second root** next to `asset_root()`,
+   resolved the same way; a missing cell, or one stamped by another generator version, is generated before the
+   first frame; the files are written atomically (a temporary file, then a rename), since parallel tests and two
    sessions may generate at once, and generating in the client puts the generator (today `#[cfg(test)]`) in the
    binary until milestone 9's cooker writes the cells: a temporary exception to milestone 5's D3, behind a single
    entry point in `app`. The flat area at height 0 around the origin and the hills of milestones 5 and 6 stay where
@@ -91,27 +105,31 @@ ray, the `G` lines and the ground marker; one terrain registered before the firs
    the tests that depend on a particular hill are re-pointed by design. The constant factor's bound is proved
    without generating a 32 × 32 region in every check (about 67.6 million samples at the client's opt-level 1): from
    the noise's maximum gradient (its octave weights and lattice sizes), which does not depend on the region's size,
-   or on a sample of cells (planner review). Where the cells' files live and whether they are committed is D2.
-   With D2 (a) or (b), the cells replace the test cell's two PNG files (`assets/terrain/heightmap.png` and
+   or on a sample of cells (planner review). The cells replace the test cell's two PNG files (`assets/terrain/heightmap.png` and
    `splat-map.png`, removed) and the PNG path of `app::assets::load_terrain` (replaced by the cell reader); the
    layers stay PNG textures. Every asset file stays listed in `assets/README.md` (the test that enforces it is
    milestone 4's).
 6. **Rings** (D5; PLAN 3: "only what is near is loaded"): a pure function in `rol-world` that, from a center point,
    the radii of D5 and the cells loaded now, says which cells to load (nearest first) and which to unload. A cell is
    loaded within the load radius and unloaded only beyond a larger unload radius (**hysteresis**), so walking back
-   and forth over one border does not load and unload the same cell every few seconds. The center is D5's. Only the
+   and forth over one border does not load and unload the same cell every few seconds. The rings are a circle in meters centered on the character (D5): load
+   within 500 m, unload beyond 600 m (16 to 32 cells, at most 56.3 MiB and 4.2 million triangles). The streamer keeps
+   a cell's two products apart (its ground data for the queries and its drawn data), even though they load together
+   now, since milestone 8 gives them different radii (expert review). Only the
    near ring exists in this milestone: the middle ring (mesh LOD and HLOD) and the far one (low-resolution terrain)
    need milestones 8 and 10.
 7. **Loading on threads** (D7; roadmap: "loading in a thread pool"; CONVENTIONS 9: "once frames are running, no
-   frame waits for disk or network"): `app::streaming` sends each wanted cell to a small pool of **loader threads**,
+   frame waits for disk or network"): `app::streaming` sends each wanted cell to a small pool of **loader threads** (our own `std::thread`s, no
+   new dependency, D7 (a)),
    which read its file, decode it (`rol-world`), and build its mesh vertices (`scene::terrain::terrain_mesh`, made
    per cell); the frame thread collects finished cells without ever waiting (a non-blocking receive), registers
-   them with the renderer at most a few per frame (an **upload cap**, D7), and unregisters the cells the rings drop.
+   them with the renderer at most a few per frame (an **upload cap**, one cell per frame to start, a constant the pull request measures;
+   D7 (i)), and unregisters the cells the rings drop.
    Finished cells are registered **by priority** (distance to the center, then coordinates), never in order of
    arrival, so what is drawn does not depend on the threads' scheduling (expert review). A request for a cell
    already loading is not sent twice, and a cell dropped while loading is discarded when it arrives. A cell that
    fails to load (missing or bad file), or whose loader thread panics, is logged with an error naming the file and
-   becomes what D14 decides, and no wait (startup, captures) can hang on it (expert review). The pool takes generic
+   becomes **no ground** (D14 (b)): treated as not loaded and drawn as missing, and no wait (startup, captures) can hang on it (expert review). The pool takes generic
    jobs (a job in, a result out), the cell its first use, so milestone 9 reuses it.
 8. **Startup** (milestone 4, D7: blocking on disk is allowed before the first frame): `Session::new` loads the
    cells of the ring around the spawn point before the first frame, on the same path (asking the pool and waiting),
@@ -123,14 +141,20 @@ ray, the `G` lines and the ground marker; one terrain registered before the firs
    them). Owned: the vertex buffer, the splat map and the cell's uniform. That leaves about 1.76 MiB of GPU memory per
    cell instead of 4.6 MiB (vertices 66 049 × 24 B = 1.51 MiB, splat map 257² × 4 B = 0.25 MiB; the 1.5 MiB index
    buffer and the 1.3 MiB layer array once). The renderer learns to **remove** a cell's data and to account for its
-   GPU memory by kind (textures, meshes, terrain layers, terrain cells), computed from the sizes it uploads. How a
-   removed id is kept from naming another cell's data is D8.
-10. **Handles** (D8; roadmap: "asset handles"; PLAN 3: "assets accessed through reference-counted handles"): what a
-    handle is in this milestone and which assets use one is D8. Render data stays plain (CONVENTIONS 7.1, rule 1):
-    `RenderFrame` carries copyable ids, never handles.
+   GPU memory by kind (textures, meshes, terrain layers, terrain cells), computed from the sizes it uploads. A
+   removed id never names another cell's data (item 10).
+10. **Ids that cannot go stale** (D8 (b); roadmap: "asset handles"): the renderer's ids are never reused (monotonic,
+    the simplest, or generational, the implementer's choice), so a removed id is detected and never draws another
+    asset; the streamer removes a cell's data explicitly. Reference-counted handles move to milestone 9, where props
+    share meshes and materials, with the requirements the expert review listed (deduplication by key, loading
+    states, dependencies such as a material holding its textures); wgpu already keeps GPU resources alive until the
+    GPU is done with them. Render data stays plain (CONVENTIONS 7.1, rule 1): `RenderFrame` carries copyable ids.
 11. **The memory budget** (D6; roadmap: "a memory budget"; milestone 4's note: "texture memory in the statistics
     overlay comes with this milestone's budget", its D9): the streamer keeps the terrain cells' GPU memory under a
-    fixed budget as D6 decides, and the overlay shows, as developer text, the cells loaded and loading, the terrain
+    budget of **64 MiB** (D6 (a)), counted in logical bytes uploaded (wgpu 31 has no allocator report on Metal, so
+    this is the measure common to the three platforms): loads go nearest first; when the next load would go over the
+    budget, cells beyond the load radius are unloaded first, farthest first; if the ring itself does not fit, its
+    farthest cells are not loaded and a warning is logged once; and the overlay shows, as developer text, the cells loaded and loading, the terrain
     cells' memory against the budget, and the memory of textures, terrain layers and meshes, for example
     `cells: 21 loaded, 2 loading (37.0 / 64 MiB); textures 1.0 MiB, layers 1.3 MiB, meshes 0.1 MiB`, plus the
     character's cell coordinate.
@@ -145,13 +169,14 @@ ray, the `G` lines and the ground marker; one terrain registered before the firs
     size is a multiple of every repeat length, so the tiling continues across cells).
 14. **Captures stay deterministic** (D10): the verification mode and the acceptance tests run the same streaming
     code, and a capture is the same image every run (milestone 3's `acceptance_capture_is_the_same_every_run`)
-    as D10 decides (with D10 (a), a capture frame waits for every job in flight, then registers in item 7's
-    priority order under the same upload cap as the window, frame by frame). `--walk-to` keeps working across
+    (D10 (a)): a capture frame waits for every job in flight, then registers in item 7's priority order under the
+    same upload cap as the window, frame by frame; the window never waits. `--walk-to` keeps working across
     borders.
 15. **Recording**: the pull request records the decisions in `docs/PLAN.md` (including the plan's "World and LOD"
-    rows, section 3's "Threads and memory", PLAN 2's "Logical asset keys" row if D2 (b) adds a second root for
-    cooked data, and PLAN 7's `regenerate_terrain` instruction), writes any convention D10 changes into CONVENTIONS 9
-    with the matching check (CONVENTIONS 15), adds the glossary terms of item 3 (CONVENTIONS 14), and updates
+    rows, section 3's "Threads and memory", PLAN 2's "Logical asset keys" row (D2 (b) adds a second root for
+    cooked data), and PLAN 7's `regenerate_terrain` instruction), writes D10's exception into CONVENTIONS 9 ("the
+    verification mode may wait"), with the test that the window's path never blocks (CONVENTIONS 15), records that
+    reference-counted asset handles move to milestone 9 (D8), adds the glossary terms of item 3 (CONVENTIONS 14), and updates
     `assets/README.md` for D2.
 
 ## Out of scope
@@ -160,8 +185,9 @@ ray, the `G` lines and the ground marker; one terrain registered before the firs
   world visibly ends where the loaded cells end.
 - Culling cells outside the view: CDLOD culls per node in milestone 8; here every loaded cell is drawn, and the pull
   request measures the GPU time (CONVENTIONS 9: optimize with measurements).
-- Streaming texture mip levels by distance (D9), GPU-compressed formats and compressed cooked data: milestone 9's
-  cooker, unless D9 says otherwise.
+- Streaming texture mip levels by distance (D9 (a)), GPU-compressed formats and compressed cooked data: milestone
+  9's cooker.
+- Reference-counted asset handles: milestone 9 (D8 (b)).
 - Props, collision, navmesh, zones and spawns inside cells (PLAN 3, "Map"): the cell format is versioned so they can
   be added (milestones 9, 14 and 19).
 - Different layer sets per cell (biomes) and a layer index map: milestone 19 (milestone 5, D6 (b)); every cell uses
@@ -183,7 +209,7 @@ later agents and the owner's choice. Facts checked on 2026-12-21 against the cod
 with scripts. D12 and D13, and D7's option (iii), were raised by the expert review; D14 and D11's option (e) by the
 planner review. Sizes in MiB are 2^20 bytes.
 
-- **D1. Where cells sit in a region** [open] (milestone 5's note: "is the region's origin a corner or its center;
+- **D1. Where cells sit in a region** (answered 2026-12-24) (milestone 5's note: "is the region's origin a corner or its center;
   integer cell coordinates, corner = index × 256 m; milestone 5 centered one cell on the origin by hand"). The
   target region is 8 × 8 km, 32 × 32 cells (PLAN 1). Positions are `f32` local to the region (PLAN 2): the spacing
   between representable values is 0.49 mm at 4 096 m and 0.98 mm at 8 192 m.
@@ -213,8 +239,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     region against one uncut heightmap "exactly", and walking "bit for bit"): the uncut heightmap must have its
     corner at (0, 0) and the test's cells indices ≥ 0, or the test uses a tolerance; the raycast keeps its
     tolerance (1e-4) as today. (The tests are now written that way.)
-  - **Owner's choice**: pending.
-- **D2. The test region: its size and where its cells come from** [open] (milestone 5, D3 generated the test cell
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both, who agree: (a). The usual grid, the best `f32` precision, and the first border a few steps from the spawn; the `floor` rule and the exact-local-coordinate caveat are already in scope and tests.
+  - **Owner's choice** (2026-12-24): the expert view: (a), the region centered on the origin, cell (0, 0)'s corner at the origin, indices from `floor`.
+- **D2. The test region: its size and where its cells come from** (answered 2026-12-24) (milestone 5, D3 generated the test cell
   by our own seeded code and committed it as PNG, checked by a test against the generator). Measured on the
   committed test cell: one cell in the format of D3 is about 398 KB uncompressed (heights 259² × 2 B with D4's
   border, splat map 257² × 4 B); compressed by zlib (level 9) about 171 KB (heights 111 KB, splat 60 KB; the test
@@ -257,8 +284,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     against milestone 5's D3 ("the client only reads data"); accept that explicitly as **temporary** (generation
     happens before the first frame, which may block, and goes away when milestone 9's cooker writes the cells),
     cheap to swap with a single entry point in `app`. (Conditions (1) and (2) are now in scope item 5.)
-  - **Owner's choice**: pending.
-- **D3. The cell format** [open] (roadmap: "versioned cell format"; PLAN 2: `rol-world` interprets bytes and never
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (b), 8 × 8 cells, with the expert's four conditions (now in scope item 5). Committing ~11 MB per generator change into a public repository is the cost the owner would feel; cooked data in `target/` is what milestone 9's cooker writes anyway.
+  - **Owner's choice** (2026-12-24): the expert view: (b), a cooked region of 8 × 8 cells outside git (`target/`), with a constant slope factor, signed noise, atomic writes and the generator in the client's binary only until milestone 9.
+- **D3. The cell format** (answered 2026-12-24) (roadmap: "versioned cell format"; PLAN 2: `rol-world` interprets bytes and never
   opens files, the server must not carry an image decoder; PLAN 3, "Map": export produces per cell what the server
   needs, heights and collision, navmesh, zones, spawns).
   - **(a) Our own binary format, uncompressed, in sections**: a header (a magic tag, the format version, the cell's
@@ -285,8 +313,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     with its default Z scale of 100, spans −256 to 256 m, about 7.8 mm per step, per Epic's documentation), so the
     writer must refuse a cell beyond it with an error; a note for milestone 19 (mountains): the step is in the
     header, so changing it later is only re-cooking.
-  - **Owner's choice**: pending.
-- **D4. How cells share their edges for normals** [open] (milestone 5's note: "border samples, reading the
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow the expert: (a) reframed. The header fields cost a few bytes and settle exactness, culling bounds and cache invalidation now, before any file exists to re-cook.
+  - **Owner's choice** (2026-12-24): the expert view: (a), our own uncompressed binary format in tagged sections, with signed `i32` coordinates, the base in steps, the step as a power-of-two exponent, the cell's minimum and maximum height and the source's stamp in the header, and the writer refusing a cell spanning more than 256 m of height.
+- **D4. How cells share their edges for normals** (answered 2026-12-24) (milestone 5's note: "border samples, reading the
   neighbor, or a normal map made by the cooker, which sees the whole region; the choice depends on milestone 8,
   D1"). Today a vertex normal on the cell's edge is a **one-sided** difference (`Heightmap::sample_normal`), so two
   neighbors give the shared edge's vertices different normals and the lighting shows a seam along every border; the
@@ -311,8 +340,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     bordered heights too. It costs 2 064 B per cell (259² − 257² = 1 032 samples of 2 B, verified). A test worth
     having: the edge normal is identical **bit for bit** in both cells, which needs the same operand order in the
     central difference.
-  - **Owner's choice**: pending.
-- **D5. The rings: shape, radii and center** [open] (PLAN 3: "streaming rings: near, full cells"). Only the near ring
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a). It removes the lighting seam deterministically and is what milestone 8's CDLOD reads.
+  - **Owner's choice** (2026-12-24): the expert view: (a), a one-sample border (259 × 259 heights), edge normals identical bit for bit in both cells.
+- **D5. The rings: shape, radii and center** (answered 2026-12-24) (PLAN 3: "streaming rings: near, full cells"). Only the near ring
   exists here (item 6), and until milestone 8 it is also the view distance of the terrain. A cell counts as "within
   R" when its nearest point is within R meters of the center; the number of such cells is about
   `(256² + 4 × 256 R + π R²) / 256²` on average over the center's position: about 14 cells at 384 m, 21 at 500 m,
@@ -338,8 +368,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     from the box in the header (D3). For milestone 8: the set the ground queries need (character, mouse, server) and
     the set drawn will have different radii and resolutions, so design the streamer with the two products of a cell
     kept apart, even if they load together now.
-  - **Owner's choice**: pending.
-- **D6. The memory budget** [open] (roadmap: "a memory budget (cells that leave the rings are unloaded)"; PLAN 3: "a
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: a circle, 500 / 600 m, on the character, with the corrected counts; the weakest machine's measurement is already an `[owner]` criterion.
+  - **Owner's choice** (2026-12-24): the expert view: a circle in meters centered on the character, load within 500 m, unload beyond 600 m (up to 32 cells, 56.3 MiB, 4.2 million triangles); measured on the weakest machine too, or the gap recorded; the streamer keeps a cell's ground data and drawn data apart for milestone 8.
+- **D6. The memory budget** (answered 2026-12-24) (roadmap: "a memory budget (cells that leave the rings are unloaded)"; PLAN 3: "a
   fixed GPU memory budget for textures and meshes"). Only terrain cells are loaded and unloaded in this milestone;
   the scene's textures (three of 256 × 256, about 1 MiB with mipmaps), the terrain's layer array (1.3 MiB) and the
   meshes are loaded at startup and never freed.
@@ -360,8 +391,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     returns `None` on Metal (verified in wgpu-hal 31), so logical bytes are the only measure common to the three
     platforms; and real memory is freed late, since wgpu keeps a resource alive until the submission using it
     finishes.
-  - **Owner's choice**: pending.
-- **D7. The loader threads and the upload to the GPU** [open] (roadmap: "a thread pool"; PLAN 3: "asset loading and
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a), 64 MiB, knowing it never limits with these radii and is exercised by tests; logical bytes are the only measure common to the three platforms.
+  - **Owner's choice** (2026-12-24): the expert view: (a), a budget of 64 MiB of logical bytes uploaded for terrain cells.
+- **D7. The loader threads and the upload to the GPU** (answered 2026-12-24) (roadmap: "a thread pool"; PLAN 3: "asset loading and
   decoding in a thread pool"; CONVENTIONS 12: a new dependency only after discussion). The work per cell is reading
   about 400 KB (usually already in the system's file cache, well under a millisecond), decoding it and building
   66 049 vertices with their normals (CPU work): a few milliseconds per cell, to be measured in the pull request
@@ -392,8 +424,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     never hangs the capture's or the startup's wait (the channel's disconnection signals it). (3) A **generic pool**
     (job in, result out), with the cell as its first use, is cheap and milestone 9 reuses it. If spikes appear, the
     cheap way out is option (iii), which the first draft missed. (The first two are now in scope items 7 and 14.)
-  - **Owner's choice**: pending.
-- **D8. What an asset handle is now** [open] (roadmap: "asset handles"; PLAN 3: "assets accessed through
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a) + (i) with the expert's three additions (in scope items 7 and 14); no new dependency, and (iii) stays the way out if spikes appear.
+  - **Owner's choice** (2026-12-24): the expert view: (a) our own pool of `std::thread`s with generic jobs, (i) the upload on the frame thread under a cap, registering by priority, and a loader's panic surfacing as an error that never hangs a wait.
+- **D8. What an asset handle is now** (answered 2026-12-24) (roadmap: "asset handles"; PLAN 3: "assets accessed through
   reference-counted handles"; milestone 4's note: "`MaterialId` and `TextureId` are opaque so they can become
   handles"). Today ids are indices given in registration order and nothing is ever removed. Once cells are removed,
   an id kept by mistake could name the data of another cell registered later in the same slot. In this milestone
@@ -424,8 +457,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     textures); doing it now risks getting the API wrong. Ids that cannot go stale fix this milestone's real bug:
     generational ids work, and **monotonic ids never reused** are simpler still and just as safe. Record in the plan
     that "asset handles" move to milestone 9, with these requirements.
-  - **Owner's choice**: pending.
-- **D9. Streaming texture mip levels** [open] (PLAN 3: "a fixed GPU memory budget for textures and meshes, with
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow the expert: (b), departing from the drafter's (a). Nothing shared is unloaded in this milestone and wgpu already delays freeing GPU resources, so counted handles would be untested machinery; their design depends on milestone 9's props.
+  - **Owner's choice** (2026-12-24): the expert view: (b), ids that are never reused (monotonic, the simplest, or generational, the implementer's choice) and explicit removal by the streamer; reference-counted handles move to milestone 9, with the requirements the expert listed.
+- **D9. Streaming texture mip levels** (answered 2026-12-24) (PLAN 3: "a fixed GPU memory budget for textures and meshes, with
   mipmap levels loaded according to distance"; milestone 4's notes: wgpu 31 has no sparse textures, so streaming a
   mip means recreating the texture with more or fewer levels, or limiting sampling with a view's `base_mip_level`,
   and rebuilding the material's bind group; cooked storage should make each level addressable, smallest first, as
@@ -439,8 +473,9 @@ planner review. Sizes in MiB are 2^20 bytes.
   - **Recommendation: (a)**.
   - **Expert view**: **keep (a)**: nothing to gain with 256² textures; wgpu-types 31 has no sparse resources
     (verified). A note for milestone 9 or 10.
-  - **Owner's choice**: pending.
-- **D10. Captures with loader threads** [open] (milestone 3's verification mode, "a verification mode that renders
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a).
+  - **Owner's choice** (2026-12-24): the expert view: (a), not in this milestone; a note for milestone 9 or 10.
+- **D10. Captures with loader threads** (answered 2026-12-24) (milestone 3's verification mode, "a verification mode that renders
   frames to a BMP file for agents" (PLAN 4), is how an agent sees the result; milestone 3's
   `acceptance_capture_is_the_same_every_run` requires the same image every run; CONVENTIONS 9: no frame waits for
   disk once frames run). With threads, what is loaded at a given frame depends on timing.
@@ -456,8 +491,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     **every job in flight**, not only "the ones it asked for"; a failure or panic in a loader thread must not hang
     the wait; and the region generated concurrently by parallel tests (D2, condition (3)). (Now in scope items 7 and
     14.)
-  - **Owner's choice**: pending.
-- **D11. Trimming the scope** [open]. Fifteen scope items with a file format, region queries and a region raycast, a
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a) with the expert's adjustments (in scope items 7 and 14).
+  - **Owner's choice** (2026-12-24): the expert view: (a), a capture frame waits for every job in flight, registration in a deterministic order, no hung wait on a failed or panicking loader; the window never waits.
+- **D11. Trimming the scope** (answered 2026-12-24). Fifteen scope items with a file format, region queries and a region raycast, a
   generator change, threads, handles, a budget and renderer changes put this milestone at least at milestone 5's and
   6's size, the upper end of one pull request.
   - **(a) Keep the whole scope.**
@@ -477,8 +513,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     loader reuses). If the owner prefers one milestone, (b) is the trim worth making.
   - **Expert view**: **change to (b)**, consistent with its view of D8; the rest fits: the budget and the cell
     outlines (`C`) are small and give something to see. (Given before option (e) existed.)
-  - **Owner's choice**: pending.
-- **D12. A region manifest** [open] (raised by the expert review). As drafted, the region's extent, the cell size,
+  - **Synthesis** (the agent working with the owner, 2026-12-24): the owner chose the expert's view, given before option (e) existed: one milestone, trimmed only by D8 (b). The drafter's split (e) would give two smaller reviews; the expert's single milestone keeps the format, the queries and the streaming tested together. Either fits the owner's pace; this spec follows (b).
+  - **Owner's choice** (2026-12-24): the expert view: (b), one milestone with the whole scope except reference-counted handles (D8 (b)).
+- **D12. A region manifest** (answered 2026-12-24) (raised by the expert review). As drafted, the region's extent, the cell size,
   the samples per side, the spacing and the height step are constants of the client, so "outside the region" and "a
   missing cell" are told apart only by code. The server (milestone 12) also needs the extent, milestone 8's far ring
   needs a height pyramid of the whole region, and D2 (b) needs a stamp of the generator's version and seed to know
@@ -491,8 +528,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     checkable in one place, and it is the file the server and milestone 8 will need anyway.
   - **Expert view**: (raised it) **in this milestone**: without it, "outside the region" and "a missing cell" are
     client constants; it is small, and the natural place for milestone 8's height pyramid.
-  - **Owner's choice**: pending.
-- **D13. Cracks from camera-relative rounding** [open] (raised by the expert review, by reasoning, not measured).
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a), small, and what the cooked cache, the server and milestone 8 all need.
+  - **Owner's choice** (2026-12-24): the expert view: (a), a versioned region manifest in this milestone.
+- **D13. Cracks from camera-relative rounding** (answered 2026-12-24) (raised by the expert review, by reasoning, not measured).
   Each cell is drawn relative to the eye (milestone 3's camera-relative rendering): a vertex on a shared edge is
   `256 + fl(corner_A − eye)` in one cell and `fl(corner_A + 256 − eye)` in the other, which can differ by about one
   ulp (about 3e-5 m at 300 m; the comment of `relative_to_eye` says the subtraction "is exact", which is not true in
@@ -509,8 +547,9 @@ planner review. Sizes in MiB are 2^20 bytes.
     `[check]` that `corner − origin` and `+ 256` are exact.
   - **Expert view**: (raised it) **in this milestone if the crack test shows the problem; otherwise a note in the
     plan**; the fix by construction is cheap.
-  - **Owner's choice**: pending.
-- **D14. What a cell that fails to load becomes** [open] (raised by the planner review). Milestone 5 turned a bad
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (b); the fix by construction is contained in `render::viewpoint` if the crack test asks for it.
+  - **Owner's choice** (2026-12-24): the expert view: fixed in this milestone only if the crack test shows it; otherwise a note in the plan.
+- **D14. What a cell that fails to load becomes** (answered 2026-12-24) (raised by the planner review). Milestone 5 turned a bad
   heightmap into flat ground at height 0, for a single cell with no neighbors. Inside a region that is a height
   jump at the cell's border: `may_enter` (`rol-sim`) judges only the destination triangle's gradient, so a flat cell
   at 0 m next to 30 m hills lets the character step 30 m up or down in one tick, against `DESIGN.md` section 3 ("a
@@ -527,14 +566,15 @@ planner review. Sizes in MiB are 2^20 bytes.
     bug to fix, not to hide.
   - **Expert view**: not asked (raised by the planner review after the expert review); its note for milestone 12
     says the server must treat a missing cell as a fatal error, never flat ground.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-24): the expert was not asked; its note for milestone 12 (a missing cell is a fatal error on the server, never flat ground) points to (b), which the owner's "follow the expert everywhere" is read as. Flat ground (a) would be a cliff the walking rule does not see.
+  - **Owner's choice** (2026-12-24): (b), no ground, read from the expert's note for milestone 12 (the expert gave no view on this decision): a cell that fails to load is treated as not loaded and drawn as missing, with an error naming the file; a missing spawn cell fails the startup.
 
 ## Acceptance criteria
 
 Each criterion is tagged with how it is verified (`docs/milestones/README.md`). The milestone is done when
 `cargo xtask check` and `cargo xtask accept` pass and the owner ticked the `[owner]` items.
 
-- Seen from the overview, where four cells meet at the origin (with D1 (a)), every pixel along the projected cell
+- Seen from the overview, where four cells meet at the origin, every pixel along the projected cell
   borders whose ground query hits (skipping the test objects' and the text's pixels, as milestone 5's tests do)
   shows terrain with no pull towards the background compared with its neighbors off the border, so a crack covering
   even one of the four MSAA samples is caught: no crack between cells.
@@ -555,12 +595,13 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   `[accept: acceptance_chase_camera_sees_past_the_hill]`
 - A cell encoded and decoded gives back the same heights (bit for bit) and splat texels; a file of another version,
   with a wrong magic, truncated, with sizes that do not match or with other coordinates is refused with a
-  descriptive error; heights use one global step and an integer base per cell, and a cell whose heights do not fit
-  in 16 bits is refused by the encoder. `[check: rol-world cell format tests]`
+  descriptive error; heights use one global step and an integer base per cell, a cell whose heights do not fit
+  in 16 bits is refused by the encoder; the header carries signed coordinates, the base in steps, the step's
+  exponent, the cell's minimum and maximum height and the source's stamp. `[check: rol-world cell format tests]`
 - On a region of several cells, `height`, `gradient` and `normal` agree exactly with one heightmap holding the same
   samples (cornered at (0, 0), cells of indices ≥ 0, where local coordinates are exact), including on borders and at
   a corner shared by four cells, with the half-open tie rule; a point just below 0 (x = −0.5) is in cell −1; a point
-  in a cell not loaded or outside the region has no ground; with D4 (a) the two cells of a border give its samples
+  in a cell not loaded or outside the region has no ground; the two cells of a border give its samples
   the same normal, bit for bit. `[check: rol-world region query tests]`
 - The region's raycast finds the same hits (within the raycast tests' tolerance) as one heightmap holding the same
   samples for many seeded rays, is
@@ -576,25 +617,23 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 - The streaming logic, run without a GPU on a fake source of cells: requests nearest first and never twice,
   collects results without blocking, registers at most the upload cap per frame, unregisters dropped cells, discards
   a cell dropped while loading, registers in priority order (distance, then coordinates) whatever the order of
-  arrival, keeps the budget as D6 decides, and turns a failed load or a panicking loader into what D14 decides, with
-  an error naming the file, without hanging a wait. `[check: streaming tests]`
+  arrival, keeps the 64 MiB budget, and turns a failed load or a panicking loader into no ground, with an error
+  naming the file, without hanging a wait. `[check: streaming tests]`
 - With the real loader threads and real cell files on a small region, a scripted path of the center across two or
   more cells loads the cells ahead, unloads the ones behind, and the ground queries answer at every point of the
   path. `[check: streaming end-to-end test]`
-- In the verification mode a frame waits for every load in flight, and the window's frame never waits (as D10
-  decides). `[check: capture streaming test]`
-- A removed id cannot name another asset registered later (as D8 decides); with D8 (a), a handle's last holder
-  dropping it removes the asset once, and a shared layer array is removed only with its last cell; the memory
-  accounting sums what was uploaded, by kind, and drops what was removed. `[check: asset handle and registry tests]`
+- In the verification mode a frame waits for every load in flight, and the window's frame never waits. `[check: capture streaming test]`
+- A removed id cannot name another asset registered later (ids are never reused, D8 (b)); the memory accounting
+  sums what was uploaded, by kind, and drops what was removed. `[check: asset id and registry tests]`
 - The region's generated cells decode to the generator's samples; neighbors agree exactly on their shared edge
-  samples, their splat map's edge texels and (with D4 (a)) their border samples; the slope factor is one constant
+  samples, their splat map's edge texels and their border samples; the slope factor is one constant
   that keeps a 32 × 32 region under the generator's limit; the noise is continuous across x = 0 and z = 0 and at
   negative positions; the flat area around the origin is at height 0. `[check: region generator tests]`
-- With D2 (b), a cooked cell is written atomically (no reader ever sees half a file) and a cell cooked by another
+- A cooked cell is written atomically (no reader ever sees half a file) and a cell cooked by another
   generator version is regenerated. `[check: cooked region tests]`
-- With D12 (a), the region manifest has a version number, round-trips, refuses bad bytes with descriptive errors,
+- The region manifest has a version number, round-trips, refuses bad bytes with descriptive errors,
   and a cell whose header disagrees with it is refused. `[check: region manifest tests]`
-- With D13 (a), `corner − origin` and `corner + 256 − origin` are exact for every cell of a 32 × 32 region and eyes
+- If the crack test shows cracks and D13's render origin is added, `corner − origin` and `corner + 256 − origin` are exact for every cell of a 32 × 32 region and eyes
   anywhere over it. `[check: render origin test]`
 - Every loaded cell is drawn once per frame at its corner, with the shared index buffer and its layer array.
   `[check: terrain instance tests]`
@@ -608,8 +647,7 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 - In the window, walking across the region for a few minutes, cells appear ahead and disappear behind (watched with
   `C` and the overlay), with no stutter when a cell arrives (the overlay's frame times show no spike) and no crack or
   lighting seam along the borders. `[owner]`
-- Along a scripted walk across the region, the terrain cells' memory never goes over the budget (with D6 (a) or
-  (b)). `[check: budget walk test]`
+- Along a scripted walk across the region, the terrain cells' memory never goes over the budget. `[check: budget walk test]`
 - The frame's GPU time with the full ring loaded is recorded in the pull request on the owner's machine and on the
   weakest machine of PLAN 1's targets (an integrated M1), or the gap is recorded if that machine is not at hand
   (expert review on D5). `[owner]`
@@ -618,9 +656,10 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 
 `cargo xtask check` (no GPU):
 
-- `rol-world`, cell format: a round trip on a small cell and on a full 257 × 257 (259 × 259 with D4 (a)) cell; every
+- `rol-world`, cell format: a round trip on a small cell and on a full 259 × 259 cell (with its border); every
   refusal (magic, version, truncated header or section, a section's length past the end, sample counts, coordinates)
-  with its error's text naming what is wrong; an unknown section is skipped if D3 (a); the test cell's base and step
+  with its error's text naming what is wrong; an unknown section is skipped; the header's minimum and maximum height match the
+  heights, and the base and step come back exact; the test cell's base and step
   decode height 0 exactly.
 - `rol-world`, region queries: a 2 × 2 region built from one seeded heightmap cornered at (0, 0) cut into four cells
   of indices 0 and 1 (sharing edge samples; there `x − corner` is exact, while in cell −1 `x + 256` rounds, found
@@ -641,22 +680,21 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
 - Streaming (no GPU, a fake source returning cells after a delay the test controls): nearest-first requests,
   no duplicate request, `try_recv` only, the upload cap, unloading beyond the unload radius, discarding a cell
   dropped while in flight, registration in priority order whatever the order of arrival, the budget (D6), a failed
-  load and a panicking loader becoming what D14 decides with the file named and no hung wait; the startup path
+  load and a panicking loader becoming no ground with the file named and no hung wait; the startup path
   waits for and registers the whole spawn's ring regardless of the upload cap; in the verification mode a frame
   waits for every load in flight (D10); a scripted walk keeps the cells' memory under the budget.
 - Streaming end to end (no GPU): the real loader threads read real cell files of a small region written into a
   scratch directory; a center moved along a scripted path across two or more cells loads and unloads cells, and
   the ground queries answer along the path.
-- Asset registry and handles: generational ids (a stale id is refused or detected; a reused slot gets a new
-  generation); with D8 (a), handle counting (clones, drops, the last drop queues one removal) and the layer array
-  outliving all but its last cell; the memory accounting by kind.
+- Asset registry: ids never reused (a removed id is refused or detected; a new registration never gets the id of a
+  removed asset); the memory accounting by kind.
 - Generator: every cell of the test region decodes to the generator's samples; neighbor cells' shared edges, splat
   edge texels and borders identical; the constant slope factor keeps a 32 × 32 region under the generator's limit;
-  the noise continuous at negative positions (no cliff near x = −128); the flat area exact; with D2 (b), a cooked
+  the noise continuous at negative positions (no cliff near x = −128); the flat area exact; a cooked
   cell is written atomically and a stale one (another generator stamp) is regenerated. The slope bound is checked
   analytically or on a sample of cells, not by generating 32 × 32 cells in every check (item 5).
-- With D12 (a), the region manifest: a round trip, its version, refusals with descriptive errors, and a cell whose
-  header disagrees with it refused. With D13 (a), the render origin's exactness over a 32 × 32 region.
+- The region manifest: a round trip, its version, refusals with descriptive errors, and a cell whose header
+  disagrees with it refused. If D13's render origin is added, its exactness over a 32 × 32 region.
 - Scene: one `TerrainInstance` per loaded cell at its corner; the character's cell coordinate in the overlay; `C`'s
   outlines on a small region with one loaded and one loading cell.
 - Command line and captures: `--walk-to` to a point in another cell; a capture is the same twice (bytes compared, no
@@ -682,8 +720,8 @@ and item 5, with the reason in the commit: in `app::generated_terrain`,
 `no_slope_is_steeper_than_the_limit` (the generator writes cells, not two PNG files); in `app::assets`,
 `the_test_cell_loads_from_the_committed_files` and
 `bad_heightmaps_give_errors_naming_the_file_and_the_cell_becomes_flat` (the cell reader replaces the PNG heightmap;
-a bad cell becomes what D14 decides), and `every_asset_is_listed_with_its_source_and_license` (with D2 (b), it skips
-the cooked directory, which is outside `assets/` anyway); in `app::chase_tests`,
+a bad cell becomes no ground, D14), and `every_asset_is_listed_with_its_source_and_license` (it skips the cooked
+directory, which is outside `assets/` anyway); in `app::chase_tests`,
 `the_chase_camera_keeps_out_of_the_test_cell_and_centered_on_the_character` and
 `the_spawn_point_is_on_the_flat_area_of_the_test_cell` (the region's ground instead of the test cell's); in
 `scene::camera`, `overview_sees_the_whole_cell` (it hard-codes the cell at ±128 m; the overview still looks at the
@@ -697,8 +735,8 @@ does not load and unload a cell over and over); a versioned binary file format: 
 numbers, tagged sections a reader can skip, and refusing bad data with descriptive errors; why heights use one
 global step and an integer base per cell (identical edges, no cracks); seams between cells and why a normal needs
 the neighbor's samples; threads, channels and why the frame thread never waits for them (`try_recv`); `Send` and
-`Sync` in Rust; an upload cap per frame; generational ids (an index plus a generation, so a stale id is caught) and
-reference counting (`Rc`/`Arc`, a handle freeing what nobody holds any more); a memory budget and eviction order;
+`Sync` in Rust; an upload cap per frame; ids that are never reused (why a stale id must not name another asset), and why reference-counted handles wait for
+milestone 9 (wgpu already keeps GPU resources alive while the GPU uses them); a memory budget and eviction order;
 cooked data against source data (what is generated and what is committed); determinism with threads in captures;
 atomic file writes (a temporary file, then a rename); when a float subtraction is exact (Sterbenz's lemma) and why
 the cell at −1 rounds; logical against real GPU memory and wgpu's deferred destruction; a thread's panic surfacing as
@@ -722,7 +760,7 @@ request.
 - **Note for milestone 9 (cooker)**: the cooker writes this milestone's cell format (adding sections for props and
   their LODs) and decides compression and GPU formats; mip streaming (D9) needs per-level storage; with D2 (b) the
   generator leaves the client's binary once the cooker writes the cells; the asset handles of D8 extend to meshes,
-  materials and textures shared by props (with D8 (b), reference-counted handles are built there, with the
+  materials and textures shared by props (reference-counted handles are built there (D8 (b)), with the
   requirements the expert review listed: deduplication by key, loading states, dependencies such as a material
   holding its textures); the loader pool's generic jobs load props too.
 - **Note for milestone 12 (server)**: the server reads the same cell files (skipping the splat section); with
