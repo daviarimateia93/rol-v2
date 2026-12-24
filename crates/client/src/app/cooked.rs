@@ -464,6 +464,89 @@ pub(crate) mod tests {
         }
     }
 
+    /// FNV-1a, 64 bits: a hash defined by its algorithm, so its value never changes between
+    /// Rust releases or platforms (std's `DefaultHasher` makes no such promise).
+    fn fnv1a(chunks: &[&[u8]]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in chunks.iter().flat_map(|chunk| chunk.iter()) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// A cell's digest: its header without the source stamp (bytes 0 to 40), its heights
+    /// (`HGTS`'s samples) and its splat map (`SPLT`), whatever other sections it has.
+    fn cell_digest(cell: &Cell) -> u64 {
+        let header = cell.encode();
+        let samples: Vec<u8> = cell
+            .samples()
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let splat = cell.splat().expect("a splat map");
+        fnv1a(&[&header[..40], &samples, splat])
+    }
+
+    /// The horizon map's digest: its layout, its heights in steps and its splat map.
+    fn horizon_digest(horizon: &HorizonMap) -> u64 {
+        let layout = horizon.layout();
+        let dims: Vec<u8> = [layout.samples_x(), layout.samples_z(), layout.stride]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let steps: Vec<u8> = horizon
+            .steps()
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        fnv1a(&[&dims, &steps, horizon.splat()])
+    }
+
+    /// What milestone 8's generator wrote, recorded before milestone 9 moves it into the
+    /// cooker (milestone 9, scope item 2): the digests of the sample cells and of the
+    /// horizon map. The cooker's test compares its output with these numbers, not with
+    /// itself.
+    pub const MILESTONE_8_CELL_DIGESTS: [u64; 17] = [
+        0x82c2_c83f_ce8b_fd2b,
+        0xf1f7_35d8_3bd9_21b5,
+        0xe7eb_8a88_db89_e939,
+        0x7583_4027_a1a5_ee75,
+        0x258c_59ed_4854_a368,
+        0x3fb7_3109_37b2_03ba,
+        0x8622_6033_366f_1d36,
+        0x73aa_a03c_a333_fb0f,
+        0x13c0_6664_0ad6_c371,
+        0x8739_4cc3_52bc_9966,
+        0xe7eb_8a88_db89_e939,
+        0xc7e7_b1d2_ad12_8698,
+        0x61cb_41c6_cb62_f1b6,
+        0x8622_6033_366f_1d36,
+        0x68c2_b6a8_cd5b_5721,
+        0x4ead_b7d7_de54_699a,
+        0x7c59_ae78_2574_43ab,
+    ];
+    pub const MILESTONE_8_HORIZON_DIGEST: u64 = 0x2a2d_df7d_915d_91a3;
+
+    #[test]
+    fn the_region_matches_milestone_8s_digests() {
+        let digests: Vec<u64> = sample_cells()
+            .into_iter()
+            .map(|cell| cell_digest(&generate_cell(cell)))
+            .collect();
+        let horizon = read_horizon_map(&cooked_root(), REGION, cooked_test_region())
+            .expect("the horizon map reads");
+        assert_eq!(
+            (digests.as_slice(), horizon_digest(&horizon)),
+            (
+                MILESTONE_8_CELL_DIGESTS.as_slice(),
+                MILESTONE_8_HORIZON_DIGEST
+            ),
+            "{digests:#x?} {:#x}",
+            horizon_digest(&horizon)
+        );
+    }
+
     /// A cell made by another version of the generator (another source stamp), or a
     /// missing one, is made again; a current one is left alone. Changed by design
     /// (milestone 8, D11 (i)): only the header says whether a cell is current, so a damaged
