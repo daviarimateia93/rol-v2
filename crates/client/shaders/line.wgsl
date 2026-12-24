@@ -6,7 +6,8 @@
 // mesh.wgsl and to its Rust twin in src/render/renderer.rs: a test checks the layout.
 
 struct Globals {
-    // camera-relative position -> clip space (camera rotation, then reversed-Z projection)
+    // position relative to the render origin (the eye snapped to the meter) -> clip
+    // space: the small move to the eye, the camera rotation, then reversed-Z projection
     view_proj: mat4x4<f32>,
     direction_to_sun: vec4<f32>,
     sun_color: vec4<f32>,

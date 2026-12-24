@@ -12,14 +12,15 @@
 //                          `M` mipmap toggle applies to the layers here too)
 //   group 1 = per source  (a cell or the horizon map: the layers, its heights, splat map,
 //                          normal map, their sampler and its uniform)
-//   group 2 = per batch   (where the source is this frame, relative to the eye, and the
-//                          LOD center)
+//   group 2 = per batch   (where the source is this frame, relative to the render origin,
+//                          and the LOD center)
 
 // Vertices along a side of the patch: its vertex index is j * PATCH_SIDE + i.
 const PATCH_SIDE: u32 = 33u;
 
 struct Globals {
-    // camera-relative position -> clip space (camera rotation, then reversed-Z projection)
+    // position relative to the render origin (the eye snapped to the meter) -> clip
+    // space: the small move to the eye, the camera rotation, then reversed-Z projection
     view_proj: mat4x4<f32>,
     // unit vector from the surface towards the sun; w unused (padding)
     direction_to_sun: vec4<f32>,
@@ -45,9 +46,9 @@ struct Terrain {
 };
 
 struct Draw {
-    // the source's sample (0, 0), relative to the eye; w unused
+    // the source's sample (0, 0), relative to the render origin (whole meters); w unused
     corner: vec4<f32>,
-    // the LOD center, relative to the eye; w = 1 tints the terrain by level (`L`)
+    // the LOD center, relative to the render origin; w = 1 tints the terrain by level (`L`)
     lod_center: vec4<f32>,
 };
 

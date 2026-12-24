@@ -13,7 +13,8 @@
 // below is really "position relative to the camera": small numbers, full precision.
 
 struct Globals {
-    // camera-relative position -> clip space (camera rotation, then reversed-Z projection)
+    // position relative to the render origin (the eye snapped to the meter) -> clip
+    // space: the small move to the eye, the camera rotation, then reversed-Z projection
     view_proj: mat4x4<f32>,
     // unit vector from the surface towards the sun; w unused (padding)
     direction_to_sun: vec4<f32>,
@@ -34,7 +35,7 @@ struct Material {
 };
 
 struct Object {
-    // object space -> camera-relative space (scale, rotate, then move)
+    // object space -> space relative to the render origin (scale, rotate, then move)
     model: mat4x4<f32>,
     // inverse-transpose of `model`: transforms normals correctly even under
     // non-uniform scale. A mat4 instead of mat3 avoids mat3 padding rules.

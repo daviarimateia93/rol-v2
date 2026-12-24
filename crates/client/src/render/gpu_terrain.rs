@@ -292,13 +292,14 @@ impl TerrainRenderer {
         }
     }
 
-    /// Uploads the frame's nodes and where each batch is, relative to the camera at `eye`.
+    /// Uploads the frame's nodes and where each batch is, relative to the render `origin`
+    /// (whole meters: a batch's corner stays exact, and so do its vertices).
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &TerrainFrame,
-        eye: Vec3,
+        origin: Vec3,
     ) {
         let batches = frame.batches;
         while self.draws.len() < batches.len() {
@@ -318,7 +319,7 @@ impl TerrainRenderer {
             });
         }
         self.batches.clear();
-        let center = (frame.lod_center - eye).extend(if frame.tint_lod { 1.0 } else { 0.0 });
+        let center = (frame.lod_center - origin).extend(if frame.tint_lod { 1.0 } else { 0.0 });
         for (batch, draw) in batches.iter().zip(&self.draws) {
             // ids only come from registration and are never reused: an unknown one is a
             // removed cell still drawn, a bug
@@ -328,7 +329,7 @@ impl TerrainRenderer {
                 batch.source
             );
             let uniform = TerrainDrawUniform {
-                corner: (batch.corner - eye).extend(0.0).to_array(),
+                corner: (batch.corner - origin).extend(0.0).to_array(),
                 lod_center: center.to_array(),
             };
             queue.write_buffer(&draw.uniform_buffer, 0, bytemuck::bytes_of(&uniform));

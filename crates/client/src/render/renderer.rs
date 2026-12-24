@@ -58,7 +58,7 @@ use super::terrain::{
 };
 use super::text::{GlyphInstance, TextRenderer};
 use super::texture::TextureData;
-use super::viewpoint::{Viewpoint, relative_to_eye};
+use super::viewpoint::{Viewpoint, relative_to};
 
 pub const MESH_SHADER: &str = include_str!("../../shaders/mesh.wgsl");
 
@@ -503,17 +503,17 @@ impl Renderer {
         self.targets = RenderTargets::new(device, self.color_format, width, height);
     }
 
-    /// Uploads everything the frame needs: matrices made relative to the camera,
-    /// lighting, lines and text.
+    /// Uploads everything the frame needs: positions made relative to the render origin
+    /// (the eye snapped to the meter, milestone 8), lighting, lines and text.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &RenderFrame) {
         profiling::scope!("prepare frame");
-        let eye = frame.viewpoint.eye;
+        let origin = frame.viewpoint.render_origin();
         let aspect_ratio = self.targets.width as f32 / self.targets.height as f32;
         let lighting = frame.lighting;
         let globals = GlobalsUniform {
             view_proj: frame
                 .viewpoint
-                .view_proj_relative(aspect_ratio)
+                .view_proj_from(origin, aspect_ratio)
                 .to_cols_array_2d(),
             direction_to_sun: lighting.direction_to_sun.normalize().extend(0.0).to_array(),
             sun_color: lighting.sun_color.extend(1.0).to_array(),
@@ -533,9 +533,9 @@ impl Renderer {
                 bind_group,
             });
         }
-        // the camera moves every frame, so every camera-relative matrix changes too
+        // the camera moves every frame, so every origin-relative matrix may change too
         for (mesh, gpu) in frame.meshes.iter().zip(&self.objects) {
-            let uniform = ObjectUniform::new(relative_to_eye(mesh.model, eye));
+            let uniform = ObjectUniform::new(relative_to(mesh.model, origin));
             // the copy is queued and happens before the next submitted commands run
             queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         }
@@ -561,8 +561,8 @@ impl Renderer {
         self.draw_order.sort_by_key(|&object| draws[object]);
         self.mipmaps = frame.mipmaps;
 
-        self.terrain.prepare(device, queue, &frame.terrain, eye);
-        self.lines.prepare(device, queue, frame.lines, eye);
+        self.terrain.prepare(device, queue, &frame.terrain, origin);
+        self.lines.prepare(device, queue, frame.lines, origin);
         self.text.prepare(
             device,
             queue,

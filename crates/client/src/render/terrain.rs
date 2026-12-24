@@ -407,9 +407,10 @@ impl TerrainUniform {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct TerrainDrawUniform {
-    /// The source's sample (0, 0), relative to the eye; w unused.
+    /// The source's sample (0, 0), relative to the render origin; w unused.
     pub corner: [f32; 4],
-    /// The LOD center, relative to the eye; w is 1 to tint the terrain by level (`L`).
+    /// The LOD center, relative to the render origin; w is 1 to tint the terrain by level
+    /// (`L`).
     pub lod_center: [f32; 4],
 }
 
