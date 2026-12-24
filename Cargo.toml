@@ -41,6 +41,11 @@ png = "0.18.1"
 # profiling scopes; the backend is chosen by a feature (milestone 3, D1). No proc macros: wgpu
 # uses it the same way
 profiling = { version = "1.0.18", default-features = false }
+# glTF reading (and writing the generated test props) in the cooker only (milestone 9, D3 (a)):
+# without the default `import` feature, which pulls the `image` crate milestone 4 rejected;
+# `utils` gives the primitives' readers, `names` lets errors name meshes and nodes. Its JSON
+# types and serde_json come re-exported as `gltf::json`
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "KHR_texture_transform", "names"] }
 # the profiler's server: exact, because it must speak the protocol of puffin_viewer 0.23.0
 # (both on puffin 0.20, docs/PLAN.md)
 puffin_http = "=0.17.0"

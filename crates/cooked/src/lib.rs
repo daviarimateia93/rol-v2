@@ -7,4 +7,11 @@
 //! (like `rol-world`). The region's own formats (cells, manifest, horizon map) stay in
 //! `rol-world`, which the server reads too.
 
+mod bytes;
 pub mod keys;
+pub mod material;
+pub mod mesh;
+
+pub use bytes::CookedError;
+pub use material::CookedMaterial;
+pub use mesh::{CookedMesh, MeshLevel, MeshVertex};

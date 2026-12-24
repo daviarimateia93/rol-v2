@@ -81,6 +81,7 @@ fn plain(view: ViewMode) -> Setup {
         pitch: None,
         sky: None,
         fog: None,
+        prop: None,
     }
 }
 
@@ -1187,6 +1188,7 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         pitch,
         sky: None,
         fog: None,
+        prop: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }

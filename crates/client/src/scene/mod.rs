@@ -24,6 +24,7 @@ pub mod batch;
 pub mod camera;
 pub mod character;
 pub mod lod;
+pub mod props;
 pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};

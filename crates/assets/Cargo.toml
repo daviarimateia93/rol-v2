@@ -14,3 +14,4 @@ rol-cooked.workspace = true
 glam.workspace = true
 log.workspace = true
 env_logger.workspace = true
+gltf.workspace = true

@@ -28,6 +28,25 @@ pub fn horizon_key(region: &str) -> String {
     format!("{region}/region.horizon")
 }
 
+/// The directory of the props' sources under the asset root, and of their cooked files
+/// under the cooked root.
+pub const PROPS: &str = "props";
+
+/// The key of a prop kind's source: `props/<kind>.glb` under the asset root.
+pub fn prop_source_key(kind: &str) -> String {
+    format!("{PROPS}/{kind}.glb")
+}
+
+/// The key of a prop kind's cooked mesh, under the cooked root.
+pub fn prop_mesh_key(kind: &str) -> String {
+    format!("{PROPS}/{kind}.mesh")
+}
+
+/// The key of a prop kind's cooked material `material`, under the cooked root.
+pub fn prop_material_key(kind: &str, material: &str) -> String {
+    format!("{PROPS}/{kind}/{material}.material")
+}
+
 /// Why a key cannot name a file under the asset root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetKeyError {
@@ -126,7 +145,19 @@ mod tests {
         let root = Path::new("cooked");
         let cell = cell_key(REGION, CellCoord::new(-3, 12));
         assert_eq!(cell, "region/cell_-3_12.cell");
-        for key in [manifest_key(REGION), horizon_key(REGION), cell] {
+        assert_eq!(prop_mesh_key("tree"), "props/tree.mesh");
+        assert_eq!(
+            prop_material_key("tree", "bark"),
+            "props/tree/bark.material"
+        );
+        for key in [
+            manifest_key(REGION),
+            horizon_key(REGION),
+            cell,
+            prop_source_key("rock"),
+            prop_mesh_key("rock"),
+            prop_material_key("rock", "stone"),
+        ] {
             assert!(resolve(root, &key).is_ok(), "{key}");
         }
     }

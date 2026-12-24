@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use glam::Vec2;
+use glam::{Mat4, Vec2};
 
 use super::cli::CaptureOptions;
 use super::session::Session;
@@ -66,6 +66,17 @@ pub struct Setup {
     pub sky: Option<Sky>,
     /// A fog other than the scene's (milestone 8): the fog's tests compare with no fog.
     pub fog: Option<Fog>,
+    /// A prop drawn alone at a fixed place with its level forced (milestone 9, scope item
+    /// 11): the levels' acceptance test compares two of them.
+    pub prop: Option<FixedProp>,
+}
+
+/// A prop of kind `kind` drawn at `model`, at level `level`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FixedProp {
+    pub kind: &'static str,
+    pub model: Mat4,
+    pub level: u32,
 }
 
 /// Renders frames `0..frames` of `view` at `width` x `height` and returns the last.
@@ -90,6 +101,7 @@ pub fn render_frames(
             pitch: None,
             sky: None,
             fog: None,
+            prop: None,
         },
     )
 }
@@ -128,6 +140,9 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     }
     if let Some(fog) = setup.fog {
         session.scene.fog = fog;
+    }
+    if let Some(prop) = &setup.prop {
+        session.show_prop(&context, prop.kind, prop.model, prop.level)?;
     }
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
@@ -174,6 +189,7 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         pitch: None,
         sky: None,
         fog: None,
+        prop: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

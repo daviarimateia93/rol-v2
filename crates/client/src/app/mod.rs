@@ -24,6 +24,7 @@ pub mod generated_textures;
 
 #[cfg(feature = "profile-with-puffin")]
 mod profiler;
+pub mod props;
 pub mod session;
 pub mod streaming;
 #[cfg(test)]

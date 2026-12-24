@@ -35,7 +35,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{
@@ -55,6 +55,7 @@ use crate::render::{
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
+use crate::scene::props::PropKindDrawn;
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
 use crate::scene::{Cameras, Character, Scene, TerrainDescription};
 
@@ -96,9 +97,12 @@ pub struct Session {
     fixed_step: FixedStep,
     /// Real time since the start, in whole nanoseconds.
     elapsed: Duration,
-    /// The frame's copies of meshes grouped into instanced draws: the scene's objects and
-    /// the character, rebuilt every frame in the same memory.
+    /// The frame's copies of meshes grouped into instanced draws: the scene's objects, the
+    /// character and the props, rebuilt every frame in the same memory.
     meshes: MeshBatchBuilder,
+    /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
+    /// milestone 9, scope item 11): the kind, where, at which level.
+    fixed_props: Vec<(PropKindDrawn, Mat4, u32)>,
     /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
     /// outside the window and in captures.
     pub cursor: Option<Vec2>,
@@ -219,6 +223,7 @@ impl Session {
             fixed_step: FixedStep::default(),
             elapsed: Duration::ZERO,
             meshes: MeshBatchBuilder::default(),
+            fixed_props: Vec::new(),
             cursor: None,
             pointed: None,
             image_size: Vec2::new(width as f32, height as f32),
@@ -263,6 +268,23 @@ impl Session {
     /// were none.
     pub fn text_bounds(&self) -> Option<(Vec2, Vec2)> {
         self.text.glyph_bounds()
+    }
+
+    /// Draws prop kind `kind` alone at `model`, at `level`, from the next frame: its cooked
+    /// files read and registered now (blocking: only before the first frame, in captures).
+    pub fn show_prop(
+        &mut self,
+        context: &GpuContext,
+        kind: &str,
+        model: Mat4,
+        level: u32,
+    ) -> Result<(), String> {
+        let (mesh, materials) = super::props::read_prop_kind(&cooked_root(), kind)
+            .map_err(|error| error.to_string())?;
+        let mut registrar = self.renderer.registrar(&context.device, &context.queue);
+        let drawn = super::props::register_prop_kind(&mesh, &materials, &mut registrar);
+        self.fixed_props.push((drawn, model, level));
+        Ok(())
     }
 
     /// Tells the character to walk to a point on the ground, from the next tick.
@@ -428,6 +450,9 @@ impl Session {
             self.meshes.push_instance(object);
         }
         self.meshes.push_instance(&self.scene.character.instance());
+        for (kind, model, level) in &self.fixed_props {
+            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO);
+        }
         self.meshes.finish();
         self.renderer.prepare(
             device,

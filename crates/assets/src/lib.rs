@@ -13,7 +13,11 @@
 //! ([`stable_hash`]), the same on every machine.
 
 pub mod cook;
+pub mod glb;
+pub mod import;
 pub mod noise;
+pub mod prop_cook;
+pub mod props;
 pub mod region;
 pub mod stable_hash;
 pub mod terrain;
