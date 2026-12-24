@@ -3,7 +3,8 @@
 //!
 //! The left button clicks on the ground to walk and drags to turn the camera, told apart
 //! by [`ClickOrDrag`]; the wheel zooms; `F` cycles the views (the character's first), `M`
-//! turns mipmaps off and on, `G` outlines the ground too steep to walk on.
+//! turns mipmaps off and on, `G` outlines the ground too steep to walk on, `C` outlines
+//! the cells near the character (loaded or still loading).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -51,7 +52,7 @@ fn text_scale(scale_factor: f64) -> u32 {
 }
 
 impl Running {
-    fn new(surface: WindowSurface, context: GpuContext) -> Self {
+    fn new(surface: WindowSurface, context: GpuContext) -> Result<Self, String> {
         let (width, height) = surface.size();
         let session = Session::new(
             &context,
@@ -59,16 +60,16 @@ impl Running {
             width,
             height,
             text_scale(surface.scale_factor()),
-        );
+        )?;
         let scale_factor = surface.scale_factor();
-        Self {
+        Ok(Self {
             surface,
             context,
             session,
             last_frame: Instant::now(),
             click: ClickOrDrag::default(),
             scale_factor,
-        }
+        })
     }
 
     fn render(&mut self) {
@@ -117,6 +118,11 @@ impl Running {
             KeyCode::KeyG => {
                 self.session.show_unwalkable = !self.session.show_unwalkable;
                 log::info!("steep ground shown: {}", self.session.show_unwalkable);
+            }
+            // debug: the cells around the character and their state
+            KeyCode::KeyC => {
+                self.session.show_cells = !self.session.show_cells;
+                log::info!("cells outlined: {}", self.session.show_cells);
             }
             _ => {}
         }
@@ -185,7 +191,13 @@ impl ApplicationHandler for App {
 
         let (surface, context) = WindowSurface::new(event_loop, window);
         surface.request_redraw();
-        self.state = Some(Running::new(surface, context));
+        match Running::new(surface, context) {
+            Ok(running) => self.state = Some(running),
+            Err(error) => {
+                log::error!("{error}");
+                event_loop.exit();
+            }
+        }
     }
 
     fn window_event(

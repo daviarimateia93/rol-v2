@@ -8,6 +8,9 @@
 //! - **GPU time**: how long the GPU took to run the main pass (see `render::gpu_timer`).
 //! - **Draw calls and triangles**: how much work was sent to the GPU.
 //! - **Ground**: the point of the ground under the mouse (milestone 5), or "none".
+//! - **Cells** (milestone 7): the terrain cells loaded and loading, their GPU memory against
+//!   the budget, the cell the character is in, and the GPU memory of the other assets
+//!   (logical bytes uploaded).
 
 use std::collections::VecDeque;
 use std::fmt::Write;
@@ -60,6 +63,24 @@ impl FrameTimes {
     }
 }
 
+/// The streaming of the terrain's cells and the GPU memory, as the overlay shows them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CellStats {
+    pub loaded: usize,
+    pub loading: usize,
+    /// The loaded cells' GPU bytes, and their budget.
+    pub cell_bytes: u64,
+    pub budget: u64,
+    /// The cell the character is in.
+    pub character_cell: Option<(i32, i32)>,
+    /// GPU bytes of textures, terrain layers and meshes.
+    pub textures: u64,
+    pub layers: u64,
+    pub meshes: u64,
+    /// Whether the cells are outlined (`C`).
+    pub outlined: bool,
+}
+
 /// Everything the overlay shows about one frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameReport {
@@ -80,6 +101,8 @@ pub struct FrameReport {
     pub character: Option<(Vec3, u64)>,
     /// Whether the ground too steep to walk on is outlined (a debug toggle).
     pub unwalkable: bool,
+    /// The terrain cells and the GPU memory, once there is a region.
+    pub cells: Option<CellStats>,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -87,6 +110,10 @@ pub struct FrameReport {
 
 fn milliseconds(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / f64::from(1 << 20)
 }
 
 /// Writes the overlay text into `out` (cleared first and reused between frames).
@@ -121,9 +148,11 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
         "{} draw calls, {} triangles",
         report.draw_calls, report.triangles
     );
-    let _ = writeln!(
+    // mipmaps and the ground under the cursor share a line, so the overlay keeps the height
+    // milestone 6's had (the acceptance tests read the scene below it)
+    let _ = write!(
         out,
-        "{}",
+        "{}; ",
         if report.mipmaps {
             "mipmaps: on (M: off)"
         } else {
@@ -152,8 +181,33 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             }
         );
     }
-    let _ = writeln!(out, "{context}");
-    let _ = write!(out, "Café naïve: Latin-1 accents");
+    if let Some(cells) = report.cells {
+        let _ = write!(
+            out,
+            "cells: {} loaded, {} loading ({:.1} / {:.0} MiB)",
+            cells.loaded,
+            cells.loading,
+            mib(cells.cell_bytes),
+            mib(cells.budget)
+        );
+        let _ = match cells.character_cell {
+            Some((x, z)) => writeln!(out, ", character in cell ({x}, {z})"),
+            None => writeln!(out),
+        };
+        let _ = writeln!(
+            out,
+            "memory: textures {:.1} MiB, layers {:.1} MiB, meshes {:.1} MiB; {}",
+            mib(cells.textures),
+            mib(cells.layers),
+            mib(cells.meshes),
+            if cells.outlined {
+                "C: hide cells"
+            } else {
+                "C: show cells"
+            }
+        );
+    }
+    let _ = write!(out, "{context}; Café naïve: Latin-1 accents");
 }
 
 #[cfg(test)]
@@ -198,6 +252,7 @@ mod tests {
             ground: None,
             character: None,
             unwalkable: false,
+            cells: None,
             reproducible: false,
         };
         let mut out = String::new();
@@ -283,5 +338,42 @@ mod tests {
         write_overlay(&mut out, &FrameReport::default(), "far view");
         assert!(out.contains("gpu n/a"), "{out}");
         assert!(out.contains("far view"), "{out}");
+    }
+
+    /// Milestone 7: the cells loaded and loading, their memory against the budget, the
+    /// character's cell and the other assets' memory.
+    #[test]
+    fn overlay_shows_the_cells_their_memory_and_the_characters_cell() {
+        let mut out = String::new();
+        let report = FrameReport {
+            cells: Some(CellStats {
+                loaded: 21,
+                loading: 2,
+                cell_bytes: 37 << 20,
+                budget: 64 << 20,
+                character_cell: Some((-1, 3)),
+                textures: 1 << 20,
+                layers: (13 << 20) / 10,
+                meshes: 1 << 19,
+                outlined: false,
+            }),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &report, "character");
+        assert!(
+            out.contains("cells: 21 loaded, 2 loading (37.0 / 64 MiB), character in cell (-1, 3)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("memory: textures 1.0 MiB, layers 1.3 MiB, meshes 0.5 MiB; C: show cells"),
+            "{out}"
+        );
+        // no line longer than the 1280-pixel capture holds at text scale 2 (16 px a glyph)
+        assert!(out.lines().all(|line| line.chars().count() <= 80), "{out}");
+        // frame, cpu, draws, mipmaps and ground, the two of the cells, the view and the
+        // accents: two lines saved for the two new ones, so the overlay keeps its height
+        assert_eq!(out.lines().count(), 7, "{out}");
+        write_overlay(&mut out, &FrameReport::default(), "main scene");
+        assert!(!out.contains("cells:"), "{out}");
     }
 }

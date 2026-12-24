@@ -36,7 +36,7 @@ pub use readback::OffscreenTarget;
 pub use renderer::{
     Lighting, MeshInstance, RenderFrame, Renderer, TerrainInstance, TextureFiltering,
 };
-pub use terrain::TerrainId;
+pub use terrain::{TerrainCellId, TerrainGridId, TerrainLayersId};
 pub use texture::TextureData;
 // the background color, which the acceptance tests compare pixels against
 #[cfg(test)]

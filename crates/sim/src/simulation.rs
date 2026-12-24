@@ -6,7 +6,7 @@
 //! replays the commands the server has not acknowledged yet from the server's state.
 
 use glam::Vec2;
-use rol_world::Heightmap;
+use rol_world::Ground;
 
 use crate::movement::Movement;
 use crate::tick::Tick;
@@ -59,7 +59,7 @@ impl Simulation {
     /// The world one tick later: the commands for this tick ([`Self::tick`]) are applied at
     /// its start, in order, then the character takes its step on the ground. Commands for
     /// other ticks are not this tick's and change nothing.
-    pub fn step(&self, commands: &[Command], ground: &Heightmap) -> Self {
+    pub fn step(&self, commands: &[Command], ground: &(impl Ground + ?Sized)) -> Self {
         let character = commands
             .iter()
             .filter(|command| command.tick == self.tick)
@@ -76,6 +76,7 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
+    use rol_world::Heightmap;
 
     use super::*;
     use crate::movement::PLAYER_SPEED;

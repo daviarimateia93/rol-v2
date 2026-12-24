@@ -3,7 +3,8 @@
 //! The command line, the two modes (the interactive window and the verification
 //! mode that captures frames offscreen), the frame loop that runs the phases of a
 //! frame in order (with the fixed step of the simulation), input handling (telling a
-//! click from a drag) and the optional profiler. It wires the layers
+//! click from a drag), the optional profiler, and IO and threads: reading asset files,
+//! cooking the test region and streaming its cells on loader threads (milestone 7). It wires the layers
 //! below together and is the only layer above `render` that may use wgpu and
 //! winit types.
 
@@ -13,14 +14,17 @@ pub mod capture;
 mod chase_tests;
 pub mod cli;
 mod click;
+pub mod cooked;
 mod fixed_step;
-#[cfg(test)]
+// in the binary until milestone 9's cooker writes the cells (milestone 7, D2 (b))
 pub mod generated_terrain;
 #[cfg(test)]
 pub mod generated_textures;
+pub mod noise;
 #[cfg(feature = "profile-with-puffin")]
 mod profiler;
 pub mod session;
+pub mod streaming;
 mod window;
 
 use std::ffi::OsString;

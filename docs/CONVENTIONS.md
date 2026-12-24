@@ -199,7 +199,11 @@ Rules that go with the layers:
 
 - Blocking on disk is allowed only before the first frame (startup). Once frames are running, no frame waits for
   disk or network; streaming and loading screens load on another thread. (Startup always loads something: the
-  configuration, fonts, the first UI, fallback assets; today, the test scene's textures.)
+  configuration, fonts, the first UI, fallback assets; today, the test scene's textures and the ring of cells
+  around the spawn point.) **The one exception is the verification mode** (captures and the GPU acceptance tests,
+  milestone 7, D10): a capture frame waits for every load in flight, so frame N is the same image every run; it
+  is not real time, so the wait costs nothing visible. The window's frames never wait, which a test checks
+  (`the_windows_frame_never_waits_for_a_load`).
 - Avoid allocating memory every frame in hot loops (reuse buffers).
 - Every feature with a frame cost runs in the stress scene and respects the plan's budget.
 - Optimization comes with measurements before and after.
@@ -345,6 +349,9 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | standalone map | `StandaloneMap` | a dungeon, interior or closed city, loaded whole behind a loading screen |
 | cell | `Cell` | a square of the map loaded, exported and simulated as a unit |
 | heightmap | `Heightmap` | the heights of a cell's ground on a square grid of samples; its surface is the triangles the terrain mesh draws |
+| cell coordinate | `CellCoord` | a cell's integer position in its region's grid |
+| loaded cells | `LoadedCells` | the cells of a region in memory now, which answer the ground queries |
+| ring | `Ring` | the cells within a distance of a center, loaded and kept as a unit of streaming |
 | area of interest | `AreaOfInterest` (AoI) | the nearby cells whose events a player receives |
 | player | `Player` | the aggregate of a player's character |
 | monster | `Monster` | the aggregate of an enemy controlled by the server |

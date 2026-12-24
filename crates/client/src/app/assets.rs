@@ -1,4 +1,5 @@
-//! Asset files: finding them, and loading the scene's textures and terrain at startup.
+//! Asset files: finding them, and loading the scene's textures and the terrain's layers at
+//! startup.
 //!
 //! The scene names assets by **logical keys** such as `"textures/ground.png"`:
 //! relative, with `/` separators on every platform, and not file system paths. One
@@ -7,36 +8,47 @@
 //! its components and joined with `Path::join`, so no path is built by hand and a key
 //! can never leave the root.
 //!
+//! **Two roots** (milestone 7, D2 (b)): the asset root (`assets/`, committed source data)
+//! and the cooked root (`target/cooked/`, data made from source by code, never committed:
+//! the region's cells, `super::cooked`). Both are found the same way and take the same
+//! logical keys.
+//!
 //! Loading happens once, before the first frame (docs/CONVENTIONS.md, section 9):
 //! both the window and the capture mode go through [`register_materials`] and
-//! [`load_terrain`], so captures stay deterministic. Bad data stays visible and never
-//! crashes: a texture that cannot be loaded is replaced by the fallback checkerboard, a
-//! heightmap by flat ground, a splat map by one giving the whole cell to layer 0, each
-//! with an error in the log naming the file and the reason.
+//! [`load_layers`], so captures stay deterministic. Bad data stays visible and never
+//! crashes: a texture that cannot be loaded is replaced by the fallback checkerboard, with
+//! an error in the log naming the file and the reason. (A cell of terrain that cannot be
+//! loaded is no ground, milestone 7, D14: `super::streaming`.)
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use rol_world::Heightmap;
-
-use crate::render::terrain::{
-    DEFAULT_LAYER_SIDE, LAYER_COUNT, LayerArray, TerrainData, check_layer, splat_map_of_layer_0,
-};
-use crate::render::texture::{Channels, Samples, TextureFormat, decode_png, load_color_texture};
+use crate::render::terrain::{DEFAULT_LAYER_SIDE, LAYER_COUNT, LayerArray, check_layer};
+use crate::render::texture::load_color_texture;
 use crate::render::{Material, MaterialId, Registrar, TextureData, TextureId};
-use crate::scene::terrain::terrain_mesh;
-use crate::scene::{MaterialDescription, TerrainDescription};
+use crate::scene::MaterialDescription;
 
-/// `assets/` at the workspace root, found from where this crate was built. Works
-/// with `cargo run` and `cargo test` from any directory; a moved binary will need
-/// another root (milestone 24, distribution).
-pub fn asset_root() -> PathBuf {
+/// The workspace root, found from where this crate was built. Works with `cargo run` and
+/// `cargo test` from any directory; a moved binary will need other roots (milestone 24,
+/// distribution).
+fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .expect("crates/client is two levels below the workspace root")
-        .join("assets")
+}
+
+/// `assets/` at the workspace root: the committed source assets.
+pub fn asset_root() -> PathBuf {
+    workspace_root().join("assets")
+}
+
+/// `target/cooked/` at the workspace root: data cooked from source by code (the region's
+/// cells, milestone 7), ignored by git and cleaned by `cargo clean`. The second root next
+/// to [`asset_root`], resolved the same way.
+pub fn cooked_root() -> PathBuf {
+    workspace_root().join("target").join("cooked")
 }
 
 /// Why a key cannot name a file under the asset root.
@@ -197,97 +209,6 @@ pub fn register_materials(
         .collect()
 }
 
-/// Reads the heightmap of a terrain: a 16-bit grayscale PNG with one sample per pixel
-/// (`rol_world` turns the samples into meters; it never opens files), of the cell's size.
-pub fn load_heightmap(
-    root: &Path,
-    description: &TerrainDescription,
-) -> Result<Heightmap, AssetLoadError> {
-    const KIND: &str = "heightmap";
-    let key = description.heightmap;
-    let (path, bytes) = read_asset(root, key, KIND)?;
-    let image = decode_png(&bytes).map_err(|reason| bad_asset(KIND, key, path.clone(), reason))?;
-    let samples = match (image.channels, &image.samples) {
-        (Channels::Gray, Samples::Sixteen(samples)) => samples,
-        (channels, samples) => {
-            let bits = match samples {
-                Samples::Eight(_) => 8,
-                Samples::Sixteen(_) => 16,
-            };
-            return Err(bad_asset(
-                KIND,
-                key,
-                path,
-                format!(
-                    "a heightmap is a 16-bit grayscale PNG, this one is {bits}-bit {channels:?}"
-                ),
-            ));
-        }
-    };
-    let side = description.samples_per_side;
-    if (image.width, image.height) != (side, side) {
-        return Err(bad_asset(
-            KIND,
-            key,
-            path,
-            format!(
-                "the heightmap is {} x {} samples, the cell needs {side} x {side}",
-                image.width, image.height
-            ),
-        ));
-    }
-    Heightmap::from_samples(
-        image.width,
-        image.height,
-        description.spacing,
-        description.corner,
-        samples,
-        description.encoding,
-    )
-    .map_err(|reason| bad_asset(KIND, key, path, reason))
-}
-
-/// Reads a terrain's splat map: an 8-bit RGBA PNG (one weight per layer), one texel per
-/// height sample. It holds data, not colors, so it is uploaded linear, with one level.
-pub fn load_splat_map(
-    root: &Path,
-    description: &TerrainDescription,
-) -> Result<TextureData, AssetLoadError> {
-    const KIND: &str = "splat map";
-    let key = description.splat_map;
-    let (path, bytes) = read_asset(root, key, KIND)?;
-    let image = decode_png(&bytes).map_err(|reason| bad_asset(KIND, key, path.clone(), reason))?;
-    let rgba = match (image.channels, &image.samples) {
-        (Channels::Rgba, Samples::Eight(samples)) => samples.clone(),
-        (channels, _) => {
-            return Err(bad_asset(
-                KIND,
-                key,
-                path,
-                format!(
-                    "a splat map is an 8-bit RGBA PNG, one weight per layer; this one is \
-                     {channels:?}"
-                ),
-            ));
-        }
-    };
-    let side = description.samples_per_side;
-    if (image.width, image.height) != (side, side) {
-        return Err(bad_asset(
-            KIND,
-            key,
-            path,
-            format!(
-                "the splat map is {} x {} texels, the cell needs one per height sample, \
-                 {side} x {side}",
-                image.width, image.height
-            ),
-        ));
-    }
-    TextureData::single_level(side, side, TextureFormat::Rgba8Linear, rgba)
-        .map_err(|reason| bad_asset(KIND, key, path, reason))
-}
-
 /// The terrain's layers as one texture array: each loaded by `load`. Every layer must
 /// have the size and format of the first one that loaded; a layer that fails, or does
 /// not match, becomes the fallback checkerboard at the layers' size (256 x 256 if none
@@ -331,54 +252,13 @@ pub fn load_layers(
     LayerArray::new(layers).expect("every layer was checked or replaced by a matching fallback")
 }
 
-/// A terrain loaded and ready to register: its heights (for the queries) and what the
-/// renderer uploads.
-pub struct LoadedTerrain {
-    pub ground: Heightmap,
-    pub data: TerrainData,
-}
-
-/// Loads every file of a terrain, replacing what fails (see the module's documentation).
-pub fn load_terrain(root: &Path, description: &TerrainDescription) -> LoadedTerrain {
-    let ground = load_heightmap(root, description).unwrap_or_else(|error| {
-        log::error!("{error}; the cell is flat at height 0 instead");
-        description.flat_ground()
-    });
-    let splat_map = load_splat_map(root, description).unwrap_or_else(|error| {
-        log::error!("{error}; the whole cell shows layer 0 instead");
-        let side = description.samples_per_side;
-        splat_map_of_layer_0(side, side)
-    });
-    let layers = load_layers(&description.layers, |key| load_texture(root, key));
-    let (low, high) = ground.height_range();
-    log::info!(
-        "terrain: {} x {} samples, heights {low:.2} to {high:.2} m; layers {} x {}, {} mip \
-         levels",
-        ground.side(),
-        ground.side(),
-        layers.first().width,
-        layers.first().height,
-        layers.first().levels.len()
-    );
-    LoadedTerrain {
-        data: TerrainData {
-            mesh: terrain_mesh(&ground),
-            layers,
-            splat_map,
-            repeat_lengths: description.repeat_lengths,
-            sample_spacing: description.spacing,
-        },
-        ground,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use glam::{Vec2, Vec3};
 
     use super::*;
     use crate::render::Registry;
-    use crate::render::texture::encode_png;
+    use crate::render::texture::{TextureFormat, encode_png};
     use crate::scene::Scene;
 
     #[test]
@@ -546,139 +426,6 @@ mod tests {
         }
     }
 
-    /// A small terrain description (5 x 5 samples) whose files live under a scratch root.
-    fn small_terrain() -> TerrainDescription {
-        TerrainDescription {
-            samples_per_side: 5,
-            ..TerrainDescription::test_cell()
-        }
-    }
-
-    fn write(root: &Path, key: &str, bytes: &[u8]) {
-        let path = resolve(root, key).expect("a valid key");
-        std::fs::create_dir_all(path.parent().expect("in a directory")).expect("directory");
-        std::fs::write(path, bytes).expect("write");
-    }
-
-    fn gray16(side: u32, samples: &[u16]) -> Vec<u8> {
-        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_be_bytes()).collect();
-        encode_png(
-            side,
-            side,
-            png::ColorType::Grayscale,
-            png::BitDepth::Sixteen,
-            &data,
-            None,
-        )
-    }
-
-    #[test]
-    fn heightmap_loads_from_a_16_bit_gray_png() {
-        let root = scratch_dir("heightmap");
-        let description = small_terrain();
-        let samples: Vec<u16> = (0..25).map(|i| 16_384 + i * 256).collect();
-        write(&root, description.heightmap, &gray16(5, &samples));
-        let ground = load_heightmap(&root, &description).expect("loads");
-        assert_eq!(ground.side(), 5);
-        assert_eq!(ground.corner(), description.corner);
-        // base + sample * step: sample 16 384 + i * 256 is i meters
-        let expected: Vec<f32> = (0..25).map(|i| i as f32).collect();
-        assert_eq!(ground.heights(), expected);
-    }
-
-    #[test]
-    fn bad_heightmaps_give_errors_naming_the_file_and_the_cell_becomes_flat() {
-        let description = small_terrain();
-        let gray8 = encode_png(
-            5,
-            5,
-            png::ColorType::Grayscale,
-            png::BitDepth::Eight,
-            &[0; 25],
-            None,
-        );
-        let rgb16 = encode_png(
-            5,
-            5,
-            png::ColorType::Rgb,
-            png::BitDepth::Sixteen,
-            &[0; 150],
-            None,
-        );
-        let cases: [(&str, Option<Vec<u8>>, &str); 5] = [
-            ("missing", None, "heightmap"),
-            ("bad bytes", Some(b"not a png".to_vec()), "not a PNG"),
-            ("8 bits", Some(gray8), "16-bit grayscale"),
-            ("color", Some(rgb16), "16-bit grayscale"),
-            ("wrong size", Some(gray16(3, &[0; 9])), "3 x 3"),
-        ];
-        for (name, bytes, reason) in cases {
-            let root = scratch_dir(&format!("bad heightmap {name}"));
-            if let Some(bytes) = bytes {
-                write(&root, description.heightmap, &bytes);
-            }
-            let error = load_heightmap(&root, &description).expect_err(name);
-            let message = error.to_string();
-            let path = resolve(&root, description.heightmap).expect("valid");
-            assert!(
-                message.contains(&path.display().to_string()),
-                "{name}: {message}"
-            );
-            assert!(message.contains(reason), "{name}: {message}");
-            // and the whole terrain still loads, flat at height 0
-            let terrain = load_terrain(&root, &description);
-            assert_eq!(terrain.ground, description.flat_ground(), "{name}");
-        }
-    }
-
-    #[test]
-    fn splat_map_loads_linear_with_one_level_and_a_bad_one_shows_layer_0() {
-        let root = scratch_dir("splat");
-        let description = small_terrain();
-        let texels: Vec<u8> = (0..25).flat_map(|i| [i, 255 - i, 0, 0]).collect();
-        let png = encode_png(
-            5,
-            5,
-            png::ColorType::Rgba,
-            png::BitDepth::Eight,
-            &texels,
-            None,
-        );
-        write(&root, description.splat_map, &png);
-        let splat = load_splat_map(&root, &description).expect("loads");
-        assert_eq!(splat.format, TextureFormat::Rgba8Linear);
-        assert_eq!(splat.levels, [texels]);
-
-        // RGB has no fourth weight; the wrong size does not match the samples
-        let rgb = encode_png(
-            5,
-            5,
-            png::ColorType::Rgb,
-            png::BitDepth::Eight,
-            &[0; 75],
-            None,
-        );
-        let small = encode_png(
-            4,
-            4,
-            png::ColorType::Rgba,
-            png::BitDepth::Eight,
-            &[0; 64],
-            None,
-        );
-        for (name, bytes, reason) in [
-            ("rgb", rgb, "RGBA"),
-            ("size", small, "one per height sample"),
-        ] {
-            let root = scratch_dir(&format!("bad splat {name}"));
-            write(&root, description.splat_map, &bytes);
-            let error = load_splat_map(&root, &description).expect_err(name);
-            assert!(error.to_string().contains(reason), "{error}");
-            let terrain = load_terrain(&root, &description);
-            assert_eq!(terrain.data.splat_map, splat_map_of_layer_0(5, 5), "{name}");
-        }
-    }
-
     fn color_texture(side: u32) -> TextureData {
         TextureData::from_rgba8(
             side,
@@ -724,18 +471,29 @@ mod tests {
         );
     }
 
-    /// The committed terrain loads without falling back to anything.
+    /// The terrain's layers load from the committed files without falling back to anything.
     #[test]
-    fn the_test_cell_loads_from_the_committed_files() {
-        let description = TerrainDescription::test_cell();
+    fn the_terrain_layers_load_from_the_committed_files() {
         let root = asset_root();
-        let ground = load_heightmap(&root, &description).expect("the heightmap loads");
-        assert_eq!(ground.side(), 257);
-        load_splat_map(&root, &description).expect("the splat map loads");
-        for key in description.layers {
+        for key in crate::scene::TerrainDescription::test_region().layers {
             let layer = load_texture(&root, key).expect("the layer loads");
             assert_eq!((layer.width, layer.height), (256, 256), "{key}");
         }
+    }
+
+    /// Milestone 7: the cooked root sits next to the asset root, under `target/`, which git
+    /// ignores.
+    #[test]
+    fn the_cooked_root_is_under_target_next_to_the_asset_root() {
+        let (assets, cooked) = (asset_root(), cooked_root());
+        assert_eq!(assets.parent(), cooked.parent().and_then(Path::parent));
+        assert!(cooked.ends_with(Path::new("target").join("cooked")));
+        let ignored = std::fs::read_to_string(workspace_root().join(".gitignore"))
+            .expect("the workspace has a .gitignore");
+        assert!(
+            ignored.lines().any(|line| line.trim() == "/target"),
+            "{ignored}"
+        );
     }
 
     /// Files the operating system leaves in folders (Finder's `.DS_Store`, Windows'
