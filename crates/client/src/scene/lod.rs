@@ -20,7 +20,12 @@
 //!   Next to finer nodes it leaves a crack (a T-junction) until the cell arrives, accepted
 //!   (scope item 3).
 //! - **Boxes** from min/max pyramids (`rol_world::RangePyramid`): a loaded cell's own (85
-//!   ranges, from its 1 m samples), and the horizon map's for the nodes it draws.
+//!   ranges, from its 1 m samples), and the horizon map's for the nodes it draws. A node of
+//!   level 4 or more gets the horizon map's box even where its descendants draw a loaded
+//!   cell, whose 1 m samples may rise a few meters above the 8 m ones: such a node right at
+//!   the frustum's edge may be culled while a peak would poke into view (within about 1 km,
+//!   at the screen's edge). Accepted (review of PR #18); a margin on those boxes would fix
+//!   it.
 //! - **Frustum culling**: a node whose box lies entirely outside the view is not drawn, and
 //!   not split. The view's frustum and the LOD center are separate inputs, so a shadow pass
 //!   (milestone 11) can select with its own frustum and the same center.
@@ -277,11 +282,17 @@ where
             }
             // a loaded cell's whole range covers every sample its children may draw
             (std::cmp::Ordering::Equal, Some((_, pyramid))) => pyramid.whole(),
-            _ => self
-                .sources
-                .horizon_pyramid
-                .range((level.max(CELL_LEVEL) - CELL_LEVEL) as usize, x, z)
-                .expect("a block of the region"),
+            _ => {
+                // the pyramid stops where one block covers the whole region (a small
+                // region, a standalone map): a node at least that large covers it all
+                let pyramid = self.sources.horizon_pyramid;
+                let level = (level.max(CELL_LEVEL) - CELL_LEVEL) as usize;
+                if level < pyramid.level_count() {
+                    pyramid.range(level, x, z).expect("a block of the region")
+                } else {
+                    pyramid.whole()
+                }
+            }
         };
         NodeBox {
             low: Vec3::new(low.x, min, low.y),

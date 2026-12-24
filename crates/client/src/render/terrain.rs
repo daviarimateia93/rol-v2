@@ -257,37 +257,40 @@ pub fn snorm_value(byte: u8) -> f32 {
     (f32::from(byte as i8) / 127.0).max(-1.0)
 }
 
-/// A normal map of `side` x `side` texels (one per sample) with its mipmaps: each level's
-/// normal is the normalized sum of the 4 normals above it (the average direction),
-/// quantized to `Rg8Snorm` when the level is written; sizes halve rounded down, as the
-/// splat map's.
-pub fn normal_map(side: u32, normals: &[Vec3]) -> Result<TextureData, TextureError> {
+/// A normal map of `width` x `height` texels (one per sample) with its mipmaps: each
+/// level's normal is the normalized sum of the 2 x 2 normals above it (the average
+/// direction; a side already at 1 takes the same texel twice), quantized to `Rg8Snorm` when
+/// the level is written; sizes halve rounded down, as the splat map's.
+pub fn normal_map(width: u32, height: u32, normals: &[Vec3]) -> Result<TextureData, TextureError> {
     assert_eq!(
         normals.len(),
-        side as usize * side as usize,
+        width as usize * height as usize,
         "one normal per texel"
     );
     let quantized = |level: &[Vec3]| level.iter().flat_map(|&n| encode_normal(n)).collect();
     let mut current = normals.to_vec();
     let mut levels: Vec<Vec<u8>> = vec![quantized(&current)];
-    let mut size = side as usize;
-    while size > 1 {
-        let next_size = size / 2;
-        let next: Vec<Vec3> = (0..next_size * next_size)
+    let (mut w, mut h) = (width as usize, height as usize);
+    while w > 1 || h > 1 {
+        let (next_w, next_h) = ((w / 2).max(1), (h / 2).max(1));
+        let next: Vec<Vec3> = (0..next_w * next_h)
             .map(|index| {
-                let (x, y) = (index % next_size, index / next_size);
-                let sum = current[2 * y * size + 2 * x]
-                    + current[2 * y * size + 2 * x + 1]
-                    + current[(2 * y + 1) * size + 2 * x]
-                    + current[(2 * y + 1) * size + 2 * x + 1];
+                let (x, y) = (index % next_w, index / next_w);
+                let rows = [2 * y, (2 * y + 1).min(h - 1)];
+                let columns = [2 * x, (2 * x + 1).min(w - 1)];
+                let sum: Vec3 = rows
+                    .iter()
+                    .flat_map(|&row| columns.iter().map(move |&column| (row, column)))
+                    .map(|(row, column)| current[row * w + column])
+                    .sum();
                 sum.normalize_or(Vec3::Y)
             })
             .collect();
         levels.push(quantized(&next));
         current = next;
-        size = next_size;
+        (w, h) = (next_w, next_h);
     }
-    TextureData::from_levels(side, side, TextureFormat::Rg8Snorm, levels)
+    TextureData::from_levels(width, height, TextureFormat::Rg8Snorm, levels)
 }
 
 /// The patch's triangles: two per square, split along the diagonal from `(i, j)` to
@@ -568,7 +571,7 @@ mod tests {
         let splat_map =
             TextureData::linear_with_mipmaps(257, 257, [255, 0, 0, 0].repeat(257 * 257))
                 .expect("valid");
-        let normal_map = normal_map(257, &vec![Vec3::Y; 257 * 257]).expect("valid");
+        let normal_map = normal_map(257, 257, &vec![Vec3::Y; 257 * 257]).expect("valid");
         TerrainSourceData {
             heights,
             height_offset: 1,
@@ -628,10 +631,18 @@ mod tests {
         }
         let tilted = Vec3::new(0.6, 0.8, 0.0);
         let mirrored = Vec3::new(-0.6, 0.8, 0.0);
-        let map = normal_map(2, &[tilted, mirrored, tilted, mirrored]).expect("valid");
+        let map = normal_map(2, 2, &[tilted, mirrored, tilted, mirrored]).expect("valid");
         assert_eq!(map.levels.len(), 2);
         // opposite tilts average to straight up
         assert_eq!(map.levels[1], encode_normal(Vec3::Y));
+        // a rectangle (a region of 3 x 1 cells): levels down to 1 x 1
+        let wide = normal_map(5, 2, &[Vec3::Y; 10]).expect("valid");
+        assert_eq!(
+            (0..wide.levels.len())
+                .map(|level| wide.level_size(level))
+                .collect::<Vec<_>>(),
+            [(5, 2), (2, 1), (1, 1)]
+        );
     }
 
     /// Counter-clockwise seen from above, split along the ground query's diagonal, the

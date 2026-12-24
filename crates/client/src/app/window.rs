@@ -119,7 +119,7 @@ impl Running {
                 self.session.show_unwalkable = !self.session.show_unwalkable;
                 log::info!("steep ground shown: {}", self.session.show_unwalkable);
             }
-            // debug: the cells around the character and their state
+            // debug: the terrain tinted by level of detail (milestone 8)
             KeyCode::KeyL => {
                 self.session.show_lod = !self.session.show_lod;
                 log::info!(
@@ -127,6 +127,7 @@ impl Running {
                     self.session.show_lod
                 );
             }
+            // debug: the cells around the character and their state
             KeyCode::KeyC => {
                 self.session.show_cells = !self.session.show_cells;
                 log::info!("cells outlined: {}", self.session.show_cells);

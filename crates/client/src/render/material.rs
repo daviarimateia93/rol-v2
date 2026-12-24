@@ -442,7 +442,8 @@ mod tests {
                 [255, 0, 0, 0].repeat((side * side) as usize),
             )
             .expect("valid"),
-            normal_map: normal_map(side, &vec![Vec3::Y; (side * side) as usize]).expect("valid"),
+            normal_map: normal_map(side, side, &vec![Vec3::Y; (side * side) as usize])
+                .expect("valid"),
             repeat_lengths: [1.0; LAYER_COUNT],
             sample_spacing: 1.0,
         }

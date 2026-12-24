@@ -941,6 +941,13 @@ const CENTRAL_CELLS: [CellCoord; 4] = [
 /// `layer` at least 95%, so the filtered splat map gives it that much all around. With
 /// each, its pixel in the overview, when that pixel shows the point (the ray through it
 /// meets the ground within 0.7 m) and nothing else is drawn over it.
+///
+/// Since milestone 8 some of these points (up to about 190 m from the character) lie in
+/// level 0's morph band or at level 1, where odd vertices slide by up to 2 m. Kept as they
+/// are, by reason: the colors these tests compare come per pixel from textures, not from
+/// the vertices (the splat map at the drawn position, whose 3 x 3 single-layer area
+/// absorbs the slide, and the normal map's normal, which does not depend on the level),
+/// and the 0.7 m "shows it" check rejects any pixel the morph moved off its point.
 fn single_layer_pixels(capture: &Capture, layer: usize) -> Vec<(Vec3, Vec2)> {
     let excluded = object_rectangles(capture);
     let mut found = Vec::new();
@@ -1030,6 +1037,9 @@ fn acceptance_terrain_matches_the_ground_query() {
             }
         }
     }
+    // no lower bound on sky pixels any more: the overview looks down at terrain that now
+    // reaches the region's edge 4 km away, so it may see none; the sky's own test
+    // (`acceptance_sky_is_drawn`) checks pixels that hit nothing
     assert!(
         terrain >= 1000 && beyond_cells >= 200,
         "{terrain} pixels of the cells, {beyond_cells} of the horizon map, {sky} of sky"

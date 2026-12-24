@@ -401,4 +401,33 @@ mod tests {
         second.set_time(1.5);
         assert_eq!(first, second);
     }
+
+    /// `[check: sky and fog tests]` with the scene's own fog (review of PR #18): the region's
+    /// edge seen from the spawn, at its nearest (about 4 083 m), is fully fogged whatever
+    /// its height, so the edge never cuts the sky.
+    #[test]
+    fn the_scenes_fog_hides_the_regions_edge_from_the_spawn() {
+        use crate::render::sky::fog_factor;
+        let scene = Scene::default();
+        let (low, high) = terrain::TEST_REGION.bounds();
+        let spawn = character::SPAWN;
+        let nearest = [
+            spawn.x - low.x,
+            high.x - spawn.x,
+            spawn.y - low.y,
+            high.y - spawn.y,
+        ]
+        .into_iter()
+        .fold(f32::INFINITY, f32::min);
+        assert!(nearest > 4000.0, "{nearest}");
+        for eye_height in [2.0, 16.6, 60.0] {
+            for rise in [-80.0, 0.0, 50.0, 300.0, 1000.0] {
+                let factor = fog_factor(&scene.fog, eye_height, nearest, rise);
+                assert!(
+                    factor >= 0.99,
+                    "eye {eye_height} m, rise {rise} m: the edge is only {factor} fogged"
+                );
+            }
+        }
+    }
 }

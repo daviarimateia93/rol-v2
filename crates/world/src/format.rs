@@ -228,7 +228,7 @@ impl fmt::Display for FormatError {
                 f,
                 "the {section} section has {found} bytes, its samples need {expected}"
             ),
-            Self::MissingSection(section) => write!(f, "the cell has no {section} section"),
+            Self::MissingSection(section) => write!(f, "the file has no {section} section"),
             Self::WrongCell { expected, found } => write!(
                 f,
                 "the file holds cell {found}, cell {expected} was asked for"

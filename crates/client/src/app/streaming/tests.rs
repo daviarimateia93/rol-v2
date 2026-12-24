@@ -318,6 +318,9 @@ fn a_failed_load_or_a_panicking_loader_becomes_no_ground_naming_the_file() {
             "{cell}"
         );
         assert!(!loaded(&streamer).contains(&cell));
+        // nothing for the terrain's level of detail: drawn from the horizon map
+        // (milestone 8, D15 (a))
+        assert_eq!(streamer.cell(cell), None, "{cell}");
     }
     // the others loaded; the failed ones are not asked for again
     assert_eq!(

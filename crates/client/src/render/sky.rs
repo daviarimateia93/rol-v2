@@ -47,8 +47,6 @@ pub struct Sky {
     pub glow_exponent: f32,
 }
 
-/// The sky's color looking along `direction` (unit length), with the sun towards
-/// `direction_to_sun` (unit length): the CPU twin of `sky_color` in common.wgsl.
 /// The fog (milestone 8): the scene's choice (`scene::Scene::fog`). Data, the seed of a
 /// graphics option (expert review).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,6 +113,8 @@ pub fn fogged(
     color.lerp(fog_color(sky, direction_to_sun, direction), fog_amount)
 }
 
+/// The sky's color looking along `direction` (unit length), with the sun towards
+/// `direction_to_sun` (unit length): the CPU twin of `sky_color` in common.wgsl.
 #[cfg(test)]
 pub fn sky_color(sky: &Sky, direction_to_sun: Vec3, direction: Vec3) -> Vec3 {
     let up = direction.y;

@@ -142,10 +142,19 @@ fn the_nodes_cover_the_region_exactly_once() {
             assert_covered_exactly_once(&world, &world.select(&Frustum::everything(), center));
         }
     }
-    // a region that is no power of two of roots: 3 x 5 cells, roots reaching past its edge
-    let world = World::new(CellCoord::new(-1, -2), 3, 5, hills);
-    for center in [Vec3::new(40.0, 0.0, 40.0), Vec3::new(700.0, 0.0, 700.0)] {
-        assert_covered_exactly_once(&world, &world.select(&Frustum::everything(), center));
+    // regions that are no power of two of roots: 3 x 5 cells, roots reaching past its edge;
+    // and small ones, a standalone map's size, whose horizon pyramid stops below the roots'
+    // level (review of PR #18: these panicked)
+    for (min, width, depth) in [
+        ((-1, -2), 3, 5),
+        ((0, 0), 1, 1),
+        ((-1, -1), 2, 2),
+        ((-2, 0), 4, 4),
+    ] {
+        let world = World::new(CellCoord::new(min.0, min.1), width, depth, hills);
+        for center in [Vec3::new(40.0, 0.0, 40.0), Vec3::new(700.0, 0.0, 700.0)] {
+            assert_covered_exactly_once(&world, &world.select(&Frustum::everything(), center));
+        }
     }
 }
 

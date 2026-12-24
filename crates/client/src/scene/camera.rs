@@ -537,7 +537,7 @@ mod tests {
     /// at the lowest and highest heights the hills may have, project inside the image (16:9,
     /// the capture's shape). Changed by design (milestone 7): the terrain is a region of
     /// cells streamed around the character, so the top of the image must look past the
-    /// cells the spawn's ring loads, at the background.
+    /// cells the spawn's ring loads (at the horizon map's terrain since milestone 8).
     #[test]
     fn overview_sees_the_area_around_the_origin_and_beyond_the_ring() {
         let camera = Cameras::default().overview;

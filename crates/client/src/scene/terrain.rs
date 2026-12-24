@@ -119,7 +119,7 @@ pub fn cell_source(
         heights: heights_texture(side + 2, side + 2, bordered)?,
         height_offset: 1,
         splat_map: TextureData::linear_with_mipmaps(side, side, splat)?,
-        normal_map: normal_map(side, &normals)?,
+        normal_map: normal_map(side, side, &normals)?,
         repeat_lengths,
         sample_spacing: ground.spacing(),
     })
@@ -141,7 +141,6 @@ pub fn horizon_source(
 ) -> Result<(TerrainSourceData, RangePyramid), TextureError> {
     let layout = horizon.layout();
     let (samples_x, samples_z) = (layout.samples_x(), layout.samples_z());
-    assert_eq!(samples_x, samples_z, "a square region's horizon map");
     let ground = horizon.ground(cell_spacing);
     let squares = layout.squares_per_cell;
     let extent = layout.extent;
@@ -169,7 +168,7 @@ pub fn horizon_source(
             samples_z,
             horizon.splat().to_vec(),
         )?,
-        normal_map: normal_map(samples_x, &normals)?,
+        normal_map: normal_map(samples_x, samples_z, &normals)?,
         repeat_lengths,
         sample_spacing: layout.spacing(cell_spacing),
     };
@@ -282,9 +281,11 @@ mod tests {
         );
         // the horizon map's stride divides a cell's squares: 32 squares of 8 m per cell
         assert_eq!((SAMPLES_PER_SIDE - 1) % description.horizon_stride, 0);
-        // every repeat length divides the cell size: the tiling continues across cells
+        // every repeat length divides the cell size, and (milestone 8) a node's side, the
+        // origin of its texture coordinates: the tiling continues across cells and nodes
         for length in description.repeat_lengths {
             assert_eq!(CELL_SIZE % length, 0.0, "{length}");
+            assert_eq!(super::super::lod::LEAF_SIZE % length, 0.0, "{length}");
         }
     }
 
