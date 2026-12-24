@@ -1,7 +1,7 @@
-//! Seeded noise: the integer hash and the value noise milestone 4's textures and the
-//! test region's hills (milestones 5 and 7) are drawn with. In the binary because the
-//! client generates the test region's cells (milestone 7, D2 (b)) until milestone 9's
-//! cooker writes them.
+//! Seeded noise: the integer hash and the value noise milestone 4's textures, the test
+//! region's hills (milestones 5 and 7) and the test props (milestone 9) are drawn with.
+//! Moved from the client with the region's generator (milestone 9): the cooker generates
+//! the region now.
 //!
 //! Only integer hashing and `+`, `-`, `*`, `/` on floats, which IEEE 754 rounds correctly:
 //! the same values on every platform.
@@ -31,7 +31,6 @@ pub fn smooth(t: f32) -> f32 {
 /// apart, blended smoothly between the four around `(x, y)`. The lattice wraps around
 /// every `period` cells, so a texture of `period * cell` texels tiles. Only `+`, `-`,
 /// `*` and `/`, which IEEE 754 rounds correctly: the same result on every platform.
-#[cfg(test)]
 pub fn lattice_noise(x: u32, y: u32, cell: u32, period: u32, seed: u32) -> f32 {
     let (cx, cy) = (x / cell, y / cell);
     let (fx, fy) = (

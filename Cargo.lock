@@ -1737,6 +1737,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "rol-assets"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "glam",
+ "log",
+ "rol-cooked",
+ "rol-world",
+]
+
+[[package]]
 name = "rol-client"
 version = "0.1.0"
 dependencies = [
@@ -1750,11 +1761,20 @@ dependencies = [
  "pollster",
  "profiling",
  "puffin_http",
+ "rol-assets",
+ "rol-cooked",
  "rol-protocol",
  "rol-sim",
  "rol-world",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "rol-cooked"
+version = "0.1.0"
+dependencies = [
+ "rol-world",
 ]
 
 [[package]]

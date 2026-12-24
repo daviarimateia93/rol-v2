@@ -551,20 +551,21 @@ fn a_capture_frame_waits_for_every_load_in_flight() {
 /// those ahead, unloads those behind, and the ground answers at every point of the path.
 #[test]
 fn real_cells_stream_along_a_path_and_the_ground_answers_everywhere() {
-    use crate::app::cooked::tests::scratch_dir;
-    use crate::app::cooked::{REGION, ensure_region};
+    use crate::app::cooked::REGION;
+    use crate::app::cooked::tests::{cook_into, scratch_dir};
     use crate::scene::TerrainDescription;
 
     let root = scratch_dir("streaming end to end");
-    let mut description = TerrainDescription::test_region();
-    description.region.extent = CellRect::new(CellCoord::new(-1, 0), 3, 1);
-    let manifest = ensure_region(&root, REGION, &description).expect("the region cooks");
+    let mut description = rol_assets::region::RegionDescription::test_region();
+    description.grid.extent = CellRect::new(CellCoord::new(-1, 0), 3, 1);
+    let manifest = cook_into(&root, &description);
     let grid = manifest.grid();
+    let terrain = TerrainDescription::from_manifest(&manifest).expect("drawable");
     let source = Arc::new(CookedCells {
         root,
         region: REGION.to_owned(),
         manifest,
-        repeat_lengths: description.repeat_lengths,
+        repeat_lengths: terrain.repeat_lengths,
     });
     let mut registry = Registry::default();
     let layers = registry.push_terrain_layers(

@@ -26,7 +26,7 @@ pub mod lod;
 pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};
-use rol_world::{CellCoord, Heightmap, LoadedCells};
+use rol_world::{CellCoord, CellRect, Heightmap, LoadedCells, RegionGrid};
 
 pub use camera::{Cameras, ChaseCamera, OrbitCamera, ViewMode};
 pub use character::Character;
@@ -53,7 +53,9 @@ pub const CUBE_MESH: MeshId = MeshId::from_index(0);
 pub const CAPSULE_MESH: MeshId = MeshId::from_index(1);
 
 // Texture asset keys: logical names, resolved to files by the application layer.
-/// The terrain's first layer (milestone 4's ground texture).
+/// Milestone 4's ground texture: the terrain's first layer, named by the region's manifest
+/// since milestone 9 (D17 (a)); the scene's tests and the texture generator still name it.
+#[cfg(test)]
 pub const GROUND_TEXTURE: &str = "textures/ground.png";
 pub const TEST_TEXTURE: &str = "textures/test-quadrants.png";
 pub const TILES_TEXTURE: &str = "textures/tiles.png";
@@ -124,8 +126,6 @@ pub struct Scene {
     pub meshes: Vec<MeshData>,
     /// The character walking on the ground (milestone 6).
     pub character: Character,
-    /// What the terrain is made of; the application streams its cells.
-    pub terrain: TerrainDescription,
     /// The ground of the cells loaded now (milestone 7): what the character walks on, and
     /// what the mouse ray, the chase camera and the tests ask where the ground is. Until the
     /// application streams the region in (before the first frame), one flat placeholder
@@ -166,8 +166,7 @@ impl Default for Scene {
             MaterialDescription::textured(TILES_TEXTURE, SPINNING_CUBE_TINT, 1.0);
         materials[FAR_CUBE] = MaterialDescription::flat(FAR_CUBE_COLOR);
 
-        let terrain = TerrainDescription::test_region();
-        let ground = placeholder_ground(&terrain);
+        let ground = placeholder_ground();
         let mut materials = materials.to_vec();
         materials.push(MaterialDescription::flat(CHARACTER_COLOR));
         let mut scene = Self {
@@ -178,7 +177,6 @@ impl Default for Scene {
                 MeshData::capsule(character::CHARACTER_HEIGHT, character::CHARACTER_RADIUS),
             ],
             character: Character::spawn(&ground).expect("the placeholder is under the spawn"),
-            terrain,
             ground,
             // a warm sun from above, a cool sky and a dark ground bounce
             lighting: Lighting {
@@ -210,14 +208,20 @@ impl Default for Scene {
     }
 }
 
-/// Flat ground at height 0 over the cell of the spawn point, before the region is loaded.
-fn placeholder_ground(terrain: &TerrainDescription) -> LoadedCells {
-    let mut ground = LoadedCells::new(terrain.region);
+/// Flat ground at height 0 over the cell of the spawn point, before the region is loaded:
+/// a region of that one cell, since the real region's grid comes from its manifest, which
+/// the application reads (milestone 9, D17 (a)).
+fn placeholder_ground() -> LoadedCells {
     let spawn = CellCoord::new(0, 0);
+    let grid = RegionGrid {
+        extent: CellRect::new(spawn, 1, 1),
+        cell_size: terrain::CELL_SIZE,
+    };
+    let mut ground = LoadedCells::new(grid);
     let flat = Heightmap::flat(
         terrain::SAMPLES_PER_SIDE,
         terrain::SAMPLE_SPACING,
-        terrain.region.corner(spawn),
+        grid.corner(spawn),
         0.0,
     )
     .expect("a valid cell");
@@ -334,8 +338,7 @@ mod tests {
         let scene = Scene::default();
         let keys: Vec<&str> = scene.materials.iter().filter_map(|m| m.texture).collect();
         assert_eq!(keys.len(), 2);
-        assert_eq!(scene.terrain.layers[0], GROUND_TEXTURE);
-        for key in keys.into_iter().chain(scene.terrain.layers) {
+        for key in keys {
             assert!(
                 key.starts_with("textures/") && key.ends_with(".png"),
                 "{key}"
@@ -355,7 +358,12 @@ mod tests {
         assert_eq!(scene.ground.len(), 1);
         assert_eq!(scene.ground.height(9.0, 13.0), Some(0.0));
         assert_eq!(scene.ground.height(-1.0, 13.0), None);
-        assert_eq!(scene.ground.grid(), &terrain::TEST_REGION);
+        // changed by design (milestone 9, D17 (a)): the region's grid is the manifest's, so
+        // the placeholder is a region of its one cell
+        assert_eq!(
+            scene.ground.grid().extent,
+            CellRect::new(CellCoord::new(0, 0), 1, 1)
+        );
         // the test objects stand around the origin, on the flat area
         for index in [BURIED_CUBE, PILLAR, SPINNING_CUBE] {
             let center = scene.objects[index].model.transform_point3(Vec3::ZERO);
@@ -409,7 +417,7 @@ mod tests {
     fn the_scenes_fog_hides_the_regions_edge_from_the_spawn() {
         use crate::render::sky::fog_factor;
         let scene = Scene::default();
-        let (low, high) = terrain::TEST_REGION.bounds();
+        let (low, high) = rol_assets::region::TEST_REGION.bounds();
         let spawn = character::SPAWN;
         let nearest = [
             spawn.x - low.x,

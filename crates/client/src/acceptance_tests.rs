@@ -46,11 +46,12 @@ use crate::render::terrain::LAYER_COUNT;
 use crate::render::text::LINE_HEIGHT;
 use crate::render::{Fog, Lighting, Sky};
 use crate::scene::camera::CHASE_START_DISTANCE;
-use crate::scene::terrain::{GRASS_LAYER, ROCK_LAYER, SAMPLES_PER_SIDE};
+use crate::scene::terrain::SAMPLES_PER_SIDE;
 use crate::scene::{
     AXES_LENGTH, BOX_COLOR, BURIED_CUBE, BURIED_CUBE_COLOR, CHARACTER_COLOR, FAR_CUBE,
     FAR_CUBE_COLOR, PILLAR, Scene, ViewMode, cube_bounds, cube_corners,
 };
+use rol_assets::region::{GRASS_LAYER, ROCK_LAYER};
 
 /// One second in, at the fixed step of 1/60 s.
 const FRAMES: u32 = 61;

@@ -44,7 +44,7 @@ use glam::Vec3;
 use super::texture::{TextureData, TextureError, TextureFormat};
 
 /// Layers of the terrain: one per channel of the splat map (RGBA).
-pub const LAYER_COUNT: usize = 4;
+pub const LAYER_COUNT: usize = rol_world::format::SPLAT_CHANNELS;
 
 /// The layers' size when none could be loaded to impose one.
 pub const DEFAULT_LAYER_SIDE: u32 = 256;

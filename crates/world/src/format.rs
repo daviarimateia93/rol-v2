@@ -34,12 +34,18 @@
 //! same heights. A (min, max) range per cell would not, and would open cracks. With 16 bits
 //! a cell spans at most 65 535 steps (256 m at 1/256 m): the encoder refuses a taller one.
 //!
-//! **The region manifest** (one per region), version 1: magic `ROLREGN\0`, the version,
-//! the region's extent in cells (min x and z as `i32`, width and depth as `u32`), samples
-//! per side (`u32`), the spacing between samples in meters (`f32`), the height step's
-//! exponent (`i32`), the source's stamp (`u64`) and the keys of the terrain's layers (a
-//! count `u32`, then each as a length `u16` and UTF-8 bytes). Every cell's header is checked
-//! against it.
+//! **The region manifest** (one per region), version 2 (milestone 9, D9 and D17): magic
+//! `ROLREGN\0`, the version, the region's extent in cells (min x and z as `i32`, width and
+//! depth as `u32`), samples per side (`u32`), the spacing between samples in meters
+//! (`f32`), the height step's exponent (`i32`) and the source's stamp (`u64`), then tagged
+//! sections like a cell's (a reader skips the ones it does not know):
+//!
+//! - `LAYR`, the terrain's layers in splat channel order: a count (`u32`), then each one's
+//!   key (a length `u16` and UTF-8 bytes) and its repeat length in meters (`f32`);
+//! - `HRZN`, the horizon map's stride (`u32`): it takes every n-th sample of the cells.
+//!
+//! The cooker owns the region's description and writes it here; the client reads it instead
+//! of keeping constants of its own. Every cell's header is checked against the manifest.
 
 use std::fmt;
 
@@ -51,12 +57,14 @@ use super::heightmap::{Heightmap, HeightmapError};
 /// The cell format's version this crate reads and writes.
 pub const CELL_FORMAT_VERSION: u32 = 1;
 /// The region manifest's version this crate reads and writes.
-pub const MANIFEST_FORMAT_VERSION: u32 = 1;
+pub const MANIFEST_FORMAT_VERSION: u32 = 2;
 
 const CELL_MAGIC: &[u8; 8] = b"ROLCELL\0";
 const MANIFEST_MAGIC: &[u8; 8] = b"ROLREGN\0";
 const HEIGHTS_TAG: [u8; 4] = *b"HGTS";
 const SPLAT_TAG: [u8; 4] = *b"SPLT";
+const LAYERS_TAG: [u8; 4] = *b"LAYR";
+const HORIZON_TAG: [u8; 4] = *b"HRZN";
 /// RGBA: one weight per terrain layer.
 pub const SPLAT_CHANNELS: usize = 4;
 
@@ -147,6 +155,15 @@ pub enum FormatError {
     },
     BadLayerKey {
         index: usize,
+    },
+    /// A terrain layer's repeat length is not a positive number of meters.
+    BadRepeatLength {
+        index: usize,
+        meters: f32,
+    },
+    /// A section ends before its contents do, or holds more than they need.
+    SectionLength {
+        section: &'static str,
     },
     /// A cell's header disagrees with its region's manifest.
     Disagrees {
@@ -256,6 +273,17 @@ impl fmt::Display for FormatError {
                 "a height of {steps} steps is too large to be exact in a 32-bit float"
             ),
             Self::BadLayerKey { index } => write!(f, "layer key {index} is not valid UTF-8"),
+            Self::BadRepeatLength { index, meters } => write!(
+                f,
+                "layer {index} repeats every {meters} m: a repeat length is a positive number \
+                 of meters"
+            ),
+            Self::SectionLength { section } => {
+                write!(
+                    f,
+                    "the {section} section's length does not match its contents"
+                )
+            }
             Self::Disagrees {
                 field,
                 cell,
@@ -416,6 +444,29 @@ impl<'a> Reader<'a> {
 
     fn f32(&mut self, what: &'static str) -> Result<f32, FormatError> {
         Ok(f32::from_le_bytes(self.array(what)?))
+    }
+
+    /// The next tagged section: its tag and its payload, refused if it runs past the end.
+    pub(crate) fn section(&mut self) -> Result<([u8; 4], &'a [u8]), FormatError> {
+        let tag = self.array::<4>("a section's tag")?;
+        let length = self.u32("a section's length")? as usize;
+        if length > self.left() {
+            return Err(FormatError::SectionPastEnd {
+                tag,
+                length,
+                available: self.left(),
+            });
+        }
+        Ok((tag, self.take(length, "a section")?))
+    }
+
+    /// Refuses bytes left over after a section's contents.
+    pub(crate) fn end(&self, section: &'static str) -> Result<(), FormatError> {
+        if self.left() == 0 {
+            Ok(())
+        } else {
+            Err(FormatError::SectionLength { section })
+        }
     }
 
     /// The magic tag and the version, checked.
@@ -752,8 +803,19 @@ pub struct RegionManifest {
     pub step: HeightStep,
     /// Which source made the cells: a cell with another stamp is out of date.
     pub source: u64,
-    /// The asset keys of the terrain's layers, in splat channel order.
-    pub layers: Vec<String>,
+    /// The terrain's layers, in splat channel order.
+    pub layers: Vec<TerrainLayer>,
+    /// The horizon map takes every n-th sample of the cells.
+    pub horizon_stride: u32,
+}
+
+/// One terrain layer as the manifest describes it: its color texture's asset key and how
+/// many meters its texture covers before it repeats (a cell's side is a multiple of it, so
+/// the tiling continues across cells).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainLayer {
+    pub key: String,
+    pub repeat_length: f32,
 }
 
 impl RegionManifest {
@@ -821,13 +883,18 @@ impl RegionManifest {
         out.extend_from_slice(&self.spacing.to_le_bytes());
         out.extend_from_slice(&self.step.exponent().to_le_bytes());
         out.extend_from_slice(&self.source.to_le_bytes());
+        let mut layers = Vec::new();
         let count = u32::try_from(self.layers.len()).expect("fewer than 2^32 layers");
-        out.extend_from_slice(&count.to_le_bytes());
-        for key in &self.layers {
-            let length = u16::try_from(key.len()).expect("a layer key is shorter than 64 KiB");
-            out.extend_from_slice(&length.to_le_bytes());
-            out.extend_from_slice(key.as_bytes());
+        layers.extend_from_slice(&count.to_le_bytes());
+        for layer in &self.layers {
+            let length =
+                u16::try_from(layer.key.len()).expect("a layer key is shorter than 64 KiB");
+            layers.extend_from_slice(&length.to_le_bytes());
+            layers.extend_from_slice(layer.key.as_bytes());
+            layers.extend_from_slice(&layer.repeat_length.to_le_bytes());
         }
+        write_section(&mut out, LAYERS_TAG, &layers);
+        write_section(&mut out, HORIZON_TAG, &self.horizon_stride.to_le_bytes());
         out
     }
 
@@ -850,13 +917,26 @@ impl RegionManifest {
         let exponent = reader.i32("the height step")?;
         let step = HeightStep::new(exponent).ok_or(FormatError::BadStep(exponent))?;
         let source = reader.u64("the source's stamp")?;
-        let count = reader.u32("the layer count")? as usize;
-        let mut layers = Vec::new();
-        for index in 0..count {
-            let length = usize::from(reader.u16("a layer key's length")?);
-            let key = reader.take(length, "a layer key")?;
-            let key = std::str::from_utf8(key).map_err(|_| FormatError::BadLayerKey { index })?;
-            layers.push(key.to_owned());
+        let (mut layers, mut horizon_stride) = (None, None);
+        while reader.left() > 0 {
+            let (tag, payload) = reader.section()?;
+            let mut section = Reader::new(payload);
+            match tag {
+                LAYERS_TAG => {
+                    layers = Some(read_layers(&mut section)?);
+                    section.end("layers")?;
+                }
+                HORIZON_TAG => {
+                    let stride = section.u32("the horizon map's stride")?;
+                    if stride == 0 {
+                        return Err(FormatError::BadStride(stride));
+                    }
+                    section.end("horizon")?;
+                    horizon_stride = Some(stride);
+                }
+                // a section this reader does not need: skipped
+                _ => {}
+            }
         }
         let width = i32::try_from(width).unwrap_or(i32::MAX);
         let depth = i32::try_from(depth).unwrap_or(i32::MAX);
@@ -869,9 +949,33 @@ impl RegionManifest {
             spacing,
             step,
             source,
-            layers,
+            layers: layers.ok_or(FormatError::MissingSection("layers"))?,
+            horizon_stride: horizon_stride.ok_or(FormatError::MissingSection("horizon"))?,
         })
     }
+}
+
+/// The terrain layers of a manifest's `LAYR` section.
+fn read_layers(reader: &mut Reader<'_>) -> Result<Vec<TerrainLayer>, FormatError> {
+    let count = reader.u32("the layer count")? as usize;
+    let mut layers = Vec::new();
+    for index in 0..count {
+        let length = usize::from(reader.u16("a layer key's length")?);
+        let key = reader.take(length, "a layer key")?;
+        let key = std::str::from_utf8(key).map_err(|_| FormatError::BadLayerKey { index })?;
+        let repeat_length = reader.f32("a layer's repeat length")?;
+        if !(repeat_length.is_finite() && repeat_length > 0.0) {
+            return Err(FormatError::BadRepeatLength {
+                index,
+                meters: repeat_length,
+            });
+        }
+        layers.push(TerrainLayer {
+            key: key.to_owned(),
+            repeat_length,
+        });
+    }
+    Ok(layers)
 }
 
 #[cfg(test)]
@@ -1052,7 +1156,17 @@ mod tests {
             spacing: 1.0,
             step: step(),
             source: 0x1_0000_000B,
-            layers: vec!["textures/ground.png".into(), "textures/rock é.png".into()],
+            layers: vec![
+                TerrainLayer {
+                    key: "textures/ground.png".into(),
+                    repeat_length: 1.0,
+                },
+                TerrainLayer {
+                    key: "textures/rock é.png".into(),
+                    repeat_length: 4.0,
+                },
+            ],
+            horizon_stride: 8,
         }
     }
 
@@ -1085,14 +1199,31 @@ mod tests {
         version[8] = 9;
         refused(&version, "version 9");
         refused(&good[..30], "truncated");
-        refused(&good[..good.len() - 3], "a layer key");
+        refused(&good[..good.len() - 3], "only 1 are left");
         let mut spacing = good.clone();
         spacing[32..36].copy_from_slice(&(-1.0f32).to_le_bytes());
         refused(&spacing, "spacing");
+        // the layers section: 8 bytes of tag and length after the 48-byte fixed part, then
+        // the count; the second key's last byte is 12 bytes before the horizon section
+        let horizon = good.len() - 12;
         let mut utf8 = good.clone();
-        let last = utf8.len() - 1;
-        utf8[last] = 0xFF;
+        utf8[horizon - 5] = 0xFF;
         refused(&utf8, "UTF-8");
+        let mut repeat = good.clone();
+        repeat[horizon - 4..horizon].copy_from_slice(&0.0f32.to_le_bytes());
+        refused(&repeat, "repeat length");
+        let mut stride = good.clone();
+        let last = stride.len() - 4;
+        stride[last..].copy_from_slice(&0_u32.to_le_bytes());
+        refused(&stride, "n at least 1");
+        // a section with bytes left over, a missing section, and an unknown one skipped
+        let mut longer = good[..horizon].to_vec();
+        write_section(&mut longer, HORIZON_TAG, &[8, 0, 0, 0, 0]);
+        refused(&longer, "horizon section's length");
+        refused(&good[..horizon], "no horizon section");
+        let mut unknown = good.clone();
+        write_section(&mut unknown, *b"PROP", b"a future section");
+        assert_eq!(RegionManifest::decode(&unknown), Ok(manifest()));
     }
 
     #[test]

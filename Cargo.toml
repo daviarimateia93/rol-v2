@@ -4,6 +4,8 @@ members = [
     "crates/protocol",
     "crates/world",
     "crates/sim",
+    "crates/cooked",
+    "crates/assets",
     "crates/client",
     "crates/xtask",
 ]
@@ -19,6 +21,8 @@ publish = false
 rol-protocol = { path = "crates/protocol" }
 rol-world = { path = "crates/world" }
 rol-sim = { path = "crates/sim" }
+rol-cooked = { path = "crates/cooked" }
+rol-assets = { path = "crates/assets" }
 
 wgpu = "31"
 winit = "0.30"

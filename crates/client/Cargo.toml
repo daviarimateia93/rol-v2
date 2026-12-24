@@ -18,6 +18,7 @@ profile-with-puffin = ["profiling/profile-with-puffin", "dep:puffin_http"]
 rol-protocol.workspace = true
 rol-world.workspace = true
 rol-sim.workspace = true
+rol-cooked.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 pollster.workspace = true
@@ -32,3 +33,7 @@ puffin_http = { workspace = true, optional = true }
 
 [dev-dependencies]
 naga.workspace = true
+# the tests cook the region (and later the props) once per test process (milestone 9, D2):
+# a dev-dependency, so the game's binary never links the cooker (`cargo xtask arch` reads
+# only normal and build dependencies)
+rol-assets.workspace = true

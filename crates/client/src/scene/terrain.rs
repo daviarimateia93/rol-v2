@@ -4,9 +4,10 @@
 //! renderer only receives node instances and textures.
 
 use glam::{Vec2, Vec3};
-use rol_world::{CellCoord, CellRect, Ground, Heightmap, HorizonMap, RangePyramid, RegionGrid};
+use rol_world::{
+    CellCoord, Ground, Heightmap, HorizonMap, RangePyramid, RegionGrid, RegionManifest,
+};
 
-use super::GROUND_TEXTURE;
 use super::lod::LEAF_SIZE;
 use crate::debug::DebugLines;
 use crate::render::TextureData;
@@ -18,32 +19,6 @@ pub const CELL_SIZE: f32 = 256.0;
 pub const SAMPLE_SPACING: f32 = 1.0;
 /// One more than the squares per side: neighbor cells share their edge samples.
 pub const SAMPLES_PER_SIDE: u32 = (CELL_SIZE / SAMPLE_SPACING) as u32 + 1;
-/// The test region (milestone 7, D1 and D2; grown in milestone 8, D11 (a)): 32 x 32 cells,
-/// indices -16 to 15, 8 x 8 km centered on the origin (PLAN 1's target), cell (0, 0)'s
-/// corner at the origin.
-pub const TEST_REGION: RegionGrid = RegionGrid {
-    extent: CellRect::new(CellCoord::new(-16, -16), 32, 32),
-    cell_size: CELL_SIZE,
-};
-/// The horizon map takes every 8th sample of the cells (milestone 8, D2 (a)): one every 8 m,
-/// 1 025 x 1 025 samples for the test region.
-pub const HORIZON_STRIDE: u32 = 8;
-
-pub const DIRT_TEXTURE: &str = "textures/terrain-dirt.png";
-pub const ROCK_TEXTURE: &str = "textures/terrain-rock.png";
-pub const MOSS_TEXTURE: &str = "textures/terrain-moss.png";
-
-// The layers, in splat map channel order.
-/// Flat and gentle ground: milestone 4's ground texture, so the ground under the test
-/// objects keeps the colors milestone 3's and 4's checks were tuned for.
-pub const GRASS_LAYER: usize = 0;
-/// Moderate slopes.
-pub const DIRT_LAYER: usize = 1;
-/// Steep slopes.
-pub const ROCK_LAYER: usize = 2;
-/// The lowest areas.
-pub const MOSS_LAYER: usize = 3;
-
 /// The debug marker on the ground under the mouse, linear RGB.
 pub const MARKER_COLOR: Vec3 = Vec3::new(1.0, 0.25, 0.85);
 /// The marker's size as a fraction of its distance from the eye: about the same size
@@ -65,38 +40,47 @@ pub const OUTLINE_PIECES: usize = 32;
 /// How far above the ground the outlines are lifted.
 const OUTLINE_LIFT: f32 = 0.3;
 
-/// The terrain as the scene describes it: the region its cells come from and its layers.
-/// The application cooks or reads the region before the first frame and streams its cells.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The terrain as the region's manifest describes it (milestone 9, D17 (a)): the cooker owns
+/// the region's description and writes it in the manifest; the application reads it before
+/// the first frame instead of keeping constants of its own.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TerrainDescription {
     /// The region's grid.
     pub region: RegionGrid,
-    /// Color textures of equal size, in splat channel order (also written in the region's
-    /// manifest, which the application reads them from).
-    pub layers: [&'static str; LAYER_COUNT],
-    /// Meters per repeat of each layer's texture. The cell size must be a multiple of
-    /// each, so the tiling continues across cells.
+    /// Color textures of equal size (asset keys), in splat channel order.
+    pub layers: [String; LAYER_COUNT],
+    /// Meters per repeat of each layer's texture. The cell size is a multiple of each, so
+    /// the tiling continues across cells.
     pub repeat_lengths: [f32; LAYER_COUNT],
-    /// The horizon map's stride: it takes every n-th sample of the cells.
-    pub horizon_stride: u32,
 }
 
 impl TerrainDescription {
-    /// The test region of milestones 7 and 8.
-    pub const fn test_region() -> Self {
-        let mut layers = [""; LAYER_COUNT];
-        let mut repeat_lengths = [0.0; LAYER_COUNT];
-        // the ground repeats every meter, as on milestone 4's slab
-        (layers[GRASS_LAYER], repeat_lengths[GRASS_LAYER]) = (GROUND_TEXTURE, 1.0);
-        (layers[DIRT_LAYER], repeat_lengths[DIRT_LAYER]) = (DIRT_TEXTURE, 2.0);
-        (layers[ROCK_LAYER], repeat_lengths[ROCK_LAYER]) = (ROCK_TEXTURE, 4.0);
-        (layers[MOSS_LAYER], repeat_lengths[MOSS_LAYER]) = (MOSS_TEXTURE, 2.0);
-        Self {
-            region: TEST_REGION,
-            layers,
-            repeat_lengths,
-            horizon_stride: HORIZON_STRIDE,
+    /// The description a region's manifest holds, or why the client cannot draw it.
+    pub fn from_manifest(manifest: &RegionManifest) -> Result<Self, String> {
+        if manifest.layers.len() != LAYER_COUNT {
+            return Err(format!(
+                "the region's manifest lists {} terrain layers, the terrain has {LAYER_COUNT}",
+                manifest.layers.len()
+            ));
         }
+        let region = manifest.grid();
+        for layer in &manifest.layers {
+            // a node's side (milestone 8) is the origin of its texture coordinates
+            if region.cell_size % layer.repeat_length != 0.0
+                || LEAF_SIZE % layer.repeat_length != 0.0
+            {
+                return Err(format!(
+                    "terrain layer {} repeats every {} m, which does not divide a cell ({} m) and \
+                     a node ({LEAF_SIZE} m): its tiling would break at their borders",
+                    layer.key, layer.repeat_length, region.cell_size
+                ));
+            }
+        }
+        Ok(Self {
+            region,
+            layers: std::array::from_fn(|index| manifest.layers[index].key.clone()),
+            repeat_lengths: std::array::from_fn(|index| manifest.layers[index].repeat_length),
+        })
     }
 }
 
@@ -251,7 +235,7 @@ pub fn draw_ground_marker(
 
 #[cfg(test)]
 mod tests {
-    use rol_world::LoadedCells;
+    use rol_world::{CellRect, LoadedCells};
 
     use super::*;
 
@@ -268,25 +252,28 @@ mod tests {
         Heightmap::new(side, side, 0.5, corner, heights).expect("valid")
     }
 
-    /// Changed by design (milestone 8, D11 (a)): the test region grew from 8 x 8 to 32 x 32
-    /// cells of 256 m around the origin, 8 x 8 km.
+    /// Changed by design (milestone 9, D17 (a)): the description comes from the region's
+    /// manifest, which the cooker writes; a manifest the terrain cannot draw is refused.
     #[test]
-    fn the_test_region_is_32_by_32_cells_of_256_m_around_the_origin() {
-        let description = TerrainDescription::test_region();
+    fn the_terrain_description_is_read_from_the_manifest() {
+        let manifest = rol_assets::region::RegionDescription::test_region().manifest();
+        let description = TerrainDescription::from_manifest(&manifest).expect("drawable");
         assert_eq!(SAMPLES_PER_SIDE, 257);
         assert_eq!(description.region.cell_size, CELL_SIZE);
         assert_eq!(
             description.region.bounds(),
             (Vec2::splat(-4096.0), Vec2::splat(4096.0))
         );
-        // the horizon map's stride divides a cell's squares: 32 squares of 8 m per cell
-        assert_eq!((SAMPLES_PER_SIDE - 1) % description.horizon_stride, 0);
-        // every repeat length divides the cell size, and (milestone 8) a node's side, the
-        // origin of its texture coordinates: the tiling continues across cells and nodes
-        for length in description.repeat_lengths {
-            assert_eq!(CELL_SIZE % length, 0.0, "{length}");
-            assert_eq!(super::super::lod::LEAF_SIZE % length, 0.0, "{length}");
-        }
+        assert_eq!(description.layers[0], super::super::GROUND_TEXTURE);
+        assert_eq!(description.repeat_lengths, [1.0, 2.0, 4.0, 2.0]);
+        let mut three = manifest.clone();
+        three.layers.pop();
+        let error = TerrainDescription::from_manifest(&three).expect_err("3 layers");
+        assert!(error.contains("3 terrain layers"), "{error}");
+        let mut odd = manifest;
+        odd.layers[1].repeat_length = 3.0;
+        let error = TerrainDescription::from_manifest(&odd).expect_err("3 m");
+        assert!(error.contains("repeats every 3 m"), "{error}");
     }
 
     /// Milestone 7: `C` outlines exactly the borders of the cells given, inset in each cell,
@@ -428,6 +415,7 @@ mod tests {
             step,
             source: 1,
             layers: Vec::new(),
+            horizon_stride: 4,
         };
         let layout = HorizonLayout::for_region(&manifest, 4).expect("4 divides 16");
         let mut builder = HorizonBuilder::new(layout, step, 1);

@@ -57,10 +57,11 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 | `rol-protocol` | network messages, versioned | plain data, only primitives and ids | `serde` | renderer, rules, server |
 | `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
 | `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
-| `rol-assets` | cooker: glTF in, the game format with LODs and HLOD out | pure offline functions | `rol-world` | renderer, server |
+| `rol-cooked` | the cooked data's formats (meshes, materials) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | `rol-world` | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`) |
+| `rol-assets` | cooker: sources (glTF, the region's generator) in, the game format with LODs and HLOD out; a program, `cargo xtask cook` | pure offline functions | `rol-world`, `rol-cooked` | renderer, server |
 | `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world` | renderer, protocol, infrastructure, network, database |
 | `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim` | renderer |
-| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol` | `rol-server`, `rol-infrastructure` |
+| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets` |
 | `xtask` | project automation | tool | only the standard library | — |
 
 The "never depends on" column is encoded in `crates/xtask/src/architecture.rs`; the rules for crates that do

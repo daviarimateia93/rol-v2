@@ -102,7 +102,9 @@ fn the_horizon_map_costs_about_12_mib_as_its_own_kind() {
     let manifest = cooked_test_region();
     let horizon =
         read_horizon_map(&cooked_root(), REGION, manifest).expect("the horizon map reads");
-    let repeat_lengths = TerrainDescription::test_region().repeat_lengths;
+    let repeat_lengths = TerrainDescription::from_manifest(manifest)
+        .expect("drawable")
+        .repeat_lengths;
     let (data, _) = horizon_source(&horizon, manifest.spacing, repeat_lengths).expect("valid");
     let mib = data.gpu_bytes() as f64 / f64::from(1 << 20);
     assert!((11.5..12.5).contains(&mib), "{mib} MiB");
@@ -114,4 +116,54 @@ fn the_horizon_map_costs_about_12_mib_as_its_own_kind() {
     registry.add_terrain_horizon(&data, layers);
     assert_eq!(registry.memory().terrain_horizon, data.gpu_bytes());
     assert_eq!(registry.memory().terrain_cells, 0);
+}
+
+/// The terrain acceptance tests need places where one layer has nearly all the weight,
+/// near the origin: grass and rock, and rock slopes facing towards and away from the sun.
+/// Moved from the generator's tests when it went to the cooker (milestone 9): it needs the
+/// scene's sun, which the cooker does not know.
+#[test]
+fn every_terrain_test_case_has_enough_single_layer_samples() {
+    use rol_assets::region::{GRASS_LAYER, ROCK_LAYER, SAMPLE_SPACING, SAMPLES_PER_SIDE};
+    use rol_assets::terrain::{generate_cell, splat_weights};
+
+    let sun = crate::scene::Scene::default().lighting.direction_to_sun;
+    let sun_across = Vec3::new(sun.x, 0.0, sun.z).normalize();
+    let (mut grass, mut rock, mut rock_facing_sun, mut rock_facing_away) = (0, 0, 0, 0);
+    for coord in [(-1, -1), (0, -1), (-1, 0), (0, 0)].map(|(x, z)| CellCoord::new(x, z)) {
+        let cell = generate_cell(coord);
+        let corner = cooked_test_region().grid().corner(coord);
+        let ground = cell.heightmap(SAMPLE_SPACING, corner).expect("valid");
+        let splat = cell.splat().expect("a splat map");
+        for j in 0..SAMPLES_PER_SIDE {
+            for i in 0..SAMPLES_PER_SIDE {
+                let weights = splat_weights(splat, i, j);
+                if weights[GRASS_LAYER] >= 0.95 {
+                    grass += 1;
+                }
+                if weights[ROCK_LAYER] >= 0.95 {
+                    rock += 1;
+                    let normal = ground.sample_normal(i, j);
+                    let facing = Vec3::new(normal.x, 0.0, normal.z)
+                        .normalize()
+                        .dot(sun_across);
+                    if facing > 0.5 {
+                        rock_facing_sun += 1;
+                    } else if facing < -0.5 {
+                        rock_facing_away += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(grass >= 5000, "only {grass} grass samples");
+    assert!(rock >= 2000, "only {rock} rock samples");
+    assert!(
+        rock_facing_sun >= 300,
+        "only {rock_facing_sun} rock samples face the sun"
+    );
+    assert!(
+        rock_facing_away >= 300,
+        "only {rock_facing_away} rock samples face away"
+    );
 }

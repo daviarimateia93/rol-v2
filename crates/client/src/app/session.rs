@@ -16,9 +16,10 @@
 //! 5. **record**: the renderer records the main pass; the caller submits it
 //!    and presents (or reads the image back).
 //!
-//! Before the first frame, [`Session::new`] loads the scene's textures from disk, cooks
-//! the test region if needed, reads its horizon map (milestone 8: without it the start
-//! fails, naming its file) and loads the ring of cells around the spawn point, waiting
+//! Before the first frame, [`Session::new`] loads the scene's textures from disk, reads the
+//! cooked region's manifest and horizon map (milestones 8 and 9: without them the start
+//! fails, naming the file and `cargo xtask cook`) and loads the ring of cells around the
+//! spawn point, waiting
 //! for them: the only time the window's frame thread may wait for the disk
 //! (docs/CONVENTIONS.md, section 9). From then on the cells stream around the character
 //! (`super::streaming`): the update places the finished cells in the ground (a few per
@@ -40,14 +41,13 @@ use rol_world::{CellLookup, LoadedCells, RangePyramid};
 use super::assets::{
     asset_root, cooked_root, load_layers, load_texture, or_fallback, register_materials,
 };
-use super::cooked::{REGION, ensure_region, read_horizon_map};
+use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
 };
 use crate::debug::stats::{CellStats, FrameReport, FrameTimes, write_overlay};
 use crate::debug::{DebugLines, DebugText};
-use crate::render::terrain::LAYER_COUNT;
 use crate::render::{
     GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TerrainFrame,
     TerrainHorizonId, TextureFiltering,
@@ -55,7 +55,7 @@ use crate::render::{
 use crate::scene::character::SPAWN;
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
-use crate::scene::{Cameras, Character, Scene};
+use crate::scene::{Cameras, Character, Scene, TerrainDescription};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -142,22 +142,11 @@ impl Session {
             &mut registrar,
         );
 
-        // the region: cooked if needed, its shared parts registered, the spawn's ring loaded
+        // the region, as the cooker wrote it: its shared parts registered, the spawn's ring
+        // loaded
         let cooked = cooked_root();
-        let manifest =
-            ensure_region(&cooked, REGION, &scene.terrain).map_err(|error| error.to_string())?;
-        let keys: [&str; LAYER_COUNT] = manifest
-            .layers
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|keys: Vec<&str>| {
-                format!(
-                    "the region's manifest lists {} terrain layers, the terrain has {LAYER_COUNT}",
-                    keys.len()
-                )
-            })?;
+        let manifest = read_manifest(&cooked, REGION).map_err(|error| error.to_string())?;
+        let terrain = TerrainDescription::from_manifest(&manifest)?;
         let horizon =
             read_horizon_map(&cooked, REGION, &manifest).map_err(|error| error.to_string())?;
         let (low, high) = horizon.header().height_range();
@@ -167,10 +156,11 @@ impl Session {
             horizon.layout().samples_z(),
             horizon.layout().spacing(manifest.spacing)
         );
+        let keys = terrain.layers.each_ref().map(String::as_str);
         let layers = load_layers(&keys, |key| load_texture(&root, key));
         let layers_id = registrar.add_terrain_layers(&layers);
         let (horizon_data, horizon_pyramid) =
-            horizon_source(&horizon, manifest.spacing, scene.terrain.repeat_lengths)
+            horizon_source(&horizon, manifest.spacing, terrain.repeat_lengths)
                 .map_err(|error| format!("the horizon map cannot be drawn: {error}"))?;
         let horizon_id = registrar.add_terrain_horizon(&horizon_data, layers_id);
         let grid = manifest.grid();
@@ -187,7 +177,7 @@ impl Session {
             root: cooked,
             region: REGION.to_owned(),
             manifest,
-            repeat_lengths: scene.terrain.repeat_lengths,
+            repeat_lengths: terrain.repeat_lengths,
         });
         let mut streamer = Streamer::new(
             ThreadedLoader::new(source, LOADER_THREADS),
@@ -199,7 +189,8 @@ impl Session {
         streamer.load_ring_now(SPAWN, &mut scene.ground, &mut registrar);
         scene.character = Character::spawn(&scene.ground).ok_or_else(|| {
             format!(
-                "there is no ground at the spawn point {SPAWN}: its cell {:?} did not load",
+                "there is no ground at the spawn point {SPAWN}: its cell {:?} did not load \
+                 (cook the region with `{COOK_COMMAND}`)",
                 grid.cell_of(SPAWN.x, SPAWN.y)
             )
         })?;

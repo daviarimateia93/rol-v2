@@ -11,11 +11,11 @@
 //! same pixels).
 
 use crate::render::texture::{decode_png, encode_png};
-use crate::scene::terrain::{DIRT_TEXTURE, MOSS_TEXTURE, ROCK_TEXTURE};
-use crate::scene::{GROUND_TEXTURE, TEST_TEXTURE, TILES_TEXTURE};
+use rol_assets::noise::{hash, lattice_noise, unit};
+use rol_assets::region::{DIRT_LAYER, MOSS_LAYER, ROCK_LAYER, RegionDescription};
 
 use super::assets::{asset_root, resolve};
-use super::noise::{hash, lattice_noise, unit};
+use crate::scene::{GROUND_TEXTURE, TEST_TEXTURE, TILES_TEXTURE};
 
 /// Every generated texture is this many texels per side: a power of two, and a
 /// multiple of the 4 x 4 blocks of GPU-compressed formats.
@@ -128,15 +128,21 @@ pub fn tiles() -> Vec<u8> {
     })
 }
 
+/// The asset key of the test region's terrain layer `layer`, as the cooker writes it in
+/// the region's manifest (milestone 9, D17 (a)).
+fn layer_key(layer: usize) -> String {
+    RegionDescription::test_region().layers[layer].key.clone()
+}
+
 /// Every generated texture: its asset key and RGBA pixels (sRGB, top row first).
-pub fn generated() -> [(&'static str, Vec<u8>); 6] {
+pub fn generated() -> [(String, Vec<u8>); 6] {
     [
-        (GROUND_TEXTURE, ground()),
-        (TEST_TEXTURE, test_quadrants()),
-        (TILES_TEXTURE, tiles()),
-        (DIRT_TEXTURE, dirt()),
-        (ROCK_TEXTURE, rock()),
-        (MOSS_TEXTURE, moss()),
+        (GROUND_TEXTURE.to_owned(), ground()),
+        (TEST_TEXTURE.to_owned(), test_quadrants()),
+        (TILES_TEXTURE.to_owned(), tiles()),
+        (layer_key(DIRT_LAYER), dirt()),
+        (layer_key(ROCK_LAYER), rock()),
+        (layer_key(MOSS_LAYER), moss()),
     ]
 }
 
@@ -158,7 +164,7 @@ fn encode(rgba: &[u8]) -> Vec<u8> {
 fn regenerate_textures() {
     let root = asset_root();
     for (key, rgba) in generated() {
-        let path = resolve(&root, key).expect("a valid key");
+        let path = resolve(&root, &key).expect("a valid key");
         std::fs::create_dir_all(path.parent().expect("a file in a directory"))
             .expect("the textures directory");
         std::fs::write(&path, encode(&rgba)).expect("the texture file");
@@ -170,7 +176,7 @@ fn regenerate_textures() {
 fn committed_textures_decode_to_the_generator_pixels() {
     let root = asset_root();
     for (key, rgba) in generated() {
-        let path = resolve(&root, key).expect("a valid key");
+        let path = resolve(&root, &key).expect("a valid key");
         let bytes = std::fs::read(&path).unwrap_or_else(|error| {
             panic!(
                 "{key}: {error}; run `cargo test -p rol-client regenerate_textures -- --ignored`"

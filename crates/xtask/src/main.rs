@@ -8,6 +8,10 @@
 //! `cargo xtask accept` runs the GPU acceptance tests of the milestones (`acceptance_...`, ignored by
 //! the normal test run because they need a GPU).
 //!
+//! `cargo xtask cook` runs the cooker (`rol-assets`), which writes what is stale under
+//! `target/cooked/`, and `cargo xtask run` cooks, then starts the client (milestone 9,
+//! D2 (c)): the daily command, since the client only reads cooked data.
+//!
 //! `cargo xtask worktree <branch>` prepares a working copy for one more agent, and
 //! `cargo xtask worktree --prune` removes the copies of merged pull requests (docs/CONVENTIONS.md,
 //! section 13).
@@ -35,6 +39,9 @@ commands:
   specs          only the milestone spec rules (docs/milestones)
   arch           only the architecture rules (between crates, and between the layers of a
                  crate's modules)
+  cook [--force] the cooker: cooks what is stale under target/cooked (the region's cells,
+                 its manifest and horizon map); --force cooks everything again
+  run [args]     cooks, then runs the client with its arguments (cargo run -p rol-client)
   worktree <branch>
                  git worktree in .claude/worktrees/<branch> of the main copy: resumes the
                  branch if it already exists (locally or on origin), otherwise creates it from
@@ -95,6 +102,8 @@ fn main() -> ExitCode {
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
         Some("accept") => accept(),
         Some("specs") => finish(&[("specs".to_string(), run_specs())]),
+        Some("cook") => exit_with(run_cargo(&cook_args(&args[1..]))),
+        Some("run") => exit_with(run_cargo(&cook_args(&[])) && run_cargo(&client_args(&args[1..]))),
         Some("worktree") => match args.get(1).map(String::as_str) {
             Some("--prune") => prune::prune(),
             Some(branch) => create_worktree(branch),
@@ -362,6 +371,44 @@ fn finish(results: &[(String, bool)]) -> ExitCode {
     }
 }
 
+/// `cargo` arguments that run the cooker's program with `arguments`, in the dev profile
+/// (milestone 9, D2: `[profile.dev.package."*"]` already optimizes the dependencies, and the
+/// cooker, the client and the tests then share their build artifacts).
+fn cook_args(arguments: &[String]) -> Vec<String> {
+    let mut args = ["run", "--quiet", "--package", "rol-assets", "--"]
+        .map(String::from)
+        .to_vec();
+    args.extend_from_slice(arguments);
+    args
+}
+
+/// `cargo` arguments that run the client with `arguments` (a leading `--`, as in
+/// `cargo xtask run -- --frames 3`, is dropped: the client's arguments follow it).
+fn client_args(arguments: &[String]) -> Vec<String> {
+    let mut args = ["run", "--package", "rol-client", "--"]
+        .map(String::from)
+        .to_vec();
+    let arguments = match arguments.split_first() {
+        Some((first, rest)) if first == "--" => rest,
+        _ => arguments,
+    };
+    args.extend_from_slice(arguments);
+    args
+}
+
+/// Runs `cargo <args>` (owned) from the workspace root.
+fn run_cargo(args: &[String]) -> bool {
+    cargo(&args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn exit_with(passed: bool) -> ExitCode {
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 /// Runs `cargo <args>` from the workspace root, streaming its output. True on success.
 fn cargo(args: &[&str]) -> bool {
     println!("==> cargo {}", args.join(" "));
@@ -403,6 +450,36 @@ mod tests {
         assert!(manifest.contains("[workspace]"));
         let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
         assert_eq!(here, root.join("crates").join("xtask"));
+    }
+
+    /// `[check: xtask cook and run tests]`: `cook` runs the cooker's program with its
+    /// arguments, in the dev profile (no `--release`); `run` cooks, then runs the client with
+    /// its arguments passed through.
+    #[test]
+    fn cook_and_run_start_the_cooker_and_the_client() {
+        let strings = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            cook_args(&strings(&["--force"])),
+            strings(&["run", "--quiet", "--package", "rol-assets", "--", "--force"])
+        );
+        assert!(!cook_args(&[]).iter().any(|arg| arg == "--release"));
+        assert_eq!(
+            client_args(&strings(&["--frames", "3", "--capture", "a.bmp"])),
+            strings(&[
+                "run",
+                "--package",
+                "rol-client",
+                "--",
+                "--frames",
+                "3",
+                "--capture",
+                "a.bmp"
+            ])
+        );
+        assert_eq!(
+            client_args(&strings(&["--", "--far"])),
+            strings(&["run", "--package", "rol-client", "--", "--far"])
+        );
     }
 
     #[test]
