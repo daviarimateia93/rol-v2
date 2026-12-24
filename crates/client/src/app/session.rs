@@ -441,6 +441,7 @@ impl Session {
                 viewpoint,
                 lighting: &self.scene.lighting,
                 sky: &self.scene.sky,
+                fog: &self.scene.fog,
                 terrain: TerrainFrame {
                     batches: self.lod.batches(),
                     nodes: self.lod.nodes(),

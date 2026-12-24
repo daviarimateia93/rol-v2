@@ -13,7 +13,7 @@ use glam::Vec2;
 use super::cli::CaptureOptions;
 use super::session::Session;
 use super::streaming::StreamingReport;
-use crate::render::{GpuContext, Image, OffscreenTarget, Sky};
+use crate::render::{Fog, GpuContext, Image, OffscreenTarget, Sky};
 use crate::scene::{ChaseCamera, OrbitCamera, Scene, ViewMode};
 
 /// The time of a frame in the verification mode: 1/60 s, which is not a whole number of
@@ -64,6 +64,8 @@ pub struct Setup {
     /// A sky other than the scene's (milestone 8): the crack tests look for the sky showing
     /// through the terrain, which a dark, even sky makes unmistakable.
     pub sky: Option<Sky>,
+    /// A fog other than the scene's (milestone 8): the fog's tests compare with no fog.
+    pub fog: Option<Fog>,
 }
 
 /// Renders frames `0..frames` of `view` at `width` x `height` and returns the last.
@@ -87,6 +89,7 @@ pub fn render_frames(
             lod_tint: false,
             pitch: None,
             sky: None,
+            fog: None,
         },
     )
 }
@@ -122,6 +125,9 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     }
     if let Some(sky) = setup.sky {
         session.scene.sky = sky;
+    }
+    if let Some(fog) = setup.fog {
+        session.scene.fog = fog;
     }
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
@@ -167,6 +173,7 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         lod_tint: options.lod_tint,
         pitch: None,
         sky: None,
+        fog: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

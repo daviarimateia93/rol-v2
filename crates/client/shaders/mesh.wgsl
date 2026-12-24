@@ -48,6 +48,8 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    // relative to the render origin: for the fog
+    @location(2) relative_position: vec3<f32>,
 };
 
 @vertex
@@ -56,6 +58,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
     var output: VertexOutput;
     output.clip_position = globals.view_proj * world_position;
+    output.relative_position = world_position.xyz;
     // w = 0: a direction, so the translation part of the matrix is ignored
     output.world_normal = (object.normal_matrix * vec4<f32>(input.normal, 0.0)).xyz;
     // scaling is linear, so it can be done per vertex and interpolated
@@ -83,5 +86,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let up_amount = normal.y * 0.5 + 0.5;
     let ambient = mix(globals.ambient_ground.rgb, globals.ambient_sky.rgb, up_amount);
 
-    return vec4<f32>(base_color * (direct + ambient), 1.0);
+    // the fog fades distant meshes into the sky as it does the terrain (milestone 8)
+    return vec4<f32>(fogged(base_color * (direct + ambient), input.relative_position), 1.0);
 }

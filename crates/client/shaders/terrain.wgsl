@@ -79,6 +79,8 @@ struct VertexOutput {
     @location(1) node_local: vec2<f32>,
     // the level of detail plus the morph (0 to 1 towards the next level): for the tint
     @location(2) lod: f32,
+    // the position relative to the render origin: for the fog
+    @location(3) relative_position: vec3<f32>,
 };
 
 fn height_at(sample: vec2<u32>) -> f32 {
@@ -110,8 +112,10 @@ fn vs_main(@builtin(vertex_index) index: u32, node: NodeInput) -> VertexOutput {
     let height = select(own + (target_height - own) * morph, target_height, morph >= 1.0);
     let local = samples * spacing;
 
+    let relative_position = draw.corner.xyz + vec3<f32>(local.x, height, local.y);
     var output: VertexOutput;
-    output.clip_position = globals.view_proj * vec4<f32>(draw.corner.xyz + vec3<f32>(local.x, height, local.y), 1.0);
+    output.clip_position = globals.view_proj * vec4<f32>(relative_position, 1.0);
+    output.relative_position = relative_position;
     output.source_local = local;
     output.node_local = local - vec2<f32>(node.origin) * spacing;
     output.lod = f32(node.level) + morph;
@@ -185,5 +189,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let normal = decode_normal(textureSample(normal_map, data_sampler, splat_uv).rg);
     let albedo = terrain_albedo(splat_uv, input.node_local);
     let tinted = mix(albedo, lod_tint(input.lod), TINT_AMOUNT);
-    return vec4<f32>(lit(select(albedo, tinted, draw.lod_center.w > 0.5), normal), 1.0);
+    let color = lit(select(albedo, tinted, draw.lod_center.w > 0.5), normal);
+    return vec4<f32>(fogged(color, input.relative_position), 1.0);
 }

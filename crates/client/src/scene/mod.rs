@@ -34,7 +34,7 @@ pub use terrain::{CellShown, TerrainDescription};
 
 use crate::debug::DebugLines;
 use crate::render::{
-    Bounds, Lighting, MaterialId, MeshData, MeshId, MeshInstance, Sky, transformed_bounds,
+    Bounds, Fog, Lighting, MaterialId, MeshData, MeshId, MeshInstance, Sky, transformed_bounds,
 };
 
 // Indices into `Scene::objects`, and into `Scene::materials` (one material each). The
@@ -135,6 +135,9 @@ pub struct Scene {
     /// The sky behind everything (milestone 8, D9 (a)): provisional values, tuned with the
     /// owner.
     pub sky: Sky,
+    /// The haze fading distant terrain and meshes into the sky (milestone 8, D10 (b) with
+    /// (b2)): provisional values, tuned with the owner.
+    pub fog: Fog,
 }
 
 impl Default for Scene {
@@ -193,6 +196,13 @@ impl Default for Scene {
                 below: Vec3::new(0.22, 0.27, 0.32),
                 sun_glow: Vec3::new(0.45, 0.35, 0.20),
                 glow_exponent: 12.0,
+            },
+            // a haze about 30% thick 1 km away at height 0, halving every 35 m up, and
+            // complete 3.9 km away: the 8 km region's edge seen from its middle is fogged
+            fog: Fog {
+                density: 0.00035,
+                falloff: 0.02,
+                end: 3900.0,
             },
         };
         scene.set_time(0.0);

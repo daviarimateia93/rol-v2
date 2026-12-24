@@ -41,10 +41,10 @@ use crate::app::cooked::{REGION, read_horizon_map};
 use crate::app::generated_textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
-use crate::render::sky::sky_color;
+use crate::render::sky::{fog_color, fog_factor, fogged, sky_color};
 use crate::render::terrain::LAYER_COUNT;
 use crate::render::text::LINE_HEIGHT;
-use crate::render::{Lighting, Sky};
+use crate::render::{Fog, Lighting, Sky};
 use crate::scene::camera::CHASE_START_DISTANCE;
 use crate::scene::terrain::{GRASS_LAYER, ROCK_LAYER, SAMPLES_PER_SIDE};
 use crate::scene::{
@@ -79,8 +79,16 @@ fn plain(view: ViewMode) -> Setup {
         lod_tint: false,
         pitch: None,
         sky: None,
+        fog: None,
     }
 }
+
+/// No fog at all: what the fog's tests compare with (milestone 8).
+const NO_FOG: Fog = Fog {
+    density: 0.0,
+    falloff: 0.02,
+    end: f32::INFINITY,
+};
 
 /// A dark, even sky for the crack tests (milestone 8): what shows through a crack is then
 /// unmistakable, as milestone 7's dark background was. The scene's light, bluish sky is
@@ -103,6 +111,20 @@ fn horizon_ground() -> &'static LoadedCells {
             .expect("the horizon map reads")
             .ground(manifest.spacing)
     })
+}
+
+/// Whether two linear colors are the same 8-bit sRGB color, give or take the rounding of
+/// each (a step and a half per channel): near 0.35 linear one step is about 0.005.
+fn within_a_step(found: Vec3, expected: Vec3) -> bool {
+    let encode = |linear: f32| {
+        let value = if linear <= 0.003_130_8 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+        value * 255.0
+    };
+    (0..3).all(|channel| (encode(found[channel]) - encode(expected[channel])).abs() <= 1.5)
 }
 
 /// The center of pixel `(x, y)`.
@@ -613,10 +635,9 @@ fn acceptance_depth_cuts_at_the_ground() {
 fn acceptance_texture_is_upright() {
     let capture = capture(ViewMode::Main);
     let face = side_face_towards(capture.scene.objects[PILLAR].model, capture.camera.eye());
-    let lighting = &capture.scene.lighting;
-    // what each quadrant's color looks like lit on this face
-    let expected =
-        QUADRANT_COLORS.map(|color| lit(srgb_color_to_linear(color), face.normal, lighting));
+    // what each quadrant's color looks like lit on this face, at its center
+    let expected = QUADRANT_COLORS
+        .map(|color| capture.lit_at(srgb_color_to_linear(color), face.normal, face.center));
     // quadrant centers as seen from outside: top-left, top-right, bottom-left, bottom-right
     let centers = [(-0.5, 0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)];
     let names = ["top-left", "top-right", "bottom-left", "bottom-right"];
@@ -656,11 +677,10 @@ fn acceptance_texture_is_upright() {
 fn acceptance_srgb_texture_is_decoded() {
     let capture = capture(ViewMode::Main);
     let face = side_face_towards(capture.scene.objects[PILLAR].model, capture.camera.eye());
-    let lighting = &capture.scene.lighting;
     let orange = srgb_color_to_linear(QUADRANT_COLORS[0]);
     assert!((orange - Vec3::new(1.0, 0.216, 0.0)).length() < 0.001);
-    let correct = lit(orange, face.normal, lighting);
-    let wrong = lit(Vec3::new(1.0, 0.5, 0.0), face.normal, lighting);
+    let correct = capture.lit_at(orange, face.normal, face.center);
+    let wrong = capture.lit_at(Vec3::new(1.0, 0.5, 0.0), face.normal, face.center);
 
     // a 3 x 3 grid inside the top-left quadrant
     let mut checked = 0;
@@ -877,6 +897,22 @@ impl Capture {
         )
     }
 
+    /// The color the shaders give a surface of color `base` facing `normal` at `point`: lit
+    /// (`lit`), then fogged (milestone 8: the fog's CPU twin, as the mesh and terrain
+    /// shaders apply it). Changed by design: the fog changes every surface's color a little,
+    /// more the farther and lower it is.
+    fn lit_at(&self, base: Vec3, normal: Vec3, point: Vec3) -> Vec3 {
+        let lighting = &self.scene.lighting;
+        fogged(
+            lit(base, normal, lighting),
+            point,
+            self.camera.eye(),
+            &self.scene.sky,
+            &self.scene.fog,
+            lighting.direction_to_sun.normalize(),
+        )
+    }
+
     /// What the terrain drawn at `pixel` is, asked on the CPU (milestone 8): the loaded
     /// cells where the ray meets them, the horizon map (8 m between samples) beyond them.
     /// `None` where the ray meets neither.
@@ -1014,7 +1050,7 @@ fn expected_layer_color(capture: &Capture, layer: usize, point: Vec3) -> Vec3 {
         .ground
         .normal(point.x, point.z)
         .expect("a point of the cell");
-    lit(layer_average(layer), normal, &capture.scene.lighting)
+    capture.lit_at(layer_average(layer), normal, point)
 }
 
 /// Where the splat map gives one layer almost all the weight, the terrain shows that
@@ -1139,6 +1175,7 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         lod_tint: false,
         pitch,
         sky: None,
+        fog: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -1202,7 +1239,7 @@ fn acceptance_character_stands_on_the_ground() {
     // on the cylinder (between its half-spheres, 0.35 to 1.45 m) the ray through an axis
     // point meets the side whose normal points horizontally towards the eye
     let toward_eye = Vec3::new(eye.x - feet.x, 0.0, eye.z - feet.z).normalize();
-    let expected = lit(CHARACTER_COLOR, toward_eye, &capture.scene.lighting);
+    let expected = capture.lit_at(CHARACTER_COLOR, toward_eye, feet + Vec3::Y * 0.8);
     for height in [0.2, 0.5, 0.8, 1.1] {
         let pixel = capture
             .project(feet + Vec3::Y * height)
@@ -1400,7 +1437,7 @@ fn acceptance_character_walks_across_a_cell_border() {
     }
     let eye = capture.camera.eye();
     let toward_eye = Vec3::new(eye.x - feet.x, 0.0, eye.z - feet.z).normalize();
-    let expected = lit(CHARACTER_COLOR, toward_eye, &capture.scene.lighting);
+    let expected = capture.lit_at(CHARACTER_COLOR, toward_eye, feet + Vec3::Y * 0.8);
     let center = capture
         .project(feet + Vec3::Y * 0.8)
         .expect("the character is in view");
@@ -1514,4 +1551,253 @@ fn sky_palette_keeps_the_color_checks_meaningful() {
             );
         }
     }
+}
+
+/// A view towards the horizon, with the scene's fog or `fog` instead: the overview's camera
+/// (450 m from the origin) lowered to 6° above level, its eye 45 m up. The spec's criterion
+/// looks from the character view, but from the spawn the chase camera's eye is about 2 m
+/// above the ground and the nearby hills hide every terrain pixel beyond 1 km (measured:
+/// none at pitches from -0.1 to 0.2); from here about 2 000 pixels lie beyond 1 km and 650
+/// beyond 2 km.
+fn horizon_view(fog: Option<Fog>) -> Capture {
+    capture_setup(Setup {
+        pitch: Some(0.1),
+        fog,
+        ..plain(ViewMode::Overview)
+    })
+}
+
+/// A terrain pixel of the horizon view seen by both captures (fogged and without fog): its
+/// distance and the fog's CPU twin there.
+struct FoggedPixel {
+    pixel: (u32, u32),
+    distance: f32,
+    /// How much fog the twin says (0 to 1).
+    factor: f32,
+    /// The fog's color in the pixel's direction.
+    fog: Vec3,
+    fogged: Vec3,
+    clear: Vec3,
+}
+
+/// The terrain pixels of a view, every 4th, away from objects, the text and any silhouette:
+/// every neighbor 4 pixels away shows terrain at about the same distance (within 5%), not
+/// the sky nor a ridge in front or behind. The CPU's 8 m horizon map and the coarser levels
+/// drawn far away differ a little at silhouettes, which may then show another ridge.
+fn fogged_pixels(fogged: &Capture, clear: &Capture) -> Vec<FoggedPixel> {
+    let excluded = object_rectangles(fogged);
+    let eye = fogged.camera.eye();
+    let sun = fogged.scene.lighting.direction_to_sun.normalize();
+    let (width, height) = (fogged.image.width, fogged.image.height);
+    let mut found = Vec::new();
+    for y in (6..height - 6).step_by(4) {
+        for x in (6..width - 6).step_by(4) {
+            let pixel = center_of(x, y);
+            if fogged.under_text(pixel) || inside_any(&excluded, pixel) {
+                continue;
+            }
+            let Some((point, _)) = fogged.terrain_at_pixel(pixel) else {
+                continue;
+            };
+            let to_point = point - eye;
+            let distance = to_point.length();
+            let edge = [(-4.0, 0.0), (4.0, 0.0), (0.0, -4.0), (0.0, 4.0)]
+                .iter()
+                .any(|&(dx, dy)| {
+                    fogged
+                        .terrain_at_pixel(pixel + Vec2::new(dx, dy))
+                        .is_none_or(|(seen, _)| {
+                            (seen.distance(eye) - distance).abs() > 0.05 * distance
+                        })
+                });
+            if edge {
+                continue;
+            }
+            found.push(FoggedPixel {
+                pixel: (x, y),
+                distance,
+                factor: fog_factor(&fogged.scene.fog, eye.y, distance, to_point.y),
+                fog: fog_color(&fogged.scene.sky, sun, to_point / distance),
+                fogged: fogged.color(x, y),
+                clear: clear.color(x, y),
+            });
+        }
+    }
+    found
+}
+
+/// `[accept: acceptance_terrain_reaches_the_horizon]`: seen towards the horizon
+/// (`horizon_view`), the pixels whose ray meets the terrain (the loaded cells, or the
+/// horizon map beyond them, asked on the CPU) between 1 km and where the fog's twin reaches
+/// 0.8, 4 pixels from any silhouette, show fogged terrain, not the sky: the same pixel
+/// without fog blended towards the fog's color as the twin says, and not the sky's color.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_terrain_reaches_the_horizon() {
+    let fogged = horizon_view(None);
+    let clear = horizon_view(Some(NO_FOG));
+    let (mut checked, mut farthest, mut wrong) = (0, 0.0_f32, Vec::new());
+    for seen in fogged_pixels(&fogged, &clear) {
+        if seen.distance < 1000.0 || seen.factor >= 0.8 {
+            continue;
+        }
+        let expected = seen.clear.lerp(seen.fog, seen.factor);
+        let sky = fogged.background_at(center_of(seen.pixel.0, seen.pixel.1));
+        checked += 1;
+        farthest = farthest.max(seen.distance);
+        if seen.fogged.distance(expected) > 0.03 || seen.fogged.distance(sky) < 0.02 {
+            wrong.push((seen.pixel, seen.distance, seen.fogged, expected, sky));
+        }
+    }
+    assert!(checked >= 200, "only {checked} terrain pixels beyond 1 km");
+    assert!(farthest > 2000.0, "the terrain seen ends {farthest} m away");
+    assert!(
+        wrong.is_empty(),
+        "{} of {checked} far terrain pixels are not the fogged terrain (pixel, distance, \
+         color, expected, sky): {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// `[accept: acceptance_fog_fades_distant_terrain]`: terrain pixels near the character
+/// (seen from the character view, within the chase camera's 30 m) keep their color without
+/// fog (the twin is below 1% there), and farther
+/// ones (seen towards the horizon, beyond 300 m) move towards the fog's color by as much as
+/// the fog's twin says.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_fog_fades_distant_terrain() {
+    let (mut near, mut far, mut wrong) = (0, 0, Vec::new());
+    let character = |fog| {
+        capture_setup(Setup {
+            fog,
+            ..plain(ViewMode::Character)
+        })
+    };
+    for seen in fogged_pixels(&character(None), &character(Some(NO_FOG))) {
+        if seen.distance < 30.0 {
+            near += 1;
+            // under 1% of fog, the color is the twin's within the 8-bit image's rounding
+            let expected = seen.clear.lerp(seen.fog, seen.factor);
+            if seen.factor >= 0.01 || !within_a_step(seen.fogged, expected) {
+                wrong.push((seen.pixel, seen.distance, seen.factor, -1.0));
+            }
+        }
+    }
+    for seen in fogged_pixels(&horizon_view(None), &horizon_view(Some(NO_FOG))) {
+        if seen.distance > 300.0 && seen.factor < 0.95 {
+            // how far the pixel moved from its clear color towards the fog's
+            let towards = seen.fog - seen.clear;
+            if towards.length() < 0.1 {
+                continue;
+            }
+            let measured = (seen.fogged - seen.clear).dot(towards) / towards.length_squared();
+            far += 1;
+            if (measured - seen.factor).abs() > 0.06 {
+                wrong.push((seen.pixel, seen.distance, seen.factor, measured));
+            }
+        }
+    }
+    assert!(
+        near >= 300 && far >= 300,
+        "{near} near and {far} far pixels"
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} pixels disagree with the fog's twin (pixel, distance, twin, measured): {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// `[accept: acceptance_lod_levels_meet_without_cracks]`: seen from the overview, which
+/// looks across levels 0 to 5, every pixel on a node border (the lines x = 16 k and
+/// z = 16 k: every node's edges lie on them, quarters included) where the terrain is seen,
+/// away from objects and text, has the terrain's color, not pulled towards what shows
+/// through a crack (the dark test sky) compared with its neighbors off the line, as
+/// milestone 7's crack test does for cell borders. Its neighbors must show the same surface
+/// (about the same distance): across a crest, the terrain behind is not a reference.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_lod_levels_meet_without_cracks() {
+    let capture = capture_setup(Setup {
+        sky: Some(CRACK_TEST_SKY),
+        ..plain(ViewMode::Overview)
+    });
+    let excluded = object_rectangles(&capture);
+    let eye = capture.camera.eye();
+    let (mut checked, mut worst, mut cracks) = (0, 0.0_f32, Vec::new());
+    for line in -64..=64 {
+        let at = line as f32 * 16.0;
+        for along_z in [true, false] {
+            for k in 0..=512 {
+                let t = -1024.0 + k as f32 * 4.0;
+                let (x, z) = if along_z { (at, t) } else { (t, at) };
+                let height = capture
+                    .scene
+                    .ground
+                    .height(x, z)
+                    .or_else(|| horizon_ground().height(x, z));
+                let Some(height) = height else {
+                    continue;
+                };
+                let point = Vec3::new(x, height, z);
+                let Some(pixel) = capture.project(point) else {
+                    continue;
+                };
+                let pixel = pixel.floor() + 0.5;
+                if capture.under_text(pixel) || inside_any(&excluded, pixel) {
+                    continue;
+                }
+                // the pixel shows the line (no hill in front of it), within the coarser
+                // levels' difference from the queries far away
+                let tolerance = 1.5 + 0.004 * point.distance(eye);
+                let shows_it = capture.terrain_at_pixel(pixel).is_some_and(|(seen, _)| {
+                    Vec2::new(seen.x - x, seen.z - z).length() < tolerance
+                });
+                if !shows_it {
+                    continue;
+                }
+                let along = if along_z { Vec3::Z } else { Vec3::X };
+                let Some(next) = capture.project_anywhere(point + along) else {
+                    continue;
+                };
+                let direction = (next - pixel).normalize_or_zero();
+                let off = Vec2::new(-direction.y, direction.x) * 3.0;
+                let sides = [pixel + off, pixel - off];
+                // both sides show the same surface as the line: no ridge in between, where
+                // the terrain behind a crest (farther, fogged, lit otherwise) would read as
+                // a crack
+                let distance = point.distance(eye);
+                if sides.iter().any(|&side| {
+                    capture.pixel_at(side).is_none()
+                        || capture.under_text(side)
+                        || inside_any(&excluded, side)
+                        || capture.terrain_at_pixel(side).is_none_or(|(seen, _)| {
+                            (seen.distance(eye) - distance).abs() > 0.05 * distance
+                        })
+                }) {
+                    continue;
+                }
+                let reference = (capture.color_at(sides[0]) + capture.color_at(sides[1])) / 2.0;
+                let toward_background = capture.background_at(pixel) - reference;
+                let pull = (capture.color_at(pixel) - reference).dot(toward_background)
+                    / toward_background.length_squared();
+                checked += 1;
+                worst = worst.max(pull);
+                if pull > 0.15 {
+                    cracks.push((pixel, pull));
+                }
+            }
+        }
+    }
+    assert!(checked >= 2000, "only {checked} node border pixels checked");
+    assert!(
+        cracks.is_empty(),
+        "{} of {checked} node border pixels are pulled towards the sky (pixel, fraction): {:?}",
+        cracks.len(),
+        &cracks[..cracks.len().min(10)]
+    );
+    assert!(worst < 0.15, "worst pull {worst}");
 }

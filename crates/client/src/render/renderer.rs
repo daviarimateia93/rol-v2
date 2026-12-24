@@ -53,7 +53,7 @@ use super::material::{
     Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, Vertex};
-use super::sky::Sky;
+use super::sky::{Fog, Sky};
 use super::terrain::{
     LayerArray, TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId,
     TerrainNodeInstance, TerrainSourceData,
@@ -110,6 +110,10 @@ pub struct GlobalsUniform {
     pub sky_below: [f32; 4],
     /// The sun's glow color, and in w its exponent.
     pub sun_glow: [f32; 4],
+    /// The eye relative to the render origin, and in w its height.
+    pub eye: [f32; 4],
+    /// The fog's density, falloff and end; w unused.
+    pub fog: [f32; 4],
 }
 
 /// Rust twin of `Object` in mesh.wgsl. The color is the material's now.
@@ -170,6 +174,8 @@ pub struct RenderFrame<'a> {
     pub lighting: &'a Lighting,
     /// What the sky looks like where nothing else is drawn.
     pub sky: &'a Sky,
+    /// The haze that fades distant surfaces into the sky.
+    pub fog: &'a Fog,
     pub terrain: TerrainFrame<'a>,
     pub meshes: &'a [MeshInstance],
     /// In world space; made camera-relative on upload.
@@ -549,6 +555,10 @@ impl Renderer {
             sky_horizon: sky.horizon.extend(1.0).to_array(),
             sky_below: sky.below.extend(1.0).to_array(),
             sun_glow: sky.sun_glow.extend(sky.glow_exponent).to_array(),
+            eye: (frame.viewpoint.eye - origin)
+                .extend(frame.viewpoint.eye.y)
+                .to_array(),
+            fog: [frame.fog.density, frame.fog.falloff, frame.fog.end, 0.0],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
@@ -1082,6 +1092,8 @@ mod tests {
                 ("sky_horizon", offset_of!(GlobalsUniform, sky_horizon)),
                 ("sky_below", offset_of!(GlobalsUniform, sky_below)),
                 ("sun_glow", offset_of!(GlobalsUniform, sun_glow)),
+                ("eye", offset_of!(GlobalsUniform, eye)),
+                ("fog", offset_of!(GlobalsUniform, fog)),
             ],
         );
         // every 3D shader starts with it
