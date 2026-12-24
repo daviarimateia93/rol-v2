@@ -662,11 +662,13 @@ impl Cell {
         }
         let samples = samples.ok_or(FormatError::MissingSection("heights"))?;
         // the decoded heights stay exact, and the header's range is the samples'
-        for steps in [header.base, header.base + i32::from(u16::MAX)] {
-            if i64::from(steps).abs() >= EXACT_STEPS {
-                return Err(FormatError::HeightOutOfRange {
-                    steps: i64::from(steps),
-                });
+        // in i64: the base comes from the file, and a sum in i32 could overflow
+        for steps in [
+            i64::from(header.base),
+            i64::from(header.base) + i64::from(u16::MAX),
+        ] {
+            if steps.abs() >= EXACT_STEPS {
+                return Err(FormatError::HeightOutOfRange { steps });
             }
         }
         let core = (1..=side).flat_map(|j| samples[j * outer + 1..j * outer + 1 + side].iter());
@@ -982,6 +984,12 @@ mod tests {
         let mut exponent = good.clone();
         exponent[24..28].copy_from_slice(&40i32.to_le_bytes());
         refused(&exponent, coord, "2^40");
+        // a base so large its highest height overflows a 32-bit sum (review of PR #16)
+        for base in [i32::MAX - 10, i32::MIN + 10, 1 << 24] {
+            let mut far = good.clone();
+            far[28..32].copy_from_slice(&base.to_le_bytes());
+            refused(&far, coord, "too large to be exact");
+        }
     }
 
     #[test]

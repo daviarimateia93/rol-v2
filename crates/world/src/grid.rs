@@ -115,9 +115,12 @@ impl RegionGrid {
     }
 
     /// The cell a world point belongs to, or `None` outside the region (or not a finite
-    /// point).
+    /// point). Points outside the region's square are refused before any index is
+    /// computed, so a huge position (a client's, a bad goal) never overflows one.
     pub fn cell_of(&self, x: f32, z: f32) -> Option<CellCoord> {
-        if !(x.is_finite() && z.is_finite()) {
+        let (low, high) = self.bounds();
+        let inside = |v: f32, low: f32, high: f32| (low..=high).contains(&v);
+        if !inside(x, low.x, high.x) || !inside(z, low.y, high.y) {
             return None;
         }
         let cell = CellCoord::new(
@@ -181,6 +184,11 @@ mod tests {
             (0.0, -1024.001),
             (f32::NAN, 0.0),
             (0.0, f32::INFINITY),
+            // huge but finite: no index may overflow (review of PR #16)
+            (1e12, 0.0),
+            (-1e12, 0.0),
+            (0.0, 1e30),
+            (f32::MAX, f32::MIN),
         ] {
             assert_eq!(grid.cell_of(x, z), None, "({x}, {z})");
         }

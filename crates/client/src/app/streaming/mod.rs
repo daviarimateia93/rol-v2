@@ -2,7 +2,10 @@
 //! character, loaded on threads and handed to the renderer a few per frame, never making
 //! a frame wait for the disk (docs/CONVENTIONS.md, section 9).
 //!
-//! Every frame [`Streamer::update`]:
+//! Every frame, in the **update** phase, [`Streamer::update`] changes which cells are in
+//! the world (the ground); then, in the **prepare** phase, [`Streamer::prepare`] uploads
+//! and frees their GPU data (docs/CONVENTIONS.md, section 7.1, rule 3: nothing updates the
+//! world from inside rendering). The update:
 //! 1. asks the **ring** (`rol_world::Ring`, D5) what to load and unload around the center,
 //!    and unloads what it drops: a loaded cell leaves the ground and the renderer, a cell
 //!    still loading is **discarded** when it arrives;
@@ -11,11 +14,14 @@
 //! 3. collects the cells that finished **without waiting** (`try_recv`); a cell that failed
 //!    to load, or whose thread panicked, is logged with an error naming its file and has
 //!    **no ground** (D14): treated as not loaded, drawn as missing;
-//! 4. registers the finished cells **by priority** (distance to the center, then
-//!    coordinates; never in the order they arrived, which depends on the threads) at most
-//!    the **upload cap** per frame, under the **memory budget** (D6): when the next cell
-//!    would go over it, farther cells are unloaded first, farthest first; if the ring
+//! 4. places the finished cells in the ground **by priority** (distance to the center,
+//!    then coordinates; never in the order they arrived, which depends on the threads) at
+//!    most the **upload cap** per frame, under the **memory budget** (D6): when the next
+//!    cell would go over it, farther cells are unloaded first, farthest first; if the ring
 //!    itself does not fit, its farthest cells are not loaded and a warning is logged once.
+//!
+//! The prepare registers the cells placed this frame with the renderer and frees the GPU
+//! data of the cells unloaded, so a cell is drawn from the frame its ground appears.
 //!
 //! A cell's two products are kept apart (expert review on D5): its **ground** (the
 //! heightmap the queries answer from) and its **drawn data** (what the renderer uploads),
@@ -213,8 +219,13 @@ enum CellState {
     Loading,
     /// Sent to the loader, then dropped by the ring: thrown away when it arrives.
     Discarded,
-    /// Arrived, waiting for its turn to be registered.
+    /// Arrived, waiting for its turn to be placed.
     Ready(Box<CellProducts>),
+    /// In the ground since this frame's update; its drawn data waits for the prepare phase.
+    Placed {
+        drawn: Box<TerrainCellData>,
+        bytes: u64,
+    },
     Loaded {
         id: TerrainCellId,
         bytes: u64,
@@ -268,8 +279,11 @@ pub struct Streamer<L: Loader> {
     layers: TerrainLayersId,
     grid_id: TerrainGridId,
     cells: BTreeMap<CellCoord, CellState>,
-    /// The loaded cells' GPU bytes, as registered.
+    /// The GPU bytes of the cells placed or loaded: what the renderer holds after the next
+    /// prepare.
     memory: u64,
+    /// Cells unloaded by the update whose GPU data the next prepare frees.
+    removals: Vec<TerrainCellId>,
     warned_budget: bool,
 }
 
@@ -291,6 +305,7 @@ impl<L: Loader> Streamer<L> {
             grid_id,
             cells: BTreeMap::new(),
             memory: 0,
+            removals: Vec::new(),
             warned_budget: false,
         }
     }
@@ -307,28 +322,40 @@ impl<L: Loader> Streamer<L> {
         ground: &mut LoadedCells,
         registrar: &mut impl Registrar,
     ) {
-        self.step(center, ground, registrar, true, usize::MAX);
+        self.step(center, ground, true, usize::MAX);
+        self.prepare(registrar);
     }
 
-    /// One frame of streaming around `center` (see the module's documentation).
-    pub fn update(
-        &mut self,
-        center: Vec2,
-        ground: &mut LoadedCells,
-        registrar: &mut impl Registrar,
-    ) {
+    /// The update phase of a frame of streaming around `center`: the ground's cells change
+    /// (see the module's documentation).
+    pub fn update(&mut self, center: Vec2, ground: &mut LoadedCells) {
         let (wait, cap) = (self.settings.wait_for_loads, self.settings.upload_cap);
-        self.step(center, ground, registrar, wait, cap);
+        self.step(center, ground, wait, cap);
     }
 
-    fn step(
-        &mut self,
-        center: Vec2,
-        ground: &mut LoadedCells,
-        registrar: &mut impl Registrar,
-        wait: bool,
-        cap: usize,
-    ) {
+    /// The prepare phase: frees the GPU data of the cells the update unloaded and registers
+    /// the cells it placed.
+    pub fn prepare(&mut self, registrar: &mut impl Registrar) {
+        profiling::scope!("upload cells");
+        for id in self.removals.drain(..) {
+            let removed = registrar.remove_terrain_cell(id);
+            debug_assert!(removed, "{id:?} was registered");
+        }
+        let placed: Vec<CellCoord> = self
+            .cells
+            .iter()
+            .filter(|(_, state)| matches!(state, CellState::Placed { .. }))
+            .map(|(&cell, _)| cell)
+            .collect();
+        for cell in placed {
+            if let Some(CellState::Placed { drawn, bytes }) = self.cells.remove(&cell) {
+                let id = registrar.add_terrain_cell(&drawn, self.layers, self.grid_id);
+                self.cells.insert(cell, CellState::Loaded { id, bytes });
+            }
+        }
+    }
+
+    fn step(&mut self, center: Vec2, ground: &mut LoadedCells, wait: bool, cap: usize) {
         profiling::scope!("stream cells");
         let present = |state: &CellState| !matches!(state, CellState::Discarded);
         let changes = self.settings.ring.changes(
@@ -341,7 +368,7 @@ impl<L: Loader> Streamer<L> {
             |cell| self.cells.get(&cell).is_some_and(present),
         );
         for cell in changes.unload {
-            self.drop_cell(cell, ground, registrar);
+            self.drop_cell(cell, ground);
         }
         for cell in changes.load {
             match self.cells.get(&cell) {
@@ -383,19 +410,14 @@ impl<L: Loader> Streamer<L> {
             .collect();
         ready.sort_by(|&a, &b| priority(&self.grid, center, a, b));
         for cell in ready.into_iter().take(cap) {
-            self.register(cell, center, ground, registrar);
+            self.place(cell, center, ground);
         }
     }
 
     /// The ring dropped a cell.
-    fn drop_cell(
-        &mut self,
-        cell: CellCoord,
-        ground: &mut LoadedCells,
-        registrar: &mut impl Registrar,
-    ) {
+    fn drop_cell(&mut self, cell: CellCoord, ground: &mut LoadedCells) {
         match self.cells.get(&cell) {
-            Some(CellState::Loaded { .. }) => self.unload(cell, ground, registrar),
+            Some(CellState::Loaded { .. } | CellState::Placed { .. }) => self.unload(cell, ground),
             Some(CellState::Loading) => {
                 self.cells.insert(cell, CellState::Discarded);
             }
@@ -406,22 +428,25 @@ impl<L: Loader> Streamer<L> {
         }
     }
 
-    /// Unloads a loaded cell: its ground and its drawn data. Memory is freed, so the cells
-    /// that did not fit are asked for again.
-    fn unload(
-        &mut self,
-        cell: CellCoord,
-        ground: &mut LoadedCells,
-        registrar: &mut impl Registrar,
-    ) {
-        if let Some(CellState::Loaded { id, bytes }) = self.cells.remove(&cell) {
-            ground.remove(cell);
-            let removed = registrar.remove_terrain_cell(id);
-            debug_assert!(removed, "cell {cell} was registered as {id:?}");
-            self.memory -= bytes;
-            self.cells
-                .retain(|_, state| !matches!(state, CellState::OverBudget));
-        }
+    /// Unloads a placed or loaded cell: its ground now, its drawn data at the next prepare.
+    /// Memory is freed, so the cells that did not fit are asked for again.
+    fn unload(&mut self, cell: CellCoord, ground: &mut LoadedCells) {
+        let bytes = match self.cells.remove(&cell) {
+            Some(CellState::Loaded { id, bytes }) => {
+                self.removals.push(id);
+                bytes
+            }
+            Some(CellState::Placed { bytes, .. }) => bytes,
+            Some(other) => {
+                self.cells.insert(cell, other);
+                return;
+            }
+            None => return,
+        };
+        ground.remove(cell);
+        self.memory -= bytes;
+        self.cells
+            .retain(|_, state| !matches!(state, CellState::OverBudget));
     }
 
     /// A cell came back from the loader.
@@ -477,14 +502,8 @@ impl<L: Loader> Streamer<L> {
         }
     }
 
-    /// Registers a cell that arrived, within the budget.
-    fn register(
-        &mut self,
-        cell: CellCoord,
-        center: Vec2,
-        ground: &mut LoadedCells,
-        registrar: &mut impl Registrar,
-    ) {
+    /// Places a cell that arrived in the ground, within the budget; the prepare registers it.
+    fn place(&mut self, cell: CellCoord, center: Vec2, ground: &mut LoadedCells) {
         let Some(CellState::Ready(products)) = self.cells.remove(&cell) else {
             return;
         };
@@ -494,12 +513,14 @@ impl<L: Loader> Streamer<L> {
             let victim = self
                 .cells
                 .iter()
-                .filter(|(_, state)| matches!(state, CellState::Loaded { .. }))
+                .filter(|(_, state)| {
+                    matches!(state, CellState::Loaded { .. } | CellState::Placed { .. })
+                })
                 .map(|(&loaded, _)| loaded)
                 .filter(|&loaded| priority(&self.grid, center, loaded, cell).is_gt())
                 .max_by(|&a, &b| priority(&self.grid, center, a, b));
             match victim {
-                Some(victim) => self.unload(victim, ground, registrar),
+                Some(victim) => self.unload(victim, ground),
                 None => {
                     if !self.warned_budget {
                         log::warn!(
@@ -525,12 +546,18 @@ impl<L: Loader> Streamer<L> {
             self.cells.insert(cell, CellState::Failed(error));
             return;
         }
-        let id = registrar.add_terrain_cell(&drawn, self.layers, self.grid_id);
         self.memory += bytes;
-        self.cells.insert(cell, CellState::Loaded { id, bytes });
+        self.cells.insert(
+            cell,
+            CellState::Placed {
+                drawn: Box::new(drawn),
+                bytes,
+            },
+        );
     }
 
-    /// The loaded cells and their renderer ids, by coordinate.
+    /// The loaded cells and their renderer ids, by coordinate (after the prepare, every cell
+    /// with ground).
     pub fn loaded(&self) -> impl Iterator<Item = (CellCoord, TerrainCellId)> + '_ {
         self.cells.iter().filter_map(|(&cell, state)| match state {
             CellState::Loaded { id, .. } => Some((cell, *id)),
@@ -541,7 +568,7 @@ impl<L: Loader> Streamer<L> {
     /// The cells to outline (`C`): loaded, or on their way (loading or arrived).
     pub fn shown(&self) -> impl Iterator<Item = (CellCoord, CellShown)> + '_ {
         self.cells.iter().filter_map(|(&cell, state)| match state {
-            CellState::Loaded { .. } => Some((cell, CellShown::Loaded)),
+            CellState::Loaded { .. } | CellState::Placed { .. } => Some((cell, CellShown::Loaded)),
             CellState::Loading | CellState::Ready(_) => Some((cell, CellShown::Loading)),
             _ => None,
         })
@@ -566,7 +593,9 @@ impl<L: Loader> Streamer<L> {
         let count =
             |wanted: fn(&CellState) -> bool| self.cells.values().filter(|s| wanted(s)).count();
         StreamingReport {
-            loaded: count(|state| matches!(state, CellState::Loaded { .. })),
+            loaded: count(|state| {
+                matches!(state, CellState::Loaded { .. } | CellState::Placed { .. })
+            }),
             loading: count(|state| matches!(state, CellState::Loading | CellState::Ready(_))),
             cell_bytes: self.memory,
             budget: self.settings.budget,

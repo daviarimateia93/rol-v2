@@ -6,8 +6,9 @@
 //! The phases of a frame (docs/CONVENTIONS.md, section 7.1, rule 3), in order:
 //! 1. **input**: applied to the cameras and the cursor by the caller (the window);
 //! 2. **update**: [`Session::update`] advances the world by the frame's time: the
-//!    simulation in fixed ticks (`super::fixed_step`), then the character is placed between
-//!    its last two states, the chase camera follows it, and the ground under the cursor is
+//!    simulation in fixed ticks (`super::fixed_step`), then the cells of ground around the
+//!    character change (streaming, milestone 7), then the character is placed between its
+//!    last two states, the chase camera follows it, and the ground under the cursor is
 //!    found;
 //! 3. **extract**: [`Session::render`] builds the frame's plain render data (a
 //!    `RenderFrame`) from the scene, the cameras and the debug tools;
@@ -19,9 +20,9 @@
 //! the test region if needed and loads the ring of cells around the spawn point, waiting
 //! for them: the only time the window's frame thread may wait for the disk
 //! (docs/CONVENTIONS.md, section 9). From then on the cells stream around the character
-//! (`super::streaming`): every frame, before extracting, the finished cells are registered
-//! a few at a time and the dropped ones unloaded, and the extract phase draws one terrain
-//! instance per loaded cell.
+//! (`super::streaming`): the update places the finished cells in the ground (a few per
+//! frame) and takes the dropped ones out; the prepare uploads and frees their GPU data; the
+//! extract draws one terrain instance per loaded cell.
 //!
 //! **Mouse picking**: every frame the ray from the eye through the cursor's pixel
 //! (`Viewpoint::ray_through_pixel`, the inverse of the projection) is cast against the
@@ -51,7 +52,7 @@ use crate::render::{
 };
 use crate::scene::character::SPAWN;
 use crate::scene::terrain::{
-    MARKER_COLOR, cell_instance, draw_cell_outlines, draw_ground_marker, grid_indices,
+    MARKER_COLOR, draw_cell_outlines, draw_ground_marker, extract_cells, grid_indices,
 };
 use crate::scene::{Cameras, Character, Scene};
 
@@ -274,6 +275,11 @@ impl Session {
         for _ in 0..self.fixed_step.advance(frame_time) {
             self.scene.character.tick(&self.scene.ground);
         }
+        // the cells around where the simulation now has the character: everything after this
+        // (and the frame's rendering) sees the same ground
+        let position = self.scene.character.simulation().character().position();
+        self.streamer
+            .update(Vec2::new(position.x, position.z), &mut self.scene.ground);
         self.scene
             .character
             .place(self.fixed_step.alpha(), &self.scene.ground);
@@ -305,15 +311,12 @@ impl Session {
         profiling::scope!("render");
         let (device, queue) = (&context.device, &context.queue);
 
-        // the cells around where the simulation has the character: the dropped ones go,
-        // the finished ones are registered (uploaded) a few per frame
+        // prepare (the cells' part): upload the cells the update placed, free the ones it
+        // unloaded, before the frame is extracted
+        self.streamer
+            .prepare(&mut self.renderer.registrar(device, queue));
         let position = self.scene.character.simulation().character().position();
         let center = Vec2::new(position.x, position.z);
-        self.streamer.update(
-            center,
-            &mut self.scene.ground,
-            &mut self.renderer.registrar(device, queue),
-        );
 
         // the statistics shown are the latest known: CPU and draw counts from the
         // previous frame, GPU time from a frame or two before (it arrives later)
@@ -390,12 +393,10 @@ impl Session {
         self.instances.clear();
         self.instances.extend_from_slice(&self.scene.objects);
         self.instances.push(self.scene.character.instance());
-        let grid = *self.scene.ground.grid();
-        self.terrain_instances.clear();
-        self.terrain_instances.extend(
-            self.streamer
-                .loaded()
-                .map(|(cell, id)| cell_instance(&grid, cell, id)),
+        extract_cells(
+            self.scene.ground.grid(),
+            self.streamer.loaded(),
+            &mut self.terrain_instances,
         );
         self.renderer.prepare(
             device,

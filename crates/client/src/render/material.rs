@@ -114,8 +114,8 @@ pub struct Registry {
     grids: u32,
     /// The next terrain cell's id: only goes up.
     next_cell: u64,
-    /// The bytes of each terrain cell registered and not removed.
-    cells: BTreeMap<u64, u64>,
+    /// Each terrain cell registered and not removed: its bytes, layers and grid.
+    cells: BTreeMap<u64, (u64, TerrainLayersId, TerrainGridId)>,
     memory: MemoryUsage,
 }
 
@@ -221,7 +221,7 @@ impl Registry {
         let id = TerrainCellId(self.next_cell);
         self.next_cell += 1;
         let bytes = cell.gpu_bytes();
-        self.cells.insert(id.0, bytes);
+        self.cells.insert(id.0, (bytes, layers, grid));
         self.memory.terrain_cells += bytes;
         id
     }
@@ -229,7 +229,7 @@ impl Registry {
     /// Removes a terrain cell; `false` if the id names no registered cell (a removed one).
     pub fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
         match self.cells.remove(&id.0) {
-            Some(bytes) => {
+            Some((bytes, ..)) => {
                 self.memory.terrain_cells -= bytes;
                 true
             }
@@ -241,6 +241,17 @@ impl Registry {
     #[cfg(test)]
     pub fn has_terrain_cell(&self, id: TerrainCellId) -> bool {
         self.cells.contains_key(&id.0)
+    }
+
+    /// The shared parts a registered cell is drawn with.
+    #[cfg(test)]
+    pub fn terrain_cell_parts(
+        &self,
+        id: TerrainCellId,
+    ) -> Option<(TerrainLayersId, TerrainGridId)> {
+        self.cells
+            .get(&id.0)
+            .map(|&(_, layers, grid)| (layers, grid))
     }
 
     /// The bytes uploaded, by kind, of everything registered and not removed.

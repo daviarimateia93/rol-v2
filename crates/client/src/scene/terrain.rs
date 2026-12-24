@@ -124,6 +124,21 @@ pub fn cell_instance(grid: &RegionGrid, coord: CellCoord, cell: TerrainCellId) -
     }
 }
 
+/// The extract phase's terrain (milestone 7): one instance per loaded cell, each at its
+/// corner, written into `out` (cleared first and reused between frames).
+pub fn extract_cells(
+    grid: &RegionGrid,
+    cells: impl IntoIterator<Item = (CellCoord, TerrainCellId)>,
+    out: &mut Vec<TerrainInstance>,
+) {
+    out.clear();
+    out.extend(
+        cells
+            .into_iter()
+            .map(|(coord, cell)| cell_instance(grid, coord, cell)),
+    );
+}
+
 /// How a cell is outlined by `C`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellShown {
@@ -296,6 +311,34 @@ mod tests {
         );
         assert_eq!(instance.corner, Vec3::new(-512.0, 0.0, 768.0));
         assert_eq!(instance.cell, TerrainCellId::from_raw(7));
+    }
+
+    /// Milestone 7: the extract draws every loaded cell once, at its corner, in the buffer
+    /// it reuses.
+    #[test]
+    fn every_loaded_cell_is_extracted_once_at_its_corner() {
+        let cells = [(-1, 0), (0, 0), (2, -3)]
+            .map(|(x, z)| CellCoord::new(x, z))
+            .into_iter()
+            .zip((10..).map(TerrainCellId::from_raw));
+        let mut out = vec![cell_instance(
+            &TEST_REGION,
+            CellCoord::new(3, 3),
+            TerrainCellId::from_raw(1),
+        )];
+        extract_cells(&TEST_REGION, cells, &mut out);
+        let corners: Vec<_> = out
+            .iter()
+            .map(|instance| (instance.cell, instance.corner))
+            .collect();
+        assert_eq!(
+            corners,
+            [
+                (TerrainCellId::from_raw(10), Vec3::new(-256.0, 0.0, 0.0)),
+                (TerrainCellId::from_raw(11), Vec3::ZERO),
+                (TerrainCellId::from_raw(12), Vec3::new(512.0, 0.0, -768.0)),
+            ]
+        );
     }
 
     /// Milestone 7: `C` outlines exactly the borders of the cells given, inset in each cell,

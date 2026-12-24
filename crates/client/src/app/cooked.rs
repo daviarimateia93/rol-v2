@@ -93,13 +93,19 @@ fn read_start(path: &Path, count: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Whether the cell file at `path` is up to date for `manifest`: it exists, its header
-/// decodes, names `cell` and agrees with the manifest (same source stamp).
+/// Whether the cell file at `path` is up to date for `manifest`: it exists and decodes
+/// whole as `cell` (a damaged body under a good header is cooked again, review of PR #16),
+/// and its header agrees with the manifest (same source stamp). The header alone is read
+/// first, so a stale cell is not decoded.
 fn is_current(path: &Path, cell: CellCoord, manifest: &RegionManifest) -> bool {
-    read_start(path, CELL_HEADER_SIZE)
+    let header_is_current = read_start(path, CELL_HEADER_SIZE)
         .ok()
         .and_then(|bytes| CellHeader::decode(&bytes).ok())
-        .is_some_and(|header| header.coord == cell && manifest.check(&header).is_ok())
+        .is_some_and(|header| header.coord == cell && manifest.check(&header).is_ok());
+    header_is_current
+        && std::fs::read(path)
+            .ok()
+            .is_some_and(|bytes| Cell::decode(&bytes, cell, true).is_ok())
 }
 
 /// Makes sure the region `description` describes is cooked under `root` in the directory
@@ -272,6 +278,16 @@ pub(crate) mod tests {
             modified(current),
             before,
             "a current cell is not written again"
+        );
+        // a damaged body under a good header is cooked again too
+        let mut damaged = generate_cell(old).encode();
+        damaged.truncate(damaged.len() - 100);
+        write_atomically(&path(old), &damaged).expect("write");
+        assert!(!is_current(&path(old), old, &manifest));
+        ensure_region(&root, REGION, &description).expect("cooks");
+        assert_eq!(
+            read_cell(&root, REGION, &manifest, old).expect("reads"),
+            generate_cell(old)
         );
         std::fs::write(path(bad), b"garbage").expect("write");
         let error = read_cell(&root, REGION, &manifest, bad).expect_err("bad bytes");

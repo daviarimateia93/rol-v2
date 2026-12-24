@@ -391,10 +391,12 @@ mod tests {
             // the uncut normal is central only away from its own edge
             let inner = |v: f32| v >= 1.0 && v <= last - 1.0;
             if inner(x) && inner(z) {
-                let (region, one) = (cells.normal(x, z).expect("ground"), uncut.normal(x, z));
-                assert!(
-                    region.distance(one.expect("ground")) < 1e-6,
-                    "normal at {point}: {region} vs {one:?}"
+                // the same central differences and the same weights: bit for bit
+                let bits = |normal: Option<Vec3>| normal.map(|n| n.to_array().map(f32::to_bits));
+                assert_eq!(
+                    bits(cells.normal(x, z)),
+                    bits(uncut.normal(x, z)),
+                    "normal at {point}"
                 );
             }
         }
@@ -461,7 +463,13 @@ mod tests {
         assert_eq!(cells.gradient(20.0, 20.0), None);
         assert_eq!(cells.normal(20.0, 20.0), None);
         assert!(cells.height(5.0, 20.0).is_some());
-        for (x, z) in [(-0.5, 3.0), (3.0, 32.01), (f32::NAN, 1.0)] {
+        for (x, z) in [
+            (-0.5, 3.0),
+            (3.0, 32.01),
+            (f32::NAN, 1.0),
+            (1e12, 3.0),
+            (3.0, -1e30),
+        ] {
             assert_eq!(cells.locate(x, z), CellLookup::Outside, "({x}, {z})");
             assert_eq!(cells.height(x, z), None);
         }
