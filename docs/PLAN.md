@@ -1,7 +1,12 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-24 (milestone 7 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 7 done** (the world stops being one cell: a test region of 8 x 8 cells of 256 m,
+Last updated: 2026-12-24 (milestone 8 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 8 done** (the terrain reaches the region's edge: a continuous level of detail (CDLOD)
+draws one patch of 32 x 32 squares per node of a quadtree, levels 0 to 2 from the loaded cells and 3 and up from an
+always-loaded **horizon map** of the whole region at 8 m, morphing so levels never pop or crack, about a quarter of
+milestone 7's triangles; the test region grew to 32 x 32 cells, 8 km; a stylized sky behind everything and an
+exponential height fog fading distant terrain into it; `L` tints the terrain by level of detail), on top of milestone 7
+(the world stops being one cell: a test region of 8 x 8 cells of 256 m,
 cooked by our own generator into a versioned cell format under `target/cooked/`, streamed around the character
 in rings of 500 / 600 m by a pool of loader threads, registered by priority at one cell per frame under a 64 MiB
 budget; neighbor cells meet without cracks or lighting seams thanks to a one-sample border; the walking rule, the
@@ -23,7 +28,7 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 8** (terrain LOD up to the horizon, sky and fog; its spec is being drafted).
+Next: **milestone 9** (asset cooker and instanced props; its spec is being drafted).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -115,7 +120,9 @@ a loading screen, connected to the world through portals.
 | Right-handed coordinates, +Y up, 1 unit = 1 meter, `f32` local to the region | the same convention as glTF (assets without axis conversion, a lesson from roseonline-like); in an 8 km region `f32` still has ~1 mm of precision |
 | **Camera-relative rendering** and **reversed-Z** | without them, objects far from the origin jitter and depth loses precision in the distance (today 10 m already use 99% of the depth range); this is what Unreal does with *Large World Coordinates* |
 | A grid of cells streamed in rings (*World Partition* style) | only what is near is loaded; the same cell serves the server (AoI), the editor and the client |
-| Continuous terrain LOD up to the horizon (CDLOD or clipmaps, chosen in milestone 8) | terrain is what you see kilometers away |
+| **Continuous terrain LOD up to the horizon: CDLOD** (milestone 8, D1 (a), Strugar 2009): one patch of 32 x 32 squares drawn once per node of a quadtree (an instance with integer sample coordinates, a step, a level and a morph range), heights read in the vertex shader; level k drawn up to `R0 x 2^k` m with **R0 = 120 m as data** (D4 (a)), 32 m leaves, a level 3 node a cell, 2 km roots laid from the region's corner (any region size); the **LOD center is the streaming center** (the character, D5 (b)); vertices morph over the last third of each range, each odd vertex onto its even neighbor with the ground query's diagonal, the target selected (not blended) when fully morphed; the selection runs on the CPU every frame (`scene::lod`) with frustum culling per node, boxes from min/max pyramids (85 ranges per cell, built on the loader thread, the horizon map's at load), a split child beyond its range drawn as a quarter of its parent; reused buffers | terrain is what you see kilometers away; CDLOD maps onto the cells and the streamer (a node's data is a cell up to level 2, the horizon map from level 3; data not loaded means "do not split"), culls per node, follows the 3D distance, and the same selection serves milestone 11's shadows with another frustum. Measured at the spawn: 37 376 triangles in the character view, 585 728 for the whole region without culling (milestone 7: 2.36 million) |
+| **The horizon map** (milestone 8, D2 (a), D14 (b)): the whole region's heights and splat at one sample every 8 m (1 025 x 1 025 for 8 km), always loaded, in its own versioned file next to the manifest (magic `ROLHRZN`, heights as `i32` steps of the global step in an `HI32` section, the splat in `SPLT`), heights **decimated** (exactly the cells' every 8th sample), splat **averaged** over the 8 m square around each sample; generated with the cells from world positions (each cell's contribution as it is generated); a missing or bad one fails the startup naming its file; about 12 MiB on the GPU, counted as its own kind outside the cells' budget | no hole while cells stream, exact where it meets the cells (no crack between level 2 and 3), the server never reads it; `i32` steps keep the relief limit per cell (a single 16-bit base would cap the whole region at 256 m) |
+| **Cells on the GPU as textures** (milestone 8, D13 (b), D6 (a), D7 (b), D3 (a)): a cell's drawn data is its bordered heights as `R32Float` meters (the very values the queries read), its splat map and an `Rg8Snorm` normal map (x and z, the up component rebuilt; central differences of the bordered heights, identical on both sides of an edge), both with odd-size mipmaps (257, 128 ... 1, the half-texel drift accepted), and its uniform: about 0.76 MiB instead of 1.76; one bind group per cell, one pipeline and one vertex function for the cells and the horizon map, instances sorted by source (at most two instanced draws per source) | one layout for both sources so milestone 10's texture array changes only the renderer; normals in a texture keep the lighting independent of the level (far hills keep their shading, the hand-over to the horizon map stays continuous) |
 | Mesh LOD **generated offline** by the cooker, plus **per-cell HLOD** and impostors for trees | far away, many objects become few draws; this is the main gain of Unreal's HLOD |
 | GPU culling with indirect draws, after measuring | scales to tens of thousands of instances; validate Metal support early |
 | *Nanite*-style cluster LOD: **research, not a commitment** | a research project in itself; depends on GPU features that vary by backend, including Metal. Only enters if the stress scene shows HLOD and mesh LOD are not enough |
@@ -124,7 +131,7 @@ a loading screen, connected to the world through portals.
 | **Heights as `f32` meters in memory, `base + sample × step` from 16-bit samples**, the step a power of two and the base a multiple of it (test cell: -64 m + sample / 256 m) (D2) | every height is then an exact `f32`, identical on every platform, and height 0 is exactly 0 (a linear map of 0..65535 onto a range would put it at sample 16 383.75). The compact encoding is milestone 7's |
 | **The surface is the drawn triangles**: `height(x, z)` lies on the plane of the triangle the mesh draws, every grid square split along the diagonal from sample (i, j) to (i + 1, j + 1) (`Heightmap::triangles`); `normal(x, z)` is the barycentric blend of the vertex normals (central differences, one-sided on the edge), as the GPU shows it | a character standing on the query must not float above or sink into what is drawn; one definition of the diagonal for the query, the mesh and milestone 8's GPU mesh |
 | **An exact, watertight ground raycast** (D11): a 2D DDA over the grid squares and a sign test per triangle, carrying its value from piece to piece, the ray clipped to the cell's height range first; `[t_min, t_max]` interval | `rol-world` is shared with the server (line of sight, milestone 14) and the chase camera; an exact answer makes tests simple, where a stepped march skips thin ridges and turns every tolerance into a decision |
-| **One terrain mesh per cell, built on the CPU, 32-bit indices** (D5); the terrain has its own pipeline and shader, with the texturing in functions of the cell-local position and the normal | testable without a GPU, what the roadmap asked; milestone 8 replaces only the geometry (and its vertex stage) |
+| ~~One terrain mesh per cell, built on the CPU, 32-bit indices~~ (D5), replaced in milestone 8 by the CDLOD patch; the terrain keeps its own pipeline and shader, the texturing in functions of a position local to each node (a multiple of every repeat length) and the normal | testable without a GPU, what the roadmap asked; milestone 8 replaced only the geometry (and its vertex stage) |
 | **Four terrain layers in a texture array** (256 × 256, sRGB, mipmaps) **blended by a splat map of 257 × 257 aligned with the height samples** (texel i on sample i), RGBA with a weight per layer, uploaded linear with one level; weights normalized in the shader, a texel summing to 0 shows layer 0 (D6) | four layers keep the texture samples per pixel low on the weakest machine; aligning the splat texels with the samples removes by construction the seam between cells that texels between samples would leave, and lets the rules be evaluated where the normals are |
 | **Terrain texture coordinates from the cell-local position, planar from above** (D8: no triplanar yet), divided by each layer's repeat length; the cell size is a multiple of every repeat length | refines milestone 4's "UVs from world position": 8 km away an `f32` world coordinate keeps only about 0.5 mm, an eighth of a texel of a texture repeating every meter, and textures would swim |
 | **The first terrain is generated by our own seeded code** (fBm value noise reusing milestone 4's, rules for the splat map evaluated at each sample: rock on steep slopes, dirt on moderate ones, moss in the lowest areas, grass elsewhere), committed as PNG under `assets/terrain/` (D3, D7) | no dependency, deterministic, the same file path a tool export would use; the client only reads data, the path a painted map takes in milestone 19. Only correctly rounded float operations, so the committed files match the generator on every platform |
@@ -132,15 +139,15 @@ a loading screen, connected to the world through portals.
 | **Where cells sit** (milestone 7, D1): a region centered on the origin, cell `(i, k)`'s corner at `(256 i, 256 k)`, signed `i32` cell coordinates; a point belongs to the cell whose **half-open** square contains it, the index from `floor` (never truncation), and the region's outer +x and +z edges are closed | the usual grid (World Partition's), the best `f32` precision for the size (±4 096 m), and the first border a few steps from the spawn. `x - corner` is exact everywhere except in cell -1 of each axis (Sterbenz's lemma), which only matters to tests comparing a region with one uncut heightmap |
 | **The cell format** (milestone 7, D3): our own uncompressed binary files, one per cell, read and written by `rol-world`: a 48-byte header (magic `ROLCELL`, version, `i32` coordinates, samples per side, the height step as a power-of-two exponent, the base in steps, the lowest and highest heights in steps, the source's stamp), then tagged sections a reader may skip (`HGTS` heights, `SPLT` splat map). **One global step (1/256 m) and an integer base per cell**; a cell spans at most 65 535 steps (256 m), and the encoder refuses a taller one. **A region manifest** (D12, magic `ROLREGN`) holds the extent, samples, spacing, step, source stamp and layer keys, and every cell's header is checked against it | no dependency, one reader for the client, the server, the cooker and the tests, room for later sections (props, navmesh); the global step makes duplicated edge samples decode to identical heights (no cracks); exactness comes from the construction; the header's height range gives the cell's box without reading its heights; the manifest tells "outside the region" from "a missing cell" and invalidates the cooked cache. Compression and GPU formats are the cooker's (milestone 9) |
 | **A one-sample border** (milestone 7, D4): the heights section holds 259 x 259 samples, the cell's plus one ring of its neighbors'; `Heightmap::with_border` uses it only for the edge samples' central-difference normals, the queries answer on the 257 x 257 core | removes the lighting seam deterministically (the edge normal is identical bit for bit in both cells, no load order), 2 064 B per cell, and it is exactly what milestone 8's CDLOD (heights in a texture, normals from neighbors in the vertex shader) reads |
-| **The test region is cooked, not committed** (milestone 7, D2 (b)): 8 x 8 cells (indices -4 to 3, the size one constant) generated from world positions (signed lattice noise, **one constant slope factor of 0.7**, the lattice offset by 128 m so milestone 5's hills stay where they were, 8% lower) and written atomically to `target/cooked/region/` by `app::cooked::ensure_region` before the first frame when missing or stamped by another generator version; the committed PNG heightmap and splat map are gone. The generator is in the client's binary only until milestone 9's cooker writes the cells (a temporary exception to milestone 5's D3) | cooked data belongs out of a public repository (each generator change would have added ~11 MB to its history); the files are read exactly as a cooker's would be; a constant factor keeps every cell a local function of world positions (one cell can be regenerated alone, a 32 x 32 region stays under 48°: the full sweep is an ignored test, the normal check samples 65 cells) |
+| **The test region is cooked, not committed** (milestone 7, D2 (b); **32 x 32 cells, 8 km, since milestone 8**, D11 (a), with a **header-only up-to-date check** (D11 (i): a missing or stale cell is cooked again, a damaged body fails when it loads until `target/cooked/` is deleted), the first cooking in parallel on every core (1 024 cells generated in 0.43 s on the M1 Pro, about 3 s more to write them with `sync_all`), the tests cooking it once per process): first 8 x 8 cells (indices -4 to 3, the size one constant) generated from world positions (signed lattice noise, **one constant slope factor of 0.7**, the lattice offset by 128 m so milestone 5's hills stay where they were, 8% lower) and written atomically to `target/cooked/region/` by `app::cooked::ensure_region` before the first frame when missing or stamped by another generator version; the committed PNG heightmap and splat map are gone. The generator is in the client's binary only until milestone 9's cooker writes the cells (a temporary exception to milestone 5's D3) | cooked data belongs out of a public repository (each generator change would have added ~11 MB to its history); the files are read exactly as a cooker's would be; a constant factor keeps every cell a local function of world positions (one cell can be regenerated alone, a 32 x 32 region stays under 48°: the full sweep is an ignored test, the normal check samples 65 cells) |
 | **The loaded cells and the `Ground` trait** (milestone 7): `rol_world::LoadedCells` holds the cells in memory by coordinate and answers `height`, `gradient`, `normal` and a raycast over all of them (the cell found by the half-open rule, then its own query); a cell not loaded, or outside the region, has no ground. The raycast walks the cells in order and carries the "height above the ground" across their borders. A small `Ground` trait, implemented by `Heightmap` and `LoadedCells`, is what `rol-sim`'s walking rule, the chase camera, the mouse ray and the debug lines take | one answer everywhere, watertight across borders (as milestone 5's notes asked); the tests on one heightmap keep working; walking across borders gives exactly the same states as on one heightmap |
-| **Streaming rings** (milestone 7, D5): a circle in meters centered on the character, cells loaded within 500 m and unloaded beyond 600 m (hysteresis: 16 to 32 cells, at most 56.3 MiB and 4.2 million triangles); `rol_world::Ring` says what to load (nearest first, then by coordinates) and unload (farthest first). The streamer keeps a cell's ground and its drawn data apart | about PLAN 1's "detailed objects up to ~500 m"; hysteresis stops a border from loading and unloading a cell over and over; milestone 8 gives the ground queries and the drawing different radii |
+| **Streaming rings** (milestone 7, D5): a circle in meters centered on the character, cells loaded within 500 m and unloaded beyond 600 m (hysteresis: 16 to 32 cells); `rol_world::Ring` says what to load (nearest first, then by coordinates) and unload (farthest first). The streamer keeps a cell's ground, its drawn data and (milestone 8) its bounds apart; one ring serves the ground and the drawing, and must cover level 2's range (4 x R0 = 480 m) plus a margin (a test) | about PLAN 1's "detailed objects up to ~500 m"; hysteresis stops a border from loading and unloading a cell over and over; the horizon map draws everything beyond the ring |
 | **Loader threads and the upload** (milestone 7, D7 (a) and (i)): `app::streaming`'s own pool of 2 `std::thread`s taking generic jobs (a job in, a result out; a panic caught as an error; a dead pool disconnects its channel, so no wait hangs); the frame thread collects with `try_recv` and registers **by priority** (distance, then coordinates) **at most one cell per frame** (the upload cap). Measured on the M1 Pro, dev profile: reading, decoding and building a cell's vertices takes about 1.1 ms on a loader thread, registering it 0.36 ms (at most 0.66 ms) on the frame thread | no dependency (rayon would bring five crates made for CPU work, not reads); registering by priority makes what is drawn independent of the threads' scheduling; the cost per frame is bounded and measured. If spikes appear, the way out is creating the GPU resources on the loader threads (option (iii)) |
-| **A cell that fails to load is no ground** (milestone 7, D14 (b)): logged with an error naming its file, treated as not loaded, drawn as missing; a missing spawn cell fails the startup | honest, consistent with the walking rule (a flat cell would be a cliff it does not see) and with the server (milestone 12 treats a missing cell as fatal) |
-| **Ids that are never reused** (milestone 7, D8 (b)): a terrain cell's `TerrainCellId` comes from a counter that only goes up, the streamer removes a cell's data explicitly, and the renderer's `Registry` accounts the GPU memory by kind (textures, meshes, terrain layers, terrain cells) in logical bytes uploaded. A terrain is split into what cells **share** (one index buffer per grid, one layer array per layer set) and what each cell **owns** (vertices, splat map, uniform: about 1.76 MiB instead of 4.6 MiB) | a removed id can never draw another cell's data. **Reference-counted handles move to milestone 9**: nothing shared is unloaded yet, and wgpu already keeps GPU resources alive until the GPU is done with them; logical bytes are the only measure common to the three platforms (wgpu 31 has no allocator report on Metal) |
+| **A cell that fails to load is no ground** (milestone 7, D14 (b)): logged with an error naming its file, treated as not loaded, **drawn from the horizon map** like any cell not loaded (milestone 8, D15 (a), with a crack along its edges while it lasts); a missing spawn cell fails the startup | honest, consistent with the walking rule (a flat cell would be a cliff it does not see) and with the server (milestone 12 treats a missing cell as fatal); the horizon map is real data, not invented ground |
+| **Ids that are never reused** (milestone 7, D8 (b)): a terrain cell's `TerrainCellId` comes from a counter that only goes up, the streamer removes a cell's data explicitly, and the renderer's `Registry` accounts the GPU memory by kind (textures, meshes, terrain layers, terrain cells, the horizon map since milestone 8) in logical bytes uploaded. A terrain is split into what cells **share** (the patch, one layer array per layer set) and what each cell **owns** (its textures and uniform: about 0.76 MiB since milestone 8) | a removed id can never draw another cell's data. **Reference-counted handles move to milestone 9**: nothing shared is unloaded yet, and wgpu already keeps GPU resources alive until the GPU is done with them; logical bytes are the only measure common to the three platforms (wgpu 31 has no allocator report on Metal) |
 | **The memory budget** (milestone 7, D6 (a)): 64 MiB of logical bytes for terrain cells; when the next cell would go over it, farther cells are unloaded first, farthest first; if the ring itself does not fit, its farthest cells are not loaded and a warning is logged once. The overlay shows the cells loaded and loading, their memory against the budget, the other assets' memory and the character's cell | the mechanism later milestones extend to textures (mip streaming) and props; with the rings of D5 it never limits in practice, so the policy is exercised by tests |
 | **Captures wait for every load in flight** (milestone 7, D10 (a)): the verification mode and the acceptance tests run the same streaming code; a capture frame waits, then registers under the window's cap; the window never waits (CONVENTIONS 9's exception, and a test) | a capture stays the same image every run, and the threaded path is the one captured |
-| **No render origin for now** (milestone 7, D13 (b)): `acceptance_cells_meet_without_cracks` finds no crack along the borders, so camera-relative rounding on shared edges is left as is | the slivers it could make are below a sample's footprint at every distance the ring draws; a known risk to re-check with milestone 8's patches |
+| **A render origin** (milestone 8, D8 (a), replacing milestone 7's D13 (b)): the renderer measures what it uploads from the eye snapped to the meter, the remainder (under 1 m) in the view-projection matrix; a vertex shared by two nodes (or a cell and the horizon map) is computed from identical integer inputs through one vertex function and lands on the same bits (`@invariant` clip position) | node corners and samples are whole meters, so their positions from a whole-meter origin are exact in `f32`, where `corner - eye` would round differently per node; a test checks exactness over the 8 km region |
 | **Texture mip streaming waits** (milestone 7, D9 (a)) for the cooker's per-level storage (milestone 9 or 10) | nothing to gain with today's 256 x 256 textures; wgpu 31 has no sparse resources |
 
 ### Maps, content and data
@@ -169,9 +176,11 @@ a loading screen, connected to the world through portals.
 | **Meshes by id** (milestone 6, D6): `MeshId`s in registration order (the cube is mesh 0, the capsule mesh 1), a bounding box per mesh from its vertices, instances drawn grouped by mesh and material; the character is a CPU-built capsule (1.8 m × 0.35 m, origin at its feet) with a flat material | the step from one hard-coded cube to the cooker's many meshes (milestone 9) at a small cost; bounds for tests now and culling later; the origin at the feet as a skinned glTF character's |
 | Skill effects as data (a timeline of emitters, meshes, light, sound), particles on the GPU | GLB is not the right format for effects; CPU particles were a bottleneck in the old project |
 | Stylized visuals: forward rendering, shadows in few cascades, no global illumination, atmospheric sky and fog | fits one person's effort and the budget; it is BotW's visual path |
+| **The sky** (milestone 8, D9 (a)): a stylized gradient (zenith, horizon, below the horizon, blended by the view direction's height) plus a warm glow around the sun, scene data next to `Lighting` (provisional values); one triangle covering the screen at depth 0, drawn after the opaque geometry with a depth test of "equal" and no depth writes, before the debug lines. The per-frame globals and the atmosphere's functions live once in `shaders/common.wgsl`, prepended to every 3D shader | stylized and free, no HDR needed; on tile-based GPUs the hidden pixels cost almost nothing; one source so the sky and the fog never disagree (WGSL has no `#include`) |
+| **The fog** (milestone 8, D10 (b) with (b2)): exponential height fog, `density x exp(-falloff x height)` integrated in closed form along the ray (Beer-Lambert), a series branch for nearly horizontal rays (no `expm1` in WGSL), times a distance term `1 - (distance / end)^4` so the region's edge is fully fogged whatever its height; its color the sky's at the direction with the elevation clamped to at least 0; on the terrain and meshes, not on debug lines or text; density, falloff and end are scene data (provisional: 0.00035 /m, 0.02 /m, 3 900 m) | BotW's hazy valleys for little more than distance fog; fully fogged terrain matches the sky above its silhouette; the edge stays hidden until regions get designed edges |
 | Colors in linear RGB in code; the sRGB surface converts on output | lighting only adds and multiplies correctly in linear space |
 | **Textures** (milestone 4): color textures uploaded in sRGB formats, decoded to linear by the GPU; full mip chains built on the CPU with a 2 × 2 box filter averaged in linear space, carried in f32 and quantized per level through sRGB tables (D2); power-of-two sides up to 4096, checked from the PNG header before anything is allocated; UVs in glTF's convention ((0, 0) top-left, v down) | testable without a GPU (an sRGB black and white checker averages to 188, not 128), deterministic, and the code moves as it is to the cooker (milestone 9), which generates mips offline. The CPU-side texture code has no wgpu types, so it can also move to the loader thread (milestone 7) |
-| **One sampler** for color textures: repeat addressing, trilinear filtering and 16× anisotropic filtering, a renderer parameter (`TextureFiltering`), the seed of a graphics setting (milestone 4, D6). **A second, clamp-to-edge sampler** for the terrain's splat map (milestone 5) | the usual desktop choice; its cost grows with samples per pixel, to be measured on the weakest machine (integrated M1) once the stress scene and the terrain layers exist. Repeating the splat map would blend a cell's last texels with its first ones; clamping in the shader would avoid the second sampler, but the hardware's clamp is exact at the texel edge and free |
+| **One sampler** for color textures: repeat addressing, trilinear filtering and 16× anisotropic filtering, a renderer parameter (`TextureFiltering`), the seed of a graphics setting (milestone 4, D6). **A second, clamp-to-edge sampler** for the terrain's splat map (milestone 5), trilinear and 16× anisotropic since milestone 8 (D3 (a)), also for the normal maps | the usual desktop choice; its cost grows with samples per pixel, to be measured on the weakest machine (integrated M1) once the stress scene and the terrain layers exist. Repeating the splat map would blend a cell's last texels with its first ones; clamping in the shader would avoid the second sampler, but the hardware's clamp is exact at the texel edge and free |
 | **Materials as data** (D3): a base color texture, a linear tint and a UV scale (glTF's base color and `KHR_texture_transform`'s scale), one shader for all. `MaterialId` and `TextureId` are opaque; bind groups go frame = 0, material = 1, object = 2; the material uniform is laid out in 16-byte blocks; the material bind group is made by one reusable function | the material's data is kept apart from how it is bound, so GPU-driven rendering (indirect draws, milestones 9 and 10, a material as an index into arrays) and streaming mips (milestone 7, rebinding) replace the binding without touching materials or their users. Materials are Rust values in the scene's table for now; material files arrive with the cooker and the data tables |
 | **GPU-compressed textures prepared** (D8): `TextureData` carries a format and the upload computes bytes per row by block size | BC formats (encoded offline by the cooker in milestone 9) are what fits a big world into a memory budget (a 2048² texture with mips: ~21 MiB as RGBA8, ~5.3 MiB as BC7); Metal on every Mac, DX12 and Vulkan all have BC, so one family serves the three platforms |
 | **Logical asset keys** (D5): the scene names assets by relative keys (`"textures/ground.png"`); one function in `app` resolves a key under the asset root (`assets/` at the workspace root, from `CARGO_MANIFEST_DIR`), joining its components, never building paths by hand. Since milestone 7 there is **a second root**, the cooked root (`target/cooked/`, found the same way), for data cooked from source by code | if scenes stored file paths, every later milestone would touch them (handles, cooked data by id, versioned packages); with keys only the resolver changes (milestone 24). No `--assets` option yet: nobody needs it before distribution. `target/` is ignored by git, cloned into every worktree and cleaned by `cargo clean` |
@@ -186,9 +195,9 @@ a loading screen, connected to the world through portals.
 | Crate | Role | Status |
 |---|---|---|
 | `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
-| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 7 |
+| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 8 |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules), `cargo xtask accept` (GPU acceptance tests) | in use |
-| `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings (no GPU, no file IO, no threads) | milestone 7 (cell format, loaded cells, rings) |
+| `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 8 (horizon map, pyramids) |
 | `rol-sim` | shared deterministic rules (a functional core, `glam` and `rol-world` only, no `png`): the tick, walking on the ground (any `rol_world::Ground`), later formulas | milestone 7 (walking on a region) |
 | `rol-assets` | cooker (glTF to the game format, LODs, HLOD), registry by id | planned (milestone 9) |
 | `rol-server` | the game domain (DDD with a rich model): spaces, aggregates, AoI, authoritative rules | planned (milestone 12) |
@@ -281,9 +290,10 @@ loading screen. A player never exists in two spaces at the same time.
 
 - **Cell**: the square of world that is loaded, exported and simulated as a unit: 256 m with 1 height sample per
   meter, 257 × 257 samples (milestone 5, D1).
-- **Streaming rings**: near, full cells; middle, mesh LOD and HLOD; far, only low-resolution terrain, sky and
-  fog.
-- **Terrain**: a heightmap per cell, a mesh generated with continuous LOD, texturing by blending layers (grass,
+- **Streaming rings**: near, full cells; middle, mesh LOD and HLOD; far, only low-resolution terrain (the horizon
+  map since milestone 8), sky and fog.
+- **Terrain**: a heightmap per cell, drawn with a continuous LOD (CDLOD since milestone 8: one patch per node of a
+  quadtree, heights in textures, the horizon map beyond the loaded cells), texturing by blending layers (grass,
   dirt, rock) painted in a *splat map*.
 - **Objects**: each mesh arrives from the cooker with its LOD chain; each cell has an HLOD (all static objects
   merged and simplified) for when it is far; distant trees become impostors.
@@ -418,41 +428,39 @@ and gets networking in phase 3.
       the spawn's ring is 18 cells, 31.7 MiB, 2.4 million triangles drawn (all cells, no culling yet). Measured
       by the owner in the window on an M2 with that ring: character view cpu 2 ms, gpu 4 ms; overview cpu 2 ms,
       gpu 5 ms
-- [ ] 8. **Terrain LOD up to the horizon** (CDLOD or clipmaps) + **sky and fog**.
-      *Notes from milestone 7*: fog should hide the near ring's edge, where the world ends until the far ring
-      exists; the middle and far rings build on `rol_world::Ring`; per-cell (or per-node) culling, with each
-      cell's box from its header's height range; if the LOD needs normals independent of the mesh's resolution, a
-      cooked normal map per cell may replace the vertex normals from the one-sample border (D4); the shared index
-      buffer is replaced by the LOD's patches. With CDLOD the heights go into a texture read by the vertex shader,
-      so the per-cell vertex buffers (1.51 MiB) and the CPU-built vertices go away and a cell drops to about
-      0.4 MiB (heights 259^2 x 2 B plus the 0.25 MiB splat map), which the budget in bytes absorbs; the ground
-      queries' set of cells and the drawn set get different radii (the streamer already keeps a cell's ground and
-      drawn data apart); the region manifest is the place for a height pyramid of the region. The crack test found
-      no crack (D13 (b)), so camera-relative rounding on shared edges stays a known risk to re-check with the LOD's
-      patches. Every loaded cell is drawn today (4 to 5 ms of GPU on an M2 with the spawn's ring)
-      *Note from milestone 4*: virtual texturing is ignored (research only); the color of distant terrain is
-      solved with a low-resolution color texture per cell, baked offline.
-      *Notes from milestone 5*: the CPU mesh is replaced by the continuous LOD; the `rol-world` queries and the
-      terrain shader's texturing (`terrain_albedo`, a function of the cell-local position and the normal) stay,
-      and the GPU mesh must use the same diagonal as `rol-world` (`Heightmap::triangles`). The cell's edge layout
-      depends on how normals are computed there (a one-sample border or a cooker-made normal map, D1); a coarse
-      heightmap of the whole region for the horizon (with 2^n + 1 the reduction is exact); texture coordinates
-      then need "one origin per draw, a multiple of every repeat length" (today the cell's corner). Triplanar
-      mapping (D8) is reconsidered with the art style and the stress scene (biplanar is a cheaper alternative);
-      skipping a layer whose weight is 0 needs `textureSampleGrad` or `textureSampleLevel`, since
-      `textureSample` in non-uniform control flow is a naga error. The splat map has no mipmaps (fine up to
-      milestone 5's 450 m overview); distant terrain needs them or the baked color
+- [x] 8. **Terrain LOD up to the horizon, sky and fog** (`docs/milestones/08-terrain-lod-sky-fog.md`): CDLOD (one
+      patch of 32 x 32 squares per quadtree node, heights in `R32Float` textures read by the vertex shader, morphing
+      over the last third of each range, R0 = 120 m, the LOD center the character, frustum culling per node with
+      min/max pyramids), a horizon map of the whole region at 8 m always loaded (its own file, `i32` steps), cells as
+      textures (heights, splat and normal maps with mipmaps: 0.76 MiB each), a render origin snapped to the meter,
+      the test region grown to 32 x 32 cells (8 km) with a header-only up-to-date check and parallel cooking, a
+      stylized sky drawn where nothing else is, exponential height fog with a distance term, `L` and `--lod-tint`;
+      4 new GPU acceptance tests (21 in total). Measured at the spawn: 37 376 terrain triangles in the character
+      view, 585 728 for the whole region without culling (milestone 7: 2.36 million); horizon map 12 MiB; the 1 024
+      cells generated in 0.43 s on 10 cores (writing them about 3 s more, `sync_all` included)
 - [ ] 9. **Asset cooker** (the `rol-assets` crate: glTF to the game format, LOD chain) + instanced props with
       culling.
       *Notes from milestone 7*: the cooker writes milestone 7's cell format (adding sections for props and their
       LODs) and decides compression and GPU formats; mip streaming (D9) needs per-level storage; the generator
       leaves the client's binary once the cooker writes the cells; **reference-counted asset handles are built
       here** (D8 (b)), for meshes, materials and textures shared by props, with deduplication by key, loading
-      states and dependencies (a material holding its textures); the loader pool's generic jobs load props too
+      states and dependencies (a material holding its textures); the loader pool's generic jobs load props too.
+      *Notes from milestone 8*: the cooker writes the horizon map with the cells (D2), and a baked color map for the
+      far terrain (D3 (b)) if the stress scene finds the far fragments expensive; the terrain's normal maps (built on
+      the loader threads today, D7 (b)) may be cooked instead (D7 (c)), possibly as BC5. Heights are never
+      block-compressed: BC4 is lossy and would break both "the ground is the drawn triangle" and the crack-free
+      decimation (expert review). Writing the cooked files with `sync_all` costs about 3 s of the first cooking
+      of 1 024 cells (0.1 s without it); a cache could skip it
 - [ ] 10. **Per-cell HLOD, impostors and alpha-tested foliage**; the world stress scene becomes routine.
+      *Note from milestone 8*: the terrain's nodes are the first candidates for GPU culling and indirect draws; a
+      texture array of cell slots (milestone 8, D6 (b)) makes the whole terrain one draw (one layout for both
+      sources already, so only the renderer changes)
       *Note from milestone 4*: with the 4× MSAA already in place, alpha-to-coverage is the way to draw
       alpha-tested foliage; its mips must preserve alpha coverage, which is the cooker's job
 - [ ] 11. **Cascaded shadows**
+      *Note from milestone 8 (expert review)*: the terrain in the shadow pass uses the same selection (the same
+      center and ranges) with the light's frustum, or the geometry casting shadows differs from the drawn one
+      (acne); `scene::lod` already takes the frustum and the center apart
 
 ### Phase 3: minimal MMO (ROSE style)
 
@@ -475,7 +483,11 @@ and gets networking in phase 3.
       interpolation: up to about 200 ms). Bandwidth: an open question (section 5).
       *Note from milestone 7*: the client's prediction needs the cells under its character loaded; a cell missing
       on the client is "no ground" for `rol-sim` while the server has it, so the client must never predict into a
-      cell it has not loaded
+      cell it has not loaded.
+      *Note from milestone 8 (expert review)*: level 0's morph starts at 80 m and the area of interest reaches about
+      150 m: remote monsters and players stand on the 1 m query while the ground is drawn morphing, a few
+      centimeters off (about a pixel there); raise R0 or adjust the drawn position with the morph's CPU twin
+      (`render::terrain::patch_vertex`) if it shows
 - [ ] 14. **Combat against a monster**: click to target, auto-attack, health, death, a simple drop, basic AI with
       pathfinding (A* on a grid over the heightmap); a HUD with texts as localization keys, damage numbers and a
       selection circle (decal).
@@ -489,12 +501,16 @@ and gets networking in phase 3.
 ### Phase 4: looking like a game
 
 - [ ] 15. **Character** with GPU skinning, animation with events, equipment in sockets.
+      *Note from milestone 8*: remote characters beyond 80 m stand on the 1 m ground while the terrain is drawn
+      morphing (see milestone 13's note)
       *Notes from milestone 6*: the capsule is replaced by the skinned character (mesh origin at the feet, as the
       capsule's); the head height the camera aims at comes from the skeleton; facing and turning start here (the
       server sends angles); the provisional numbers of `DESIGN.md` section 4 (speed, size, camera) are revisited
       with the character's proportions (section 14); hide or fade the character when the chase camera pulls in
       closer than about 1 m
-- [ ] 16. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals
+- [ ] 16. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals.
+      *Note from milestone 8*: a physically based sky and aerial perspective (milestone 8, D9 (c), D10 (c)) need HDR
+      and tonemapping; the sky's and fog's colors, and the ambient light, may then come from one atmosphere model
 - [ ] 17. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
       instanced items (unique id), equipping changes the visuals.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking the slope
@@ -515,7 +531,9 @@ and gets networking in phase 3.
       *Notes from milestone 7*: editing a cell rewrites its file, its neighbors' border samples (D4) and their
       duplicated edges; the region generator (`app::generated_terrain`, cells from world positions) is the seed of
       the rule-based generation. A cell spans at most 256 m of height at the 1/256 m step; mountains taller than
-      that within one cell need a larger step, which is in the header, so changing it is only re-cooking
+      that within one cell need a larger step, which is in the header, so changing it is only re-cooking.
+      *Note from milestone 8*: editing a cell rewrites the horizon map's samples over it (every 8th sample) and its
+      averaged splat; mountains taller than 256 m need a larger step in the cells and the horizon map alike
 - [ ] 20. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
       service and player transfer between spaces.
       *Note from milestone 7*: the startup path "ask for the ring and wait" (`Streamer::load_ring_now`) becomes
@@ -524,7 +542,8 @@ and gets networking in phase 3.
       transactions and the audit log
 - [ ] 22. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
       classes (jobs), refining and gems, elements, clan; the social service across spaces
-- [ ] 23. **Second region** and the transition between regions
+- [ ] 23. **Second region** and the transition between regions.
+      *Note from milestone 8*: a region's edge seen from afar is designed (a pass, PLAN 3), not only fogged
 - [ ] 24. **Operations**: deploying the services, a launcher that updates assets, monitoring, a load test with
       500 bots and a closed play session with real people.
       *Note from milestone 7*: cells are always read through a `CellSource` (the streaming tests' fake loader is
@@ -534,7 +553,10 @@ and gets networking in phase 3.
 
 - Nanite-style cluster LOD (only with a measured reason and confirmed Metal support)
 - Water with reflections and waves; dense grass with wind; day and night cycle; weather
-- Graphics quality levels; highlighting the selected target (outline)
+- Graphics quality levels; highlighting the selected target (outline). *From milestone 8*: R0 and the fog's
+  density, falloff and end are data, the seeds of quality settings
+- Picking far away (milestone 8): the mouse ray has no ground beyond the loaded cells; a raycast against the
+  horizon map's ground (`HorizonMap::ground`, 8 m heightmaps) could let a click far away walk towards it
 - On macOS winit 0.30.13 delivers the click that focuses an inactive window (`accepts_first_mouse` is `true` by
   default), so focusing the window makes the character walk (milestone 6; polish, when it bothers)
 
@@ -543,11 +565,10 @@ and gets networking in phase 3.
 | Question | When to decide | Current leaning |
 |---|---|---|
 | GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
-| CDLOD or clipmaps for the terrain | milestone 8 | CDLOD (fits cells and per-node culling) |
 | Mesh simplification in the cooker | milestone 9 | `meshopt` (bindings to meshoptimizer), to be discussed |
-| GPU-compressed texture formats and their container | milestone 9 | BC7 for colors (sRGB), BC5 for normal maps, BC4 for masks and heights, encoded offline by the cooker, in KTX2 or a container of our own. Candidate encoders in the crates.io index (not evaluated): `intel_tex_2` 0.5.0, `texpresso` 2.0.2; `basis-universal` 0.3.1 brings a C++ build |
+| GPU-compressed texture formats and their container | milestone 9 | BC7 for colors (sRGB), BC5 for normal maps (the terrain's too, milestone 8), BC4 for masks (never heights: lossy, milestone 8's expert review), encoded offline by the cooker, in KTX2 or a container of our own. Candidate encoders in the crates.io index (not evaluated): `intel_tex_2` 0.5.0, `texpresso` 2.0.2; `basis-universal` 0.3.1 brings a C++ build |
 | Where the cooked format's types live | milestone 9 | `rol-client` may not depend on `rol-assets` (CONVENTIONS 4), yet it reads what the cooker writes: either the client depends on `rol-assets` with the heavy encoders behind a feature, or a small crate holds only the format, as `rol-protocol` does for the network. The mip generator moves as it is; `TextureData` is needed by both sides |
-| Normal maps and the material model | before milestone 9 | having normal maps changes the cooked vertex format (tangents, MikkTSpace in the cooker) and the cooked material, both defined in milestone 9; deciding after the cooker means re-cooking everything. The stylized look may not need them |
+| Normal maps and the material model | before milestone 9 | the terrain's part is answered (milestone 8, D7 (b): a normal map per cell and for the horizon map, `Rg8Snorm`, built on the loader threads); for props, having normal maps changes the cooked vertex format (tangents, MikkTSpace in the cooker) and the cooked material, both defined in milestone 9; deciding after the cooker means re-cooking everything. The stylized look may not need them |
 | How materials are bound for GPU-driven rendering | milestones 9 and 10 | texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
 | Network codec and transport | milestone 12 | `postcard`; QUIC (`quinn`, which brings encryption and both reliable and unreliable messages) or TCP+UDP |
 | Granularity of the area of interest (raised by milestone 5's expert review) | milestone 13 | with 256 m cells an AoI of the 3 × 3 cells around a player covers 768 × 768 m, about 8 times the ~150 m circle, so about 8 times more replicated entities, which threatens the ~10 KB/s per player target. Leaning: the AoI has its own granularity (a 32 to 64 m grid, or a distance filter after finding the cell); "AoI by cells" (section 2), "the same cell serves the server (AoI)" (section 3) and the glossary's "area of interest" would then read "the same grid of cells for content; the AoI uses a finer grid or a distance filter" |
@@ -615,13 +636,14 @@ only).
 - Run: `cargo xtask check` (the single gate), `cargo xtask accept` (GPU acceptance tests) and
   `cargo run -p rol-client` (left click on the ground: walk there; left drag: turn the camera; wheel: zoom; `F`:
   character, main scene, overview around the origin, far view; `M`: mipmaps off and on; `G`: outline the steep
-  ground; `C`: outline the cells near the character, green loaded, orange loading; the overlay shows the ground
-  point under the mouse, the character's position, tick and cell, and the cells' memory); logs with
-  `RUST_LOG=debug`. Without a window: `cargo run -p rol-client -- --frames <N> --capture <file.bmp>
-  [--character | --far | --overview] [--walk-to <x>,<z>] [--no-mipmaps]` (frames of 1/60 s, a tick every third). Generated
+  ground; `C`: outline the cells near the character, green loaded, orange loading; `L`: tint the terrain by level
+  of detail; the overlay shows the ground point under the mouse, the character's position, tick and cell, the
+  cells' and the horizon map's memory and the terrain's nodes per level); logs with `RUST_LOG=debug`. Without a
+  window: `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--character | --far | --overview]
+  [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint]` (frames of 1/60 s, a tick every third). Generated
   textures: `cargo test -p rol-client regenerate_textures -- --ignored` after changing their generator. The test
-  region is cooked into `target/cooked/region/` by the client itself before its first frame (missing cells, or
-  cells of another `GENERATOR_VERSION`); raise that version when the region's generator changes, and run
+  region (32 x 32 cells and its horizon map) is cooked into `target/cooked/region/` by the client itself before its
+  first frame (missing cells, or cells of another `GENERATOR_VERSION`, judged by their headers); raise that version when the region's generator changes, and run
   `cargo test -p rol-client no_slope_of_a_32_by_32_region -- --ignored` to check its slopes. Worktrees of merged
   pull requests: `cargo xtask worktree --prune`. Profiler:
   `cargo run -p rol-client --features profile-with-puffin`, then `puffin_viewer`.

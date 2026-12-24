@@ -352,6 +352,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | cell coordinate | `CellCoord` | a cell's integer position in its region's grid |
 | loaded cells | `LoadedCells` | the cells of a region in memory now, which answer the ground queries |
 | ring | `Ring` | the cells within a distance of a center, loaded and kept as a unit of streaming |
+| horizon map | `HorizonMap` | the whole region's heights and splat at a low resolution, always loaded, drawn where the full-resolution cells are not |
 | area of interest | `AreaOfInterest` (AoI) | the nearby cells whose events a player receives |
 | player | `Player` | the aggregate of a player's character |
 | monster | `Monster` | the aggregate of an enemy controlled by the server |
