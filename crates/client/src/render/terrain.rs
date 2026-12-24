@@ -414,6 +414,46 @@ pub struct TerrainDrawUniform {
     pub lod_center: [f32; 4],
 }
 
+impl TerrainDrawUniform {
+    /// Where a batch's source is drawn this frame, from the render `origin`, with the LOD
+    /// center and whether the terrain is tinted by level (`L`).
+    pub fn new(batch_corner: Vec3, origin: Vec3, lod_center: Vec3, tint: bool) -> Self {
+        Self {
+            corner: (batch_corner - origin).extend(0.0).to_array(),
+            lod_center: (lod_center - origin)
+                .extend(if tint { 1.0 } else { 0.0 })
+                .to_array(),
+        }
+    }
+}
+
+/// The colors of the levels of detail when `L` tints the terrain, linear RGB, 0 the finest:
+/// the CPU twin of `lod_tint`'s palette in terrain.wgsl.
+#[cfg(test)]
+pub const LOD_TINTS: [[f32; 3]; 8] = [
+    [0.9, 0.1, 0.1],
+    [0.95, 0.55, 0.05],
+    [0.9, 0.9, 0.1],
+    [0.1, 0.8, 0.2],
+    [0.1, 0.75, 0.85],
+    [0.15, 0.3, 0.95],
+    [0.6, 0.2, 0.9],
+    [0.95, 0.95, 0.95],
+];
+
+/// The tint of a level of detail plus its morph (`level + morph`): its level's color,
+/// blended towards the next level's across the morph. The CPU twin of `lod_tint` in
+/// terrain.wgsl.
+#[cfg(test)]
+pub fn lod_tint(lod: f32) -> Vec3 {
+    let level = lod.floor().clamp(0.0, 7.0) as usize;
+    let next = (level + 1).min(7);
+    Vec3::from(LOD_TINTS[level]).lerp(
+        Vec3::from(LOD_TINTS[next]),
+        (lod - level as f32).clamp(0.0, 1.0),
+    )
+}
+
 /// What the vertex shader computes for one patch vertex (the CPU twin of `vs_main` in
 /// terrain.wgsl, for tests): its position relative to the source's sample (0, 0), in
 /// meters (x, height, z), and its morph factor. `corner` and `lod_center` are relative to
@@ -645,6 +685,39 @@ mod tests {
         assert_eq!(size_of::<TerrainUniform>(), 48);
         assert_eq!(size_of::<TerrainDrawUniform>(), 32);
         assert_eq!(size_of::<TerrainNodeInstance>(), 24);
+    }
+
+    /// `[check: LOD tint and overlay text tests]`: `L` reaches the batch's uniform (w of the
+    /// LOD center), every level has a color of its own, and the morph blends towards the
+    /// next level's; the twin's palette is the shader's.
+    #[test]
+    fn the_lod_tint_flag_reaches_the_uniform_and_each_level_has_its_color() {
+        let origin = Vec3::new(9.0, 1.0, 13.0);
+        let tinted = TerrainDrawUniform::new(Vec3::new(-256.0, 0.0, 0.0), origin, origin, true);
+        assert_eq!(tinted.lod_center[3], 1.0);
+        assert_eq!(tinted.corner, [-265.0, -1.0, -13.0, 0.0]);
+        let plain = TerrainDrawUniform::new(Vec3::ZERO, origin, origin, false);
+        assert_eq!(plain.lod_center[3], 0.0);
+        for (a, first) in LOD_TINTS.iter().enumerate() {
+            for second in &LOD_TINTS[a + 1..] {
+                assert!(Vec3::from(*first).distance(Vec3::from(*second)) > 0.3);
+            }
+        }
+        assert_eq!(lod_tint(2.0), Vec3::from(LOD_TINTS[2]));
+        let halfway = lod_tint(2.5);
+        assert!(
+            halfway.distance(Vec3::from(LOD_TINTS[2]).lerp(Vec3::from(LOD_TINTS[3]), 0.5)) < 1e-6
+        );
+        // the shader's palette, in the same order
+        let shader = include_str!("../../shaders/terrain.wgsl");
+        let palette = &shader[shader.find("array<vec3<f32>, 8>(").expect("the palette")..];
+        for color in LOD_TINTS {
+            let text = format!("vec3<f32>({:?}, {:?}, {:?})", color[0], color[1], color[2]);
+            assert!(
+                palette.contains(&text),
+                "{text} not in the shader's palette"
+            );
+        }
     }
 
     #[test]

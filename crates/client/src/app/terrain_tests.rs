@@ -87,3 +87,31 @@ fn the_spawns_terrain_draws_under_a_quarter_of_milestone_7s_triangles() {
     );
     assert!(in_view > 0 && in_view < everything);
 }
+
+/// `[check: terrain cell data and registry tests]`: the test region's horizon map, drawn,
+/// costs about 12 MiB (1 025 x 1 025: heights 4 MiB, splat 4 MiB and its mipmaps, normals
+/// 2 MiB and theirs), counted as its own kind of memory outside the cells' budget.
+#[test]
+fn the_horizon_map_costs_about_12_mib_as_its_own_kind() {
+    use crate::render::Registrar;
+    use crate::render::Registry;
+    use crate::render::terrain::LayerArray;
+    use crate::scene::TerrainDescription;
+    use crate::scene::terrain::horizon_source;
+
+    let manifest = cooked_test_region();
+    let horizon =
+        read_horizon_map(&cooked_root(), REGION, manifest).expect("the horizon map reads");
+    let repeat_lengths = TerrainDescription::test_region().repeat_lengths;
+    let (data, _) = horizon_source(&horizon, manifest.spacing, repeat_lengths).expect("valid");
+    let mib = data.gpu_bytes() as f64 / f64::from(1 << 20);
+    assert!((11.5..12.5).contains(&mib), "{mib} MiB");
+    assert_eq!(data.heights.width, 1025);
+    let mut registry = Registry::default();
+    let layers = registry.add_terrain_layers(
+        &LayerArray::new(vec![crate::render::TextureData::white(); 4]).expect("valid"),
+    );
+    registry.add_terrain_horizon(&data, layers);
+    assert_eq!(registry.memory().terrain_horizon, data.gpu_bytes());
+    assert_eq!(registry.memory().terrain_cells, 0);
+}

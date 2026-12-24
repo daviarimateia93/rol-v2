@@ -322,7 +322,6 @@ impl TerrainRenderer {
             });
         }
         self.batches.clear();
-        let center = (frame.lod_center - origin).extend(if frame.tint_lod { 1.0 } else { 0.0 });
         for (batch, draw) in batches.iter().zip(&self.draws) {
             // ids only come from registration and are never reused: an unknown one is a
             // removed cell still drawn, a bug
@@ -331,10 +330,8 @@ impl TerrainRenderer {
                 "terrain batch of a removed or unregistered source {:?}",
                 batch.source
             );
-            let uniform = TerrainDrawUniform {
-                corner: (batch.corner - origin).extend(0.0).to_array(),
-                lod_center: center.to_array(),
-            };
+            let uniform =
+                TerrainDrawUniform::new(batch.corner, origin, frame.lod_center, frame.tint_lod);
             queue.write_buffer(&draw.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
             self.batches.push(*batch);
         }

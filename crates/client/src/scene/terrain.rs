@@ -345,6 +345,122 @@ mod tests {
         }
     }
 
+    /// Rolling ground for the source tests, by world position.
+    fn rolling(x: f32, z: f32) -> f32 {
+        // whole multiples of 1/256 m, as the cells' heights are
+        ((10.0 * (x * 0.21).sin() + 6.0 * (z * 0.13).cos()) * 256.0).round() / 256.0
+    }
+
+    /// A cell of 17 x 17 samples 1 m apart at `coord` (16 m cells), its heights from
+    /// `rolling` with their one-sample border.
+    fn small_cell(coord: CellCoord) -> (Vec<f32>, Heightmap) {
+        let corner = Vec2::new(coord.x as f32 * 16.0, coord.z as f32 * 16.0);
+        let bordered: Vec<f32> = (0..19 * 19)
+            .map(|index| {
+                let (i, j) = ((index % 19) as f32 - 1.0, (index / 19) as f32 - 1.0);
+                rolling(corner.x + i, corner.y + j)
+            })
+            .collect();
+        let map = Heightmap::with_border(17, 1.0, corner, bordered.clone()).expect("valid");
+        (bordered, map)
+    }
+
+    /// `[check: terrain cell data and registry tests]` and `[check: terrain normal tests]`:
+    /// a cell's drawn data holds its bordered heights bit for bit (D13 (b)), and its normal
+    /// map's texels are `Heightmap::sample_normal` quantized (D7 (b)), the same on both sides
+    /// of an edge, rebuilt by the shader's twin within the quantization's bound.
+    #[test]
+    fn a_cells_drawn_data_holds_its_heights_and_quantized_normals() {
+        use crate::render::terrain::{decode_normal, encode_normal, snorm_value};
+        let splat = || [255, 0, 0, 0].repeat(17 * 17);
+        let (left_heights, left) = small_cell(CellCoord::new(0, 0));
+        let (right_heights, right) = small_cell(CellCoord::new(1, 0));
+        let left_data = cell_source(&left_heights, &left, splat(), [1.0; 4]).expect("valid");
+        let right_data = cell_source(&right_heights, &right, splat(), [1.0; 4]).expect("valid");
+        let texels: &[f32] = bytemuck::cast_slice(&left_data.heights.levels[0]);
+        assert_eq!(
+            texels.iter().map(|h| h.to_bits()).collect::<Vec<_>>(),
+            left_heights.iter().map(|h| h.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(left_data.height_offset, 1);
+        let texel = |data: &crate::render::terrain::TerrainSourceData, i: usize, j: usize| {
+            let at = (j * 17 + i) * 2;
+            [
+                data.normal_map.levels[0][at],
+                data.normal_map.levels[0][at + 1],
+            ]
+        };
+        for j in 0..17 {
+            for i in 0..17 {
+                let exact = left.sample_normal(i as u32, j as u32);
+                let [x, z] = texel(&left_data, i, j);
+                assert_eq!([x, z], encode_normal(exact), "({i}, {j})");
+                let rebuilt = decode_normal(snorm_value(x), snorm_value(z));
+                assert!(
+                    rebuilt.distance(exact) < 0.012,
+                    "({i}, {j}): {rebuilt} vs {exact}"
+                );
+            }
+            // the shared edge: the left cell's last column is the right cell's first
+            assert_eq!(
+                texel(&left_data, 16, j),
+                texel(&right_data, 0, j),
+                "row {j}"
+            );
+        }
+        // mipmaps down to 1 x 1 for both maps: 17, 8, 4, 2, 1
+        assert_eq!(left_data.normal_map.levels.len(), 5);
+        assert_eq!(left_data.splat_map.levels.len(), 5);
+    }
+
+    /// `[check: terrain normal tests]`: the horizon map's normal texels are the central
+    /// differences of its own samples (8 m apart in the test region, 4 m here).
+    #[test]
+    fn the_horizon_maps_normals_are_the_central_differences_of_its_samples() {
+        use crate::render::terrain::encode_normal;
+        use rol_world::{Cell, HeightStep, HorizonBuilder, HorizonLayout, RegionManifest};
+        let step = HeightStep::new(-8).expect("valid");
+        let manifest = RegionManifest {
+            extent: CellRect::new(CellCoord::new(0, 0), 2, 2),
+            samples_per_side: 17,
+            spacing: 1.0,
+            step,
+            source: 1,
+            layers: Vec::new(),
+        };
+        let layout = HorizonLayout::for_region(&manifest, 4).expect("4 divides 16");
+        let mut builder = HorizonBuilder::new(layout, step, 1);
+        for coord in manifest.extent.cells() {
+            let (bordered, _) = small_cell(coord);
+            let steps: Vec<i32> = bordered.iter().map(|h| (h * 256.0) as i32).collect();
+            let splat = [255, 0, 0, 0].repeat(17 * 17);
+            let cell = Cell::from_steps(coord, 17, step, 1, &steps, Some(splat)).expect("valid");
+            builder
+                .add(&layout.contribution(&cell).expect("valid"))
+                .expect("agrees");
+        }
+        let horizon = builder.finish().expect("complete");
+        let (data, pyramid) = horizon_source(&horizon, 1.0, [1.0; 4]).expect("valid");
+        assert_eq!(pyramid.blocks(0), (2, 2));
+        assert_eq!((data.height_offset, data.sample_spacing), (0, 4.0));
+        let side = 9;
+        let heights = horizon.heights();
+        let h = |x: usize, z: usize| heights[z * side + x];
+        for z in 1..side - 1 {
+            for x in 1..side - 1 {
+                let slope_x = (h(x + 1, z) - h(x - 1, z)) / 8.0;
+                let slope_z = (h(x, z + 1) - h(x, z - 1)) / 8.0;
+                let exact = Vec3::new(-slope_x, 1.0, -slope_z).normalize();
+                let at = (z * side + x) * 2;
+                let texel = [
+                    data.normal_map.levels[0][at],
+                    data.normal_map.levels[0][at + 1],
+                ];
+                assert_eq!(texel, encode_normal(exact), "({x}, {z})");
+            }
+        }
+    }
+
     #[test]
     fn marker_lies_on_the_ground_and_rises_from_the_point() {
         let ground = hills();
