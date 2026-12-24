@@ -415,7 +415,9 @@ and gets networking in phase 3.
       by priority at one cell per frame under a 64 MiB budget, ids never reused, shared index buffer and layer
       array, `C` to outline the cells, the cells' memory in the overlay; 2 new GPU acceptance tests (17 in total).
       Measured on the M1 Pro (dev profile): a cell takes about 1.1 ms on a loader thread and 0.36 ms to register;
-      the spawn's ring is 18 cells, 31.7 MiB, 2.4 million triangles drawn (all cells, no culling yet)
+      the spawn's ring is 18 cells, 31.7 MiB, 2.4 million triangles drawn (all cells, no culling yet). Measured
+      by the owner in the window on the M1 Pro with that ring: character view cpu 2 ms, gpu 4 ms; overview cpu
+      2 ms, gpu 5 ms. Not measured on the weakest machine (an integrated M1): a gap milestone 8 should close
 - [ ] 8. **Terrain LOD up to the horizon** (CDLOD or clipmaps) + **sky and fog**.
       *Notes from milestone 7*: fog should hide the near ring's edge, where the world ends until the far ring
       exists; the middle and far rings build on `rol_world::Ring`; per-cell (or per-node) culling, with each
@@ -427,7 +429,8 @@ and gets networking in phase 3.
       queries' set of cells and the drawn set get different radii (the streamer already keeps a cell's ground and
       drawn data apart); the region manifest is the place for a height pyramid of the region. The crack test found
       no crack (D13 (b)), so camera-relative rounding on shared edges stays a known risk to re-check with the LOD's
-      patches. Every loaded cell is drawn today: measure the GPU time on the weakest machine
+      patches. Every loaded cell is drawn today (4 to 5 ms of GPU on the M1 Pro with the spawn's ring): measure
+      the GPU time on the weakest machine (an integrated M1), which milestone 7 could not
       *Note from milestone 4*: virtual texturing is ignored (research only); the color of distant terrain is
       solved with a low-resolution color texture per cell, baked offline.
       *Notes from milestone 5*: the CPU mesh is replaced by the continuous LOD; the `rol-world` queries and the
