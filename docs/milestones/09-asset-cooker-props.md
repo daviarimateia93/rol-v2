@@ -52,8 +52,12 @@ CONVENTIONS 4's table implies.
 2. **The region is cooked by the cooker** (milestone 7's note: "the generator leaves the client's binary once the
    cooker writes the cells"; milestone 8's: "the cooker writes the horizon map with the cells"): the region generator
    (`app::generated_terrain`, `app::noise`) and the writing side of `app::cooked` (atomic writes, the parallel first
-   cooking, the horizon map built from each cell's contribution) move to `rol-assets` unchanged, so the cooked cells
-   and horizon map are the same bytes as milestone 8's (a test). The client keeps the reading side: the manifest,
+   cooking, the horizon map built from each cell's contribution) move to `rol-assets`, generating the same heights
+   and splat: the cells' `HGTS` and `SPLT` payloads and the horizon map's `HI32` and `SPLT` are byte for byte milestone
+   8's (a test), while the headers differ in their source stamp (which must change, or milestone 8's cells would pass
+   as current and never get props: expert review on D2) and in the cell format's version if D9 raises it. The move is
+   not a plain cut: the generator reads `scene::TerrainDescription`, `render::terrain::LAYER_COUNT` and the layers'
+   keys from the client, which `rol-assets` cannot depend on (D17, raised by the expert review). The client keeps the reading side: the manifest,
    the headers' up-to-date check and the loader threads' `read_cell` and horizon map reading; it no longer generates
    anything. How the client gets cooked data, and what it does when it is missing or stale, is D2.
 3. **glTF in, a cooked mesh out** (roadmap; PLAN 2: "glTF only as an authoring format; the game loads a cooked
@@ -176,7 +180,11 @@ later agents and the owner's choice. Facts checked on 2026-12-24 against `origin
 (`origin/m08-terrain-lod-sky-fog`), the crates.io index (versions, publication dates, dependency requirements and
 features as of that day) and the sources of `gltf` 1.4.1, `meshopt` 0.7.0 and `block_compression` 0.11.0 downloaded
 from crates.io. "New crates" counts the crates a choice adds to `Cargo.lock` that are not there already. PLAN 5's
-questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
+questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13. The expert review (`game-architect`,
+2026-12-24) checked the crates.io index, the sources of `gltf` 1.4.1, `meshopt` 0.7.0, `cc` 1.13.0 and
+`block_compression` 0.11.0, wgpu-hal 31.0.1, the KTX2 and glTF 2.0 specifications and Cargo's documentation on
+profiles; it corrected the facts marked so and raised D17 to D20. The drafter's recommendations are its own and were
+not rewritten after the review.
 
 - **D1. Where the cooked formats live** [open] (PLAN 5: "`rol-client` may not depend on `rol-assets` (CONVENTIONS
   4), yet it reads what the cooker writes: either the client depends on `rol-assets` with the heavy encoders behind a
@@ -196,7 +204,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     ("map data and queries"): it would carry mesh and texture formats the server never reads, and its role widens.
   - **Recommendation: (b)**: the boundary is enforced by the compiler, the client links only what it reads, and the
     cooker can grow (encoders, simplifier, glTF) without touching the client; one more small crate is the price.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (b)**: the same split as `rol-protocol`, the boundary enforced by the compiler, `rol-world` kept as "map and queries" for the server, and the client never links glTF, the simplifier or an encoder; (a) fails as the draft says, since one `features = [...]` elsewhere in the workspace would pull the cooker into the client unnoticed. The move is cheap: `render/texture.rs` already has no wgpu type (`TextureFormat`, `TextureData`, the mip builder, `decode_png`), so the format and mip parts are cut and pasted and `decode_png` goes to `rol-assets`. Additions: the new crate's architecture rule forbids `wgpu`, `winit`, `png`, `gltf`, `serde_json` and `rol-assets`; the format enum reserves the BC1, BC4, BC5 and BC7 values now, so BC is a new value and a re-cook; the props section stays in `rol-world` (D9), which the server reads in milestone 14, the new crate holding only meshes, materials and textures.
   - **Owner's choice**: pending.
 - **D2. How the cooker runs and how the client gets cooked data** [open] (milestone 7, D2 (b): cooked data is a cache
   under `target/cooked/`, never committed; today the client cooks the region before its first frame).
@@ -220,7 +228,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
   - **Recommendation: (c) with (ii)**: the client stays a reader (CONVENTIONS 4), the owner's daily command is one
     line, the checks need no manual step; the atomic rename already keeps half-written files away, which is what
     matters for a cache.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (c) with (ii), with three provisos**. (c): the client stays a reader, one command a day, no manual step for the tests (dev-dependencies are outside `cargo xtask arch`, which reads `cargo tree --edges normal,build`: checked). (ii): the atomic rename protects the cache; a zero-length file after a power loss fails its header check and is cooked again, and a damaged body under a good header was already accepted in milestone 8. Provisos: (1) **the stamp must change**: the header check compares `source` = `(GENERATOR_VERSION << 32) | SEED`; if the scatter rules enter the cells without changing it, milestone 8's cells pass as current and the props never appear, so each file's stamp should be a stable hash of (terrain generator version, scatter rules version, seed) (scope item 2 corrected); (2) **use the dev profile, not `--release`**: `[profile.dev.package."*"]` already builds dependencies at `opt-level = 3` (it applies to non-members of the workspace, checked in Cargo's documentation), and `--release` would build a second copy of everything (`syn` and `serde_derive` included), where the dev profile shares artifacts between the cooker, the tests cooking through the dev-dependency and the client; if cooking is slow, `[profile.dev.package.rol-assets] opt-level = 3`; (3) **D2 is tied to D4**: cooking through `rol-client`'s dev-dependency makes the cross-target clippy (`--workspace --all-targets --target ...`) build `rol-assets` for the client's tests, so any C++ build script in `rol-assets` breaks the client's Windows and Linux lint too; this tie should be recorded.
   - **Owner's choice**: pending.
 - **D3. Reading glTF** [open] (a new dependency; PLAN 2: "glTF only as an authoring format").
   - **(a) `gltf` 1.4.1** (published 2024-05-10, the latest; MIT OR Apache-2.0; Rust 1.61), the ecosystem's reader
@@ -237,7 +245,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
   - **(c) Our own reader with our own JSON parser**: no new crate; the most code and the most to test.
   - **Recommendation: (a)**: complete and validated, pure Rust, confined to the cooker; its last release is old, but
     glTF 2.0 is a stable format and the crate is what Bevy reads it with.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a), adding the `names` feature** (no new crate; lets logs and errors name the mesh and node, and leaves room for conventions by name later: collision nodes, authored levels). Facts checked: `Gltf::from_slice` is outside `import`; `Primitive::reader` and the accessor iterators (sparse and normalized integers included) are behind `utils`; `texture_transform()` behind `KHR_texture_transform`; 8 new crates, all MIT or MIT/Apache; Bevy 0.20.1 (2026-10-28) uses `gltf ^1.4.0` with `default-features = false` and `names`, `utils`, `KHR_texture_transform` among others, the same profile. Importer scope: **a negative determinant flips the winding** (glTF 2.0: the global transform's determinant decides it; checked), so the cooker reverses the index order then and transforms normals by the inverse transpose, with a test on a mirrored node; glTF says a client **must** compute flat normals when they are missing, so refusing is acceptable for a cooker's subset but is a choice to record; `alphaMode` and `doubleSided` logged as ignored (opaque, single-sided) until milestone 10.
   - **Owner's choice**: pending.
 - **D4. The simplifier behind the LOD chain** [open] (PLAN 5: "mesh simplification in the cooker, milestone 9,
   leaning: `meshopt` (bindings to meshoptimizer), to be discussed").
@@ -248,8 +256,11 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     the target at every build, `cargo check` and `cargo clippy` included** (checked in its `build.rs`): `cargo xtask
     check` lints the Windows and Linux targets from the Mac with `cargo clippy --target` because "checking never
     links, so no other OS or SDK is needed" (`rust-toolchain.toml`); compiling C++ for `x86_64-pc-windows-msvc` or
-    `x86_64-unknown-linux-gnu` on a Mac needs a cross C++ toolchain that is not there, so that lint would fail unless
-    `rol-assets` is left out of the other targets' lint (or the binding sits behind a feature off there). Every
+    `x86_64-unknown-linux-gnu` on a Mac needs a cross C++ toolchain that is not there (`cc` 1.13.0 looks for
+    `x86_64-linux-gnu-g++`; for MSVC it falls back to `c++` without MSVC's headers, inferred, not run), so that lint
+    would fail. Leaving `rol-assets` out of the other targets' lint is not enough when the client's tests cook through
+    it as a dev-dependency (D2 (a)): the cross-target clippy runs with `--all-targets` and builds it for the client's
+    tests too, so the tests would have to cook in an `xtask` step instead (corrected by the expert review). Every
     machine that cooks needs a C++ compiler (Xcode's command line tools, MSVC, g++), which Rust already needs to link
     on Windows and Linux.
   - **(b) Our own simplifier** in `rol-assets`: edge collapses ordered by **quadric error metrics** (Garland and
@@ -266,7 +277,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     check lints the three platforms from any machine with no SDK, and a C++ build script breaks that for the crate;
     the props of this milestone are small, the algorithm is a classic worth learning, and `meshopt` stays the way
     out (with the lint exception) if the stress scene's meshes need its quality or speed.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (b), but change how the error is defined and size it honestly**. `meshopt`'s problem is real and larger than the draft said: its `build.rs` compiles 21 C++ files unconditionally (meshoptimizer 1.3 vendored, `clusterlod.cpp` included); `cc` 1.13.0 looks for `x86_64-linux-gnu-g++` for Linux from the Mac (read in its source) and falls back to `c++` without MSVC's headers for Windows (inferred, not run); with D2's dev-dependency the client's lint breaks too, so the way out for `meshopt` is leaving `rol-assets` out of the cross-target lint **and** cooking the tests in an `xtask` step (viable, but a process change). **The recorded error**: a quadric error (Garland and Heckbert) is an accumulated distance to the original faces' *planes*, not a bound on the distance to the *surface*, so the criterion "the stated error bounds the distance to level 0's surface" would fail or need an arbitrary slack; the cooker should **measure** each level's error after simplifying (a two-way Hausdorff distance by sampling, brute force at 1 000 to 3 000 triangles) and record that: the test is exact by construction, D11's selection trusts a real number, and swapping in `meshopt` for milestone 10 changes neither the format nor the selection. **Collapses onto existing vertices** (half-edge collapses, no new optimal position) are part of the decision, since "one vertex buffer and an index range per level" needs them. **Size**: position-only quadrics with locked borders and UV seams (welded by position for topology), the link condition, a flipped-normal check and a priority queue with lazy invalidation is about 500 to 800 lines with tests, not "a few hundred": the milestone's largest technical risk. Reopen `meshopt` against our own for milestone 10's HLOD (a cell's props merged, tens of thousands of triangles, "sloppy" simplification), where meshoptimizer's quality and speed pay, knowing the tie with the lint.
   - **Owner's choice**: pending.
 - **D5. The cooked vertex and material: normal maps or not** [open] (PLAN 5: "normal maps and the material model,
   before milestone 9: for props, having normal maps changes the cooked vertex format (tangents, MikkTSpace in the
@@ -284,13 +295,14 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     code in the cooker and the shader, nothing to gain at this milestone's sizes.
   - **Recommendation: (a)**: the art style is undecided (PLAN 5: before milestone 15), the test props are generated
     with flat colors, and because cooked data is a cache, adding tangents later is a format version and a re-cook.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a)**: undefined art and flat-colored props, so normal maps gain nothing now, and cooked data being a cache keeps the change cheap later. To keep it cheap, the cooked mesh's header should carry a vertex layout identifier and the index width (D19, raised by the expert), so tangents, vertex colors or quantization become a new version and a re-cook. For a stylized look, vertex colors (`COLOR_0`) are a likelier need than normal maps; left for when the art is decided.
   - **Owner's choice**: pending.
 - **D6. Cooked textures: container and block compression** [open] (PLAN 5: "GPU-compressed texture formats and their
   container, milestone 9, leaning: BC7 for colors (sRGB), BC5 for normal maps, BC4 for masks (never heights), encoded
   offline by the cooker, in KTX2 or a container of our own"; milestone 4, D8: `TextureData` already carries a format
   and the upload works in blocks). The textures today are 256 x 256 (about 0.33 MiB each with mipmaps as RGBA8; BC7
-  is 1 byte per texel, a quarter); the scene has 7. wgpu's `TEXTURE_COMPRESSION_BC` feature covers BC1 to BC7 and is
+  is 1 byte per texel, a quarter); `assets/textures/` holds 6 PNG files (the grass layer reuses `ground.png`; the
+  built-in white texture is made in code; corrected by the expert review, the first draft said 7). wgpu's `TEXTURE_COMPRESSION_BC` feature covers BC1 to BC7 and is
   reported by Metal on every Apple Silicon Mac, DX12 and Vulkan on desktop GPUs (to be confirmed per adapter at
   startup, CONVENTIONS 7).
   - **(a) Our own container, BC-encoded now**: BC7 (sRGB) for colors and BC4/BC5 for masks and normal maps where
@@ -299,7 +311,9 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     Intel's ISPC kernels, pure Rust) whose only dependency is `bytemuck` (in the lock): 1 new crate (its GPU path
     needs `wgpu` 30, which stays off). Sides must be multiples of 4 (mips below 4 x 4 padded or stored raw). The
     client checks the adapter's feature and needs a path when it is missing (the cooker writes an RGBA8 copy too, or
-    the client decodes BC on the CPU, another dependency such as `bcdec_rs` 0.2.1).
+    the client decodes BC on the CPU: `block_compression` itself has a CPU decoder, `decode::decompress_blocks_as_rgba8`,
+    under the same features, which would bring the encoder's crate into the client; corrected by the expert review,
+    the first draft named another dependency).
   - **(b) Our own container now, RGBA8 texels only, block compression later**: the container is built with a format
     field and per-level storage, so BC is a format value and a re-cook away; the cooker builds the mipmaps, the client
     stops decoding PNG; nothing new to depend on; the memory gain waits for textures large enough to matter
@@ -312,7 +326,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
   - **Recommendation: (b)**: the container and per-level storage are what later milestones build on; BC's gain is
     a memory budget that today's 256 x 256 textures do not stress, and it brings a dependency and a fallback path
     for adapters without the feature; milestone 10 (foliage, alpha coverage, the stress scene) is where it pays.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (b), if item 6 stays in this milestone (see D16)**: our own container with per-level storage is what matters; BC pays only with larger textures. Two adjustments: (1) **store the levels smallest first**, KTX2's order (checked in its specification: "smallest first ... display a low resolution image quickly"), so mip streaming reads one contiguous prefix; (2) the fallback argument nearly disappears: in wgpu-hal 31 `format_bc` is true on every macOS for Metal, always on DX12, and on Vulkan follows `textureCompressionBC`, which every desktop GPU has; requiring `TEXTURE_COMPRESSION_BC` at device creation, with a clear error if missing, is the usual desktop choice and removes the fallback, so when BC comes its real cost is one dependency in the cooker and the encoding time. KTX2 does not pay for itself: no supercompression and no tool that needs it.
   - **Owner's choice**: pending.
 - **D7. Where the first props come from** [open] (content; `assets/README.md`: "Content is original; no third-party
   or ROSE assets"; PLAN 2: "original content"; PLAN 5: "art style and source of assets, before milestone 15,
@@ -330,7 +344,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     on the art style (before milestone 15) and on the owner's time.
   - **Recommendation: (a)**, with (c) open at any time through the same path (a `.glb` from Blender is cooked the
     same way).
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a), with a mandatory condition**: the test "the committed `.glb` equals the generator's output" passes on the three platforms only if the generator uses correctly rounded operations only (+, -, x, /, sqrt), milestone 5's rule for the terrain PNGs; `sin` and `cos` come from each platform's libm and may differ in the last bit, changing the `.glb` bytes on Windows and Linux. Avoid trigonometry: spheres by subdividing an icosahedron and normalizing (sqrt only), trunk rings by bisecting normalized points, displacement by the existing value noise. Write with `gltf-json`'s types and `serde_json` (already in D3), whose output is deterministic. Author the bases below the origin (trunk roots, a buried rock): see D20.
   - **Owner's choice**: pending.
 - **D8. Which props go where, and how many** [open] (game design: DESIGN 3 leaves biomes open; PLAN 3: "vegetation,
   rocks and details scattered automatically by biome, slope and altitude rules ... the rules are versioned data, and
@@ -348,7 +362,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     culling or LOD at scale to see.
   - **Recommendation: (a)**, values tuned with the owner in the window; enough props to stress the culling and LOD
     at the ring's scale, which is this milestone's point.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a), with two adjustments**: (1) **one grid for every kind, or exclusion between kinds**: with an independent jittered grid per kind a rock can land inside a trunk; one grid with one candidate per square, its kind drawn by weights and the rules, is still a function of world positions only; (2) **only correctly rounded operations in the scatter**, as in the terrain generator: invisible today, but in milestone 14 the server has collision and A* with props, and if it ever cooks its own cells it must get the client's positions; nearly free now, expensive to fix later. Numbers checked: 65 per ha x 6.55 ha is about 426 per cell, about 7 700 in 18 cells; the real density is lower, since the rules exclude areas; the values are data, tuned with the owner.
   - **Owner's choice**: pending.
 - **D9. Where the props' placement is stored** [open] (milestone 7's note: "adding sections for props and their
   LODs" to the cell format; milestone 7, D3: tagged sections a reader may skip).
@@ -362,7 +376,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
   - **(c) One props file per region**: one read, but every prop of 8 km in memory and no streaming.
   - **Recommendation: (a)**: what the cell format's sections are for; one read per cell; one manifest names every
     key a cell refers to.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a)**: a **cell-local position** (`f32`, exact below the millimeter) and **the y written**, not recomputed, so milestone 19's editor and D20's burying can change it; the kind as a `u16` index into the manifest's table. The cell format's sections a reader may skip (milestone 7) need no version bump to add `PROP`: the stamp is what forces re-cooking (raising it to 2 also works, but is not needed). The manifest has no sections: since it goes to version 2, make it sectioned. Compute each cell's props box at load from the meshes' bounds, never write it in the cell (it would make the cell stale whenever a mesh changes).
   - **Owner's choice**: pending.
 - **D10. How the handles count and free** [open] (milestone 7, D8 (b); PLAN 3: "assets accessed through
   reference-counted handles").
@@ -379,7 +393,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     are ready.
   - **Recommendation: (b) with (i)**: deterministic and testable like the rest of the streamer; (i) never delays
     the ground, and with a few kinds shared by every cell the wait shows once per kind; captures wait anyway.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (b) with (i)**: explicit counts are deterministic and testable like milestone 7's explicit cell removal; an `Arc` with a drop queue hides who holds an asset. Details the spec should fix: one acquire per (cell, prop kind), not per prop; acquire **when the cell's data arrives from the loader** (so the assets start loading early), not when the cell is placed under the cap of one per frame; a discarded or unloaded cell releases; a count of zero frees in the prepare phase now, but the table should let "zero = evictable" become an LRU under a budget in milestone 10, against thrashing at the ring's edge; asset jobs read bytes through an **`AssetSource` trait**, the mirror of `CellSource`, so milestone 24's packages do not touch the table (small, fits this milestone).
   - **Owner's choice**: pending.
 - **D11. Choosing a prop's level, switching and draw distance** [open] (PLAN 1: "detailed objects up to ~500 m").
   With the 45° vertical field of view, a 720-pixel-tall image shows about 870 pixels per meter at 1 m, so an error
@@ -398,7 +412,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     a pop under a pixel of error is invisible by construction, so the cross-fade can wait for milestone 10, where
     alpha-to-coverage arrives with foliage; a per-kind distance keeps small props from costing draws where they
     cover a pixel. The pop at the ring's edge stays until milestone 10's HLOD, watched in the `[owner]` check.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a), change (i) to switching without hysteresis, keep (2)**. (a): the error in pixels from the **eye**, with the distance to the bounding sphere, not to the center. Against (i): hysteresis needs state per prop (its previous level), contradicting scope item 12 ("the selection depends only on the view and what is loaded"), taking away the selection's being a pure function, and complicating milestone 10's GPU selection (a stateless compute shader ports directly); the draft's own argument ("a pop under a pixel of error is invisible by construction") makes it unnecessary. It recommends a stateless selection, and hysteresis only if the owner sees flicker in the `[owner]` check. (2): right, the distance per kind as data; an equivalent alternative is a cut by size on screen (projected radius under N pixels), which adapts to the window. Note for milestone 11: the LOD is selected once per frame from the main view and reused by the shadow pass.
   - **Owner's choice**: pending.
 - **D12. Drawing and culling props; binding their materials** [open] (PLAN 3: "culling by frustum on the CPU first,
   on the GPU later; instanced draws"; PLAN 5: "how materials are bound for GPU-driven rendering, milestones 9 and 10:
@@ -415,7 +429,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
   - **Recommendation: (a)**: per-prop levels and culling, the CPU cost measured against the frame (milestone 8's
     selection runs a few hundred nodes); binding stays per material until milestone 10 decides arrays or bindless
     with GPU culling.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a)**: the expected cost is small (a few thousand boxes after the per-cell cut; 8 000 instances x 32 B is 256 KiB per frame, trivial). The instance: position relative to the render origin, yaw, scale and a level or tint field; it must be rewritten every frame anyway because of the render origin. Groups can use `first_instance` ranges (Metal on Apple Silicon has `base_vertex_first_instance` in wgpu-hal 31; a vertex buffer offset also works). It recommends **moving the cube and the capsule to the same path**: one mesh path, one shader, fog and `L` in one place. (c) waits for milestone 10, as the draft says.
   - **Owner's choice**: pending.
 - **D13. ECS for the client's scene** [open] (PLAN 5: "when the scene grows (milestones 9, 10 or 15), only if it
   measurably helps; standalone `bevy_ecs` or `hecs`").
@@ -424,7 +438,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
   - **(b) An ECS now** (`hecs` or `bevy_ecs`): a new dependency for data that is static per cell and processed in one
     pass, which arrays already serve.
   - **Recommendation: (a)**, revisited with milestone 15's characters and mirrors.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (a)**: static data per cell processed in one pass is the ideal case for plain arrays; revisit at milestone 15.
   - **Owner's choice**: pending.
 - **D14. Names for the glossary** [open] (CONVENTIONS 1 and 14: a new game concept enters the glossary first).
   - **Proposed**: **prop** (`Prop`): "a static object placed in the world (a rock, a tree), an instance of a prop
@@ -432,7 +446,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     instance of: its cooked mesh and materials, named by its asset key". The cooker, the LOD chain and handles are
     technical terms explained in the PLAN, not game vocabulary.
   - **Recommendation**: the two terms as proposed (the owner may rename them).
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep**: "prop" and "prop kind" are concepts the server will know (collision and A* in milestone 14), so they belong in the glossary; scatter rules are a technical term of the plan.
   - **Owner's choice**: pending.
 - **D15. `cargo-deny`** [open] (PLAN 5: "`cargo-deny` (dependency licenses, banned crates, security advisories),
   when assets and the server arrive: an external tool, to be discussed"). With the recommendations this milestone
@@ -444,7 +458,7 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
     licenses of this milestone's crates checked by hand in the pull request.
   - **Recommendation: (b)**: the question's own trigger is "assets **and** the server"; the server's dependency
     tree is the large one.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **keep (b)**: a "when installed" step inside `cargo xtask check` would make the gate depend on the machine, against a single gate. Licenses of this chain checked in the downloaded `Cargo.toml` files: MIT OR Apache-2.0 for `gltf`, `gltf-derive`, `lazy_static`, `serde_json`, `itoa`, `meshopt`; MIT for `inflections`, `zmij`, `float-cmp`, `block_compression`.
   - **Owner's choice**: pending.
 - **D16. Trimming the scope** [open]. Thirteen scope items: two crates, a cooker program with the region moved into
   it, a glTF reader, a simplifier, the first props, cooked textures, a cell format version, handles, props loaded with
@@ -458,7 +472,52 @@ questions due at this milestone are D1, D4, D5, D6, D12 (binding) and D13.
   - **Recommendation: (a)**: with the recommendations above (no compression, no normal maps, our own container) the
     textures' part is small, and it is what lets `png` leave the client; the stopping rule keeps (b) available if the
     props run long.
-  - **Expert view**: pending.
+  - **Expert view** (`game-architect`, 2026-12-24): **change to (b), moving item 6 out of this milestone**: with D7 (a) the props are flat-colored and **need no texture**, so item 6 serves only the scene's 6 textures and changes no visible pixel; the milestone already has two crates, a cooker, the generator's move, a glTF reader, our own simplifier (the largest risk), a format version, handles, asset jobs, an instanced pipeline, culling and LOD, more than milestone 8; and cooked textures belong with what follows them (BC, mipmaps preserving alpha coverage, per-level storage for streaming). Where: the first item of milestone 10, or a small milestone of its own ("cooked and compressed textures") before it, which the owner decides (a new milestone renumbers the roadmap). If the owner keeps (a), the stopping rule needs a checkable trigger (for example "when step 4 is done"): "if the steps overrun" does not say against what. **Build order**: swap steps 4 and 5, since step 4 would draw about 8 000 props through the old path (a uniform and a draw per object): (1) the crates and the cooker writing the region; (2) one glTF prop at a fixed spot, already through the instanced pipeline (the cube and the capsule moved to it); (3) the scatter, loading with the cells, the handles, culling and the overlay's numbers (the milestone's visible result); (4) the LOD chain with its selection and `L`; (5) the textures, if they stay. The simplifier is pure and testable without a GPU, so it can be written early alongside and wired in at step 4.
+  - **Owner's choice**: pending.
+
+- **D17. Who owns the test region's description once the generator moves** [open] (raised by the expert review;
+  scope item 2). The generator imports `crate::scene::TerrainDescription`, `crate::render::terrain::LAYER_COUNT` and
+  the layers' keys from `scene` (`app/generated_terrain.rs`, `app/generated_textures.rs`), and the client cannot
+  depend on `rol-assets` (D1, D2).
+  - **(a) The cooker owns it**, and the manifest (version 2) carries what the client needs: the layers' keys (it
+    already does), their repeat lengths, the horizon map's stride and the prop table (D9). The client reads the
+    region's description from the manifest instead of a constant.
+  - **(b) Duplicated constants** in the client and the cooker, with a test that they are equal.
+  - **Recommendation: (a)**: one owner, the client a reader of data, as CONVENTIONS 4 wants; a test of equal
+    constants only notices a divergence after it is written twice.
+  - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**.
+  - **Owner's choice**: pending.
+- **D18. Meshes with several materials (submeshes)** [open] (raised by the expert review; scope items 3, 4, 10). A
+  tree has a trunk and a crown of different materials; the spec groups draws by (mesh, level, material) but does not
+  say how a cooked mesh holds several glTF primitives.
+  - **(a) One vertex buffer per mesh, an index range per (level, submesh) and a material key per submesh**; all
+    submeshes simplified together, with the border between materials locked like a seam; a draw group is (mesh,
+    level, submesh).
+  - **(b) One cooked mesh per glTF primitive**, a prop kind listing several meshes: simpler files, but the
+    simplifier cannot see across the border between materials, which may open gaps there, and more draws per prop.
+  - **Recommendation: (a)**, for the reasons the expert gives.
+  - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**.
+  - **Owner's choice**: pending.
+- **D19. The cooked mesh's index width and vertex layout** [open] (raised by the expert review; D5). Today `MeshData`
+  has `u16` indices only; milestone 10's HLOD merges a cell's props and goes past 65 536 vertices.
+  - **(a) A field in the cooked mesh's header for the index width (`u16` or `u32`) and one for the vertex layout**,
+    the cooker choosing `u16` when it fits: almost free now, and tangents, vertex colors or quantization (D5) become a
+    layout value and a re-cook.
+  - **(b) `u16` and one layout only**, a new format version when milestone 10 needs more.
+  - **Recommendation: (a)**: two header fields now spare a format change in the next milestone.
+  - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**.
+  - **Owner's choice**: pending.
+- **D20. How a prop sits on a slope** [open] (raised by the expert review; scope item 7; the criterion "a pixel just
+  below a prop's base shows terrain"). With the prop's origin at `height(x, z)`, a rock of 1 m radius on a 45° slope
+  floats about 70 cm to 1 m on its downhill side.
+  - **(a) Bases authored below the origin**, with a burying depth per kind as data (D7's generator models trunk roots
+    and buried rocks).
+  - **(b) y at the lowest height under the prop's footprint**, computed when cooking.
+  - **(c) Aligned to the ground's normal** (rocks only).
+  - **Recommendation: (a)**, with (b) for rocks only if they still float, as the expert says; (c) tilts trees, which
+    grow upright.
+  - **Expert view** (`game-architect`, 2026-12-24): raised it; recommends **(a)**, with (b) only for rocks if they
+    still float.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -496,13 +555,16 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   a node's transform is applied; a missing normal, a non-triangle primitive, a JPEG image and a mesh too large for its
   index type are refused naming the file; skipped features are logged. `[check: gltf import tests]`
 - The LOD chain (D4): each level has fewer triangles than the one before (about the ratio set), down to the floor;
-  its stated error bounds the distance of its vertices from level 0's surface (measured on the test props and on
-  simple shapes: a subdivided plane simplifies to two triangles with error 0, a sphere's error grows level by level);
+  each level's recorded error is at least the distance between its surface and level 0's, measured by sampling in
+  both directions (on the test props and on simple shapes: a subdivided plane simplifies to two triangles with error
+  0, a sphere's error grows level by level; a quadric error is not such a bound by itself, so how the recorded error is
+  obtained is D4's: expert review);
   borders of open surfaces and UV seams stay in place; triangles keep their winding; the same mesh gives the same
   bytes twice. `[check: simplifier tests]`
-- Cooking (D2): the cooked region's cells and horizon map are byte for byte what milestone 8's generator wrote, plus
-  the props section; the same sources give the same bytes; only stale outputs are cooked again (a changed source, a
-  new cooker version); the client fails its startup naming the cook command when a cooked file is missing or of
+- Cooking (D2): the cooked cells' heights and splat payloads and the horizon map's are byte for byte what milestone
+  8's generator wrote (the headers carry a new source stamp, which changes with the scatter rules too: expert review),
+  plus the props section; the same sources give the same bytes; only stale outputs are cooked again (a changed source,
+  new scatter rules, a new cooker version); the client fails its startup naming the cook command when a cooked file is missing or of
   another version. `[check: cooker tests]`
 - The test props (D7): the committed `.glb` files equal the generator's output, and each is listed in
   `assets/README.md`. `[check: generated props tests]`
@@ -548,7 +610,7 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   (missing normal, points or lines, JPEG, too many vertices) naming the file; a skipped animation logged.
 - Simplifier: the triangle ratio per level and the floor; the error bound against level 0 measured by sampling;
   a flat subdivided plane collapsing with error 0; borders and UV seams kept; winding kept; determinism.
-- Cooker: the region's bytes equal milestone 8's (the moved `the_cooked_test_region_decodes_to_the_generator_samples`
+- Cooker: the region's payloads equal milestone 8's (the moved `the_cooked_test_region_decodes_to_the_generator_samples`
   and the horizon map's tests); same sources, same bytes; the up-to-date check by stamps; the client's startup error
   naming the command; the tests cook once per process through the dev-dependency.
 - Generated props: the committed `.glb` files equal the generator's output (and the ignored test that rewrites
@@ -603,16 +665,28 @@ Questions for later milestones and notes for later specs, moved into `docs/PLAN.
 request.
 
 - **Note for milestone 10 (HLOD, impostors, foliage)**: props beyond the loaded ring are not drawn until HLOD; a
-  cell's HLOD can merge its props' coarsest levels (the cooker has them); the props' pop at the ring's edge (D11)
-  ends there; alpha-tested foliage needs mipmaps that preserve alpha coverage (milestone 4's note) and, with 4x MSAA,
-  alpha-to-coverage, which also gives a dithered LOD cross-fade; a memory budget for props' assets; GPU culling of
-  props with indirect draws, and the material binding (texture arrays or bindless) decided there; block compression
-  if D6 deferred it.
+  cell's HLOD can merge its props' coarsest levels (the cooker has them), and lives **outside** the cell's file (a
+  file of its own, or per cluster), since it is used exactly when the cell is not loaded (expert review); the props'
+  pop at the ring's edge (D11) ends there; alpha-tested foliage needs mipmaps that preserve alpha coverage (milestone
+  4's note) and, with 4x MSAA, alpha-to-coverage, which also gives a dithered LOD cross-fade; a memory budget for
+  props' assets, where "a count of zero = evictable" becomes an LRU under that budget (D10, expert review); GPU
+  culling of props with indirect draws, the stateless LOD selection ported to a compute shader (D11), and the
+  material binding (texture arrays or bindless) decided there; `meshopt` against our own simplifier reopened for
+  merging cells, knowing its C++ build script and the cross-target lint (D4, expert review); block compression, with
+  `TEXTURE_COMPRESSION_BC` required at device creation (D6, expert review), and cooked textures if D16 moves them.
+- **Note for milestone 11 (shadows), from the expert review**: the shadow pass reuses the props' LOD selection made
+  for the main view, as the terrain's note already says.
 - **Note for milestone 12 (server)**: the server's cell reader skips the props section (D9), as it skips the splat
-  map; `cargo-deny` with the server's dependencies if D15 (b).
+  map; if it ever cooks its own cells, the positions match the client's because the scatter uses only correctly
+  rounded operations (D8, expert review); `cargo-deny` with the server's dependencies if D15 (b).
 - **Note for milestone 14 (combat, A*)**: props are not obstacles yet; the A* grid may mark the squares under props
-  (trees, rocks) as blocked, and the walking rule may need them too, both read from the props section.
+  (trees, rocks) as blocked, and the walking rule may need them too, both read from the props section; props then
+  need a stable identity (an index per cell; expert review).
 - **Note for milestone 15 (character)**: skinned glTF characters go through the same cooker (D3's reader), with
-  skins and animations it skips today.
+  skins and animations it skips today; vertex colors (`COLOR_0`) may be a likelier need of a stylized look than
+  normal maps (D5, expert review).
 - **Note for milestone 19 (editor)**: the scatter rules (D8) are the seed of the rule-based vegetation; editing a
-  cell re-scatters its props, and a prop moved by hand is a per-cell override the cooker keeps.
+  cell re-scatters its props, which changes their indices, so a prop moved by hand is a per-cell override with a
+  stable identity, not an index (expert review).
+- **Note for milestone 24 (packages), from the expert review**: asset jobs read bytes through an `AssetSource` trait
+  (D10), the seam for packages, as `CellSource` is for cells.
