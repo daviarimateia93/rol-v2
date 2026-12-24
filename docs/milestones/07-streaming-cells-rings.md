@@ -1,6 +1,6 @@
 # Milestone 7: streaming cells in rings
 
-Status: Draft
+Status: Approved (2026-12-24)
 
 ## Goal
 
