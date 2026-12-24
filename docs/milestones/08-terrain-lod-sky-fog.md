@@ -1,6 +1,6 @@
 # Milestone 8: terrain LOD up to the horizon, sky and fog
 
-Status: Draft
+Status: Approved (2026-12-24)
 
 ## Goal
 
