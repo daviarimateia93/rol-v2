@@ -158,6 +158,20 @@ pub enum FormatError {
         cell: CellCoord,
         extent: CellRect,
     },
+    /// A horizon map's header describes no grid, or one too large to hold.
+    BadHorizonGrid {
+        width: u32,
+        depth: u32,
+        squares_per_cell: u32,
+    },
+    /// A horizon map's stride (the cells' samples between two of its samples) is 0.
+    BadStride(u32),
+    /// A horizon map's header disagrees with its region's manifest.
+    HorizonDisagrees {
+        field: &'static str,
+        horizon: String,
+        manifest: String,
+    },
 }
 
 fn tag_text(tag: [u8; 4]) -> String {
@@ -212,7 +226,7 @@ impl fmt::Display for FormatError {
                 found,
             } => write!(
                 f,
-                "the {section} section has {found} bytes, the cell's samples need {expected}"
+                "the {section} section has {found} bytes, its samples need {expected}"
             ),
             Self::MissingSection(section) => write!(f, "the cell has no {section} section"),
             Self::WrongCell { expected, found } => write!(
@@ -254,6 +268,30 @@ impl fmt::Display for FormatError {
                 f,
                 "cell {cell} is outside its region, cells {} to {} (excluded)",
                 extent.min, extent.max
+            ),
+            Self::BadHorizonGrid {
+                width,
+                depth,
+                squares_per_cell,
+            } => write!(
+                f,
+                "a horizon map covers 1 to {} cells per side with 1 to {} squares per cell, \
+                 the header says {width} x {depth} cells of {squares_per_cell} squares",
+                crate::horizon::MAX_CELLS_PER_SIDE,
+                crate::horizon::MAX_SQUARES_PER_CELL
+            ),
+            Self::BadStride(stride) => write!(
+                f,
+                "a horizon map takes every n-th sample of the cells, n at least 1; the header \
+                 says {stride}"
+            ),
+            Self::HorizonDisagrees {
+                field,
+                horizon,
+                manifest,
+            } => write!(
+                f,
+                "the horizon map's {field} is {horizon}, its region's manifest says {manifest}"
             ),
         }
     }
@@ -317,24 +355,28 @@ impl fmt::Display for CellEncodeError {
 impl std::error::Error for CellEncodeError {}
 
 /// Heights in steps must stay within this of 0 so `steps as f32` is exact.
-const EXACT_STEPS: i64 = 1 << 24;
+pub(crate) const EXACT_STEPS: i64 = 1 << 24;
 
 /// Reads little-endian numbers from bytes, naming what is missing when they end.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, at: 0 }
     }
 
-    fn left(&self) -> usize {
+    pub(crate) fn left(&self) -> usize {
         self.bytes.len() - self.at
     }
 
-    fn take(&mut self, count: usize, what: &'static str) -> Result<&'a [u8], FormatError> {
+    pub(crate) fn take(
+        &mut self,
+        count: usize,
+        what: &'static str,
+    ) -> Result<&'a [u8], FormatError> {
         if self.left() < count {
             return Err(FormatError::Truncated {
                 what,
@@ -347,7 +389,10 @@ impl<'a> Reader<'a> {
         Ok(taken)
     }
 
-    fn array<const N: usize>(&mut self, what: &'static str) -> Result<[u8; N], FormatError> {
+    pub(crate) fn array<const N: usize>(
+        &mut self,
+        what: &'static str,
+    ) -> Result<[u8; N], FormatError> {
         let mut array = [0; N];
         array.copy_from_slice(self.take(N, what)?);
         Ok(array)
@@ -357,15 +402,15 @@ impl<'a> Reader<'a> {
         Ok(u16::from_le_bytes(self.array(what)?))
     }
 
-    fn u32(&mut self, what: &'static str) -> Result<u32, FormatError> {
+    pub(crate) fn u32(&mut self, what: &'static str) -> Result<u32, FormatError> {
         Ok(u32::from_le_bytes(self.array(what)?))
     }
 
-    fn i32(&mut self, what: &'static str) -> Result<i32, FormatError> {
+    pub(crate) fn i32(&mut self, what: &'static str) -> Result<i32, FormatError> {
         Ok(i32::from_le_bytes(self.array(what)?))
     }
 
-    fn u64(&mut self, what: &'static str) -> Result<u64, FormatError> {
+    pub(crate) fn u64(&mut self, what: &'static str) -> Result<u64, FormatError> {
         Ok(u64::from_le_bytes(self.array(what)?))
     }
 
@@ -374,7 +419,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The magic tag and the version, checked.
-    fn preamble(
+    pub(crate) fn preamble(
         &mut self,
         magic: &'static [u8; 8],
         what: &'static str,
@@ -688,7 +733,7 @@ impl Cell {
     }
 }
 
-fn write_section(out: &mut Vec<u8>, tag: [u8; 4], payload: &[u8]) {
+pub(crate) fn write_section(out: &mut Vec<u8>, tag: [u8; 4], payload: &[u8]) {
     out.extend_from_slice(&tag);
     let length = u32::try_from(payload.len()).expect("a section is smaller than 4 GiB");
     out.extend_from_slice(&length.to_le_bytes());

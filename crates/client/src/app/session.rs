@@ -17,7 +17,8 @@
 //!    and presents (or reads the image back).
 //!
 //! Before the first frame, [`Session::new`] loads the scene's textures from disk, cooks
-//! the test region if needed and loads the ring of cells around the spawn point, waiting
+//! the test region if needed, reads its horizon map (milestone 8: without it the start
+//! fails, naming its file) and loads the ring of cells around the spawn point, waiting
 //! for them: the only time the window's frame thread may wait for the disk
 //! (docs/CONVENTIONS.md, section 9). From then on the cells stream around the character
 //! (`super::streaming`): the update places the finished cells in the ground (a few per
@@ -38,7 +39,7 @@ use rol_world::{CellLookup, LoadedCells};
 use super::assets::{
     asset_root, cooked_root, load_layers, load_texture, or_fallback, register_materials,
 };
-use super::cooked::{REGION, ensure_region};
+use super::cooked::{REGION, ensure_region, read_horizon_map};
 use super::fixed_step::FixedStep;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
@@ -109,7 +110,8 @@ pub struct Session {
 
 impl Session {
     /// Loads everything before the first frame (see the module's documentation). Fails when
-    /// the region cannot be cooked or the spawn point's cell has no ground (D14).
+    /// the region cannot be cooked, its horizon map cannot be read (milestone 8, D15) or the
+    /// spawn point's cell has no ground (milestone 7, D14).
     pub fn new(
         context: &GpuContext,
         color_format: wgpu::TextureFormat,
@@ -151,6 +153,15 @@ impl Session {
                     keys.len()
                 )
             })?;
+        let horizon =
+            read_horizon_map(&cooked, REGION, &manifest).map_err(|error| error.to_string())?;
+        let (low, high) = horizon.header().height_range();
+        log::info!(
+            "horizon map: {} x {} samples {} m apart, heights {low} to {high} m",
+            horizon.layout().samples_x(),
+            horizon.layout().samples_z(),
+            horizon.layout().spacing(manifest.spacing)
+        );
         let layers = load_layers(&keys, |key| load_texture(&root, key));
         let layers_id = registrar.add_terrain_layers(&layers);
         let grid_id = registrar.add_terrain_grid(&grid_indices(manifest.samples_per_side));

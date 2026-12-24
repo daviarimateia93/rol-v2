@@ -16,13 +16,16 @@ pub const CELL_SIZE: f32 = 256.0;
 pub const SAMPLE_SPACING: f32 = 1.0;
 /// One more than the squares per side: neighbor cells share their edge samples.
 pub const SAMPLES_PER_SIDE: u32 = (CELL_SIZE / SAMPLE_SPACING) as u32 + 1;
-/// The test region (milestone 7, D1 and D2): 8 x 8 cells, indices -4 to 3, centered on the
-/// origin, cell (0, 0)'s corner at the origin. Its size is one constant; the stress scene
-/// can grow it to the target 32 x 32.
+/// The test region (milestone 7, D1 and D2; grown in milestone 8, D11 (a)): 32 x 32 cells,
+/// indices -16 to 15, 8 x 8 km centered on the origin (PLAN 1's target), cell (0, 0)'s
+/// corner at the origin.
 pub const TEST_REGION: RegionGrid = RegionGrid {
-    extent: CellRect::new(CellCoord::new(-4, -4), 8, 8),
+    extent: CellRect::new(CellCoord::new(-16, -16), 32, 32),
     cell_size: CELL_SIZE,
 };
+/// The horizon map takes every 8th sample of the cells (milestone 8, D2 (a)): one every 8 m,
+/// 1 025 x 1 025 samples for the test region.
+pub const HORIZON_STRIDE: u32 = 8;
 
 pub const DIRT_TEXTURE: &str = "textures/terrain-dirt.png";
 pub const ROCK_TEXTURE: &str = "textures/terrain-rock.png";
@@ -72,10 +75,12 @@ pub struct TerrainDescription {
     /// Meters per repeat of each layer's texture. The cell size must be a multiple of
     /// each, so the tiling continues across cells.
     pub repeat_lengths: [f32; LAYER_COUNT],
+    /// The horizon map's stride: it takes every n-th sample of the cells.
+    pub horizon_stride: u32,
 }
 
 impl TerrainDescription {
-    /// The test region of milestone 7.
+    /// The test region of milestones 7 and 8.
     pub const fn test_region() -> Self {
         let mut layers = [""; LAYER_COUNT];
         let mut repeat_lengths = [0.0; LAYER_COUNT];
@@ -88,6 +93,7 @@ impl TerrainDescription {
             region: TEST_REGION,
             layers,
             repeat_lengths,
+            horizon_stride: HORIZON_STRIDE,
         }
     }
 }
@@ -284,17 +290,19 @@ mod tests {
         }
     }
 
-    /// Changed by design (milestone 7): the test cell became the test region, 8 x 8 cells
-    /// of 256 m around the origin.
+    /// Changed by design (milestone 8, D11 (a)): the test region grew from 8 x 8 to 32 x 32
+    /// cells of 256 m around the origin, 8 x 8 km.
     #[test]
-    fn the_test_region_is_8_by_8_cells_of_256_m_around_the_origin() {
+    fn the_test_region_is_32_by_32_cells_of_256_m_around_the_origin() {
         let description = TerrainDescription::test_region();
         assert_eq!(SAMPLES_PER_SIDE, 257);
         assert_eq!(description.region.cell_size, CELL_SIZE);
         assert_eq!(
             description.region.bounds(),
-            (Vec2::splat(-1024.0), Vec2::splat(1024.0))
+            (Vec2::splat(-4096.0), Vec2::splat(4096.0))
         );
+        // the horizon map's stride divides a cell's squares: 32 squares of 8 m per cell
+        assert_eq!((SAMPLES_PER_SIDE - 1) % description.horizon_stride, 0);
         // every repeat length divides the cell size: the tiling continues across cells
         for length in description.repeat_lengths {
             assert_eq!(CELL_SIZE % length, 0.0, "{length}");
