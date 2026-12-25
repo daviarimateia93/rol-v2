@@ -16,6 +16,7 @@ mod chase_tests;
 pub mod cli;
 mod click;
 pub mod cooked;
+pub mod far_props;
 mod fixed_step;
 #[cfg(feature = "profile-with-puffin")]
 mod profiler;

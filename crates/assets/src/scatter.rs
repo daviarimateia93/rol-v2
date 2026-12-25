@@ -52,28 +52,36 @@ const SCALES: (f32, f32) = (0.8, 1.2);
 pub struct KindRule {
     pub name: &'static str,
     pub draw_distance: f32,
+    /// How far its far representation reaches (milestone 10, D10): `None` ends it at its draw
+    /// distance.
+    pub far_distance: Option<f32>,
     pub densities: [f32; SPLAT_CHANNELS],
     pub on_steep_ground: bool,
 }
 
 /// The test region's kinds, in prop table order (a cell's props name them by index). Trees
-/// and rocks are drawn wherever their cell is loaded (the 600 m ring), bushes within 150 m.
+/// and rocks are drawn from their cells within 600 m (the ring), bushes within 150 m; since
+/// milestone 10 trees reach 3 km and rocks 1.5 km from the region's far props (a 5 m tree is
+/// about 1.5 pixels tall at 3 km on 720 lines, a 1.6 m rock about 1 at 1.5 km).
 pub const KINDS: [KindRule; 3] = [
     KindRule {
         name: "rock",
         draw_distance: 600.0,
+        far_distance: Some(1500.0),
         densities: layers(0.0, 20.0, 20.0, 0.0),
         on_steep_ground: true,
     },
     KindRule {
         name: "tree",
         draw_distance: 600.0,
+        far_distance: Some(3000.0),
         densities: layers(15.0, 0.0, 0.0, 5.0),
         on_steep_ground: false,
     },
     KindRule {
         name: "bush",
         draw_distance: 150.0,
+        far_distance: None,
         densities: layers(30.0, 0.0, 0.0, 30.0),
         on_steep_ground: false,
     },
@@ -96,6 +104,7 @@ pub fn prop_table() -> Vec<PropKind> {
         .map(|kind| PropKind {
             name: kind.name.to_owned(),
             draw_distance: kind.draw_distance,
+            far_distance: kind.far_distance,
         })
         .collect()
 }

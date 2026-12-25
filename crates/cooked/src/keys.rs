@@ -28,6 +28,11 @@ pub fn horizon_key(region: &str) -> String {
     format!("{region}/region.horizon")
 }
 
+/// The key of a region's far props (milestone 10): its cells' props drawn far away.
+pub fn far_props_key(region: &str) -> String {
+    format!("{region}/region.farprops")
+}
+
 /// The directory of the props' sources under the asset root, and of their cooked files
 /// under the cooked root.
 pub const PROPS: &str = "props";
@@ -173,7 +178,9 @@ mod tests {
             cooked_texture_key("textures/plain"),
             "textures/plain.texture"
         );
+        assert_eq!(far_props_key(REGION), "region/region.farprops");
         for key in [
+            far_props_key(REGION),
             cooked_texture_key("textures/ground.png"),
             manifest_key(REGION),
             horizon_key(REGION),

@@ -120,7 +120,13 @@ pub fn source() -> u64 {
                 .u32(GENERATOR_VERSION)
                 .u32(SCATTER_RULES_VERSION)
                 .u32(SEED),
-            |hasher, kind| hasher.text(kind.name),
+            // whether it has a far representation too: the far props' file holds its props
+            // (milestone 10)
+            |hasher, kind| {
+                hasher
+                    .text(kind.name)
+                    .u32(u32::from(kind.far_distance.is_some()))
+            },
         )
         .finish()
 }
@@ -153,7 +159,7 @@ mod tests {
     fn the_source_stamp_is_a_stable_hash_of_what_made_the_region() {
         assert_ne!(source(), (1 << 32) | 11);
         assert_eq!(source(), source());
-        let stamp = |rules: u32, kinds: &[&str]| {
+        let stamp = |rules: u32, kinds: &[(&str, bool)]| {
             kinds
                 .iter()
                 .fold(
@@ -162,21 +168,27 @@ mod tests {
                         .u32(GENERATOR_VERSION)
                         .u32(rules)
                         .u32(SEED),
-                    |hasher, kind| hasher.text(kind),
+                    |hasher, &(kind, far)| hasher.text(kind).u32(u32::from(far)),
                 )
                 .finish()
         };
-        assert_eq!(
-            source(),
-            stamp(SCATTER_RULES_VERSION, &["rock", "tree", "bush"])
-        );
+        let kinds = [("rock", true), ("tree", true), ("bush", false)];
+        assert_eq!(source(), stamp(SCATTER_RULES_VERSION, &kinds));
+        assert_ne!(source(), stamp(SCATTER_RULES_VERSION + 1, &kinds));
         assert_ne!(
             source(),
-            stamp(SCATTER_RULES_VERSION + 1, &["rock", "tree", "bush"])
+            stamp(
+                SCATTER_RULES_VERSION,
+                &[("tree", true), ("rock", true), ("bush", false)]
+            )
         );
+        // milestone 10: which kinds have a far representation is part of it
         assert_ne!(
             source(),
-            stamp(SCATTER_RULES_VERSION, &["tree", "rock", "bush"])
+            stamp(
+                SCATTER_RULES_VERSION,
+                &[("rock", true), ("tree", true), ("bush", true)]
+            )
         );
     }
 }

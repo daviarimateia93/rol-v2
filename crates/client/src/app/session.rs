@@ -45,7 +45,9 @@ use super::props::CookedFiles;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
 };
-use crate::debug::stats::{CellStats, FrameReport, FrameTimes, PropOverlay, write_overlay};
+use crate::debug::stats::{
+    CellStats, FarOverlay, FrameReport, FrameTimes, PropOverlay, write_overlay,
+};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::{
     DrawCounts, GpuContext, MemoryUsage, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame,
@@ -53,9 +55,10 @@ use crate::render::{
 };
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
+use crate::scene::far_props::{FarKind, FarSelection, FarStats};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{
-    PropCell, PropKindDrawn, PropStats, PropView, pixels_per_meter, select_props,
+    HandedOver, PropCell, PropKindDrawn, PropStats, PropView, pixels_per_meter, select_props,
 };
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
 use crate::scene::{Cameras, Character, Scene, TerrainDescription};
@@ -106,6 +109,12 @@ pub struct Session {
     /// What the props' selection did last frame, shown in the overlay (the statistics shown
     /// are the latest known).
     prop_stats: PropStats,
+    /// The region's far props, registered (milestone 10), and the frame's selection of them:
+    /// the props the near path handed over, what was drawn.
+    far_kinds: Vec<FarKind>,
+    far: FarSelection,
+    handed_over: Vec<HandedOver>,
+    far_stats: FarStats,
     /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
     /// milestone 9, scope item 11): the kind, where, at which level.
     fixed_props: Vec<(PropKindDrawn, Mat4, u32)>,
@@ -225,9 +234,9 @@ impl Session {
             root: cooked.clone(),
         });
         let source = Arc::new(CookedCells {
-            root: cooked,
+            root: cooked.clone(),
             region: REGION.to_owned(),
-            manifest,
+            manifest: manifest.clone(),
             repeat_lengths: terrain.repeat_lengths,
         });
         let names = prop_kinds.iter().map(|kind| kind.name.clone()).collect();
@@ -238,6 +247,13 @@ impl Session {
             layers_id,
         )
         .with_prop_kinds(prop_kinds);
+        // the far props (milestone 10): read, registered once, and their kinds held for good
+        let far = super::far_props::read_far_props(&cooked, REGION, &manifest)
+            .map_err(|error| error.to_string())?;
+        let far_kinds = super::far_props::register_far_props(&far, &manifest, &mut registrar);
+        for kind in &far_kinds {
+            streamer.hold_prop_kind(kind.kind);
+        }
         scene.ground = LoadedCells::new(grid);
         streamer.load_ring_now(start, &mut scene.ground, &mut registrar);
         scene.character = Character::spawn_at(&scene.ground, start).ok_or_else(|| {
@@ -265,6 +281,10 @@ impl Session {
             meshes: MeshBatchBuilder::default(),
             fixed_props: Vec::new(),
             prop_stats: PropStats::default(),
+            far_kinds,
+            far: FarSelection::default(),
+            handed_over: Vec::new(),
+            far_stats: FarStats::default(),
             cursor: None,
             pointed: None,
             image_size: Vec2::new(width as f32, height as f32),
@@ -461,6 +481,12 @@ impl Session {
             lod_levels: LEVELS,
             lod_tinted: self.show_lod,
         });
+        self.report.far = Some(FarOverlay {
+            drawn: self.far_stats.drawn,
+            cells: self.far_stats.cells,
+            culled: self.far_stats.culled,
+            bytes: memory.far_props,
+        });
         self.report.props = Some(PropOverlay {
             per_level: self.prop_stats.per_level,
             culled: self.prop_stats.culled,
@@ -516,30 +542,64 @@ impl Session {
         }
         self.meshes.push_instance(&self.scene.character.instance());
         for (kind, model, level) in &self.fixed_props {
-            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO);
+            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO, 1.0);
         }
-        // the props of the loaded cells: culled, each at its level of detail (milestone 9)
+        // the props of the loaded cells: culled, each at its level of detail (milestone 9),
+        // those beyond their near distance handed over to the far props (milestone 10)
+        let prop_view = PropView {
+            frustum: &frustum,
+            eye: viewpoint.eye,
+            pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
+        };
+        let grid = *self.scene.ground.grid();
         let props = if self.show_props {
             let streamer = &self.streamer;
             select_props(
-                streamer.cell_props().map(|cell| PropCell {
-                    corner: cell.corner,
-                    props: &cell.placements,
-                    bounds: cell.bounds,
+                streamer.cell_props().filter_map(|cell| {
+                    let center = cell.corner + glam::Vec2::splat(grid.cell_size / 2.0);
+                    let coord = grid.cell_of(center.x, center.y)?;
+                    Some(PropCell {
+                        index: super::far_props::region_index(&grid, coord)?,
+                        corner: cell.corner,
+                        props: &cell.placements,
+                        bounds: cell.bounds,
+                    })
                 }),
                 |kind| streamer.prop_kind(kind),
-                &PropView {
-                    frustum: &frustum,
-                    eye: viewpoint.eye,
-                    pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
-                },
+                &prop_view,
                 self.show_lod,
                 &mut self.meshes,
+                &mut self.handed_over,
             )
         } else {
+            self.handed_over.clear();
             PropStats::default()
         };
         self.prop_stats = props;
+        // the far props (milestone 10): the cells not drawn from their own props, and what
+        // the near path handed over
+        self.far_stats = if self.show_props {
+            let streamer = &self.streamer;
+            let near_drawn: std::collections::BTreeSet<usize> = streamer
+                .cell_props()
+                .filter(|cell| cell.bounds.is_some())
+                .filter_map(|cell| {
+                    let center = cell.corner + glam::Vec2::splat(grid.cell_size / 2.0);
+                    super::far_props::region_index(&grid, grid.cell_of(center.x, center.y)?)
+                })
+                .collect();
+            self.far.select(
+                &self.far_kinds,
+                |kind| streamer.prop_kind(kind),
+                |cell| near_drawn.contains(&cell),
+                &self.handed_over,
+                &prop_view,
+                self.show_lod,
+            )
+        } else {
+            self.far
+                .select(&[], |_| None, |_| false, &[], &prop_view, false)
+        };
         self.meshes.finish();
         self.renderer.prepare(
             device,
@@ -556,6 +616,7 @@ impl Session {
                     tint_lod: self.show_lod,
                 },
                 meshes: self.meshes.batch(),
+                far: self.far.frame(),
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,

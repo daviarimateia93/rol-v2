@@ -1,7 +1,9 @@
 //! Writing the cooked region (moved from the client's `app::cooked` in milestone 9, scope
-//! item 2): the region's manifest, one file per cell (`rol_world::format`) and the region's
-//! horizon map (`rol_world::horizon`), under the cooked root (`target/cooked/`: ignored by
-//! git, cloned into every worktree, cleaned by `cargo clean`).
+//! item 2): the region's manifest, one file per cell (`rol_world::format`), the region's
+//! horizon map (`rol_world::horizon`) and, since milestone 10, its far props
+//! (`rol_cooked::far_props`: each cell's props of the kinds drawn far away, taken from the
+//! cells as they are generated, like the horizon map's contributions), under the cooked root
+//! (`target/cooked/`: ignored by git, cloned into every worktree, cleaned by `cargo clean`).
 //!
 //! - **Only what is stale is cooked again**: a cell or the horizon map is current when its
 //!   header agrees with the manifest (the same source stamp, milestone 8's D11 (i)). Its
@@ -27,7 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use rol_cooked::keys::{cell_key, horizon_key, manifest_key, resolve};
+use rol_cooked::keys::{cell_key, far_props_key, horizon_key, manifest_key, resolve};
+use rol_cooked::{FarCell, FarProp, FarProps};
 use rol_world::format::CELL_HEADER_SIZE;
 use rol_world::horizon::HORIZON_HEADER_SIZE;
 use rol_world::{
@@ -130,8 +133,50 @@ fn horizon_is_current(path: &Path, manifest: &RegionManifest, layout: HorizonLay
         .is_some_and(|header| header.layout == layout && manifest.check_horizon(&header).is_ok())
 }
 
+/// Whether the far props at `path` are up to date: their stamp is the manifest's (the whole
+/// file is read: a stamp alone could hide a damaged file the client would refuse).
+fn far_props_are_current(path: &Path, manifest: &RegionManifest) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| FarProps::decode(&bytes).ok())
+        .is_some_and(|far| far.source == manifest.source)
+}
+
+/// A cell's far props (milestone 10): its props of the kinds with a far representation in
+/// `manifest`'s table, with their very values, grouped by kind (in the table's order, each
+/// kind's props in the cell's order).
+pub fn far_cell(manifest: &RegionManifest, cell: CellCoord, props: &[rol_world::Prop]) -> FarCell {
+    let mut far: Vec<FarProp> = props
+        .iter()
+        .filter(|prop| {
+            manifest
+                .prop_kinds
+                .get(usize::from(prop.kind))
+                .is_some_and(|kind| kind.far_distance.is_some())
+        })
+        .map(|prop| FarProp {
+            kind: prop.kind,
+            position: prop.position,
+            yaw: prop.yaw,
+            scale: prop.scale,
+        })
+        .collect();
+    // stable: a kind's props keep the cell's order
+    far.sort_by_key(|prop| prop.kind);
+    FarCell {
+        x: cell.x,
+        z: cell.z,
+        props: far,
+    }
+}
+
+/// What generating cells gives back besides their files: their horizon map contributions
+/// and their far props, when asked for.
+type CellResults = (Vec<HorizonContribution>, Vec<FarCell>);
+
 /// Generates `cells` on all the machine's cores, writing the files of those `write` says,
-/// and returns their horizon map contributions when `layout` is given.
+/// and returns their horizon map contributions when `layout` is given and their far props
+/// when `far` is true.
 fn cook_cells(
     root: &Path,
     region: &str,
@@ -139,19 +184,27 @@ fn cook_cells(
     cells: &[CellCoord],
     write: impl Fn(CellCoord) -> bool + Sync,
     layout: Option<HorizonLayout>,
-) -> Result<Vec<HorizonContribution>, CookError> {
+    far: bool,
+) -> Result<CellResults, CookError> {
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .clamp(1, cells.len().max(1));
-    let work = || -> Result<Vec<HorizonContribution>, CookError> {
-        let mut contributions = Vec::new();
+    let work = || -> Result<CellResults, CookError> {
+        let (mut contributions, mut far_cells) = (Vec::new(), Vec::new());
         while let Some(&cell) = cells.get(next.fetch_add(1, Ordering::Relaxed)) {
             let generated = generate_cell(cell);
             if let Some(props) = generated.props() {
                 manifest.check_props(props).map_err(|error| {
                     cook_error("cell", &cell_key(region, cell.x, cell.z), None, error)
                 })?;
+            }
+            if far {
+                far_cells.push(far_cell(
+                    manifest,
+                    cell,
+                    generated.props().unwrap_or_default(),
+                ));
             }
             if write(cell) {
                 let key = cell_key(region, cell.x, cell.z);
@@ -167,15 +220,19 @@ fn cook_cells(
                 contributions.push(contribution);
             }
         }
-        Ok(contributions)
+        Ok((contributions, far_cells))
     };
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        let mut contributions = Vec::with_capacity(cells.len());
+        let (mut contributions, mut far_cells) = (Vec::with_capacity(cells.len()), Vec::new());
         for worker in workers {
-            contributions.extend(worker.join().expect("the generator does not panic")?);
+            let (more, far) = worker.join().expect("the generator does not panic")?;
+            contributions.extend(more);
+            far_cells.extend(far);
         }
-        Ok(contributions)
+        // the region's order, row by row, whatever thread made each cell
+        far_cells.sort_by_key(|cell| (cell.z, cell.x));
+        Ok((contributions, far_cells))
     })
 }
 
@@ -186,6 +243,8 @@ pub struct Cooked {
     /// The cells written again.
     pub cells: usize,
     pub horizon: bool,
+    /// Whether the far props were written again (milestone 10).
+    pub far_props: bool,
 }
 
 /// Cooks the region `description` describes under `root`, in the directory `region`:
@@ -235,8 +294,12 @@ pub fn cook_region(
         }
     }
     let horizon_stale = force || !horizon_is_current(&horizon_path, &manifest, layout);
-    // the horizon map needs every cell's contribution: all generated again, in memory
-    let cells: Vec<CellCoord> = if horizon_stale {
+    let far_key = far_props_key(region);
+    let far_path =
+        resolve(root, &far_key).map_err(|error| cook_error("far props", &far_key, None, error))?;
+    let far_stale = force || !far_props_are_current(&far_path, &manifest);
+    // the horizon map and the far props need every cell: all generated again, in memory
+    let cells: Vec<CellCoord> = if horizon_stale || far_stale {
         manifest.extent.cells().collect()
     } else {
         stale.iter().copied().collect()
@@ -245,19 +308,29 @@ pub fn cook_region(
         manifest,
         cells: stale.len(),
         horizon: horizon_stale,
+        far_props: far_stale,
     };
     if cells.is_empty() {
         return Ok(done(manifest));
     }
     let started = Instant::now();
-    let contributions = cook_cells(
+    let (contributions, far_cells) = cook_cells(
         root,
         region,
         &manifest,
         &cells,
         |cell| stale.contains(&cell),
         horizon_stale.then_some(layout),
+        far_stale,
     )?;
+    if far_stale {
+        let far = FarProps {
+            source: manifest.source,
+            cells: far_cells,
+        };
+        write_atomically(&far_path, &far.encode())
+            .map_err(|error| cook_error("far props", &far_key, Some(&far_path), error))?;
+    }
     if horizon_stale {
         let mut builder = HorizonBuilder::new(layout, manifest.step, manifest.source);
         let built = contributions
@@ -269,13 +342,14 @@ pub fn cook_region(
             .map_err(|error| cook_error("horizon map", &horizon, Some(&horizon_path), error))?;
     }
     log::info!(
-        "cooked {} cell(s){} of the region in {} in {:.2} s",
+        "cooked {} cell(s){}{} of the region in {} in {:.2} s",
         stale.len(),
         if horizon_stale {
-            " and the horizon map"
+            ", the horizon map"
         } else {
             ""
         },
+        if far_stale { ", the far props" } else { "" },
         path.parent()
             .map_or_else(|| root.display().to_string(), |p| p.display().to_string()),
         started.elapsed().as_secs_f64()
@@ -461,6 +535,88 @@ pub(crate) mod tests {
             let bytes = |root: &Path| std::fs::read(path(root, &key)).expect("a file");
             assert!(bytes(&a) == bytes(&b), "{key} differs");
         }
+    }
+
+    /// `[check: far props tests]` (milestone 10): the far props hold every cell of the region,
+    /// in the region's order, each with exactly its props of the kinds that have a far
+    /// representation, with the very values of its `PROP` section, grouped by kind: a cell
+    /// cooked alone gives the same records. Stale or missing far props are written again.
+    #[test]
+    fn the_far_props_hold_each_cells_far_kinds_as_its_props_say() {
+        let root = scratch_dir("far-props");
+        let description = small_region();
+        let cooked = cook_region(&root, REGION, &description, false).expect("cooks");
+        assert!(cooked.far_props);
+        let manifest = cooked.manifest;
+        let far_path = path(&root, &far_props_key(REGION));
+        let far = FarProps::decode(&std::fs::read(&far_path).expect("a file")).expect("valid");
+        assert_eq!(far.source, manifest.source);
+        let cells: Vec<CellCoord> = manifest.extent.cells().collect();
+        assert_eq!(
+            far.cells
+                .iter()
+                .map(|cell| CellCoord::new(cell.x, cell.z))
+                .collect::<Vec<_>>(),
+            cells
+        );
+        let far_kinds: Vec<bool> = manifest
+            .prop_kinds
+            .iter()
+            .map(|kind| kind.far_distance.is_some())
+            .collect();
+        assert!(far_kinds.contains(&true) && far_kinds.contains(&false));
+        let mut held = 0;
+        for (cell, far_cell) in cells.iter().zip(&far.cells) {
+            let generated = generate_cell(*cell);
+            let props = generated.props().unwrap_or_default();
+            let mut expected: Vec<&rol_world::Prop> = props
+                .iter()
+                .filter(|prop| far_kinds[usize::from(prop.kind)])
+                .collect();
+            expected.sort_by_key(|prop| prop.kind);
+            assert_eq!(far_cell.props.len(), expected.len(), "{cell:?}");
+            for (far, prop) in far_cell.props.iter().zip(expected) {
+                assert_eq!(
+                    (far.kind, far.position, far.yaw, far.scale),
+                    (prop.kind, prop.position, prop.yaw, prop.scale)
+                );
+            }
+            assert_eq!(
+                *far_cell,
+                far_cell_of(&manifest, *cell),
+                "{cell:?} cooked alone"
+            );
+            held += far_cell.props.len();
+        }
+        assert!(held > 0, "the small region has far props");
+        // current: not written again; stale (another stamp) or missing: written again
+        assert!(
+            !cook_region(&root, REGION, &description, false)
+                .expect("cooks")
+                .far_props
+        );
+        let stale = FarProps {
+            source: manifest.source.wrapping_add(1),
+            ..far
+        };
+        write_atomically(&far_path, &stale.encode()).expect("write");
+        assert!(
+            cook_region(&root, REGION, &description, false)
+                .expect("cooks")
+                .far_props
+        );
+        std::fs::remove_file(&far_path).expect("remove");
+        let again = cook_region(&root, REGION, &description, false).expect("cooks");
+        assert!(again.far_props && again.cells == 0);
+    }
+
+    /// A cell's far props, from the cell generated alone.
+    fn far_cell_of(manifest: &RegionManifest, cell: CellCoord) -> FarCell {
+        far_cell(
+            manifest,
+            cell,
+            generate_cell(cell).props().unwrap_or_default(),
+        )
     }
 
     /// A cell made by another source (another stamp), or a missing one, is cooked again; a

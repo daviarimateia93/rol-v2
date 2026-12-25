@@ -9,6 +9,7 @@
 //! loop.
 
 mod context;
+pub mod far_props;
 mod gpu_sky;
 mod gpu_terrain;
 mod gpu_texture;
@@ -27,6 +28,7 @@ pub mod texture;
 mod viewpoint;
 
 pub use context::{GpuContext, WindowSurface};
+pub use far_props::{FarCopy, FarDraw, FarFrame, FarPropInstance, FarRecordsId, FarWrite};
 pub use image::Image;
 pub use lines::LineVertex;
 pub use material::{Material, MaterialId, MemoryUsage, Registrar, TextureId};

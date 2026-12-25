@@ -71,7 +71,7 @@ use super::props::{
 use crate::render::terrain::{LAYER_COUNT, TerrainSourceData};
 use crate::render::{Bounds, Registrar, TerrainCellId, TerrainLayersId, TextureData};
 use crate::scene::CellShown;
-use crate::scene::props::{PropKindDrawn, prop_world_bounds};
+use crate::scene::props::{PropKindDrawn, PropReach, prop_world_bounds};
 use crate::scene::terrain::{cell_pyramid, cell_source};
 
 /// The rings of D5: load within 500 m of the character, unload beyond 600 m.
@@ -1088,9 +1088,15 @@ impl<L: Loader> Streamer<L> {
         self.props.kinds().len()
     }
 
-    /// Prop kind `kind` ready to draw, with its draw distance.
-    pub fn prop_kind(&self, kind: u16) -> Option<(&PropKindDrawn, f32)> {
+    /// Prop kind `kind` ready to draw, with how far it reaches.
+    pub fn prop_kind(&self, kind: u16) -> Option<(&PropKindDrawn, PropReach)> {
         self.props.drawn(kind)
+    }
+
+    /// Holds prop kind `kind` for good (milestone 10: the far props draw it whichever cells
+    /// are loaded, so it is never freed); loaded like any kind.
+    pub fn hold_prop_kind(&mut self, kind: u16) {
+        self.props.acquire(kind, 0.0, &mut self.loader);
     }
 
     /// The prop kinds' assets, for the tests.

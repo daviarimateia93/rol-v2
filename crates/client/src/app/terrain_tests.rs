@@ -225,6 +225,7 @@ fn props_seen_from(
     let frustum = Frustum::of_view(viewpoint, 16.0 / 9.0);
     let stats = select_props(
         streamer.cell_props().map(|cell| PropCell {
+            index: 0,
             corner: cell.corner,
             props: &cell.placements,
             bounds: cell.bounds,
@@ -237,6 +238,7 @@ fn props_seen_from(
         },
         false,
         &mut batch,
+        &mut Vec::new(),
     );
     batch.finish();
     // each mesh's parts, to count the triangles the draws draw

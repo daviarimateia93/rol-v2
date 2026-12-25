@@ -787,6 +787,7 @@ fn prop_kinds() -> Vec<PropKind> {
         .map(|&name| PropKind {
             name: name.to_owned(),
             draw_distance: 100.0,
+            far_distance: None,
         })
         .collect()
 }
@@ -841,8 +842,8 @@ fn cells_share_a_kind_counted_once_each_and_free_it_with_the_last() {
     frame(&mut streamer, CENTER, &mut ground, &mut registry);
     let mesh_bytes = crate::render::MeshData::cube().gpu_bytes();
     assert_eq!(registry.memory().meshes, 2 * mesh_bytes);
-    let (drawn, distance) = streamer.prop_kind(1).expect("ready");
-    assert_eq!(distance, 100.0);
+    let (drawn, reach) = streamer.prop_kind(1).expect("ready");
+    assert_eq!(reach.near, 100.0);
     let mesh = drawn.mesh;
     // each cell's box holds every one of its props
     for cell in streamer.cell_props() {

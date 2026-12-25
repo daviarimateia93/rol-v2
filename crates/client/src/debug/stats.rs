@@ -104,6 +104,16 @@ pub struct PropOverlay {
     pub bytes: u64,
 }
 
+/// The far props a frame drew (milestone 10): how many, from how many cells, how many the
+/// culling left out, and their records' memory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FarOverlay {
+    pub drawn: u32,
+    pub cells: u32,
+    pub culled: u32,
+    pub bytes: u64,
+}
+
 /// Everything the overlay shows about one frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameReport {
@@ -128,6 +138,8 @@ pub struct FrameReport {
     pub cells: Option<CellStats>,
     /// The props, once there is a region (milestone 9).
     pub props: Option<PropOverlay>,
+    /// The far props (milestone 10).
+    pub far: Option<FarOverlay>,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -151,15 +163,17 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
     } else {
         1.0 / report.average.as_secs_f64()
     };
-    // writing into a String cannot fail
-    let _ = writeln!(
+    // writing into a String cannot fail; the frame's, the CPU's and the GPU's times share a
+    // line (milestone 10: the far props' line takes the other, so the overlay keeps the
+    // height the acceptance tests read the scene below)
+    let _ = write!(
         out,
-        "frame {:.2} ms avg, {:.2} ms worst ({fps:.0} fps)",
+        "frame {:.2} ms avg, {:.2} worst ({fps:.0} fps); ",
         milliseconds(report.average),
         milliseconds(report.worst),
     );
     let _ = if report.reproducible {
-        writeln!(out, "cpu and gpu times not shown in captures")
+        writeln!(out, "cpu, gpu not in captures")
     } else {
         write!(out, "cpu {:.2} ms, gpu ", milliseconds(report.cpu)).and_then(|()| {
             match report.gpu {
@@ -274,6 +288,16 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             mib(props.bytes)
         );
     }
+    if let Some(far) = report.far {
+        let _ = writeln!(
+            out,
+            "far props: {} drawn from {} cells, {} culled; {:.1} MiB",
+            far.drawn,
+            far.cells,
+            far.culled,
+            mib(far.bytes)
+        );
+    }
     let _ = write!(out, "{context}; Café naïve: Latin-1 accents");
 }
 
@@ -321,12 +345,13 @@ mod tests {
             unwalkable: false,
             cells: None,
             props: None,
+            far: None,
             reproducible: false,
         };
         let mut out = String::new();
         write_overlay(&mut out, &report, "main scene");
         assert!(
-            out.contains("frame 20.00 ms avg, 25.00 ms worst (50 fps)"),
+            out.contains("frame 20.00 ms avg, 25.00 worst (50 fps); cpu 1.00 ms, gpu 2.00 ms"),
             "{out}"
         );
         assert!(out.contains("cpu 1.00 ms, gpu 2.00 ms"), "{out}");
@@ -356,6 +381,30 @@ mod tests {
         );
         write_overlay(&mut out, &FrameReport::default(), "character");
         assert!(!out.contains("props:"), "{out}");
+    }
+
+    /// `[check: tint and overlay text tests]` (milestone 10): the far props drawn, the cells
+    /// they came from, those culled and their records' memory.
+    #[test]
+    fn overlay_shows_the_far_props() {
+        let mut out = String::new();
+        let report = FrameReport {
+            far: Some(FarOverlay {
+                drawn: 23_456,
+                cells: 312,
+                culled: 4_100,
+                bytes: 5 << 19,
+            }),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &report, "character");
+        assert!(
+            out.contains("far props: 23456 drawn from 312 cells, 4100 culled; 2.5 MiB"),
+            "{out}"
+        );
+        assert!(out.lines().all(|line| line.chars().count() <= 71), "{out}");
+        write_overlay(&mut out, &FrameReport::default(), "character");
+        assert!(!out.contains("far props"), "{out}");
     }
 
     /// Milestone 5: the ground point under the cursor, or "none" when there is no hit.
@@ -420,7 +469,7 @@ mod tests {
         let mut out = String::new();
         write_overlay(&mut out, &report, "main scene");
         assert!(!out.contains("3.00") && !out.contains("4.00"), "{out}");
-        assert!(out.contains("not shown in captures"), "{out}");
+        assert!(out.contains("cpu, gpu not in captures"), "{out}");
     }
 
     #[test]
@@ -481,9 +530,9 @@ mod tests {
             .find(|line| line.starts_with("MiB:"))
             .expect("a line");
         assert!(memory.chars().count() <= 71, "{memory}");
-        // frame, cpu, draws, mipmaps and ground, the two of the cells, the view and the
-        // accents: two lines saved for the two new ones, so the overlay keeps its height
-        assert_eq!(out.lines().count(), 7, "{out}");
+        // frame and cpu (one line since milestone 10), draws, mipmaps and ground, the two of
+        // the cells, the view and the accents: the overlay keeps its height
+        assert_eq!(out.lines().count(), 6, "{out}");
         write_overlay(&mut out, &FrameReport::default(), "main scene");
         assert!(!out.contains("cells:"), "{out}");
     }

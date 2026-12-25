@@ -54,10 +54,11 @@ fn main() -> ExitCode {
                 "region up to date in {}: {} cell(s) cooked{}",
                 root.display(),
                 cooked.cells,
-                if cooked.horizon {
-                    ", horizon map cooked"
-                } else {
-                    ""
+                match (cooked.horizon, cooked.far_props) {
+                    (true, true) => ", horizon map and far props cooked",
+                    (true, false) => ", horizon map cooked",
+                    (false, true) => ", far props cooked",
+                    (false, false) => "",
                 }
             );
             ExitCode::SUCCESS

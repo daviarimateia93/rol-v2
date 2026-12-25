@@ -120,15 +120,18 @@ pub struct MeshInstanceGpu {
     /// A color mixed into the surface's (linear RGB), by `w` (0: none): the level-of-detail
     /// tint (`L`).
     pub tint: [f32; 4],
+    /// How much of each pixel the copy covers (`x`, 1 when not fading; milestone 10); the
+    /// rest unused.
+    pub fade: [f32; 4],
 }
 
 impl MeshInstanceGpu {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
     ];
 
-    /// The instance buffer's layout: a new instance every 64 bytes, for each copy drawn
-    /// (`Instance`), not for each vertex. Locations 3 to 6, after the vertex's 0 to 2.
+    /// The instance buffer's layout: a new instance every 80 bytes, for each copy drawn
+    /// (`Instance`), not for each vertex. Locations 3 to 7, after the vertex's 0 to 2.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: size_of::<MeshInstanceGpu>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -151,14 +154,16 @@ impl MeshInstanceGpu {
         transformed * a.dot(b.cross(c)).signum()
     }
 
-    /// The instance of `model` (already relative to the render origin) with `tint`.
-    pub fn new(model: Mat4, tint: Vec4) -> Self {
+    /// The instance of `model` (already relative to the render origin) with `tint`, covering
+    /// `fade` of each pixel.
+    pub fn new(model: Mat4, tint: Vec4, fade: f32) -> Self {
         let row = |i: usize| model.row(i).to_array();
         Self {
             model_x: row(0),
             model_y: row(1),
             model_z: row(2),
             tint: tint.to_array(),
+            fade: [fade, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -397,20 +402,21 @@ impl GpuMesh {
 mod tests {
     use super::*;
 
+    /// Changed by design (milestone 10): a fifth vec4, the fade.
     #[test]
-    fn instance_is_four_vec4s_after_the_vertex() {
-        assert_eq!(size_of::<MeshInstanceGpu>(), 64);
-        assert_eq!(MeshInstanceGpu::LAYOUT.array_stride, 64);
+    fn instance_is_five_vec4s_after_the_vertex() {
+        assert_eq!(size_of::<MeshInstanceGpu>(), 80);
+        assert_eq!(MeshInstanceGpu::LAYOUT.array_stride, 80);
         let locations: Vec<u32> = MeshInstanceGpu::ATTRIBUTES
             .iter()
             .map(|attribute| attribute.shader_location)
             .collect();
-        assert_eq!(locations, [3, 4, 5, 6]);
+        assert_eq!(locations, [3, 4, 5, 6, 7]);
         // the rows of the matrix: a point moved by the rows is the point moved by the matrix
         let model = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0))
             * Mat4::from_rotation_y(0.5)
             * Mat4::from_scale(Vec3::new(2.0, 1.0, 0.5));
-        let instance = MeshInstanceGpu::new(model, Vec4::ZERO);
+        let instance = MeshInstanceGpu::new(model, Vec4::ZERO, 1.0);
         let point = Vec3::new(0.3, -1.0, 2.0).extend(1.0);
         let moved = Vec3::new(
             Vec4::from(instance.model_x).dot(point),
@@ -427,7 +433,7 @@ mod tests {
     #[test]
     fn instance_normals_stay_perpendicular_under_non_uniform_scale_and_mirroring() {
         let model = Mat4::from_scale(Vec3::new(4.0, 0.25, 1.0)) * Mat4::from_rotation_z(0.3);
-        let instance = MeshInstanceGpu::new(model, Vec4::ZERO);
+        let instance = MeshInstanceGpu::new(model, Vec4::ZERO, 1.0);
         // a surface along `tangent` with normal `normal` (perpendicular in object space)
         let tangent = Vec3::new(1.0, 1.0, 0.0).normalize();
         let normal = Vec3::new(-1.0, 1.0, 0.0).normalize();
@@ -444,7 +450,8 @@ mod tests {
         // the naive way (using `model` for normals) gets this wrong
         assert!(world_tangent.dot(model.transform_vector3(normal)).abs() > 0.1);
         // mirrored in x: the face pointing +x now points -x, outwards still
-        let mirror = MeshInstanceGpu::new(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)), Vec4::ZERO);
+        let mirror =
+            MeshInstanceGpu::new(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)), Vec4::ZERO, 1.0);
         assert!(mirror.normal(Vec3::X).normalize().distance(Vec3::NEG_X) < 1e-6);
     }
 

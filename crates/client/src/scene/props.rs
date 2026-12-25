@@ -16,13 +16,59 @@
 //!    switch moves the surface by under a pixel. No hysteresis: the level is a pure
 //!    function of the view, so the same view always draws the same levels;
 //! 3. **a copy of each submesh** pushed to the batch, tinted by its level with `L`.
+//!
+//! **How far each kind reaches** (milestone 10, D10 (2), D16 (b)): a kind is drawn from its
+//! cells up to its draw distance, the **near distance**; a kind with a far representation
+//! goes on from the region's far props (`super::far_props`) up to its **far distance**. One
+//! rule by distance: a prop of a cell drawn here is drawn here within its kind's near
+//! distance, and **handed over** to the far props beyond it (this selection already measures
+//! every prop's distance, so a prop is never drawn by both or by neither). Where a kind ends
+//! for good (the bushes at 150 m, the trees and rocks at their far distance), its last
+//! [`FADE_SHARE`] of distance **fades**: each copy covers a falling share of each pixel's
+//! samples, so it dissolves instead of popping. A hand-over never fades.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use rol_world::Prop;
 
 use super::batch::MeshBatchBuilder;
+use crate::render::far_props::fade_amount;
 use crate::render::terrain::{LOD_TINT_AMOUNT, lod_tint};
-use crate::render::{Bounds, DrawKind, MaterialId, MeshId, transformed_bounds};
+use crate::render::{
+    Bounds, DrawKind, FarPropInstance, MaterialId, MeshId, MeshPlacement, transformed_bounds,
+};
+
+/// The share of the distance where a kind ends over which its props fade out (milestone 10,
+/// D16 (b)): 300 m of the trees' 3 km, 15 m of the bushes' 150 m.
+pub const FADE_SHARE: f32 = 0.1;
+
+/// How far a prop kind's props are drawn (milestone 10): from their cells up to `near`, then
+/// from the region's far props up to `far`; with no far representation they end at `near`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PropReach {
+    pub near: f32,
+    pub far: Option<f32>,
+}
+
+impl PropReach {
+    /// Where the kind ends for good.
+    pub fn end(&self) -> f32 {
+        self.far.unwrap_or(self.near)
+    }
+
+    /// Where its fade begins and ends.
+    pub fn fade(&self) -> (f32, f32) {
+        (self.end() * (1.0 - FADE_SHARE), self.end())
+    }
+}
+
+/// A prop the near path hands over to the far props (milestone 10): its kind, its cell (the
+/// region's index of it) and the prop as a far record.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HandedOver {
+    pub kind: u16,
+    pub cell: usize,
+    pub instance: FarPropInstance,
+}
 
 /// The largest error a drawn level may show, in pixels of a 720-line image (milestone 9,
 /// D11 (a)): a level switch moves the surface by under a pixel. Independent of the window's
@@ -70,9 +116,16 @@ impl PropKindDrawn {
         level * self.materials.len() as u32 + submesh
     }
 
-    /// One copy of the kind at `level` (clamped to its coarsest), placed by `model`: a copy
-    /// of each submesh with its material.
-    pub fn push_copy(&self, batch: &mut MeshBatchBuilder, level: u32, model: Mat4, tint: Vec4) {
+    /// One copy of the kind at `level` (clamped to its coarsest), placed by `model`, covering
+    /// `fade` of each pixel: a copy of each submesh with its material.
+    pub fn push_copy(
+        &self,
+        batch: &mut MeshBatchBuilder,
+        level: u32,
+        model: Mat4,
+        tint: Vec4,
+        fade: f32,
+    ) {
         let level = level.min(self.level_errors.len() as u32 - 1);
         for (submesh, &material) in self.materials.iter().enumerate() {
             batch.push(
@@ -80,8 +133,7 @@ impl PropKindDrawn {
                 self.mesh,
                 self.part(level, submesh as u32),
                 material,
-                model,
-                tint,
+                MeshPlacement { model, tint, fade },
             );
         }
     }
@@ -100,11 +152,12 @@ pub fn pixels_per_meter(vertical_fov: f32) -> f32 {
     THRESHOLD_LINES / (2.0 * (vertical_fov / 2.0).tan())
 }
 
-/// A loaded cell's props, as the selection reads them: the cell's corner (x, z in world
-/// space; positions are relative to it), its props and the box around all of them (`None`
-/// until their kinds are ready).
+/// A loaded cell's props, as the selection reads them: the region's index of the cell, its
+/// corner (x, z in world space; positions are relative to it), its props and the box around
+/// all of them (`None` until their kinds are ready).
 #[derive(Debug, Clone, Copy)]
 pub struct PropCell<'a> {
+    pub index: usize,
     pub corner: Vec2,
     pub props: &'a [Prop],
     pub bounds: Option<Bounds>,
@@ -126,6 +179,8 @@ pub struct PropStats {
     /// Props of a loaded cell not drawn: outside the view, past their draw distance, or in
     /// a cell outside the view.
     pub culled: u32,
+    /// Props handed over to the far props, beyond their kind's near distance (milestone 10).
+    pub handed_over: u32,
 }
 
 impl PropStats {
@@ -136,15 +191,19 @@ impl PropStats {
 }
 
 /// Selects the props to draw from `cells` and pushes their copies to `batch` (see the
-/// module's documentation). `kind` gives a kind ready to draw and its draw distance; a
-/// prop whose kind is not ready is skipped. `tint` colors the props by their level (`L`).
+/// module's documentation). `kind` gives a kind ready to draw and how far it reaches; a prop
+/// whose kind is not ready is skipped. `tint` colors the props by their level (`L`). The
+/// props beyond their kind's near distance that its far representation draws go to
+/// `handed_over` (cleared first).
 pub fn select_props<'a>(
     cells: impl IntoIterator<Item = PropCell<'a>>,
-    kind: impl Fn(u16) -> Option<(&'a PropKindDrawn, f32)>,
+    kind: impl Fn(u16) -> Option<(&'a PropKindDrawn, PropReach)>,
     view: &PropView,
     tint: bool,
     batch: &mut MeshBatchBuilder,
+    handed_over: &mut Vec<HandedOver>,
 ) -> PropStats {
+    handed_over.clear();
     let mut stats = PropStats::default();
     for cell in cells {
         let Some((low, high)) = cell.bounds else {
@@ -155,7 +214,7 @@ pub fn select_props<'a>(
             continue;
         }
         for prop in cell.props {
-            let Some((drawn, draw_distance)) = kind(prop.kind) else {
+            let Some((drawn, reach)) = kind(prop.kind) else {
                 continue;
             };
             let model = placement_model(prop, cell.corner);
@@ -163,11 +222,40 @@ pub fn select_props<'a>(
             let (center, radius) = (model.transform_point3(center), radius * prop.scale);
             // the distance from the eye to the sphere (0 inside it)
             let distance = (center.distance(view.eye) - radius).max(0.0);
-            let visible = distance <= draw_distance
-                && view
-                    .frustum
-                    .intersects(center - Vec3::splat(radius), center + Vec3::splat(radius));
-            if !visible {
+            let in_view = view
+                .frustum
+                .intersects(center - Vec3::splat(radius), center + Vec3::splat(radius));
+            if !in_view {
+                stats.culled += 1;
+                continue;
+            }
+            if distance > reach.near {
+                // beyond the near distance: the far props' (if it reaches that far)
+                if reach.far.is_some_and(|far| distance <= far) {
+                    stats.handed_over += 1;
+                    handed_over.push(HandedOver {
+                        kind: prop.kind,
+                        cell: cell.index,
+                        instance: FarPropInstance::new(
+                            cell.corner,
+                            prop.position,
+                            prop.yaw,
+                            prop.scale,
+                        ),
+                    });
+                } else {
+                    stats.culled += 1;
+                }
+                continue;
+            }
+            // where the kind ends for good, it fades; a hand-over to the far props never does
+            let fade = if reach.far.is_none() {
+                let (start, end) = reach.fade();
+                fade_amount(distance, start, end)
+            } else {
+                1.0
+            };
+            if fade <= 0.0 {
                 stats.culled += 1;
                 continue;
             }
@@ -178,7 +266,7 @@ pub fn select_props<'a>(
             } else {
                 Vec4::ZERO
             };
-            drawn.push_copy(batch, level, model, tint);
+            drawn.push_copy(batch, level, model, tint, fade);
         }
     }
     stats
@@ -246,19 +334,34 @@ mod tests {
                     (low.min(a), high.max(b))
                 });
         PropCell {
+            index: 0,
             corner,
             props,
             bounds: Some(bounds),
         }
     }
 
+    /// A kind reaching `near` meters, from its cells only.
+    fn near_only(near: f32) -> PropReach {
+        PropReach { near, far: None }
+    }
+
     fn select(cells: &[PropCell], draw_distance: f32) -> (PropStats, MeshBatchBuilder) {
+        let (stats, batch, _) = select_reaching(cells, near_only(draw_distance));
+        (stats, batch)
+    }
+
+    fn select_reaching(
+        cells: &[PropCell],
+        reach: PropReach,
+    ) -> (PropStats, MeshBatchBuilder, Vec<HandedOver>) {
         let (frustum, eye) = view();
         let kind = kind();
         let mut batch = MeshBatchBuilder::default();
+        let mut handed = Vec::new();
         let stats = select_props(
             cells.iter().copied(),
-            |k| (k == 0).then_some((&kind, draw_distance)),
+            |k| (k == 0).then_some((&kind, reach)),
             &PropView {
                 frustum: &frustum,
                 eye,
@@ -266,9 +369,10 @@ mod tests {
             },
             false,
             &mut batch,
+            &mut handed,
         );
         batch.finish();
-        (stats, batch)
+        (stats, batch, handed)
     }
 
     #[test]
@@ -276,9 +380,9 @@ mod tests {
         let kind = kind();
         assert_eq!(kind.part(2, 1), 5);
         let mut batch = MeshBatchBuilder::default();
-        kind.push_copy(&mut batch, 1, Mat4::IDENTITY, Vec4::ZERO);
+        kind.push_copy(&mut batch, 1, Mat4::IDENTITY, Vec4::ZERO, 1.0);
         // past the coarsest level: the coarsest
-        kind.push_copy(&mut batch, 9, Mat4::IDENTITY, Vec4::ZERO);
+        kind.push_copy(&mut batch, 9, Mat4::IDENTITY, Vec4::ZERO, 1.0);
         batch.finish();
         let parts: Vec<(u32, MaterialId)> = batch
             .batch()
@@ -386,6 +490,54 @@ mod tests {
         assert!(first.drawn() > 0 && batch.batch().draws.len() <= 6);
     }
 
+    /// `[check: far props selection tests]` (milestone 10, D10 (2)): one rule by distance in a
+    /// cell drawn here: a prop of a kind with a far representation is drawn here within its
+    /// near distance, handed over beyond it (up to its far distance), never both; a kind
+    /// without one fades over the last 10% of its distance and ends there; a hand-over never
+    /// fades.
+    #[test]
+    fn props_are_drawn_here_or_handed_over_by_their_distance_alone() {
+        let props: Vec<Prop> = [10.0, 80.0, 95.0, 150.0, 400.0]
+            .iter()
+            .map(|&z| prop(0.0, -z))
+            .collect();
+        let cells = [cell(Vec2::ZERO, &props)];
+        // reaching 100 m from the cell, 300 m from the far props
+        let reach = PropReach {
+            near: 100.0,
+            far: Some(300.0),
+        };
+        let (stats, batch, handed) = select_reaching(&cells, reach);
+        // the sphere's distance: its center 1 m below the eye's height, radius sqrt(3)
+        assert_eq!(stats.drawn(), 3, "{stats:?}");
+        assert_eq!(stats.handed_over, 1, "the prop 150 m away");
+        assert_eq!(stats.culled, 1, "400 m: beyond the far distance too");
+        assert_eq!(handed[0].instance.position, [0.0, 0.0, -150.0]);
+        assert_eq!(handed[0].instance.corner, [0.0, 0.0]);
+        assert!(batch.batch().placements.iter().all(|p| p.fade == 1.0));
+        assert!(batch.batch().draws.iter().all(|draw| !draw.faded));
+        // without a far representation: the last 10 m before 100 m fade
+        let (stats, batch, handed) = select_reaching(&cells, near_only(100.0));
+        assert!(handed.is_empty());
+        assert_eq!((stats.drawn(), stats.culled), (3, 2));
+        let fades: Vec<f32> = batch.batch().placements.iter().map(|p| p.fade).collect();
+        assert!(fades.contains(&1.0), "{fades:?}");
+        assert!(
+            fades.iter().any(|&fade| fade > 0.0 && fade < 1.0),
+            "the prop about 93 m away fades: {fades:?}"
+        );
+        assert!(batch.batch().draws.iter().any(|draw| draw.faded));
+        assert_eq!(
+            PropReach {
+                near: 150.0,
+                far: None
+            }
+            .fade(),
+            (135.0, 150.0)
+        );
+        assert_eq!(reach.fade(), (270.0, 300.0));
+    }
+
     /// `[check: prop tint and overlay text tests]`: with `L` each copy carries its level's
     /// tint (the terrain's colors, mixed in as much), without it none.
     #[test]
@@ -402,10 +554,11 @@ mod tests {
         };
         select_props(
             cells.iter().copied(),
-            |_| Some((&kind, 1000.0)),
+            |_| Some((&kind, near_only(1000.0))),
             &view,
             true,
             &mut batch,
+            &mut Vec::new(),
         );
         batch.finish();
         let tints: Vec<Vec4> = batch.batch().placements.iter().map(|p| p.tint).collect();

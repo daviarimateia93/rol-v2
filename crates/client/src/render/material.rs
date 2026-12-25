@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
+use super::far_props::{FarPropInstance, FarRecordsId};
 use super::mesh::{Bounds, MeshData, MeshId};
 use super::terrain::{
     LayerArray, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainSourceData,
@@ -102,6 +103,8 @@ pub struct MemoryUsage {
     /// Of the textures' and the layer arrays' bytes, those in a block-compressed format
     /// (BC7, milestone 10: a byte per texel, a quarter of RGBA8).
     pub compressed: u64,
+    /// The region's far props' records (milestone 10), uploaded once.
+    pub far_props: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
@@ -122,6 +125,7 @@ pub struct Registry {
     meshes: Vec<Option<(Bounds, u64)>>,
     layer_sets: u32,
     horizons: u32,
+    far_records: u32,
     /// The next terrain cell's id: only goes up.
     next_cell: u64,
     /// Each terrain cell registered and not removed: its bytes and layers.
@@ -140,6 +144,7 @@ impl Default for Registry {
             meshes: Vec::new(),
             layer_sets: 0,
             horizons: 0,
+            far_records: 0,
             next_cell: 0,
             cells: BTreeMap::new(),
             memory: MemoryUsage {
@@ -258,6 +263,14 @@ impl Registry {
         id
     }
 
+    /// Registers far props' records (milestone 10) and gives their id.
+    pub fn push_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId {
+        let id = FarRecordsId(self.far_records);
+        self.far_records += 1;
+        self.memory.far_props += size_of_val(records) as u64;
+        id
+    }
+
     /// Registers a horizon map drawn with `layers` (registered) and gives its id.
     pub fn push_terrain_horizon(
         &mut self,
@@ -363,6 +376,8 @@ pub trait Registrar {
     /// Frees a texture (milestone 10: a prop kind's); `false` if the id names no registered
     /// texture.
     fn remove_texture(&mut self, id: TextureId) -> bool;
+    /// Far props' records, uploaded once (milestone 10).
+    fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId;
 }
 
 impl Registrar for Registry {
@@ -412,6 +427,10 @@ impl Registrar for Registry {
 
     fn remove_texture(&mut self, id: TextureId) -> bool {
         Registry::remove_texture(self, id)
+    }
+
+    fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId {
+        self.push_far_records(records)
     }
 }
 

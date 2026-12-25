@@ -40,7 +40,7 @@ use super::pool::Finished;
 use super::{Loader, PropResult, TextureResult};
 use crate::app::props::{PropKindProducts, PropLoadError, TextureLoadError, material_of};
 use crate::render::{MaterialId, MeshId, Registrar, TextureData, TextureId};
-use crate::scene::props::PropKindDrawn;
+use crate::scene::props::{PropKindDrawn, PropReach};
 
 /// Prop kinds registered with the renderer per frame at most: a kind is a few hundred KiB.
 /// Textures are not capped: a cooked one is under 100 KiB, and a kind waits for them.
@@ -520,12 +520,19 @@ impl PropAssets {
         id
     }
 
-    /// Kind `kind` ready to draw, with its draw distance; `None` while it loads, or if it
+    /// Kind `kind` ready to draw, with how far it reaches; `None` while it loads, or if it
     /// failed or nobody uses it.
-    pub fn drawn(&self, kind: u16) -> Option<(&PropKindDrawn, f32)> {
+    pub fn drawn(&self, kind: u16) -> Option<(&PropKindDrawn, PropReach)> {
         match &self.entries.get(&self.key_of(kind)?)?.state {
             State::Registered { drawn, .. } => {
-                Some((drawn, self.kinds.get(usize::from(kind))?.draw_distance))
+                let kind = self.kinds.get(usize::from(kind))?;
+                Some((
+                    drawn,
+                    PropReach {
+                        near: kind.draw_distance,
+                        far: kind.far_distance,
+                    },
+                ))
             }
             _ => None,
         }
