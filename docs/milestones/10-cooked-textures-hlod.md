@@ -1,22 +1,20 @@
-# Milestone 10: per-cell HLOD, impostors and alpha-tested foliage
+# Milestone 10: Cooked textures and per-cell HLOD; the world stress scene
 
 Status: Draft
 
 ## Goal
 
-The world stops ending at the ring. Standing anywhere in the test region, the owner sees forests and rocks reach
-the horizon: props beyond the loaded cells (500 / 600 m) are drawn from each cell's **HLOD** (D10) out to about
-3 km, fading out there (D16), so the pop at the ring's edge that milestone 9 left is gone. Trees far away are
-**impostors** (D7, D9): a picture of the tree baked offline from many directions, drawn as one quad that turns to
-the camera, switching from the mesh with a short dithered cross-fade instead of a pop. Up close, trees and bushes
-have **alpha-tested foliage** (D4, D5): crowns made of leaf cards cut out by a texture's alpha, with soft edges from
-the 4x MSAA (alpha-to-coverage) and mipmaps that keep the leaves from thinning out at a distance. Underneath it all,
-**textures are cooked** (milestone 9's D16 (b)): the client reads block-compressed (BC) textures from the cooker,
-stops decoding PNG and spends a quarter of the memory on them; the props get textures (bark, rock, leaves). And the
-**world stress scene becomes routine** (D11): one command parks the camera at the densest spot of the region at the
-nearest and farthest zoom, looks at the horizon from a summit, and reports the frame's CPU and GPU times, triangles,
-draws and memory, measured before this milestone's work and after it. Whether all of this is one milestone or two
-is the owner's choice (D1).
+The world stops ending at the ring, and a stress scene measures it. Standing anywhere in the test region, the owner
+sees forests and rocks reach toward the horizon: props beyond the loaded cells (500 / 600 m) are drawn from each
+cell's **HLOD** (D10), records of its props kept for the whole region, out to about 3 km for trees, fading out at the
+end of their distance instead of being cut (D16), so the pop at the ring's edge that milestone 9 left is gone. Far
+trees and rocks are drawn at a coarse level of their own mesh, chosen per cell (D1 (b')); milestone 11 gives the
+trees leaves and turns the far ones into impostors. Underneath, **textures are cooked** (milestone 9's D16 (b)): the
+client reads BC7 textures from the cooker, stops decoding PNG and spends a quarter of the memory on them, and the
+props get textures through the glTF importer (bark, rock, a foliage pattern). And the **world stress scene becomes
+routine** (D11): one command parks the camera at the densest spot of the region at the nearest and farthest zoom,
+looks at the horizon from a summit, and reports the frame's CPU and GPU times, triangles, draws and memory,
+measured before this milestone's work and after it.
 
 ## Scope
 
@@ -53,180 +51,200 @@ level with its logical size, which wgpu 31 refuses for a BC level smaller than a
   7 draws; the spawn's character view: 15 props in 6 544 triangles).
 
 Where the code goes (CONVENTIONS 4 and 7.1): the texture formats, `TextureData` and the mip builder in
-**`rol-cooked`** (milestone 9's notes); encoding, cooking textures, reading glTF textures, the foliage of the test
-props, baking impostors and building the HLOD data in **`rol-assets`**; the far props' selection and the impostor
-and cross-fade choices (pure math over plain data) in **`scene`** (`scene::props`, perhaps `scene::far_props`); the
-foliage and impostor pipelines, the required device feature and the textures' removal in **`render`**; reading cooked
-textures, materials holding their textures in the asset table and loading the HLOD data in **`app`**
-(`app::assets`, `app::streaming`); the stress mode in **`app`** and its command in **`xtask`**; the overlay's lines in
-**`debug::stats`**.
+**`rol-cooked`** (milestone 9's notes); encoding, cooking textures, reading glTF textures, the test props' textures
+and building the far props' data in **`rol-assets`**; the far props' selection, their per-cell level and the fade
+amounts (pure math over plain data) in **`scene`** (`scene::props`, perhaps `scene::far_props`); the far props'
+pipeline (records expanded in the vertex shader, the fade's sample mask), the required device feature and the
+textures' removal in **`render`**; reading cooked textures, materials holding their textures in the asset table and
+loading the far props' data in **`app`** (`app::assets`, `app::streaming`); the stress mode in **`app`** and its
+command in **`xtask`**; the overlay's lines in **`debug::stats`**.
 
-The scope follows the roadmap entry and the notes that milestones 4, 8 and 9 left in it. Items 1 to 5 are the first
-half (the stress scene, cooked textures, textured props and foliage); items 6 to 8 the second (impostors and HLOD);
-D1 decides whether they are one milestone or two.
+The scope follows the roadmap entry and the notes that milestones 4, 8 and 9 left in it, split by D1 (b'): this
+milestone holds the stress scene, cooked textures, textured props and the per-cell HLOD; alpha-tested foliage,
+impostors and the cross-fade between a mesh and its impostor are milestone 11 (see "Notes for the plan").
 
 1. **The world stress scene** (roadmap: "the world stress scene becomes routine"; PLAN 1: "camera parked at the
    densest spot of the map, maximum and minimum zoom, run every week"; PLAN 3's tests table: "the stress scene
-   without a window, measuring ms per frame against the budget"; D11), built **first**, so milestone 9's frame is
-   measured before anything changes it: a stress mode of the client and a `cargo xtask stress` command that renders
-   a fixed set of views without a window (the densest spot of the region, found from the cooked cells, at the chase
-   camera's nearest and farthest zoom; a summit looking at the horizon; the overview), warms each for a number of
-   frames, then measures a number of frames and reports the CPU and GPU frame times (median and a high percentile),
-   the triangles and draws by kind (terrain, props, impostors, far props) and the memory by kind. The characters and
-   spells of PLAN 1's stress scene do not exist yet (milestones 15 to 17 add them to it). How it runs, in which
-   profile, whether it passes or fails and where its numbers go is D11.
+   without a window, measuring ms per frame against the budget"; D11 (a), (i), (α), (1)), built **first**, so
+   milestone 9's frame is measured before anything changes it: a stress mode of the client and a `cargo xtask stress`
+   command that builds the client in the **release** profile and renders without a window, at 1920 x 1080, a fixed
+   set of views: the densest spot of the region (found deterministically from the cooked cells, for example the cell
+   center with the most props within the ring) seen by the chase camera at its nearest (2 m) and farthest (30 m)
+   zoom, a summit looking at the horizon, and the overview. Each view is warmed for a number of frames, then measured
+   over a number of frames. The report, printed and written under `target/stress/`, holds the adapter, the operating
+   system, the commit, the profile, the resolution, each view's position and direction, the CPU frame time (the
+   frame's own work: extract, prepare, record; not the wait for the GPU) and the GPU frame time (each the median,
+   the 95th percentile and the longest), the triangles and draws by kind (terrain, props, far props) and the memory
+   by kind. It is a report judged by people against the 16.6 ms budget on the weakest machine, never a failing
+   threshold; a CPU-side budget of the props' triangles and draws stays a `[check]` test, as in milestone 9. The
+   characters and spells of PLAN 1's stress scene do not exist yet (milestones 16 to 18 add them to it).
 2. **Cooked textures** (milestone 9's D16 (b) and its notes; PLAN 5: "GPU-compressed texture formats and their
-   container", due here; D2, D3): a **cooked texture format** in `rol-cooked` (D2) with a format field and each mip
-   level stored apart, **smallest first** (so a reader can stop after a prefix: milestone 7's D9 mip streaming, which
-   this milestone does not build); `TextureData`, `TextureFormat` (gaining the BC formats chosen in D3) and
-   milestone 4's mip builder move from `render::texture` to `rol-cooked` (the client's terrain keeps building its
-   cells' splat and normal maps with it at run time; those stay uncompressed, milestone 8's D7 (c)); `decode_png`,
-   `encode_png` and `app::generated_textures` move to `rol-assets` (with their tests and the ignored test that
-   rewrites the PNG files), which depends on `png` (already in the lock; a new edge recorded in the plan); the
-   cooker cooks every texture under `assets/textures/` (mipmaps built in linear space as milestone 4 does, then
-   block-compressed, D3; how it knows a texture's use, color or data, masked or not, is D17) to
-   `target/cooked/textures/`, stamped and re-cooked only when stale like the props; the upload copies every level
-   with its **physical** size (rounded up to whole blocks: wgpu-core 31.0.1's `validate_texture_copy_range` refuses
-   a BC copy whose width is not a multiple of the block with `UnalignedCopyWidth`; expert review), in both places
-   that upload today, `render::gpu_texture::upload` and `render::gpu_terrain::upload_layers` (planner review); a
-   terrain layer that fails to load can no longer be replaced by milestone 4's RGBA8 checkerboard, since every layer
-   of an array shares one format (planner review): D3's sub-choice says what replaces it; the
-   client reads the scene's textures and the terrain's layer array cooked (a BC texture array, each layer the same
-   format), **requires `TEXTURE_COMPRESSION_BC`** at device creation and fails its startup with an error naming the
-   feature when the adapter lacks it (milestone 9's D6 expert notes: reported on every Apple Silicon Mac by Metal,
-   always on DX12, and on Vulkan wherever `textureCompressionBC` is, which every desktop GPU has; no fallback path);
-   and **`png` leaves `rol-client`**, and the encoder (D3) is forbidden in `rol-client` and `rol-cooked` (new
-   architecture rules, CONVENTIONS 4 and `crates/xtask/src/architecture.rs` together, CONVENTIONS 15; CONVENTIONS 4's
-   role of `rol-cooked`, "meshes, materials", gains textures). The built-in white texture and the fallback checkerboard stay built in code. `M` and
-   `--no-mipmaps` keep working. The overlay shows the textures' memory as uploaded (a BC7 texel is a byte, a quarter
-   of RGBA8).
+   container", due here; D2 (a), D3 (a) with (i), D17 (c) with (α)):
+   - a **cooked texture format** in `rol-cooked` (D2 (a)), in milestone 7's style (magic, version, little-endian,
+     descriptive refusals): a header (format, width, height, layers, level count, the source's stamp) with **a table
+     of each level's offset and length**, then the levels **smallest first**, each level holding all its layers (an
+     array ordered level by level), each level's data aligned to 16 bytes, so a reader can stop after a prefix that
+     brings the small levels of every layer (milestone 7's D9 mip streaming, which this milestone does not build);
+   - `TextureData`, `TextureFormat` (gaining BC7 sRGB) and milestone 4's mip builder move from `render::texture` to
+     `rol-cooked` (the client's terrain keeps building its cells' splat and normal maps with it at run time; those
+     stay uncompressed, milestone 8's D7 (c)); `decode_png`, `encode_png` and `app::generated_textures` move to
+     `rol-assets` (with their tests and the ignored test that rewrites the PNG files), which depends on `png`
+     (already in the lock; a new edge recorded in the plan);
+   - the cooker cooks every texture under `assets/textures/` as a **color** (D17 (c): BC7 sRGB unless a material
+     says otherwise; every texture is a color today) to `target/cooked/textures/`: mipmaps built in linear space as
+     milestone 4 does, then compressed by **`block_compression` 0.11.0** (D3 (a): `default-features = false`, only
+     the `bc7` feature, its `opaque_*` presets, the preset fixed by measuring the cooking time; the 2 x 2 and 1 x 1
+     levels padded into one block, since its encoder asserts on sides that are not multiples of 4; a source whose
+     sides are not multiples of 4 refused naming its file); stamped and cooked again only when stale, like the
+     props; a client test, through the `rol-assets` dev-dependency, checks that every key the scene and the terrain
+     name is among the cooker's outputs (D17 (α), no constants shared);
+   - the upload copies every level with its **physical** size (rounded up to whole blocks: wgpu-core 31.0.1's
+     `validate_texture_copy_range` refuses a BC copy whose width is not a multiple of the block with
+     `UnalignedCopyWidth`; expert review), through one pure function used by both places that upload today,
+     `render::gpu_texture::upload` and `render::gpu_terrain::upload_layers` (planner review);
+   - a terrain layer that fails to load is replaced by **a checkerboard of solid-color BC7 blocks built in code**
+     (D3 (i)), since every layer of an array shares one format and the client never links the encoder; the built-in
+     white texture and the fallback checkerboard of 2D textures stay built in code;
+   - the client reads the scene's textures and the terrain's layer array cooked (a BC7 texture array),
+     **requires `TEXTURE_COMPRESSION_BC`** at device creation and fails its startup with an error naming the feature
+     when the adapter lacks it (milestone 9's D6 expert notes: reported on every Apple Silicon Mac by Metal, always
+     on DX12, and on Vulkan wherever `textureCompressionBC` is, which every desktop GPU has; no fallback path);
+   - **`png` leaves `rol-client`**, and `block_compression` is forbidden in `rol-client` and `rol-cooked` (new
+     architecture rules, CONVENTIONS 4 and `crates/xtask/src/architecture.rs` together, CONVENTIONS 15; CONVENTIONS
+     4's role of `rol-cooked`, "meshes, materials", gains textures);
+   - `M` and `--no-mipmaps` keep working; the overlay shows the textures' memory as uploaded, by format (a BC7 texel
+     is a byte, a quarter of RGBA8).
 3. **Textured props, and a material holding its textures** (milestone 9's notes: "the glTF importer reading base
-   color textures into the cooked material's key", "a material holding its textures in the asset table"; D4): the
-   importer reads a material's base color texture (an image embedded in the `.glb` as PNG, or a file next to it,
-   D4), cooks it as item 2's textures are, and writes its key into the cooked material (the field milestone 9
-   reserved); `KHR_texture_transform`'s scale keeps applying; what it still skips is logged as today. In the asset
-   table materials become **entries of their own, shared by key** (PLAN 2, milestone 9's "Prop kinds' assets,
-   counted": "materials become entries of their own, shared by key, with milestone 10's textures"; planner review),
-   a prop kind acquiring its materials and each material **acquiring its textures** (deduplicated by key, so two
-   kinds sharing a bark texture load it once), each released when freed, all in the prepare phase; `render::Registry` gains the removal of a
-   texture (ids never reused, milestone 7's D8 (b)); a texture that fails to load is logged naming its file and its
-   materials sample the fallback checkerboard (milestone 4's rule), never stopping the kind. The test props get
-   textures (D4): for example a bark texture on the trunk, a rock texture on the rock.
-4. **Alpha-tested foliage** (roadmap; milestone 4's note: "alpha-to-coverage is the way to draw alpha-tested foliage;
-   its mips must preserve alpha coverage, which is the cooker's job"; D4, D5, D6): the importer reads glTF's
-   `alphaMode` (`OPAQUE` or `MASK` with its `alphaCutoff`; `BLEND` as D5's sub-choice says) and
-   `doubleSided`, and the cooked material carries them (a new section or version of `ROLMATL`, the implementer's,
-   with its round trip); the cooker builds a masked texture's mipmaps **preserving alpha coverage** (each level's
-   alpha scaled so the share of texels above the cutoff stays level 0's, so leaves do not thin out with distance)
-   and keeps transparent texels from darkening the leaves' edges (D18, raised by the expert review);
-   the renderer draws masked materials with a pipeline of their own (D5: alpha-to-coverage with the 4x MSAA, or an
-   alpha test), double-sided materials without back-face culling and with the normal flipped on the back face, lit
-   and fogged like every mesh. The test tree's crown and the bush become **leaf cards** (D4) textured with a
-   generated leaf texture with alpha; how their levels of detail work is D6.
-5. **Seeing the first half**: the overlay shows the textures' memory by format; `L` keeps tinting props by level;
-   the stress scene (item 1) runs again and its numbers are compared with item 1's baseline.
-6. **Impostors** (roadmap; PLAN 3: "distant trees become impostors"; D7, D8, D9): the cooker bakes, for each prop
-   kind marked to have one (the tree; the kinds as data in the prop table), an **impostor**: pictures of the prop's
-   level 0 from a set of directions (D7) packed into an atlas, each texel holding the color and alpha (and, with D7's
-   sub-choice, the normal) the prop shows there, with coverage-preserving mipmaps (item 4) and BC compression (item
-   2); baked without a GPU or with one (D8); written as a cooked file of its own (its frames' layout, its atlases'
-   keys, the prop's bounding sphere), loaded and counted with its prop kind (and kept while far props draw it: item
-   7). Which kinds have an impostor and from which distance is per-kind data in the manifest's prop table, a new
-   manifest version and stamp (planner review). The renderer draws impostors with a
-   pipeline of their own: one quad per instance facing the camera, the frame (or frames, blended) chosen in the
-   shader from the view direction relative to the prop, masked like foliage (item 4), lit by its baked normals if it
-   has them, fogged like everything else. In the selection an impostor is the prop kind's **last level**, from a
-   distance per kind (data), with the switch from the mesh a pop or a dithered cross-fade over a band (D9); the
-   selection stays a pure function of the view (no state between frames, milestone 9's D11 (i')).
-7. **Per-cell HLOD: props beyond the ring** (roadmap; PLAN 1: "detailed objects up to ~500 m, HLOD up to ~3 km";
+   color textures into the cooked material's key", "a material holding its textures in the asset table"; D4 (ii)):
+   - the importer reads a material's base color texture, either a PNG file referenced by a relative URI (resolved
+     from the `.glb`'s folder to the texture's key; the test props' way: the files live under `assets/textures/`,
+     shared by every kind that names them, cooked once by item 2's sweep) or an image embedded in the `.glb` (what a
+     Blender export produces; cooked as item 2's textures are, under its prop kind's key, `props/<kind>/<image>`),
+     and writes its key into the cooked material (the field milestone 9 reserved); `KHR_texture_transform`'s scale
+     keeps applying; what it still skips (`alphaMode`, `doubleSided` and the rest) is logged as today;
+   - in the asset table materials become **entries of their own, shared by key** (PLAN 2, milestone 9's "Prop
+     kinds' assets, counted"; planner review), a prop kind acquiring its materials and each material **acquiring its
+     textures** (deduplicated by key, so two kinds sharing a texture load it once), each released when freed, all in
+     the prepare phase; `render::Registry` gains the removal of a texture (ids never reused, milestone 7's D8 (b));
+     a texture that fails to load is logged naming its file and its materials sample the fallback checkerboard
+     (milestone 4's rule), never stopping the kind;
+   - the test props get generated textures (D4, with D1 (b')): a bark texture on the tree's trunk, a rock texture
+     on the rock, and **one opaque foliage texture shared by the tree's crown lumps and the bush**, so a texture
+     shared by two kinds is real content (milestone 11's leaf cards replace it); the generator writes them as PNG
+     under `assets/textures/` next to the scene's, and the generated `.glb` files reference them by URI.
+4. **Seeing the first half**: the overlay shows the textures' memory by format; `L` keeps tinting props by level;
+   the stress scene (item 1) runs again and its numbers are compared with item 1's baseline; the stopping rule
+   (below) applies here.
+5. **Per-cell HLOD: props beyond the ring** (roadmap; PLAN 1: "detailed objects up to ~500 m, HLOD up to ~3 km";
    PLAN 2: "per-cell HLOD and impostors for trees"; milestone 9's note: "props beyond the loaded ring are not drawn
-   until HLOD ... the props' pop at the ring's edge ends there"; D10): the cooker writes, for every cell, what is
-   drawn of its props when the cell is not loaded (D10: instances of the impostors and the coarsest levels, or a
-   merged mesh), stored apart from the cell's file (D10's storage), loaded by the client either for the whole region
-   at startup or in an outer ring around the character (D10), with its memory counted as its own kind; each far
-   prop is recorded with the very `f32` values of the cell's `PROP` section (no quantizing, so the hand-over changes
-   no pixel; expert review). Every frame
-   the far props of cells that are **not drawn from their own props** (not loaded, or whose prop kinds are not ready)
-   are culled by their cell's box and the view's frustum, cut at a far draw distance per kind (data, for example
-   3 km for trees, less for rocks) and drawn instanced (impostors for trees, the coarsest mesh level for the rest),
-   so a prop is never drawn twice and never missing as its cell streams in or out. **Loaded cells reach farther than
-   the near draw distance** (expert review): the ring loads a cell when its nearest point is within 500 m and keeps
-   it until beyond 600 m (`rol_world::rings`), so a loaded cell's far corner lies up to about 960 m away, while trees
-   and rocks stop at 600 m today; if the far path skipped loaded cells, their props between 600 m and the cell's far
-   corner would vanish. Which path draws them is D10's sub-choice. Because a tree beyond its impostor distance is an
-   impostor both ways, the hand-over changes no tree's pixels; rocks switch at their coarsest level, under a pixel of
-   error. How the far instances reach the GPU is D15; how the far props end at their far distance is D16 (the fog
-   alone does not hide them at 3 km: expert review). **The far props hold their kinds** (planner review): milestone 9
-   frees a kind when its last (cell, kind) count is released, so walking into a treeless area while forests show on
-   the horizon would free the tree; the far-props data takes one count per kind it draws (its impostor, or its
-   coarsest level), held as long as that data is loaded (always, with D10 (i)). The far distances are per-kind data in
-   the manifest's prop table (a new manifest version and stamp, with item 6's). **With D1 (b')** (the expert's split,
-   items 1 to 3 and 7 here), the far trees are not impostors but **mesh levels chosen per cell** (from the distance
-   to the nearest point of the cell's box, the expert's D10 advice: conservative, so never coarser than the per-prop
-   choice), and the hand-over at the ring's edge moves a tree by at most a level switch, under a pixel of error like
-   milestone 9's; impostors replace that level in the next milestone.
-8. **Seeing the second half**: `L` tints impostors and far props (their own colors, distinct from the levels'); the
-   overlay shows the impostors and far props drawn, culled and their memory; `--no-props` hides every prop, near or
-   far; the stress scene runs again.
-9. **Every view keeps working**: the character, main, overview and far views, `--walk-to` and captures stay
+   until HLOD ... the props' pop at the ring's edge ends there"; D10 (a) with (i) and (2), D15 (b), D16 (b) with (i)):
+   - **the far props' data** (D10 (a), (i)): the cooker writes, for every cell, its props of the kinds that have a
+     far representation (the trees and the rocks; the bushes have none), each recorded with the very `f32` values of
+     the cell's `PROP` section (kind, position, rotation, scale; no quantizing, so the hand-over moves no prop:
+     expert review), grouped by kind, in **one file for the whole region** next to the manifest (its own magic and
+     version, records per cell, a cell cooked alone giving the same records), **always loaded** at startup like the
+     horizon map (about 2 MiB, an estimate), its memory counted as its own kind; a missing or bad file fails the
+     startup naming it, as the horizon map does. Which kinds have a far representation and their far distances (for
+     example 3 km for trees, less for rocks) are per-kind data in the manifest's prop table (a new manifest version
+     and stamp);
+   - **on the GPU** (D15 (b)): at load the records are repacked into 4-byte aligned records (for example 24 bytes,
+     or 20 without the kind, since they are grouped by kind: a vertex buffer's stride must be a multiple of 4,
+     wgpu-types 31.0.1's `VERTEX_ALIGNMENT`, and WGSL has no `u16` without a feature, so the section's 22 bytes
+     cannot be uploaded as they are; planner review) and **uploaded once**; every frame the CPU selects only the
+     visible cells (culled by their cell's box and the view's frustum, within the kind's far distance) and copies
+     their contiguous slices into per-level ranges of a per-frame buffer, so the far props draw in one instanced call
+     per (kind, level, submesh), not one per cell; the vertex shader expands each record (rotation about +y, scale,
+     and the cell's corner minus the render origin, exact in whole meters, milestone 8's D8 (a));
+   - **one rule by distance** (D10 (2)): the near path draws a prop of a cell drawn from its own props (loaded, its
+     kinds ready) within its kind's near distance, as milestone 9 does; the far path draws every other prop of a kind
+     with a far representation within its far distance, loaded cell or not. A prop is then never drawn twice and
+     never missing as its cell streams in or out, and a loaded cell's props between the near distance and its far
+     corner are drawn by the far path (a loaded cell reaches about 960 m: the ring loads a cell whose nearest point
+     is within 500 m and keeps it to 600 m, `rol_world::rings`, while trees and rocks stop at 600 m today; expert
+     review);
+   - **the far level, per cell** (D1 (b'), D10's expert advice): for each visible cell and kind, the coarsest level
+     whose error, seen from the eye at the distance to the nearest point of the cell's box, stays under one pixel of a
+     720-line image (milestone 9's rule); conservative, so never coarser than the per-prop choice. The hand-over at
+     the near distance moves a prop by at most a level switch, under a pixel of error; the near path builds each
+     transform on the CPU and the far path in the shader, so they may also differ in a last bit;
+   - **the end fades** (D16 (b) with (i)): over the last few hundred meters of a kind's far distance (for example
+     300 m), and at the bushes' cut at 150 m, a prop covers a share of each pixel's 4 samples that falls with the
+     distance, written by the shader to `@builtin(sample_mask)` from the fade amount and a small per-pixel dither (a
+     function of the distance only, so the selection stays stateless); the fog alone does not hide them (with
+     today's fog about 23% of a color still shows at 3 km with the eye at height 0, 62% at 150 m: expert review); a
+     tree's or rock's near distance is a hand-over, not an end, so nothing fades there; faded draws go after the
+     opaque ones (on tile-based GPUs a sample mask hinders hidden surface removal: expert review);
+   - **the far props hold their kinds** (planner review): milestone 9 frees a kind when its last (cell, kind) count
+     is released, so walking into a treeless area while forests show on the horizon would free the tree; the far
+     props' data takes one count per kind it draws, held as long as it is loaded (always).
+   Milestone 11 replaces the far trees' mesh levels with impostors (the kind's last level) without changing this
+   data.
+6. **Seeing the second half**: `L` and `--lod-tint` tint far props with their own color, distinct from the levels';
+   the overlay shows the far props drawn, culled and their memory; `--no-props` hides every prop, near or far; the
+   stress scene runs again.
+7. **Every view keeps working**: the character, main, overview and far views, `--walk-to` and captures stay
    deterministic. Milestones 3 to 9's acceptance tests keep their views; where cooked BC textures move a checked
    color beyond its tolerance (the textures' tests compare colors of known texels) or a far prop could cover a
    checked pixel (the horizon, fog and crack tests already capture the bare terrain with `--no-props`), the test is
    rewritten by design with the reason in the commit (CONVENTIONS 11). Milestone 9's prop tests keep their props
-   (their trees gain leaves and textures: their expected colors are updated by design).
-10. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the cooked texture format, BC and the
-    required feature, the encoder dependency, `png` leaving the client and its new architecture rule, textured props
-    and materials holding their textures, foliage and its pipeline, coverage-preserving mipmaps, impostors and how
-    they are baked, the HLOD data and how far it reaches, the stress scene and how it runs), closes PLAN 5's question
-    "GPU-compressed texture formats and their container" (keeping its leaning "BC5 for normal maps, the terrain's
-    too" as a note where those textures are deferred), and with D12 (a) **keeps open** "how materials are bound for
-    GPU-driven rendering", its "when" becoming the trigger D12 records, with a home in the roadmap's "Research and
-    polish" list (planner review); updates PLAN 3's "World and LOD" and "Objects" lines and the crate table
-    (`rol-cooked` gains textures), records `cargo xtask stress` in PLAN 7 next to the commands that move
-    (`regenerate_textures` moves to `rol-assets`), updates `assets/README.md` for the moved generator and the new
-    textures, updates the glossary per D14, records the stress scene's numbers (before and after), with D11 (1) adds
-    the stress run to the `finish-milestone` skill and updates PLAN 1's stress row ("run every week" becoming "run at
-    the end of every milestone", and CLAUDE.md's summary of `finish-milestone` if it names its steps, CONVENTIONS 15),
-    and, with a split (D1), renumbers every later milestone where D1 lists.
+   (their expected colors are updated by design for the props' textures).
+8. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the cooked texture format, BC7 and the
+   required feature, the encoder dependency, `png` leaving the client and its new architecture rule, textured props
+   and materials holding their textures, the far props' data, how they reach the GPU, how far they reach and how
+   they end, the stress scene and how it runs), closes PLAN 5's question "GPU-compressed texture formats and their
+   container" (keeping its leaning "BC5 for normal maps, the terrain's too" as a note where those textures are
+   deferred), and with D12 (a) **keeps open** "how materials are bound for GPU-driven rendering", its "when" becoming
+   the trigger D12 records, with a home in the roadmap's "Research and polish" list (planner review); updates PLAN
+   3's "World and LOD" and "Objects" lines and the crate table (`rol-cooked` gains textures), records `cargo xtask
+   stress` in PLAN 7 next to the commands that move (`regenerate_textures` moves to `rol-assets`), updates
+   `assets/README.md` for the moved generator and the new textures, records the stress scene's numbers (before and
+   after), adds the stress run to the `finish-milestone` skill and updates PLAN 1's stress row ("run every week"
+   becoming "run at the end of every milestone", and CLAUDE.md's summary of `finish-milestone` if it names its
+   steps, CONVENTIONS 15); and, with D1 (b'), **renumbers milestones 11 to 24 as 12 to 25** wherever they are named
+   (`docs/PLAN.md`'s roadmap and every note, `docs/CONVENTIONS.md`, `docs/DESIGN.md`, `assets/README.md`, the code
+   comments in `crates/world`, `crates/sim`, `crates/assets` and `crates/client`; done specs stay as historical
+   records) and adds **11. Alpha-tested foliage and impostors** to the roadmap with this spec's notes for it.
 
 **Build order**, each step seen working (in the window or a capture): (1) the stress scene, measuring milestone 9 as
-it stands; (2) cooked textures, the screen unchanged except for BC's small loss, the textures' memory a quarter;
-(3) textured props through the importer and the asset table; (4) foliage on the tree and the bush; (5) the stress
-scene again; (6) impostors as the tree's last level, first inside the ring; (7) the HLOD beyond the ring; (8) the
-stress scene again. With a split, the order keeps the steps that stay (D1's table). **Stopping rule** (D1): at the
-point D1's table names for the option chosen, the agent shows the owner the time spent against milestone 9's (the
-baseline) and the stress numbers, and asks whether the remaining steps stay in this milestone or move to the next
-one (accepting the renumbering); the agent never cuts the scope on its own.
+it stands; (2) cooked textures, the screen unchanged except for BC7's small loss, the textures' memory a quarter;
+(3) textured props through the importer and the asset table; (4) the stress scene again; (5) the far props beyond
+the ring, first cut at their far distance, then fading; (6) the stress scene again. **Stopping rule** (D1 (b')): when
+step 4 is done, the agent shows the owner the time spent against milestone 9's (the baseline) and the stress
+numbers, and asks whether the HLOD (steps 5 and 6) stays in this milestone or moves to the next one (accepting a
+renumbering), knowing that without it this milestone shows almost nothing new; the agent never cuts the scope on its
+own.
 
 ## Out of scope
 
+- **Alpha-tested foliage and impostors** (milestone 11, D1 (b')): the importer reading `alphaMode` and
+  `doubleSided`, masked materials and their pipeline, coverage-preserving mipmaps and filled transparent texels, leaf
+  cards on the test props, impostors and their baker, and the cross-fade from a mesh to its impostor; this spec's
+  D5 to D9 and D18 are answered in its spec ("Notes for the plan").
 - **GPU culling and indirect draws** for props and terrain nodes, the selection ported to a compute shader, and
   **materials as indices into texture arrays or bindless** (milestone 9's notes; PLAN 2: "GPU culling with indirect
-  draws, after measuring"; D12): this milestone builds the measurement (the stress scene) and decides by its
-  numbers; the terrain's texture array of cell slots (milestone 8's note) goes with them.
+  draws, after measuring"; D12 (a)): this milestone builds the measurement (the stress scene) and records the
+  trigger; the terrain's texture array of cell slots (milestone 8's note) goes with them.
 - **Texture mip streaming** (milestone 7, D9): the cooked format stores levels smallest first so it can come later,
   when textures are large enough to need it (the trigger: the textures' memory measured by the stress scene nearing
   a budget; a note for the plan); every level is loaded here.
 - **A baked color map for the far terrain** (milestone 8, D3 (b), left by milestone 9 "to the milestone that measures
   a reason"): this milestone builds that measurement; the stress scene's numbers say whether the far terrain's
   fragments are expensive, and the plan records the answer (planner review).
-- **A cross-fade between mesh levels** (milestone 9's out of scope: "the dithered cross-fade comes with milestone
-  10's alpha-to-coverage"): mesh levels keep switching under a pixel of error; only the switch to an impostor (D9)
-  and the far props' end (D16) fade here; the bushes' cut at 150 m keeps its pop unless D16's sub-choice extends the
-  fade to it (planner review).
-- **A memory budget for props' assets** with "a count of zero = evictable" as an LRU (milestone 9's note), unless D13
-  keeps it here; the textures, impostors and far props are counted and shown.
+- **A cross-fade between mesh levels** (milestone 9's out of scope): mesh levels keep switching under a pixel of
+  error, the near path's and the far path's alike; only a kind's end fades here (D16).
+- **A memory budget for props' assets** with "a count of zero = evictable" as an LRU (milestone 9's note; D13 (a));
+  the textures and the far props are counted and shown.
 - Compressing the terrain's run-time textures (splat maps and normal maps, built on the loader threads; milestone 8,
   D7 (c)) and the horizon map's: when the stress scene shows the cells' memory or bandwidth matters (PLAN 5's leaning
   "BC5 for normal maps, the terrain's too" kept as a note); normal maps and tangents for props (milestone 9, D5 (a)):
-  with the art style, before milestone 15.
-- Dense grass with wind, foliage swaying, translucency of leaves (research and polish, PLAN 4); alpha-blended
-  materials (drawn sorted, effects in milestone 16).
-- Foliage and impostors in the shadow pass (milestone 11: masked materials need their alpha there too, see "Notes
-  for the plan").
-- Props as obstacles, the server reading props (milestones 12 and 14); characters and spells in the stress scene
-  (milestones 15 to 17); HLOD of unique, hand-placed meshes such as buildings (milestone 19's editor and later).
-- `meshopt` (milestone 9's D4, reopened for merging cells' props) is needed only if D10 merges geometry.
+  with the art style, before milestone 16.
+- Dense grass with wind (research and polish, PLAN 4); alpha-blended materials (drawn sorted, effects in milestone
+  17).
+- Props near or far in the shadow pass (milestone 12, cascaded shadows: see "Notes for the plan").
+- A scripted walk with streaming in the stress scene (D11 (b)): a note for the plan.
+- Props as obstacles, the server reading props (milestones 13 and 15); characters and spells in the stress scene
+  (milestones 16 to 18); HLOD of unique, hand-placed meshes such as buildings (milestone 20's editor and later);
+  `meshopt` (milestone 9's D4) is not needed, since D10 (a) merges no geometry.
 - Milestones 7 to 9's pull request follow-ups stay follow-ups (the atomic rename over an open file on Windows, the
   eviction asking again for cells that do not fit, small per-frame lists in the ring and streamer, failed cells not
   outlined by `C`, the window's `--pitch`, terrain levels 4 and up culled by the horizon map's boxes, rocks floating
@@ -249,7 +267,15 @@ after the review; those on D15 to D18 and on D10's sub-choice (2) were written a
 about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall at 600 m and 1.5 at 3 km, and a
 1.6 m rock 2.3 pixels at 600 m.
 
-- **D1. Trimming the scope and splitting the milestone** [open]. The roadmap entry and its notes hold five pieces of
+Numbering (added when the answers were recorded): D1 (b') renumbers milestones 11 to 24 as 12 to 25. In the options,
+recommendations and expert views below, written before that, a milestone from 11 on is the old roadmap's (for example
+"milestone 11's shadows", now 12), except where they name the split's milestone 11 (foliage and impostors); the
+syntheses and the owner's choices use the new numbers. Likewise the scope's items and build steps named below are the
+draft's: its items 1 to 3 are still 1 to 3, its item 5 is now 4, its item 7 (the HLOD) is now 5, its item 8 is now 6,
+its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) moved to milestone 11; its build step
+3 is still 3, followed now by the stress scene as step 4.
+
+- **D1. Trimming the scope and splitting the milestone** (answered 2026-12-25). The roadmap entry and its notes hold five pieces of
   new work: the stress scene (a tool), cooked textures (milestone 9's moved item 6, now with BC compression), textured
   props and foliage (the importer, the asset table, a new pipeline, coverage-preserving mipmaps, new test content),
   impostors (a baker, an atlas format, a pipeline, a cross-fade) and the HLOD (a new data format, its loading, a far
@@ -318,9 +344,29 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     D10, D15 and D16 are answered here and D5 to D9 move to the next spec. Practical reminder: renumbering milestones
     11 to 24 also touches notes outside the plan that name milestone numbers (the owner's memory names "milestone 12"
     for the server's tick topics).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): **follow the expert, (b')**: milestone 10 = the
+    stress scene, cooked textures, textured props and the HLOD as instances, the far trees at mesh levels chosen per
+    cell; milestone 11 = foliage, impostors and the cross-fade. The deciding fact is the one the planner found under
+    (d): with leaf cards locked in every level, a leafy tree stays hundreds of alpha-tested triangles at any distance,
+    so foliage without impostors is the one state worth never shipping; with (b), milestone 10 would ship it out to
+    600 m (about 1 700 trees within the ring at 15 per ha, the overdraw the integrated M1 is least able to pay), while
+    with (b') foliage and its cure arrive together. (b') also ends the ring's pop, the defect milestone 9 left in
+    sight, one milestone sooner (pillar 1), and its stress scene measures the horizon with cheap meshes first, the
+    measurement that justifies impostors ("after measuring"). Its cost, for one milestone: from a summit, tens of
+    thousands of far trees at 56 to 112 triangles (around a million, many under a pixel), which the stress scene
+    measures; rocks pay the same in both splits. Stopping rule after step 3 (cooked textures and textured props), as
+    the expert says. Titles, if the owner agrees: **10. Cooked textures and per-cell HLOD; the world stress scene**
+    (file `10-cooked-textures-hlod.md`) and **11. Alpha-tested foliage and impostors**; milestones 11 to 24 become 12
+    to 25, the owner's notes outside the repository included.
+  - **Owner's choice** (2026-12-25): the synthesis (the owner followed it on every decision): (b'): this milestone is
+    the stress scene, cooked textures, textured props and the per-cell HLOD as instances, the far trees and rocks at
+    mesh levels chosen per cell, titled **10. Cooked textures and per-cell HLOD; the world stress scene** (this file
+    renamed `10-cooked-textures-hlod.md`); alpha-tested foliage, impostors and the cross-fade become **11.
+    Alpha-tested foliage and impostors**, milestones 11 to 24 becoming 12 to 25 (renumbered by this milestone's pull
+    request); the stopping rule after step 4 (the stress scene run after cooked textures and textured props). Reason:
+    foliage without impostors is never shipped, and the ring's pop ends a milestone sooner.
 
-- **D2. The cooked texture container** [open] (PLAN 5, due here; milestone 9's D6 notes: "our own container with
+- **D2. The cooked texture container** (answered 2026-12-25) (PLAN 5, due here; milestone 9's D6 notes: "our own container with
   per-level storage, smallest first, KTX2's order").
   - **(a) Our own format** in `rol-cooked`, in milestone 7's style (magic, version, little-endian, tagged sections,
     refusals with descriptive errors): a header (format, width, height, layers for arrays, level count, the source's
@@ -339,9 +385,14 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     prefix is read without walking the file; **arrays ordered level by level** (each level holding all its layers, as
     KTX2 does), so a prefix brings the small levels of every layer; each level's data **aligned** (for example to
     16 bytes).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a), with the expert's three additions
+    (a table of each level's offset and length in the header; arrays ordered level by level, each level holding all
+    its layers; each level's data aligned to 16 bytes). KTX2 buys nothing we use, and our own file is a page of code
+    versioned like every other cooked file.
+  - **Owner's choice** (2026-12-25): the synthesis: (a), with a table of each level's offset and length in the header,
+    arrays ordered level by level and each level's data aligned to 16 bytes.
 
-- **D3. Block compression and its encoder** [open] (PLAN 5's leaning: "BC7 for colors (sRGB), BC5 for normal maps,
+- **D3. Block compression and its encoder** (answered 2026-12-25) (PLAN 5's leaning: "BC7 for colors (sRGB), BC5 for normal maps,
   BC4 for masks; encoder: `block_compression` 0.11.0 (`bc7` and `bc15` features, pure Rust, one new crate) was the
   candidate milestone 9's expert checked"; a new dependency). A BC block holds 4 x 4 texels: BC7 in 16 bytes (a byte
   per texel, a quarter of RGBA8, with alpha and an sRGB variant), BC1 in 8 (half a byte, 1-bit alpha at most), BC4 and
@@ -392,9 +443,19 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     memory. Reject `intel_tex_2`: native code (`ispc_rt`, prebuilt kernels through FFI). **Factual correction**: the
     upload of levels under 4 x 4 needs the physical extent (scope item 2 corrected); "the upload already works in
     blocks" was a half truth (bytes per row and rows, not the copy's extent), which needs a test.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a), BC7 for every color texture with
+    `block_compression` 0.11.0, `default-features = false` and only the `bc7` feature (no BC4 or BC5 in this
+    milestone, so no `bc15`); with D1 (b') every texture of this milestone is opaque, so the `opaque_*` presets (the
+    `alpha_*` ones come with foliage), the preset fixed by measuring the cooking time; levels under 4 x 4 padded into
+    one block. On the sub-choice, the drafter's (i): a checkerboard of solid BC7 blocks built in code, checked by a
+    test that decodes it with the encoder's decoder; no file can be missing for the fallback itself, and the array
+    keeps one format. One new crate, pure Rust, MIT, its license checked by hand in the pull request (milestone 9's
+    D15 (b)).
+  - **Owner's choice** (2026-12-25): the synthesis: (a), BC7 with `block_compression` 0.11.0 (`default-features =
+    false`, only the `bc7` feature, the `opaque_*` presets), with (i): a terrain layer that fails is replaced by a
+    checkerboard of solid BC7 blocks built in code.
 
-- **D4. The test props' textures and foliage** [open] (content; `assets/README.md`: "Content is original"; milestone
+- **D4. The test props' textures and foliage** (answered 2026-12-25) (content; `assets/README.md`: "Content is original"; milestone
   9's D7 (a): props generated by code, correctly rounded operations only, so the committed `.glb` files equal the
   generator's output on the three platforms). Which props get textures and leaf cards, and how their images travel.
   - **What changes**: **(a)** the tree's crown and the bush become **leaf cards** (quads scattered over the old
@@ -426,9 +487,18 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     images (what a Blender export produces), for little more code. Caution with (ii): coverage-preserving mipmaps
     depend on the material's `alphaCutoff`, so two materials with different cutoffs on one texture conflict: refuse it
     with an error, or cook one texture per (texture, cutoff) (see D17).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow the expert on how the images travel, **(ii)**
+    (loose PNG files under `assets/textures/` referenced by URI, checked by their decoded pixels; the importer also
+    accepts embedded images, with a test). Depart from both on what changes, because of D1 (b'): no leaf cards here
+    (they move with foliage); the trunk gets a generated bark texture, the rock a generated rock texture, and the
+    tree's crown lumps and the bush **share one generated opaque foliage texture**, so every kind shows a texture and
+    "two kinds sharing a texture load it once" is exercised by real content in this milestone (the expert's third
+    reason). That shared texture is a stopgap that milestone 11's leaf cards replace.
+  - **Owner's choice** (2026-12-25): the synthesis: (ii), loose PNG files under `assets/textures/` referenced by URI
+    (embedded images accepted too); a bark texture on the trunk, a rock texture on the rock, one opaque foliage
+    texture shared by the tree's crown and the bush; the leaf cards move to milestone 11.
 
-- **D5. Drawing alpha-tested foliage** [open] (milestone 4's note; the frame already renders with 4x MSAA).
+- **D5. Drawing alpha-tested foliage** (answered 2026-12-25) (milestone 4's note; the frame already renders with 4x MSAA).
   - **(a) Alpha-to-coverage**: the fragment's alpha becomes a mask of the pixel's 4 samples (wgpu 31's
     `MultisampleState::alpha_to_coverage_enabled`, a core state with no feature, set by wgpu-hal 31.0.1 on Metal,
     Vulkan and DX12; read in its source), so a leaf's edge gets 1 to 3 of 4 samples and looks smooth; the alpha is
@@ -455,9 +525,14 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     flag can be the first step. **Draw order**: draw masked materials **after** all the opaque ones, since on
     tile-based (TBDR) GPUs such as Apple's, geometry with discard or alpha-to-coverage hinders hidden surface removal
     (Apple's guidance, quoted from memory, not verified). The `discard` stays for milestone 11's shadows.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): with D1 (b'), moves to milestone 11 with its views
+    as that spec's notes. For that spec I lean to the expert's: (a) with the coverage computed in the shader and
+    written to `@builtin(sample_mask)` (this milestone's fade, D16, builds that machinery first), masked draws after
+    the opaque ones, and (ii) for `BLEND`.
+  - **Owner's choice** (2026-12-25): the synthesis: moved to milestone 11 (D1 (b')); its options and views are that
+    spec's starting point.
 
-- **D6. Levels of detail of leaf cards** [open] (milestone 9's D4 (b)): our simplifier keeps the borders of open
+- **D6. Levels of detail of leaf cards** (answered 2026-12-25) (milestone 9's D4 (b)): our simplifier keeps the borders of open
   surfaces in place, and every edge of a leaf card is a border, so it cannot reduce the cards at all: only the trunk
   simplifies.
   - **(a) Thinning**: the cooker keeps a fraction of the cards per level (chosen deterministically), scaling up the
@@ -473,9 +548,12 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     (the fact checks: the simplifier locks the borders of open surfaces). With D1 (b'), D6 goes with the impostors to
     milestone 11, where (b) is even more natural since the impostor takes over from about 150 to 200 m. Note for later:
     thinning with scaled cards ((a), SpeedTree's way) if the stress scene finds a cost.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): with D1 (b'), moves to milestone 11; both views
+    agree on (b), and there the impostors arrive in the same milestone to take over the cards' far cost.
+  - **Owner's choice** (2026-12-25): the synthesis: moved to milestone 11 (D1 (b')); its options and views are that
+    spec's starting point.
 
-- **D7. What an impostor is** [open] (with D1 (b), answered in the next spec). The chase camera looks down from
+- **D7. What an impostor is** (answered 2026-12-25) (with D1 (b), answered in the next spec). The chase camera looks down from
   -20° to 83° of pitch (DESIGN 4), but a tree 600 m away is seen nearly level from a camera at most 30 m from the
   character, except from a summit or the overview.
   - **(a) Hemi-octahedral impostors** (Ryan Brucks' octahedral impostors, as in Fortnite, over the upper hemisphere
@@ -499,9 +577,13 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     horizon (at 200 m from 30 m up, about 8.5° of elevation), so a distribution of frames favoring the horizon is worth
     testing; a quad without depth sinks into slopes seen from above, little relevant beyond 200 m (Fortnite stores
     depth for it).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): moves to milestone 11; both views agree on (a) with
+    (ii), with the expert's notes for that spec (a mip limit or a margin between frames, filled transparent texels,
+    frames favoring the horizon).
+  - **Owner's choice** (2026-12-25): the synthesis: moved to milestone 11 (D1 (b')); its options and views are that
+    spec's starting point.
 
-- **D8. How impostors are baked** [open] (with D1 (b), answered in the next spec). The cooker is pure offline
+- **D8. How impostors are baked** (answered 2026-12-25) (with D1 (b), answered in the next spec). The cooker is pure offline
   functions with no GPU (CONVENTIONS 4), and `cargo xtask check` cooks through the client's dev-dependency on every
   machine, including ones without a GPU (the agents' hook, the manual CI on Linux).
   - **(a) Our own CPU rasterizer in the cooker**: triangles with a depth buffer, the material's texture sampled with
@@ -520,9 +602,12 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     point, to be deterministic; `rol-assets` builds at `opt-level = 1` in the dev profile, so measure the bake's time
     and give it `opt-level = 3` if needed; test the frames' coverage on the atlas decoded back from BC7, not only before
     compressing.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): moves to milestone 11; both views agree on (a): the
+    check must stay free of a GPU.
+  - **Owner's choice** (2026-12-25): the synthesis: moved to milestone 11 (D1 (b')); its options and views are that
+    spec's starting point.
 
-- **D9. Where impostors are used and how the switch looks** [open] (with D1 (b), answered in the next spec;
+- **D9. Where impostors are used and how the switch looks** (answered 2026-12-25) (with D1 (b), answered in the next spec;
   milestone 9's D11 (i'): the selection is a pure function of the view; milestone 9's note: "alpha-to-coverage also
   gives a dithered LOD cross-fade").
   - **Where**: **(a)** as the prop kind's **last level**, from a distance per kind (data, for example 200 m for the
@@ -547,9 +632,12 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     pixel dither): with 4x MSAA, 5 levels per pixel, more than 16 with the dither; still a function of the distance
     only, without state (option (ii) corrected above). Not verified: whether DX12 combines `SV_Coverage` with the
     hardware's alpha-to-coverage, one more reason for coverage computed in the shader (D5).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): moves to milestone 11; both views agree on (a) with
+    (ii) as corrected (complementary masks written by the shader, never the hardware's alpha-to-coverage).
+  - **Owner's choice** (2026-12-25): the synthesis: moved to milestone 11 (D1 (b')); its options and views are that
+    spec's starting point.
 
-- **D10. What a cell's HLOD is and where it lives** [open] (with D1 (b), answered in the next spec; PLAN 2: "per-cell
+- **D10. What a cell's HLOD is and where it lives** (answered 2026-12-25) (with D1 (b), answered in the next spec; PLAN 2: "per-cell
   HLOD (all static objects merged and simplified)"; milestone 9's note: the expert recommends it live outside the
   cell's file, "since it is used exactly when the cell is not loaded"; PLAN 1: HLOD up to about 3 km). Facts: a cell
   holds about 220 props of three instanced kinds; bushes stop at 150 m, so trees and rocks are the far candidates;
@@ -594,9 +682,20 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     per-instance work happens (D15). The far meshes' level: the tree's coarsest level (error 0.89 m) is under a pixel
     only beyond about 770 m; choosing the level **per cell**, from the distance to the nearest point of its box, is
     conservative and cheap. With D1 (b'), D10 is answered in this spec and D7 to D9 in the next.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a) with (i), each record the very
+    `f32` values of the `PROP` section, the far data holding one count per kind it draws. On the sub-choice, the
+    drafter's **(2)**, one rule by distance (a prop's representation depends only on its distance and on whether its
+    cell is drawn from its own props), which the expert accepts as a fix and which keeps streaming from changing
+    pixels. With D1 (b'), the far path chooses a cell's level per kind from the distance to the nearest point of the
+    cell's box (the expert's advice), never coarser than the per-prop choice, so the hand-over at the near distance
+    moves a prop by at most a level switch. The near path builds each instance's transform on the CPU and the far path
+    in the vertex shader (D15), so the two may differ in a last bit: `acceptance_trees_do_not_pop_at_the_ring_edge`'s
+    tolerance absorbs it.
+  - **Owner's choice** (2026-12-25): the synthesis: (a) with (i), records with the `PROP` section's very `f32` values
+    in one region file always loaded, and (2), one rule by distance; the far level chosen per cell from the nearest
+    point of its box.
 
-- **D11. The world stress scene: what it is and how it runs** [open] (PLAN 1: "run every week"; PLAN 3: "the stress
+- **D11. The world stress scene: what it is and how it runs** (answered 2026-12-25) (PLAN 1: "run every week"; PLAN 3: "the stress
   scene without a window, measuring ms per frame against the budget"). The capture mode already renders offscreen
   with GPU timestamps (`render::gpu_timer`, at pass level on the owner's M1 Pro); the dev profile builds our crates at
   `opt-level = 1` and dependencies at 3 (`Cargo.toml`), so CPU times in it overstate our own code's cost.
@@ -626,9 +725,15 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     19), so record the positions used and accept breaks in the series. (b), the walk with streaming, measures the
     spikes (what breaks 60 fps): defer it with a note for when streaming changes. (iii), a profile with symbols, is
     optional; switching later costs a line.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a), (i), (α), (1), with the expert's
+    additions to the report (adapter, operating system, commit, profile, 1920 x 1080, the views' positions and
+    directions, the longest frame besides the median and the 95th percentile; the CPU time as the frame's own work,
+    not the wait for the GPU). The release build is a few minutes the first time in a worktree whose cloned cache has
+    none. Built first, so milestone 9 is the baseline; the integrated M1 is the `[owner]` check's priority; (b), the
+    walk with streaming, stays a note.
+  - **Owner's choice** (2026-12-25): the synthesis: (a), (i), (α), (1), with the expert's additions to the report.
 
-- **D12. GPU culling, indirect draws and how materials are bound** [open] (PLAN 5: "how materials are bound for
+- **D12. GPU culling, indirect draws and how materials are bound** (answered 2026-12-25) (PLAN 5: "how materials are bound for
   GPU-driven rendering, milestone 10"; PLAN 2: "GPU culling with indirect draws, after measuring"; milestone 9's
   notes). Facts (wgpu 31.0.1): `draw_indexed_indirect` with a non-zero first instance needs
   `Features::INDIRECT_FIRST_INSTANCE` (Metal sets it from `indirect_draw_dispatch`); `multi_draw_indexed_indirect`
@@ -646,9 +751,12 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     `INDIRECT_FIRST_INSTANCE` from `indirect_draw_dispatch`, and DX12 and Vulkan have it too. The cheap bridge is D15
     (b): compact instance records in a GPU buffer are exactly what a compute culling would consume later. Record the
     trigger with the stress scene's numbers.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a), not now; the stress scene's
+    numbers set the trigger, recorded in the plan's "Research and polish" list, and D15 (b)'s records on the GPU are
+    the bridge.
+  - **Owner's choice** (2026-12-25): the synthesis: (a), not now; the stress scene's numbers set the trigger.
 
-- **D13. A memory budget for props' assets** [open] (milestone 9's D10 note: "zero = evictable" can become an LRU
+- **D13. A memory budget for props' assets** (answered 2026-12-25) (milestone 9's D10 note: "zero = evictable" can become an LRU
   under a budget here, against reloading a kind over and over at the ring's edge).
   - **(a) Not yet**: counts free at zero as in milestone 9; textures, impostors and far props counted and shown.
   - **(b) Now**: a budget for props' meshes and textures; a kind at zero stays loaded, evictable least recently used
@@ -657,17 +765,20 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     its place with many kinds (milestone 19's biomes).
   - **Expert view** (`game-architect`, 2026-12-25): **keep (a)**, not yet: counting and showing the textures is
     enough; the LRU comes with milestone 19 and its many kinds.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a); three kinds never reach zero in
+    practice.
+  - **Owner's choice** (2026-12-25): the synthesis: (a), not yet.
 
-- **D14. Names for the glossary** [open] (CONVENTIONS 1 and 14: a new game concept enters the glossary first).
+- **D14. Names for the glossary** (answered 2026-12-25) (CONVENTIONS 1 and 14: a new game concept enters the glossary first).
   - **(a) None**: HLOD, impostor, leaf card, foliage and alpha-to-coverage are rendering terms, explained in the plan,
     not game vocabulary (milestone 9's D14 kept the cooker and the LOD chain out for the same reason).
   - **(b) "far props"** (`FarProps`) as a term, if the server or the editor will ever speak of it.
   - **Recommendation: (a)**.
   - **Expert view** (`game-architect`, 2026-12-25): **keep (a)**: "far props" is a rendering term, not a game one.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a).
+  - **Owner's choice** (2026-12-25): the synthesis: (a), no new term.
 
-- **D15. The far instances: expanded on the CPU every frame, or fixed records on the GPU** [open] (raised by the
+- **D15. The far instances: expanded on the CPU every frame, or fixed records on the GPU** (answered 2026-12-25) (raised by the
   expert review; scope item 7; with D1 (b), answered in the next spec). From a summit looking across the region, up
   to about 431 cells x about 90 trees and rocks, about 39 000 instances (the expert's estimate); expanding each into
   milestone 9's 64-byte instance every frame is about 2.5 MB of upload and a few milliseconds of CPU per frame on an
@@ -684,9 +795,15 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     visible cells, not the props, and the records are what milestone 9's note asks GPU culling to consume later (D12).
   - **Expert view** (`game-architect`, 2026-12-25): raised it; recommends **(b)**: it avoids the per-instance cost and
     prepares D12; it belongs to the HLOD's milestone.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (b), compact records uploaded once, the
+    CPU selecting visible cells and the vertex shader expanding each record. With D1 (b') the far trees are meshes
+    chosen per cell, so the visible cells' slices are best copied into per-level ranges each frame (contiguous
+    copies), keeping one draw per (kind, level, submesh) rather than one per cell (about 400 cells in a summit's
+    view); the implementer's, measured by the stress scene.
+  - **Owner's choice** (2026-12-25): the synthesis: (b), compact records uploaded once, the visible cells' slices
+    copied into per-level ranges each frame.
 
-- **D16. How the far props end** [open] (raised by the expert review; scope item 7; with D1 (b), answered in the next
+- **D16. How the far props end** (answered 2026-12-25) (raised by the expert review; scope item 7; with D1 (b), answered in the next
   spec). The first draft said the fog takes over at 3 km; with today's fog (density 0.00035 /m, falloff 0.02 /m, end
   3 900 m) about 23% of a color still shows at 3 km with the eye at height 0, about 44% at 50 m and about 62% at
   150 m (a summit, the horizon view), so a cut at 3 km pops (the expert's computation with `common.wgsl`'s
@@ -702,9 +819,15 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     chosen, and the same code as D9's cross-fade (with D1 (b'), the first user of the sample mask).
   - **Expert view** (`game-architect`, 2026-12-25): raised it; recommends **(b)**, cheap and independent of the
     distance; it belongs to the HLOD's milestone.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow both on (b), a fade with the sample mask over
+    the last few hundred meters. On the sub-choice, the drafter's (i), read as the fade at every kind's **end**, where
+    a prop stops being drawn at all (the bushes at 150 m, the trees and rocks at their far distances): with D10 (2), a
+    tree's or rock's near distance is a hand-over to the far path, not an end, so nothing fades there. Faded draws go
+    after the opaque ones (the expert's note under D5).
+  - **Owner's choice** (2026-12-25): the synthesis: (b), a fade written to the sample mask, with (i) read as the fade
+    at every kind's end (the bushes at 150 m, the trees and rocks at their far distances), never at a hand-over.
 
-- **D17. How the cooker knows a texture's use** [open] (raised by the expert review; scope items 2 to 4; PLAN 2: "a
+- **D17. How the cooker knows a texture's use** (answered 2026-12-25) (raised by the expert review; scope items 2 to 4; PLAN 2: "a
   texture's color space comes from its use, not from the file"). The cooker must know whether a texture is a color
   (BC7 sRGB) or data, and whether it is masked and with which cutoff (coverage-preserving mipmaps).
   - **(a) From the glTF slot and material** (a base color becomes BC7 sRGB; a `MASK` material makes its texture's
@@ -735,9 +858,14 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
     material with a table in code for the scene's and the terrain's textures, a settings file per texture waiting
     for the editor; for the cutoff conflict (raised under D4), refuse it with an error or cook one texture per
     (texture, cutoff). Small; it belongs to milestone 10.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): follow the drafter: (c) (every texture under
+    `assets/textures/` is a color, BC7 sRGB, unless a material says otherwise) with (α) (a client test that every key
+    the scene and the terrain name is among the cooker's outputs, no constants shared). With D1 (b') no masked
+    material exists in this milestone, so a texture's use never conflicts: the cutoff questions ((i) or (ii), (1) or
+    (2)) move to milestone 11, where I lean to (i) and (1).
+  - **Owner's choice** (2026-12-25): the synthesis: (c) with (α); the cutoff questions move to milestone 11.
 
-- **D18. Dark fringes around leaves** [open] (raised by the expert review; scope item 4). Coverage-preserving mipmaps
+- **D18. Dark fringes around leaves** (answered 2026-12-25) (raised by the expert review; scope item 4). Coverage-preserving mipmaps
   fix the alpha, not the color: averaging a level's RGB includes the transparent texels' color (usually black), and a
   dark halo shows around the leaves far away with alpha-to-coverage.
   - **(a) Fill and weigh**: at level 0, the color of texels of alpha 0 is filled from their nearest opaque neighbors
@@ -750,112 +878,101 @@ about 869 pixels per meter one meter away, so a 5 m tree is about 7 pixels tall 
   - **Expert view** (`game-architect`, 2026-12-25): raised it as missing from the scope; recommends filling the
     color of alpha-0 texels from their neighbors at level 0 and averaging weighted by alpha in the masked textures'
     mipmaps; small, part of the foliage item (and of D7's bake).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-25): moves to milestone 11 with foliage; both views agree
+    on (a): the cooker owns the mipmaps' color too, and the impostors' atlas needs the same step.
+  - **Owner's choice** (2026-12-25): the synthesis: moved to milestone 11 (D1 (b')) with foliage; its options and
+    views are that spec's starting point.
 
 ## Acceptance criteria
 
 Each criterion is tagged with how it is verified (`docs/milestones/README.md`). The milestone is done when
 `cargo xtask check` and `cargo xtask accept` pass and the owner ticked the `[owner]` items. Thresholds marked "for
-example" are fixed by the implementer with the measurement, before the test is written. With a split, the criteria move as D1's table says when the
-answers are recorded.
+example" are fixed by the implementer with the measurement, before the test is written.
 
 The stress scene:
 
-- `cargo xtask stress` builds the command line D11 chose (the profile, the views, the output path), checked by an
-  `xtask` unit test; the densest spot is found from the cooked cells deterministically (the same region, the same
-  spot). `[check: stress scene tests]`
-- The stress mode renders each view and writes a report with the CPU and GPU frame times (median and the high
-  percentile), the triangles and draws by kind and the memory by kind, every field present. `[accept: acceptance_stress_scene_reports_its_numbers]`
-- In the stress views, the props' triangles and draws (counted on the CPU) stay under stated budgets, recorded in
-  the pull request. `[check: prop budget test]`
+- `cargo xtask stress` builds the command line D11 chose (the release profile, the views, the output path), checked
+  by an `xtask` unit test; the densest spot is found from the cooked cells deterministically (the same region, the
+  same spot). `[check: stress scene tests]`
+- The stress mode renders each view and writes a report with the adapter, the operating system, the commit, the
+  profile, the resolution, each view's position and direction, the CPU and GPU frame times (median, 95th percentile
+  and longest), the triangles and draws by kind and the memory by kind, every field present.
+  `[accept: acceptance_stress_scene_reports_its_numbers]`
+- In the stress views, the props' triangles and draws, near and far (counted on the CPU), stay under stated budgets,
+  recorded in the pull request. `[check: prop budget test]`
 - The stress numbers before this milestone's work and after it, on the owner's machine and on the weakest one (an
-  integrated M1), or the gap recorded. `[owner]`
+  integrated M1, warmed up long enough, thermal throttling noted), or the gap recorded. `[owner]`
 
 Cooked textures:
 
-- The cooked texture format (D2): a version; round trips of a 2D texture and an array, every format; levels stored
-  smallest first and a prefix read giving the smallest levels; bad bytes refused with descriptive errors (magic,
-  version, truncated, a level's length, an unknown format, sides not multiples of the block). `[check: cooked texture format tests]`
-- Cooking textures (D3): every texture under `assets/textures/` and every image a prop uses is cooked; each level
-  decoded back (by the encoder's CPU decoder) stays within a stated error of the source's level (for example a PSNR
-  over 40 dB on the test patterns); mipmaps are built in linear space before compressing (milestone 4's checker
-  averaging to 188 survives within a tolerance); levels under 4 x 4 are padded into one block; the same sources give
-  the same bytes; only stale textures are cooked again; a source whose sides are not multiples of 4 is refused naming
-  the file. `[check: texture cooking tests]`
+- The cooked texture format (D2): a version; round trips of a 2D texture and an array; levels stored smallest first,
+  each level holding all its layers, each level's data aligned to 16 bytes, the level table's offsets and lengths
+  matching, and a prefix read giving the smallest levels of every layer; bad bytes refused with descriptive errors
+  (magic, version, truncated, a level table entry or length out of range, an unknown format, sides not multiples of
+  the block). `[check: cooked texture format tests]`
+- Cooking textures (D3, D17): every texture under `assets/textures/` and every image a prop uses is cooked as BC7
+  sRGB; each level decoded back (by the encoder's CPU decoder) stays within a stated error of the source's level
+  (for example a PSNR over 40 dB on the test patterns); mipmaps are built in linear space before compressing
+  (milestone 4's checker averaging to 188 survives within a tolerance); levels under 4 x 4 are padded into one block;
+  the same sources give the same bytes; only stale textures are cooked again; a source whose sides are not multiples
+  of 4 is refused naming the file; every key the scene and the terrain name is among the cooker's outputs.
+  `[check: texture cooking tests]`
 - The upload copies every level with its physical extent (a whole number of blocks), through one pure function in
   `render` used by both upload sites (`render::gpu_texture::upload`, `render::gpu_terrain::upload_layers`): a 2 x 2
   and a 1 x 1 BC level copy one whole block. `[check: texture upload extent test]`
-- A terrain layer that fails to load is replaced as D3's sub-choice says, and the layer array keeps one format.
-  `[check: layer fallback test]`
-- Coverage-preserving mipmaps: for a masked texture, each level's share of texels at or above the cutoff stays within
-  a stated tolerance of level 0's, where a plain average would fall (a test texture of thin strokes shows both); with
-  D18, the color of the levels near a leaf's edge stays within a stated range of the leaf's, not darkened by the
-  transparent texels. `[check: alpha coverage tests]`
+- A terrain layer that fails to load is replaced by the checkerboard of solid BC7 blocks built in code, which decodes
+  to the checkerboard's colors, and the layer array keeps one format. `[check: layer fallback test]`
 - The client requires `TEXTURE_COMPRESSION_BC`: the device's feature check refuses an adapter without it with an
   error naming the feature. `[check: device feature test]`
-- The textures' memory shown by the overlay is what was uploaded (BC7: a byte per texel). `[check: texture memory test]`
+- The textures' memory shown by the overlay is what was uploaded, by format (BC7: a byte per texel).
+  `[check: texture memory test]`
 - `rol-client` no longer depends on `png`; `rol-cooked` still depends on nothing heavier than `glam` and `bytemuck`
-  and never on `wgpu`, `winit`, `png`, `gltf`, `serde_json`, `rol-assets` or the encoder; `rol-assets` never on the
-  renderer. `[check: cargo xtask arch]`
+  and never on `wgpu`, `winit`, `png`, `gltf`, `serde_json`, `rol-assets` or `block_compression`; `rol-client` never
+  on `block_compression`; `rol-assets` never on the renderer. `[check: cargo xtask arch]`
 
-Textured props and foliage:
+Textured props:
 
-- glTF import (D4): a base color texture embedded in a `.glb` (and, with D4 (ii), referenced by URI) is cooked and its
-  key written into the cooked material; `alphaMode` `MASK` with its cutoff and `doubleSided` are read into the cooked
-  material, which round-trips them; `BLEND` is handled as D5 says and logged. `[check: gltf texture import tests]`
-- The test props (D4): the committed `.glb` files, images included, equal the generator's output, and each is listed in
-  `assets/README.md`; the moved texture generator's PNG files still decode to its pixels. `[check: generated props tests]`
+- glTF import (D4): a base color texture referenced by a relative URI and one embedded in a `.glb` are cooked and
+  their keys written into the cooked material, which round-trips them; a texture under `assets/textures/` named by
+  a prop is cooked once; the features still skipped are logged. `[check: gltf texture import tests]`
+- The test props (D4): the committed `.glb` files equal the generator's output and reference their textures by URI;
+  each texture is listed in `assets/README.md`; the moved texture generator's PNG files, the scene's and the props',
+  still decode to its pixels. `[check: generated props tests]`
 - A material holds its textures in the asset table: two kinds sharing a texture load it once; a texture is freed (in
   the prepare phase) only when its last material is freed; a texture that fails is logged naming its file and its
   materials show the fallback checkerboard; texture ids are never reused. `[check: asset handle tests]`
 - A textured prop drawn alone at a fixed place shows its texture: the pixels at two projected points of known texels
-  of different colors show those colors within the lighting range (milestone 9's test style). `[accept: acceptance_props_show_their_textures]`
-- A leaf card drawn alone at a fixed place: pixels over texels of alpha 0 show what is behind it, pixels over texels of
-  alpha 1 show the leaf color, and with D5 (a) pixels along the cut edge show intermediate coverage. `[accept: acceptance_foliage_is_cut_by_its_alpha]`
-- The same card at a distance and at eight times that distance covers about the same share of its projected
-  rectangle, within a stated tolerance: its leaves do not thin out. `[accept: acceptance_foliage_keeps_its_coverage_far_away]`
-- A double-sided card's back face is drawn, not culled, and a card turned so its back faces the sun shows the same
-  lit color as its front facing the sun (its normal flipped on the back face; reworded after the planner review).
-  `[accept: acceptance_double_sided_foliage_shows_its_back_face]`
-- The levels of a prop with leaf cards follow D6 (with D6 (b): the cards in every level, only the trunk simplified;
-  with D6 (a): each level's card count and coverage). `[check: foliage levels tests]`
+  of different colors show those colors within the lighting range (milestone 9's test style).
+  `[accept: acceptance_props_show_their_textures]`
 
-Impostors and HLOD (items 6 to 8):
+Per-cell HLOD:
 
-- Baking impostors (D7, D8): deterministic; each frame shows the prop from its stated direction (a frame's covered
-  texels match the prop's silhouette rasterized from that direction within a tolerance); the atlas is cooked like any
-  texture (D3) with coverage-preserving mipmaps; its file round-trips and refuses bad bytes. `[check: impostor bake tests]`
-- At the switch distance, the tree drawn as its mesh and as its impostor covers nearly the same pixels (for example
-  the silhouettes differ in under a stated share) and its mean color differs by under a stated amount. `[accept: acceptance_impostor_matches_its_tree]`
-- The selection (D9, without a GPU): a prop beyond its kind's impostor distance is drawn as an impostor; inside the
-  cross-fade band (D9 (ii)) both are drawn with complementary fade amounts that depend only on the distance; the
-  result is a pure function of the view and the loaded data. `[check: prop selection tests]`
-- A tree in the middle of the cross-fade band (D9 (ii)) covers the same pixels as just outside the band, with no
-  background showing through: the mesh's and the impostor's sample masks are complementary (added after the planner
-  review). `[accept: acceptance_cross_fade_leaves_no_holes]`
-- The HLOD data (D10): written for every cell from the same scatter as the cell's props (each far prop is one of the
-  cell's props); its file round-trips and refuses bad bytes; a cell cooked alone gives the same records.
-  `[check: far props tests]`
-- The far selection: far props are drawn only for cells not drawn from their own props, culled by their cell's box and
-  the frustum, and cut at their kind's far distance (ending as D16 says); a prop is never drawn twice or missing, as
-  its cell streams in or out (frames stepped through a load and an unload) and between the near draw distance and a
-  loaded cell's far corner (D10's sub-choice); a kind drawn by far props is never freed while they draw it, even
-  when no loaded cell uses it (planner review). `[check: far props selection tests]`
+- The far props' data (D10): written for every cell from the same scatter as the cell's props (each far prop one of
+  the cell's props of a kind with a far representation, with the very `f32` values of its `PROP` section); its file
+  round-trips and refuses bad bytes; a cell cooked alone gives the same records; the manifest's prop table carries
+  each kind's far representation and far distance (its new version round-trips). `[check: far props tests]`
+- The far selection: far props are drawn only for props not drawn by the near path, culled by their cell's box and
+  the frustum, within their kind's far distance; a prop is never drawn twice or missing, as its cell streams in or
+  out (frames stepped through a load and an unload) and between the near distance and a loaded cell's far corner
+  (D10 (2)); a cell's far level is never coarser than the per-prop choice for any of its props; the far props draw
+  once per (kind, level, submesh); a kind drawn by far props is never freed, even when no loaded cell uses it
+  (planner review); the fade amount at every kind's end is a function of the distance only, full before its band
+  and zero at its end. `[check: far props selection tests]`
 - From a summit looking across the region, pixels at the projected positions of chosen far trees (beyond the ring,
-  in front of the terrain) show the tree's impostor colors (with D1 (b'), its far mesh level's colors) within the
-  fogged range, not the terrain's. `[accept: acceptance_props_reach_beyond_the_ring]`
-- A tree just inside the ring's edge, captured with its cell loaded and again with its cell unloaded (drawn from the
-  HLOD), gives the same pixels within a tolerance (with D1 (b'), within a level switch's pixel of error).
-  `[accept: acceptance_trees_do_not_pop_at_the_ring_edge]`
+  in front of the terrain) show the tree's far mesh colors within the fogged range, not the terrain's.
+  `[accept: acceptance_props_reach_beyond_the_ring]`
+- A tree just inside the ring's edge, captured with its cell loaded and again with its cell unloaded (drawn by the
+  far path), gives the same pixels within a level switch's pixel of error. `[accept: acceptance_trees_do_not_pop_at_the_ring_edge]`
+- A prop in the middle of its kind's fade band shows, over the pixels it fully covers just before the band, a color
+  between its own and the background's, and none of it shows beyond its end (D16). `[accept: acceptance_far_props_fade_at_their_end]`
 
 Everything:
 
-- Every new and changed shader validates with naga, and every new instance or uniform struct matches its WGSL layout.
-  `[check: shader and layout tests]`
-- `L` and `--lod-tint` tint impostors and far props with their own colors; the overlay shows the textures' memory by
-  format and the impostors and far props drawn, culled and their memory; `--no-props` hides near and far props.
-  `[check: tint and overlay text tests]`
-- Milestones 3 to 9's acceptance tests still pass, rewritten by design only where item 9 says:
+- Every new and changed shader validates with naga, and every new instance, record or uniform struct matches its
+  WGSL layout. `[check: shader and layout tests]`
+- `L` and `--lod-tint` tint far props with their own color; the overlay shows the textures' memory by format and the
+  far props drawn, culled and their memory; `--no-props` hides near and far props. `[check: tint and overlay text tests]`
+- Milestones 3 to 9's acceptance tests still pass, rewritten by design only where item 7 says:
   `[accept: acceptance_axes_are_drawn]`, `[accept: acceptance_boxes_surround_the_cubes]`,
   `[accept: acceptance_debug_text_is_drawn]`, `[accept: acceptance_msaa_smooths_edges]`,
   `[accept: acceptance_far_view_renders_the_far_cube]`, `[accept: acceptance_capture_is_the_same_every_run]`,
@@ -869,110 +986,120 @@ Everything:
   `[accept: acceptance_fog_fades_distant_terrain]`, `[accept: acceptance_props_stand_where_placed]`,
   `[accept: acceptance_prop_levels_switch_unnoticed]`, `[accept: acceptance_props_are_tinted_by_level]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
-- In the window, walking across the region: the textures look as before (BC's loss unnoticed), the props' textures
-  and leaves look right, foliage edges are smooth and do not shimmer or thin out with distance (D5); with items 6 to
-  8, trees switch to impostors without catching the eye (watched with `L`), forests reach the horizon, nothing pops
-  at the ring's edge, and the far distances per kind are approved or retuned. `[owner]`
+- In the window, walking across the region: the textures look as before (BC7's loss unnoticed), the props' textures
+  look right, forests and rocks reach toward the horizon, nothing pops at the ring's edge, the far props fade out at
+  their end without catching the eye (watched with `L`), and the far distances per kind are approved or retuned.
+  `[owner]`
 
 ## Tests
 
 `cargo xtask check` (no GPU):
 
-- Cooked texture format (`rol-cooked`): round trips (2D and array, each format), level order and prefix reads, every
-  refusal; the moved mip builder's tests (milestone 4's, unchanged) in their new home.
-- Texture cooking (`rol-assets`): the loss of BC per level against the source (the encoder's decoder), mipmaps in
-  linear space, padding of small levels, coverage preservation, determinism, staleness, refusals; the moved texture
-  generator's tests and its ignored `regenerate_textures`.
-- glTF: embedded (and referenced) base color textures, `alphaMode` and cutoff, `doubleSided`, the cooked material's
-  new fields' round trip; the generated props' files with their images.
+- Cooked texture format (`rol-cooked`): round trips (2D and array), the level table, level order, alignment and
+  prefix reads, every refusal; the moved mip builder's tests (milestone 4's, unchanged) in their new home.
+- Texture cooking (`rol-assets`): the loss of BC7 per level against the source (the encoder's decoder), mipmaps in
+  linear space, padding of small levels, determinism, staleness, refusals; the moved texture generator's tests and
+  its ignored `regenerate_textures`; the client's check that every key the scene and the terrain name is cooked.
+- glTF: base color textures by URI and embedded, the cooked material's texture key's round trip; the generated
+  props' files and their textures.
 - Asset table: materials as entries shared by key, acquiring and releasing textures, sharing by key, freeing in
   prepare, failures and the fallback, ids never reused, texture removal in the registry; the far props holding the
   kinds they draw.
 - Device and upload: the required-feature check's error; the physical extent of every level's copy (both upload
-  sites); the terrain layers' fallback keeping one format; the textures' memory as uploaded.
-- Foliage levels per D6; the masked pipeline's material flags reaching the batch.
-- Impostors (items 6 to 8): baking (frames' directions and silhouettes, determinism, the file), the selection's
-  impostor level and cross-fade, the HLOD data's generation and file, the far selection (no double draw, no gap
-  through a load and an unload), culling and far distances.
+  sites); the terrain layers' BC7 fallback keeping one format; the textures' memory as uploaded.
+- Far props: the data's generation and file, the manifest's new version; the far selection (no double draw and no
+  gap through a load and an unload, the near distance to a loaded cell's far corner), culling, far distances, the
+  per-cell level against the per-prop choice, the draws per (kind, level, submesh), the fade amounts.
 - Stress scene: the `xtask` command line, the densest spot, the report's fields; the props' CPU-side budget in the
   stress views.
-- Shaders and layouts: naga validation of the foliage and impostor shaders; layout tests for any new instance or
-  uniform struct.
-- Overlay and keys: the new lines, `L`'s tints, `--no-props` hiding far props.
-- Architecture: `png` forbidden in `rol-client`; the encoder forbidden in `rol-cooked` and `rol-client`.
+- Shaders and layouts: naga validation of the far props' shader and of the fade; layout tests for the far record and
+  any new uniform struct.
+- Overlay and keys: the new lines, `L`'s far props tint, `--no-props` hiding far props.
+- Architecture: `png` forbidden in `rol-client`; `block_compression` forbidden in `rol-cooked` and `rol-client`.
 
 `cargo xtask accept` (GPU; each renders offscreen at a fixed frame and size, like milestones 3 to 9):
 
 - `acceptance_stress_scene_reports_its_numbers`.
 - `acceptance_props_show_their_textures`.
-- `acceptance_foliage_is_cut_by_its_alpha`.
-- `acceptance_foliage_keeps_its_coverage_far_away`.
-- `acceptance_double_sided_foliage_shows_its_back_face`.
-- `acceptance_impostor_matches_its_tree` (items 6 to 8).
-- `acceptance_cross_fade_leaves_no_holes` (items 6 to 8).
-- `acceptance_props_reach_beyond_the_ring` (items 6 to 8).
-- `acceptance_trees_do_not_pop_at_the_ring_edge` (items 6 to 8).
+- `acceptance_props_reach_beyond_the_ring`.
+- `acceptance_trees_do_not_pop_at_the_ring_edge`.
+- `acceptance_far_props_fade_at_their_end`.
 
 **Existing tests changed by design** (CONVENTIONS 11), with the reason in the commit: the texture tests whose checked
-colors BC moves beyond their tolerance (likely `acceptance_texture_is_upright`, `acceptance_srgb_texture_is_decoded`,
+colors BC7 moves beyond their tolerance (likely `acceptance_texture_is_upright`, `acceptance_srgb_texture_is_decoded`,
 `acceptance_mipmaps_smooth_the_distant_ground`, `acceptance_terrain_shows_its_layers`; the implementer lists the real
 ones) widen their tolerance by the measured loss or read the cooked texels; milestone 9's prop tests update the
-tree's and bush's expected colors for their leaves and textures; `render::texture`'s and `app::generated_textures`'
-tests move with their code. Cooker tests likely affected by the leafy, textured props (planner review; the
-implementer lists the real ones): `the_test_props_cook_and_only_stale_ones_again` (`prop_cook.rs`: the tree's
-`levels.len() >= 4` with cards locked by the simplifier, the leaves' material gaining a texture key),
-`the_test_props_import_with_their_sizes_and_materials` (`props.rs`: the tree's 1 000 to 3 000 triangles),
+props' expected colors for their textures; `render::texture`'s and `app::generated_textures`' tests move with their
+code. Cooker tests likely affected by the textured props (planner review; the implementer lists the real ones):
+`the_test_props_cook_and_only_stale_ones_again` (`prop_cook.rs`: the materials gaining texture keys),
 `the_committed_props_are_the_generators_output` (`props.rs`: the files regenerated) and `skipped_features_are_listed`
-(`import.rs`: textures, `alphaMode` and `doubleSided` no longer skipped).
+(`import.rs`: textures and images no longer skipped).
 
 ## New concepts
 
 Texture compression on the GPU: block compression (BC1 to BC7), why a GPU reads compressed blocks directly while PNG
 must be decoded first, what BC7's modes and endpoints are, sRGB variants, and why sides must be multiples of 4; a
-texture container and why its levels are stored smallest first (streaming a prefix); the physical versus the logical
-size of a block-compressed level; required versus optional device
-features and why one is required here; alpha testing, **alpha-to-coverage** with MSAA (samples, coverage masks) and
-sharpening alpha by its screen-space derivative (`fwidth`); why plain mipmaps thin out foliage and how
-**coverage-preserving mipmaps** fix it; filling transparent texels' color and averaging weighted by alpha (dark
-fringes); writing the coverage from the shader (`@builtin(sample_mask)`) and why complementary masks make a
-cross-fade without holes; why masked draws go after opaque ones on tile-based GPUs; double-sided materials and flipping the normal on the back face; leaf cards;
-**impostors** (billboards, octahedral and hemi-octahedral maps, frames blended by view direction, baked normals) and
-baking them with a software rasterizer (edge functions, a depth buffer); **HLOD** (hierarchical levels of detail:
-Unreal's per-cell proxies) and why instancing changes what an HLOD needs to hold; a dithered cross-fade between levels
-and why it keeps the selection stateless; measuring performance: warm-up, medians and percentiles, CPU versus GPU
-time, dev versus release profiles, and why a stress scene uses fixed views; what indirect draws and bindless
-binding are, and why they wait for a measurement (D12).
+texture container, why its levels are stored smallest first (streaming a prefix), its level table and alignment; the
+physical versus the logical size of a block-compressed level; required versus optional device features and why one
+is required here; glTF images referenced by URI versus embedded; assets shared by key and counted (a material holding
+its textures); **HLOD** (hierarchical levels of detail: Unreal's per-cell proxies) and why instancing changes what an
+HLOD needs to hold; records uploaded once and expanded in the vertex shader (a vertex buffer's stride and alignment);
+choosing a level per cell conservatively; MSAA samples and writing the coverage from the shader
+(`@builtin(sample_mask)`) for a dithered fade that keeps the selection stateless; why masked or faded draws go after
+opaque ones on tile-based GPUs; measuring performance: warm-up, medians, percentiles and the longest frame, CPU
+versus GPU time, dev versus release profiles, and why a stress scene uses fixed views; what indirect draws and
+bindless binding are, and why they wait for a measurement (D12).
 
 ## Notes for the plan
 
 Questions for later milestones and notes for later specs, moved into `docs/PLAN.md` by this milestone's pull
-request.
+request. Milestone numbers here are the renumbered ones (D1 (b')).
 
-- **Note for milestone 11 (shadows)**: masked materials (foliage, impostors) need their alpha in the shadow pass,
-  with a plain alpha test (`discard`): alpha-to-coverage has no meaning in a depth-only pass without MSAA; an impostor
-  casts the shadow of its frame toward the light, or the mesh casts it within the impostor distance (a question for
-  its spec). From the expert review: impostors with baked normals (D7 (ii)) can receive the cascaded shadows.
-- **Notes for the impostors' spec** (from the expert review, wherever impostors land): limit the atlas's mip levels or
-  put a margin between frames; fill the color of transparent texels (D18); try a distribution of frames favoring the
-  horizon (the camera sees far trees at a few degrees of elevation); measure the bake's time in the dev profile
-  (`rol-assets` at `opt-level = 1`); test the frames' coverage on the atlas decoded back from BC7.
+- **Milestone 11, alpha-tested foliage and impostors** (the new roadmap entry, D1 (b')): its scope is this spec's
+  draft items on foliage and impostors. The importer reads `alphaMode` (`MASK` with its `alphaCutoff`; `BLEND` drawn
+  as `MASK` at 0.5 and logged, D5's leaning (ii)) and `doubleSided` into the cooked material; masked textures'
+  mipmaps preserve alpha coverage, with transparent texels' color filled and colors averaged weighted by alpha
+  (D18's leaning (a)), encoded with `block_compression`'s `alpha_*` presets; a masked pipeline computes the coverage
+  in the shader from the alpha sharpened by `fwidth` and writes it to `@builtin(sample_mask)` (D5's leaning (a) as
+  the expert adjusted it; this milestone's fade builds that machinery), drawn after the opaque ones, double-sided
+  without culling and with the normal flipped on the back face; the tree's crown and the bush become leaf cards with
+  a generated leaf texture with alpha, replacing this milestone's shared foliage texture, the cards kept in every
+  level (D6's leaning (b)); impostors hemi-octahedral with baked normals (D7's leaning (a) with (ii), with the
+  expert's notes: a mip limit or a margin between frames, filled transparent texels, a distribution of frames
+  favoring the horizon, coverage tested on the atlas decoded back from BC7), baked by a CPU rasterizer in the cooker
+  (D8's leaning (a): edge functions in fixed point, the bake's time measured in the dev profile), the kind's last
+  level from a distance per kind with a cross-fade of complementary sample masks (D9's leaning (a) with (ii)); the
+  far trees of this milestone's HLOD become impostors without changing its data. A texture used by two materials
+  with different cutoffs is refused naming both, and the material's use wins over the sweep (D17's cutoff
+  questions, leaning (i) and (1)). This spec's D5 to D9 and D18, with their options, views and syntheses, are that
+  spec's starting point, answered by the owner there; its criteria start from this spec's draft ones
+  (`acceptance_foliage_is_cut_by_its_alpha`, `acceptance_foliage_keeps_its_coverage_far_away`,
+  `acceptance_double_sided_foliage_shows_its_back_face`, `acceptance_impostor_matches_its_tree`,
+  `acceptance_cross_fade_leaves_no_holes`, alpha coverage tests, foliage levels tests, impostor bake tests).
+- **Note for milestone 12 (shadows)**: masked materials (foliage, impostors) need their alpha in the shadow pass,
+  with a plain alpha test (`discard`): alpha-to-coverage and sample masks have no meaning in a depth-only pass
+  without MSAA; an impostor casts the shadow of its frame toward the light, or the mesh casts it within the impostor
+  distance; whether far props cast shadows beyond the cascades' reach (questions for its spec). From the expert
+  review: impostors with baked normals can receive the cascaded shadows.
 - **Note for the stress scene** (from the expert review): a scripted walk with streaming (D11 (b)) measures the
   spikes that break 60 fps; add it when streaming changes. The integrated M1 (a fanless Air) is measured after a long
-  warm-up, noting thermal throttling.
+  warm-up, noting thermal throttling. The densest spot moves when the content changes (milestone 20): record the
+  positions used and accept breaks in the series.
 - **Research** (from the expert review): beyond about 2 to 3 km, trees of 1 to 2 pixels shimmer even with MSAA; open
   world games often replace very distant forests by a canopy tone in the distant terrain's texture (here, the horizon
   map's splat), only if the stress scene or the eye asks for it.
 - **Note for the "Research and polish" list (GPU-driven rendering)**, from D12 (a): the stress scene's numbers decide
   when the props' and terrain nodes' selection moves to a compute shader with indirect draws, and the materials to
   texture arrays or bindless; record the trigger with the numbers, and keep PLAN 5's material binding question open
-  with that trigger as its "when" (planner review: no roadmap milestone holds it yet).
+  with that trigger as its "when" (planner review: no roadmap milestone holds it yet). The far props' records on the
+  GPU (D15 (b)) are what a compute culling would consume.
 - **Notes for deferred texture work** (planner review): texture mip streaming when the textures' memory measured by
   the stress scene nears a budget; BC5 for the terrain's normal maps (PLAN 5's leaning) when the cells' memory or
-  bandwidth matters; normal maps for props with the art style, before milestone 15.
-- **Note for milestone 19 (editor) and later**: a classic merged HLOD (D10 (b)) becomes worth it for unique meshes
+  bandwidth matters; normal maps for props with the art style, before milestone 16.
+- **Note for milestone 20 (editor) and later**: a classic merged HLOD (D10 (b)) becomes worth it for unique meshes
   (buildings, hand-placed sets), with `meshopt`'s sloppy simplifier and its C++ build script reopened then (milestone
   9, D4); scatter rules with many kinds make the props' assets budget (D13) worth building; with more density and
   kinds, the far props' file may keep a subset (only large trees beyond some distance, scaled to compensate; expert
-  review).
-- **Note for milestone 16 (effects, HDR)**: impostors baked with lighting (D7 (i)) or with normals (D7 (ii)) behave
-  differently under HDR, day and night; baked normals keep them right.
+  review), or move to one file per cell streamed in an outer ring (D10 (ii)) for regions larger than 8 km.
+- **Note for milestone 17 (effects, HDR)**: impostors baked with lighting or with normals behave differently under
+  HDR, day and night; baked normals (milestone 11) keep them right.
