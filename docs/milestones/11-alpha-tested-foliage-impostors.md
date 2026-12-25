@@ -14,9 +14,10 @@ triangle meshes become two triangles each, and the stress scene measures what th
 
 ## Scope
 
-This spec is written against milestone 10 as built (pull request #22, branch `m10-cooked-textures-hlod` at
-`60b5ae7`, not merged when this draft was written: its code and its `docs/PLAN.md`, where this milestone's roadmap
-entry and notes live, were read from that branch). Milestone 10's spec split foliage and impostors off into this
+This spec is written against milestone 10 as built (pull request #22, branch `m10-cooked-textures-hlod`, not merged
+when this draft was written: its code and its `docs/PLAN.md`, where this milestone's roadmap entry and notes live,
+were read from that branch at `60b5ae7`, then checked again at `8da0dfc`, its review's commit, which added
+`app::far_props::PropSelection`: the near and far selection as the session runs it and the tests step it). Milestone 10's spec split foliage and impostors off into this
 milestone (its D1 (b'): "foliage without impostors is never shipped") and left its D5 to D9 and D18, with their
 options, views and syntheses, as this spec's starting point; they are this spec's decisions D1 to D7, carried over
 with facts checked again against the code as built. What exists:
@@ -56,7 +57,8 @@ with facts checked again against the code as built. What exists:
 Where the code goes (CONVENTIONS 4 and 7.1): reading `alphaMode` and `doubleSided`, masked textures' mipmaps, the
 leaf cards and their texture, and the impostor baker in **`rol-assets`**; the cooked material's new fields and the
 cooked impostor format in **`rol-cooked`**; the impostor distance in the manifest's prop table in **`rol-world`**
-(D7); the choice of mesh, impostor or both (the cross-fade) in **`scene`** (`scene::props`, `scene::far_props`); the
+(D7); the choice of mesh, impostor or both (the cross-fade) in **`scene`** (`scene::props`, `scene::far_props`),
+run by `app::far_props::PropSelection`; the
 masked, double-sided and impostor pipelines and the coverage masks in **`render`** (`mesh.wgsl`); loading impostors
 with their prop kind in **`app`** (`app::streaming::assets`); the overlay's lines in **`debug::stats`**. No new crate.
 **No new dependency** (the normal atlas's format is D5's sub-choice; BC5 would enable the `bc15` feature of
@@ -69,8 +71,7 @@ impostor, leaf card and foliage are rendering terms, not game vocabulary).
    with the texture's (the tint keeps only RGB today; Blender's exporter writes it: expert review), and the cooked
    material carries them, as **`ROLMATL` version 2** rather than an optional section (expert review: the reader skips
    unknown sections, so an older reader would draw a masked material opaque without a word), with its round trip and
-   refusals (a negative cutoff; a cutoff above 1, which glTF allows and which makes a material fully transparent, is
-   refused too, a subset of glTF of our own); the importer stops listing them as skipped. The client's material holds
+   refusals (a negative cutoff; a cutoff above 1 as D1's sub-choice says); the importer stops listing them as skipped. The client's material holds
    them, and a draw's pipeline follows its material.
 2. **Masked textures, cooked for their use** (milestone 4's note: "its mips must preserve alpha coverage, which is
    the cooker's job"; D2, D3): a texture a masked material names is cooked with the `alpha_*` BC7 preset, its
@@ -78,15 +79,21 @@ impostor, leaf card and foliage are rendering terms, not game vocabulary).
    scaled (for example by a bisection on the scale) so the share of its texels above the cutoff stays level 0's, so
    leaves do not thin out with distance. Who cooks such a texture, in which order, and a texture used by two materials
    with different cutoffs are D2; the texture's use (opaque, or masked with its cutoff) enters its stamp, so a cutoff
-   changed in the glTF with the PNG unchanged cooks it again (expert review).
+   changed in the glTF with the PNG unchanged cooks it again (expert review). A texture named by an opaque and a
+   masked material is cooked for the masked use, which the opaque one samples (filled, so invisible in practice), and
+   the cooker logs it (expert review).
 3. **Drawing foliage** (D1): masked materials draw with a pipeline of their own, **after every opaque surface**
    (milestone 10's order for the faded draws: common practice on tile-based GPUs, where a draw that may leave samples
    unwritten hinders hidden surface removal; Apple's own guidance on it is not verified), double-sided materials
    without back-face culling and lit on the back face as D1's sub-choice says, lit and fogged like every mesh. A
    masked copy that also fades (the bushes' end at 150 m) or cross-fades (item 6) writes one sample mask combining its
-   alpha's coverage and its fade (the rule stated and tested: two masks of the same dither order combine by AND into
-   the smaller amount, not the product, which only makes a fading leaf's edge go later; in a cross-fade, coverage AND M
-   and coverage AND NOT M together give the coverage whatever the order: expert review). Every kind of copy (opaque, masked, faded, double-sided, near or far) draws through
+   alpha's coverage and its fade, by a rule the implementer states and tests for the way D1 turns alpha into samples
+   (with the 2 x 2 dither of `fade_mask`, two masks of the same order combine by AND into the smaller amount, not the
+   product, which only makes a fading leaf's edge go later; with the alpha evaluated per sample, AND with the fade's
+   dither does not give the smaller amount: expert and planner reviews). In a cross-fade the masks M and NOT M are
+   complementary, so every sample is offered to exactly one of the two halves; each half then keeps it only where its
+   own coverage holds, and the mesh's cards and the impostor's baked alpha differ, so the background may show where
+   either lacks coverage (planner review). Every kind of copy (opaque, masked, faded, double-sided, near or far) draws through
    as few pipelines as the combinations need (the implementer's).
 4. **Leaf cards on the test props** (the roadmap's notes; milestone 10's D4 (a), moved here; D4): the tree's crown
    and the bush become **leaf cards**, quads scattered over the old lumps' volume by the props' generator (only
@@ -100,7 +107,11 @@ impostor, leaf card and foliage are rendering terms, not game vocabulary).
    which kinds have one is data, D7), the cooker **bakes** pictures of the kind's level 0 (with its leaf cards and
    their alpha cutoff) from a set of directions (D5) into an atlas, each texel holding what D5 says (color and
    coverage, and with D5 (ii) the normal), baked as D6 says, the atlas cooked like a masked texture (item 2: BC7,
-   coverage-preserving mipmaps, filled transparent texels), with D5's sub-choices for bleeding between frames;
+   coverage-preserving mipmaps at a cutoff of its own, for example 0.5, the implementer's: the leaves' cutoff is
+   already applied by the bake, so the atlas's alpha is a supersampled coverage; planner review), with D5's
+   sub-choices for bleeding between frames. The bake reproduces what the mesh's drawing reads (planner review): the
+   back face's normal rule of D1's sub-choice (a crown of double-sided cards shows many back faces from every
+   direction), each material's tint, cutoff and `uv_scale` and the sampler's repeat addressing;
    written as a cooked file of its own (its magic and version: the directions' layout, the frame size, the atlases'
    keys, the bounding sphere the frames span, the layout of the atlases' channels), with a **stamp of its own**: a hash
    of the prop's stamp, the sources of every texture its materials name (the bark too, not only the leaves), the bake's
@@ -132,11 +143,15 @@ impostor, leaf card and foliage are rendering terms, not game vocabulary).
 9. **Every view keeps working**: the character, main, overview and far views, `--walk-to`, `--no-props` and captures
    stay deterministic. Milestones 3 to 10's acceptance tests keep their views; where leaf cards or impostors change a
    checked prop's pixels (`acceptance_props_show_their_textures`, `acceptance_props_reach_beyond_the_ring`, whose far
-   trees become impostors, `acceptance_prop_levels_switch_unnoticed`, whose tree gains cards, and the implementer's
-   list), the test is rewritten by design with the reason in the commit (CONVENTIONS 11).
+   trees become impostors, `acceptance_prop_levels_switch_unnoticed`, whose tree gains cards,
+   `acceptance_props_stand_where_placed` and `acceptance_props_are_tinted_by_level`, which probe the crown at
+   (0, 3.6, 0) where cards may leave a gap, `acceptance_far_props_fade_at_their_end`, whose bush becomes cards and
+   whose far tree becomes an impostor, and the implementer's list; planner review), the test is rewritten by design with the reason in the commit (CONVENTIONS 11).
 10. **Recording**: the pull request records the decisions in `docs/PLAN.md` (masked and double-sided materials, the
     cooked material's new fields, coverage-preserving mipmaps and filled texels, the foliage pipeline, leaf cards and
-    their levels, impostors: what they hold, how they are baked, where they are drawn, the switch), updates PLAN 2's
+    their levels, impostors: what they hold, how they are baked, where they are drawn, the switch, the glTF subset of
+    D1's cutoff sub-choice), updates PLAN 2's "Cooked textures, BC7" row (its "BC5 for normal maps" line, per D5's
+    normal atlas), PLAN 2's
     "Mesh LOD generated offline" and PLAN 3's "Objects" lines, the cooked formats in the crate table, PLAN 7's
     commands if they change, `assets/README.md` (the leaf texture, the removed foliage texture), the stress numbers,
     and moves this spec's notes into the later milestones' entries.
@@ -146,10 +161,9 @@ cooked, masked textures with coverage-preserving mipmaps (a test card in the mai
 pipeline); (2) leaf cards on the tree and the bush; (3) the stress scene, measuring foliage without impostors (never
 shipped: milestone 10's D1 (b')); (4) impostors baked and drawn as the tree's last level inside the ring, first
 the nearest frame alone, then three frames blended, first popping, then cross-fading (expert review: a visible point
-inside the largest step); (5) the far trees as impostors; (6) the stress scene again. No stopping rule splits this
-milestone: milestone 10's D1 (b') moved foliage here so that it never ships without impostors, so the two land
-together; if the work runs long, the agent tells the owner the time spent at step 3 and never cuts the scope on its
-own.
+inside the largest step); (5) the far trees as impostors; (6) the stress scene again. The order and whether a stopping
+point exists are D9 (raised by the planner review): this order is D9 (a); with D9 (b), masked materials and impostors
+of today's opaque tree come first, then the leaf cards. The agent never cuts the scope on its own.
 
 ## Out of scope
 
@@ -162,8 +176,9 @@ own.
   closed mesh), the bush keeps its cards to its end at 150 m; a bush impostor when the stress scene asks.
 - A cross-fade between mesh levels (milestone 9's out of scope): mesh levels keep switching under a pixel of error;
   only the switch to an impostor may cross-fade (D7).
-- Impostors with baked depth for parallax or for meeting the ground (D5's sub-choice keeps them flat); impostors
-  re-baked for day and night (milestone 17, HDR; baked normals keep them lit at run time).
+- Impostors with baked depth for parallax or for meeting the ground (D5's sub-choice keeps them flat); day and night
+  (PLAN 4's "Research and polish"; milestone 17 holds a note on impostors under HDR), which would need a re-bake only
+  with D5 (i).
 - Alpha-blended materials, drawn sorted (effects, milestone 17); glTF's `BLEND` is handled as D1 says.
 - GPU culling, indirect draws and bindless materials (PLAN 4's "Research and polish", milestone 10's D12 (a)
   trigger); the far forests' canopy tone in the horizon map ("Research and polish").
@@ -183,7 +198,8 @@ sources of `block_compression` 0.11.0 and `gltf` 1.4.1 in the lock, and the plan
 glTF exporter and the WebGPU specification; it corrected the facts marked so (the mechanism under D2, the impostor's
 stamp, the cutoff's range, where frames start bleeding, why the rasterizer uses fixed point) and raised D8 and the
 items marked "expert review" in the scope. The recommendations on D1 to D7 are this draft's own, written before the
-review and not rewritten after it. Screen sizes use
+review and not rewritten after it. The planner review (2026-12-25) checked the draft against PR #22's later head
+(`8da0dfc`), corrected the facts marked so and raised D9 and D1's cutoff sub-choice. Screen sizes use
 milestone 9's rule: with the 45° vertical field of view a 720-line image shows about 869 pixels per meter one meter
 away (1 304 on the stress scene's 1080 lines), so a 5 m tree is about 22 pixels tall at 200 m on 720 lines and 7 at
 600 m.
@@ -206,6 +222,11 @@ away (1 304 on the stress scene's 1080 lines), so a 5 m tree is about 22 pixels 
     for foliage.
   - **glTF's `BLEND`**: **(i)** refused with an error naming the file; **(ii)** drawn as `MASK` at a cutoff of 0.5,
     logged; **(iii)** drawn opaque, logged, as milestone 10 does.
+  - **A cutoff above 1** (raised by the planner review; glTF's schema allows it, and it makes the material fully
+    transparent; `gltf` 1.4.1 does not validate the cutoff): **(x)** refused naming the file, a subset of glTF of our
+    own recorded in the plan, as milestone 9's D3 (i) recorded its subset; **(y)** accepted, the material drawn as
+    nothing. Drafter's recommendation (written after the planner raised it): **(x)**: such a material is a content
+    mistake far more often than an intent.
   - **The back face's lighting** (new in this spec): glTF says a double-sided material's back face is lit with the
     normal reversed. **(1)** glTF's rule: the shader flips the normal on the back face (`@builtin(front_facing)`), so a
     card turned away from the sun is lit as its front would be from the other side; **(2)** the generator writes
@@ -340,17 +361,20 @@ away (1 304 on the stress scene's 1080 lines), so a 5 m tree is about 22 pixels 
     would need a re-bake); **(ii)** color and coverage plus a normal atlas, lit at run time by the mesh's own shading,
     so the switch from mesh to impostor keeps the light (about twice the memory, about 683 KiB per kind with 8 x 8
     frames of 64 pixels).
-  - **The normal atlas's format** (with (ii); new in this spec): **(α)** BC7 with linear values (a new format code,
-    the same `bc7` feature; three channels, so a normal in any direction); **(β)** BC5 (two channels, the third
+  - **The normal atlas's format** (with (ii); new in this spec): PLAN 2's "Cooked textures, BC7" row records "BC5
+    for normal maps (the terrain's too) and BC4 for masks when those textures are cooked", and the impostor's normal
+    atlas is the first normal map cooked, so either answer updates that row (planner review). **(α)** BC7 with linear values (a new format code,
+    the same `bc7` feature, but departing from PLAN 2's line; three channels, so a normal in any direction);
+    **(β)** BC5 (two channels, the third
     rebuilt, so normals stored relative to each frame's view direction, which face the viewer once a back face is
     flipped), enabling `block_compression`'s `bc15` feature (no new crate, but a change to the recorded "`bc7`
     only"). Both take 16 bytes per 4 x 4 block, so neither saves memory.
   - **Frames bleeding into each other** (milestone 10's expert notes; corrected by this spec's expert review): a box
     filter over aligned power-of-two frames never mixes them while a frame keeps more than a texel; the mixing comes
     from BC7 (a 4 x 4 block covers 2 x 2 frames from level 5 of a 64-pixel frame) and from bilinear filtering at a
-    frame's edge at any level without a margin; **(1)** a margin of filled texels around each frame; **(2)** a mip limit (the
-    container stores 1 to all levels already; `TextureData::from_levels` and the upload would accept a shorter
-    chain); **(3)** both.
+    frame's edge at any level without a margin; **(1)** a margin of filled texels around each frame; **(2)** a mip
+    limit (the full chain cooked, and the texture view's `mip_level_count` limited: `TextureData::from_levels` asserts
+    a full chain; corrected by the planner review); **(3)** both.
   - **Where the frames look from** (milestone 10's expert notes): **(x)** spread evenly by the hemi-octahedral map;
     **(y)** a map favoring directions near the horizon, where the camera almost always is.
   - **Depth**: the quad is flat, through the prop's center, facing the camera (a quad sinks into slopes seen from
@@ -481,11 +505,31 @@ away (1 304 on the stress scene's 1080 lines), so a 5 m tree is about 22 pixels 
     views kept so the series stays comparable.
   - **(b) No new view**: the densest spot's nearest zoom (2 m) is judged close enough to the trees, and the owner's
     walk in the window catches the rest.
-  - **Recommendation: (a)**: the worst case of the new cost is what a stress scene is for, a fixed view keeps it
+  - **Drafter's recommendation** (written after the expert raised it): **(a)**: the worst case of the new cost is what a stress scene is for, a fixed view keeps it
     comparable from milestone to milestone, and adding a row breaks no earlier number.
   - **Expert view** (`game-architect`, 2026-12-25): raised it: add a worst-case foliage overdraw view (the nearest
     zoom under or inside a crown), since the cards' cost is in the fragments and today's views may miss it; if it is
     expensive, a depth prepass for masked materials becomes a note for "Research and polish".
+  - **Owner's choice**: pending.
+
+- **D9. The build order and a stopping point** [open] (raised by the planner review). This is the largest scope so
+  far (two new pipelines, a CPU rasterizer, a new cooked format, a material format version, a reordered cooking, the
+  far record's layout and new content). Milestone 10's D1 (b') moved foliage here so that it never ships without
+  impostors; it answered milestone 10's own stopping rule, not this milestone's.
+  - **(a) Foliage first, no stopping point** (the draft's build order): masked materials and textures, leaf cards,
+    the stress scene, then impostors and the far trees. Foliage alone is never a stopping point, since it is the state
+    never to ship; the impostors are baked from the leafy tree at once.
+  - **(b) Impostors first, a stopping point after them**: masked materials and textures (the atlas is a masked
+    texture), then impostors of today's opaque tree (the far trees become impostors, visible from the summit and
+    measured by the stress scene), then the leaf cards (the bake runs again by itself, its stamp covering the textures).
+    After the impostors the agent shows the owner the time spent and the stress numbers and asks whether the leaf cards
+    stay or move to the next milestone (accepting a renumbering); either way foliage never ships without impostors.
+    Milestone 10's reason for foliage first ("baked before the leaves, it would be baked again") weighs little once a
+    baker exists, but the impostor matched against an opaque crown first is judged again with cards.
+  - **Drafter's recommendation** (written after the planner raised it): **(b)**: it keeps milestone 10's guarantee,
+    gives the milestone a visible half that pays off on its own (the summit's far trees down to two triangles each),
+    and puts the riskiest new piece, the baker, before the content that depends on it.
+  - **Expert view**: not asked (raised by the planner review, after the expert review).
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -500,10 +544,11 @@ Masked materials and their textures:
   factor's alpha are read into the cooked material (version 2), which round-trips them and refuses a cutoff below 0 or
   above 1; `BLEND` is handled as D1 says and
   logged; neither is listed as skipped any more. `[check: gltf alpha import tests]`
-- Masked textures (D2, D3): a masked texture's every level, decoded back from BC7, keeps the share of texels above the
-  cutoff within a stated tolerance of level 0's (for example 2 points), where plain mipmaps would not (a test texture
-  where they visibly thin out); every texel of alpha 0 carries a neighbor's color at level 0 and colors are averaged
-  weighted by alpha (as D3 says); each texture is cooked once, by one writer, as D2 chose, also when the props naming
+- Masked textures (D2, D3): a masked texture's every level down to a stated size (for example 8 x 8, below which a
+  texel is a large share), decoded back from BC7, keeps the share of texels above the cutoff within a stated tolerance
+  of level 0's (for example 2 points), where plain mipmaps would not (a test texture where they visibly thin out);
+  every texel of alpha 0 carries a color filled from the opaque texels (the nearest, else their average) at level 0
+  and colors are averaged weighted by alpha (as D3 says); each texture is cooked once, by one writer, as D2 chose, also when the props naming
   it are up to date; a conflicting cutoff is handled as D2 says (with (i), refused naming both materials); a texture
   whose use or cutoff changes is cooked again. `[check: alpha coverage tests]`
 - A leaf card drawn alone at a fixed place: pixels over texels of alpha 0 show what is behind it, pixels over texels
@@ -515,7 +560,7 @@ Masked materials and their textures:
   back faces the sun shows the same lit color as its front facing the sun).
   `[accept: acceptance_double_sided_foliage_shows_its_back_face]`
 - The coverage masks: for every amount and pixel, the mask of a masked copy is its alpha's coverage combined with its
-  fade by the rule the scope states (CPU twin and shader agree on chosen values); a cross-fade's two masks are disjoint and together cover all 4
+  fade by the rule the scope states, on the CPU twin; a cross-fade's two masks are disjoint and together cover all 4
   samples (D7 (ii)). `[check: coverage mask tests]`
 
 Leaf cards:
@@ -535,6 +580,8 @@ Impostors:
   bake's time is logged; the impostor is cooked again when any texture of the kind (the bark too), the bake's
   parameters or the baker change; the cooker refuses an impostor distance for a kind without an impostor and warns
   below the distance where a frame's texel is under a pixel. `[check: impostor bake tests]`
+- The manifest (D7 (α)): its prop table carries each kind's impostor distance; version 4 round-trips and refuses bad
+  bytes, older versions refused as today. `[check: manifest tests]`
 - The selection (D7, without a GPU): a prop beyond its kind's impostor distance is drawn as its impostor, by the near
   path and the far path alike; inside the band (with (ii)) both the mesh and the impostor are drawn with one fade
   amount, a function of the distance only; the far trees are impostors and the rocks keep their levels; the result is
@@ -544,8 +591,10 @@ Impostors:
   its impostor covers nearly the same pixels (for example the silhouettes differ in under a stated share) and its mean
   color differs by under a stated amount, seen level and from above (a summit's elevation).
   `[accept: acceptance_impostor_matches_its_tree]`
-- A tree in the middle of the band (D7 (ii)) covers the same pixels as just outside the band, with no background
-  showing through. `[accept: acceptance_cross_fade_leaves_no_holes]`
+- A tree at a fixed place, drawn with the cross-fade's amount forced by a test-only override to 0, 0.5 and 1 (D7
+  (ii)): over the pixels that both the mesh alone and the impostor alone fully cover, the cross-faded tree shows no
+  background, at every amount (milestone 10's fade test style; planner review).
+  `[accept: acceptance_cross_fade_leaves_no_holes]`
 
 Everything:
 
@@ -582,17 +631,19 @@ Everything:
 
 `cargo xtask check` (no GPU):
 
-- Cooked material (`rol-cooked`): the alpha mode, cutoff and double-sidedness round trip, the new version or section,
-  refusals.
+- Cooked material (`rol-cooked`): the alpha mode, cutoff, double-sidedness and the base color factor's alpha round
+  trip, version 2, refusals.
+- Manifest (`rol-world`): the impostor distance in the prop table, version 4's round trip and refusals.
 - glTF (`rol-assets::import`): `MASK` with and without a cutoff, `BLEND` per D1, `doubleSided`; the skipped list
   updated (`skipped_features_are_listed` changes by design).
 - Masked textures (`rol-assets::texture_cook`): coverage per level against level 0 on the BC7-decoded levels, the
   fill and the weighted averages, the alpha preset, who cooks a masked texture and the cutoff conflict (D2), the
-  prop's stamp covering its masked textures.
+  texture's use in its stamp.
 - Generated props: the leaf texture's pixels, the committed `.glb` files, the cards' materials; the foliage levels
   (D4).
 - Impostors: the bake's determinism, frames against rasterized silhouettes, coverage on the decoded atlas, margins
-  and mip limit, the file's round trip and refusals, staleness.
+  and mip limit, the back face's normal rule in the bake, the file's round trip and refusals, staleness through the
+  impostor's own stamp.
 - Selection (`scene::props`, `scene::far_props`): mesh, band and impostor by distance; one fade amount for both halves;
   far trees as impostors, rocks as levels; purity; the draws per kind.
 - Masks: the CPU twin of the coverage mask, its combination with a fade, the cross-fade's complementary pair.
@@ -611,8 +662,11 @@ Everything:
 
 **Existing tests changed by design** (CONVENTIONS 11), with the reason in the commit: milestone 10's prop tests whose
 tree or bush changes (`acceptance_props_show_their_textures`: the crown's texture; `acceptance_props_reach_beyond_the_ring`:
-the far trees' impostor colors; `acceptance_prop_levels_switch_unnoticed`: the tree's levels with cards; the
-implementer lists the real ones); the cooker's tests on the test props (`the_committed_props_are_the_generators_output`,
+the far trees' impostor colors; `acceptance_prop_levels_switch_unnoticed`: the tree's levels with cards;
+`acceptance_props_stand_where_placed` and `acceptance_props_are_tinted_by_level`: their probe on the crown;
+`acceptance_far_props_fade_at_their_end`: the bush's cards and the far tree's impostor; the implementer lists the real
+ones); `near_and_far_props_draw_every_tree_exactly_once` (`app::streaming` tests: a tree in the band is drawn twice,
+and the near path hands over impostor records); the cooker's tests on the test props (`the_committed_props_are_the_generators_output`,
 `the_test_props_cook_and_only_stale_ones_again`, `skipped_features_are_listed`); the props' budget test.
 
 ## New concepts
@@ -623,7 +677,10 @@ mipmaps thin out foliage and how **coverage-preserving mipmaps** fix it; filling
 averaging weighted by alpha (dark fringes); double-sided materials, `front_facing` and the back face's normal; **leaf
 cards** and why a simplifier cannot reduce them; **impostors**: billboards, octahedral and hemi-octahedral maps,
 frames blended by the view direction, baked normals lit at run time, bleeding between frames in an atlas's mipmaps;
-baking with a **software rasterizer** (edge functions, fixed point, a depth buffer, supersampling); a dithered
+baking with a **software rasterizer** (edge functions, fixed point for an exact top-left fill rule, a depth buffer,
+supersampling); choosing an impostor's frames once per copy (flat values) and why choosing them per pixel breaks the
+UVs' derivatives and the mip level along the seams; normal maps in the object's space versus each frame's view space;
+BC7's alpha and opaque presets; a dithered
 cross-fade with complementary masks, why both halves need one number, and why it keeps the selection stateless; why
 masked draws go after opaque ones on tile-based GPUs.
 
