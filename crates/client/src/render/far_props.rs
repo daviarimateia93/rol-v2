@@ -169,6 +169,8 @@ pub(super) struct FarPropsGpu {
     pub stride: u32,
     copies: Vec<FarCopy>,
     pub draws: Vec<FarDraw>,
+    /// The draws' uniforms as bytes, rebuilt every frame in the same memory.
+    uniform_bytes: Vec<u8>,
 }
 
 fn instance_buffer(device: &wgpu::Device, records: u64) -> wgpu::Buffer {
@@ -256,6 +258,7 @@ impl FarPropsGpu {
             stride,
             copies: Vec::new(),
             draws: Vec::new(),
+            uniform_bytes: Vec::new(),
         }
     }
 
@@ -306,7 +309,9 @@ impl FarPropsGpu {
             self.uniform_bind_group = uniform_bind_group(device, &self.draw_layout, &self.uniforms);
         }
         if !frame.draws.is_empty() {
-            let mut bytes = vec![0_u8; frame.draws.len() * self.stride as usize];
+            let bytes = &mut self.uniform_bytes;
+            bytes.clear();
+            bytes.resize(frame.draws.len() * self.stride as usize, 0);
             for (index, draw) in frame.draws.iter().enumerate() {
                 let uniform = FarDrawUniform {
                     sphere: draw.sphere.to_array(),
@@ -318,7 +323,7 @@ impl FarPropsGpu {
                 bytes[at..at + size_of::<FarDrawUniform>()]
                     .copy_from_slice(bytemuck::bytes_of(&uniform));
             }
-            queue.write_buffer(&self.uniforms, 0, &bytes);
+            queue.write_buffer(&self.uniforms, 0, bytes);
         }
         self.copies.clear();
         self.copies.extend_from_slice(frame.copies);

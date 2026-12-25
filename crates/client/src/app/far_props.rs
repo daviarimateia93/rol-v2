@@ -14,8 +14,11 @@ use rol_world::{CellCoord, RegionGrid, RegionManifest};
 
 use super::assets::{AssetLoadError, resolve};
 use super::cooked::COOK_COMMAND;
+use super::streaming::{Loader, Streamer};
 use crate::render::{FarPropInstance, Registrar};
-use crate::scene::far_props::{FarKind, FarKindCell};
+use crate::scene::batch::MeshBatchBuilder;
+use crate::scene::far_props::{FarKind, FarKindCell, FarSelection, FarStats};
+use crate::scene::props::{HandedOver, PropCell, PropReach, PropStats, PropView, select_props};
 
 /// The region's index of a cell (row by row), if the region has it.
 pub fn region_index(grid: &RegionGrid, cell: CellCoord) -> Option<usize> {
@@ -119,6 +122,91 @@ pub fn register_far_props(
             }
         })
         .collect()
+}
+
+/// A frame's selection of props, near and far (milestone 10, D10 (2)), as the session runs it
+/// and the tests step it: the near path over the loaded cells, handing over the props beyond
+/// their near distance, then the far props over the cells not drawn from their own props.
+/// Its scratch memory is reused every frame.
+#[derive(Debug, Default)]
+pub struct PropSelection {
+    handed_over: Vec<HandedOver>,
+    /// By the region's index of a cell: whether it is drawn from its own props this frame.
+    near_drawn: Vec<bool>,
+    far: FarSelection,
+    /// Every far kind's far distance instead of its own (a capture's setting, to see a fade
+    /// near the camera; `None` in the game).
+    pub far_reach: Option<f32>,
+}
+
+impl PropSelection {
+    /// Selects the frame's props from `streamer`'s cells and `far_kinds`, pushing the near
+    /// ones' copies to `meshes`; `tint` with `L`.
+    pub fn select<L: Loader>(
+        &mut self,
+        streamer: &Streamer<L>,
+        far_kinds: &[FarKind],
+        view: &PropView,
+        tint: bool,
+        meshes: &mut MeshBatchBuilder,
+    ) -> (PropStats, FarStats) {
+        let grid = streamer.grid();
+        let index_of = |corner: glam::Vec2| {
+            let middle = corner + glam::Vec2::splat(grid.cell_size / 2.0);
+            region_index(&grid, grid.cell_of(middle.x, middle.y)?)
+        };
+        let far_reach = self.far_reach;
+        let kind = |kind: u16| {
+            streamer.prop_kind(kind).map(|(drawn, reach)| {
+                let far = reach.far.map(|far| far_reach.unwrap_or(far));
+                (drawn, PropReach { far, ..reach })
+            })
+        };
+        let near = select_props(
+            streamer.cell_props().filter_map(|cell| {
+                Some(PropCell {
+                    index: index_of(cell.corner)?,
+                    corner: cell.corner,
+                    props: &cell.placements,
+                    bounds: cell.bounds,
+                })
+            }),
+            kind,
+            view,
+            tint,
+            meshes,
+            &mut self.handed_over,
+        );
+        let cells = grid.extent.width() as usize * grid.extent.depth() as usize;
+        self.near_drawn.clear();
+        self.near_drawn.resize(cells, false);
+        for cell in streamer.cell_props().filter(|cell| cell.bounds.is_some()) {
+            if let Some(index) = index_of(cell.corner) {
+                self.near_drawn[index] = true;
+            }
+        }
+        let near_drawn = &self.near_drawn;
+        let far = self.far.select(
+            far_kinds,
+            kind,
+            |cell| near_drawn.get(cell).copied().unwrap_or(false),
+            &self.handed_over,
+            view,
+            tint,
+        );
+        (near, far)
+    }
+
+    /// No props this frame (`--no-props`).
+    pub fn clear(&mut self, view: &PropView) {
+        self.handed_over.clear();
+        self.far.select(&[], |_| None, |_| false, &[], view, false);
+    }
+
+    /// The far props selected, as the renderer takes them.
+    pub fn far_frame(&self) -> crate::render::FarFrame<'_> {
+        self.far.frame()
+    }
 }
 
 #[cfg(test)]

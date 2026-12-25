@@ -1083,6 +1083,11 @@ impl<L: Loader> Streamer<L> {
         })
     }
 
+    /// The region's grid of cells.
+    pub fn grid(&self) -> RegionGrid {
+        self.grid
+    }
+
     /// The region's prop kinds, ready or not.
     pub fn prop_kind_count(&self) -> usize {
         self.props.kinds().len()

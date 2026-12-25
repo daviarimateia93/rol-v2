@@ -1236,3 +1236,353 @@ fn cells_over_the_budget_or_failing_to_insert_release_their_kinds() {
     assert!(loaded(&streamer).contains(&b));
     assert_eq!(streamer.prop_assets().count(1).map(|(n, _)| n), Some(1));
 }
+
+/// `[check: far props tests]` (milestone 10): a kind held for the far props stays loaded and
+/// registered when the last cell using it unloads; a kind not held is freed (above).
+#[test]
+fn a_held_kind_outlives_the_cells_using_it() {
+    let a = CellCoord::new(0, 0);
+    let (mut streamer, mut ground, mut registry) = streamer_with_props(settings(), &[(a, vec![1])]);
+    streamer.hold_prop_kind(1);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert_eq!(
+        streamer.loader_mut().props_submitted,
+        [1],
+        "loaded at once, no cell needed"
+    );
+    streamer.loader_mut().deliver(a);
+    streamer.loader_mut().deliver_prop(1);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert_eq!(streamer.prop_assets().count(1).map(|(n, _)| n), Some(2));
+    let mesh = streamer.prop_kind(1).expect("ready").0.mesh;
+    // the ring leaves the cell behind: its count goes, the hold stays
+    frame(
+        &mut streamer,
+        Vec2::new(-30.0, -30.0),
+        &mut ground,
+        &mut registry,
+    );
+    assert!(!loaded(&streamer).contains(&a));
+    assert_eq!(streamer.prop_assets().count(1).map(|(n, _)| n), Some(1));
+    assert_eq!(
+        streamer.prop_kind(1).map(|(drawn, _)| drawn.mesh),
+        Some(mesh)
+    );
+    assert!(registry.mesh_bounds(mesh).is_some(), "still registered");
+    assert_eq!(
+        streamer.loader_mut().props_submitted,
+        [1],
+        "never loaded again"
+    );
+}
+
+/// The trees of the near and far test: two per cell; every third cell also has a rock,
+/// which leaves its box unknown until the rock's kind is ready.
+fn trees_and_rocks(cell: CellCoord) -> Vec<u16> {
+    if (cell.x + cell.z).rem_euclid(3) == 0 {
+        vec![1, 0, 1]
+    } else {
+        vec![1, 1]
+    }
+}
+
+/// Every tree a frame draws, near or far, by its place (in sixteenths of a meter), with
+/// how many times: from the near path's copies of `mesh`, and from the far props' records
+/// (`records`, the copies) and the instances written (the props handed over).
+fn trees_drawn(
+    meshes: &crate::scene::batch::MeshBatchBuilder,
+    far: &crate::render::FarFrame<'_>,
+    records: &[crate::render::FarPropInstance],
+    mesh: crate::render::MeshId,
+) -> std::collections::BTreeMap<[i32; 2], u32> {
+    let key = |x: f32, z: f32| [(x * 16.0).round() as i32, (z * 16.0).round() as i32];
+    let mut drawn = std::collections::BTreeMap::new();
+    let batch = meshes.batch();
+    for draw in batch.draws.iter().filter(|draw| draw.mesh == mesh) {
+        for placement in
+            &batch.placements[draw.instances.start as usize..draw.instances.end as usize]
+        {
+            let at = placement.model.w_axis;
+            *drawn.entry(key(at.x, at.z)).or_insert(0) += 1;
+        }
+    }
+    // the frame's instance buffer, as the GPU fills it
+    let mut instances = vec![None; far.instance_count as usize];
+    for copy in far.copies {
+        for (offset, record) in records[copy.source.start as usize..copy.source.end as usize]
+            .iter()
+            .enumerate()
+        {
+            instances[copy.destination as usize + offset] = Some(*record);
+        }
+    }
+    for write in far.writes {
+        for (offset, instance) in far.written
+            [write.instances.start as usize..write.instances.end as usize]
+            .iter()
+            .enumerate()
+        {
+            instances[write.destination as usize + offset] = Some(*instance);
+        }
+    }
+    for draw in far.draws.iter().filter(|draw| draw.mesh == mesh) {
+        for instance in &instances[draw.instances.start as usize..draw.instances.end as usize] {
+            let instance = instance.expect("every instance filled");
+            let x = instance.corner[0] + instance.position[0];
+            let z = instance.corner[1] + instance.position[2];
+            *drawn.entry(key(x, z)).or_insert(0) += 1;
+        }
+    }
+    drawn
+}
+
+/// `[check: far props tests]` (milestone 10, D10 (2)): stepping the streamer through cells
+/// requested, arriving one per frame, their kinds becoming ready (a rock's late, leaving
+/// some cells' boxes unknown) and the ring leaving, with the session's selection of near and
+/// far props every frame: once the tree's kind is ready, every tree of the region (all within
+/// its far distance) is drawn exactly once, by its cell's copies (near enough) or by the far
+/// props (its cell not loaded, its box unknown, or the tree handed over beyond 6 m); before,
+/// none is.
+#[test]
+fn near_and_far_props_draw_every_tree_exactly_once() {
+    use crate::app::far_props::{PropSelection, region_index};
+    use crate::render::{FarPropInstance, Registrar};
+    use crate::scene::batch::MeshBatchBuilder;
+    use crate::scene::far_props::{FarKind, FarKindCell};
+    use crate::scene::lod::Frustum;
+    use crate::scene::props::PropView;
+
+    let cells: Vec<CellCoord> = (GRID.extent.min.z..GRID.extent.min.z + 16)
+        .flat_map(|z| {
+            (GRID.extent.min.x..GRID.extent.min.x + 16).map(move |x| CellCoord::new(x, z))
+        })
+        .collect();
+    let (streamer, mut ground, mut registry) = streamer(settings());
+    let mut streamer = streamer.with_prop_kinds(vec![
+        PropKind {
+            name: "rock".to_owned(),
+            draw_distance: 100.0,
+            far_distance: None,
+        },
+        PropKind {
+            name: "tree".to_owned(),
+            draw_distance: 6.0,
+            far_distance: Some(1000.0),
+        },
+    ]);
+    streamer.loader_mut().cell_kinds = cells
+        .iter()
+        .map(|&cell| (cell, trees_and_rocks(cell)))
+        .collect();
+    // the region's far props: each cell's trees, where the loader puts them
+    let mut records = Vec::new();
+    let mut far_cells = vec![FarKindCell::of(&[], 0); cells.len()];
+    let mut expected = std::collections::BTreeMap::new();
+    for &cell in &cells {
+        let corner = GRID.corner(cell);
+        let these: Vec<FarPropInstance> = trees_and_rocks(cell)
+            .iter()
+            .enumerate()
+            .filter(|&(_, &kind)| kind == 1)
+            .map(|(index, _)| {
+                FarPropInstance::new(corner, [index as f32 * 0.5, 0.0, 1.0], 0.0, 1.0)
+            })
+            .collect();
+        for tree in &these {
+            let at = [
+                tree.corner[0] + tree.position[0],
+                tree.corner[1] + tree.position[2],
+            ];
+            expected.insert(
+                [(at[0] * 16.0).round() as i32, (at[1] * 16.0).round() as i32],
+                1,
+            );
+        }
+        far_cells[region_index(&GRID, cell).expect("in the region")] =
+            FarKindCell::of(&these, records.len() as u32);
+        records.extend(these);
+    }
+    let far_kinds = vec![FarKind {
+        kind: 1,
+        records: registry.add_far_records(&records),
+        cells: far_cells,
+    }];
+    streamer.hold_prop_kind(1);
+
+    let mut selection = PropSelection::default();
+    let mut meshes = MeshBatchBuilder::default();
+    let frustum = Frustum::everything();
+    // frames checked; and whether any drew trees near, handed over and from the far records
+    let (mut checked, mut near, mut handed, mut far) = (0, false, false, false);
+    let mut check = |streamer: &Streamer<ManualLoader>, center: Vec2, when: &str| {
+        let view = PropView {
+            frustum: &frustum,
+            eye: Vec3::new(center.x, 1.0, center.y),
+            pixels_per_meter: 600.0,
+        };
+        meshes.clear();
+        selection.select(streamer, &far_kinds, &view, false, &mut meshes);
+        meshes.finish();
+        let Some((drawn, _)) = streamer.prop_kind(1) else {
+            let far = selection.far_frame();
+            assert!(
+                far.draws.is_empty(),
+                "{when}: far trees before the kind is ready"
+            );
+            return;
+        };
+        let frame = selection.far_frame();
+        let found = trees_drawn(&meshes, &frame, &records, drawn.mesh);
+        near |= meshes
+            .batch()
+            .draws
+            .iter()
+            .any(|draw| draw.mesh == drawn.mesh);
+        handed |= !frame.written.is_empty();
+        far |= !frame.copies.is_empty();
+        let wrong: Vec<_> = expected
+            .keys()
+            .chain(found.keys())
+            .filter(|&at| found.get(at) != expected.get(at))
+            .map(|at| (at, found.get(at).copied().unwrap_or(0)))
+            .collect();
+        assert!(wrong.is_empty(), "{when}: trees drawn not once: {wrong:?}");
+        checked += 1;
+    };
+    let mut step = |streamer: &mut Streamer<ManualLoader>,
+                    center: Vec2,
+                    ground: &mut LoadedCells,
+                    registry: &mut Registry,
+                    when: &str| {
+        frame(streamer, center, ground, registry);
+        check(streamer, center, when);
+    };
+    step(
+        &mut streamer,
+        CENTER,
+        &mut ground,
+        &mut registry,
+        "requested",
+    );
+    streamer.loader_mut().deliver_prop(1);
+    step(
+        &mut streamer,
+        CENTER,
+        &mut ground,
+        &mut registry,
+        "the tree ready",
+    );
+    // the cells arrive, placed one per frame; some wait for the rock
+    let pending = streamer.loader_mut().pending.clone();
+    assert!(pending.len() > 4, "{} cells requested", pending.len());
+    for cell in pending {
+        streamer.loader_mut().deliver(cell);
+        step(
+            &mut streamer,
+            CENTER,
+            &mut ground,
+            &mut registry,
+            "arriving",
+        );
+    }
+    for _ in 0..4 {
+        step(&mut streamer, CENTER, &mut ground, &mut registry, "placing");
+    }
+    assert!(
+        streamer.cell_props().any(|cell| cell.bounds.is_none()),
+        "some cells wait for the rock"
+    );
+    streamer.loader_mut().deliver_prop(0);
+    for _ in 0..3 {
+        step(
+            &mut streamer,
+            CENTER,
+            &mut ground,
+            &mut registry,
+            "the rock ready",
+        );
+    }
+    assert!(streamer.cell_props().all(|cell| cell.bounds.is_some()));
+    // the ring moves away: the old cells unload, the new ones load
+    let away = Vec2::new(-20.0, -18.0);
+    step(&mut streamer, away, &mut ground, &mut registry, "moving");
+    let pending = streamer.loader_mut().pending.clone();
+    for cell in pending {
+        streamer.loader_mut().deliver(cell);
+        step(
+            &mut streamer,
+            away,
+            &mut ground,
+            &mut registry,
+            "arriving away",
+        );
+    }
+    for _ in 0..4 {
+        step(
+            &mut streamer,
+            away,
+            &mut ground,
+            &mut registry,
+            "settled away",
+        );
+    }
+    drop(step);
+    assert!(checked >= 10, "only {checked} frames checked");
+    assert!(
+        near && handed && far,
+        "near {near}, handed over {handed}, far {far}"
+    );
+}
+
+/// `[check: asset handle tests]` (milestone 10): a kind whose cells all leave while it waits
+/// for its textures releases its materials and their textures: the one already registered
+/// is freed in the prepare phase, the one still loading is thrown away when it arrives,
+/// never registered; and the kind itself is never registered.
+#[test]
+fn a_kind_left_waiting_for_its_textures_releases_them() {
+    let a = CellCoord::new(0, 0);
+    let (mut streamer, mut ground, mut registry) = streamer_with_props(settings(), &[(a, vec![1])]);
+    textured_kinds(&mut streamer);
+    let textures_before = registry.memory().textures;
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver_prop(1);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    // the bark arrives and is registered; the tree still waits for its leaves
+    streamer.loader_mut().deliver_texture("textures/bark.png");
+    for _ in 0..3 {
+        frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    }
+    assert!(streamer.prop_kind(1).is_none(), "waiting for the leaves");
+    let Some((1, Some(bark))) = streamer.prop_assets().texture("textures/bark.png") else {
+        panic!("the bark is registered");
+    };
+    assert_eq!(registry.memory().meshes, 0, "the kind is not registered");
+    // the cell leaves: the kind, its materials and their textures are released
+    let far = Vec2::new(-30.0, -30.0);
+    frame(&mut streamer, far, &mut ground, &mut registry);
+    assert!(streamer.prop_kind(1).is_none());
+    assert_eq!(
+        streamer
+            .prop_assets()
+            .material_count("props/tree/bark.material"),
+        None
+    );
+    assert_eq!(streamer.prop_assets().texture("textures/bark.png"), None);
+    assert!(!registry.has_texture(bark), "freed in the prepare");
+    // the leaves arrive with nobody wanting them: thrown away
+    streamer.loader_mut().deliver_texture("textures/leaves.png");
+    for _ in 0..3 {
+        frame(&mut streamer, far, &mut ground, &mut registry);
+    }
+    assert_eq!(streamer.prop_assets().texture("textures/leaves.png"), None);
+    assert_eq!(
+        registry.memory().textures,
+        textures_before,
+        "never registered"
+    );
+    assert_eq!(registry.memory().meshes, 0);
+    assert!(streamer.prop_assets().failed_textures().is_empty());
+}

@@ -55,11 +55,9 @@ use crate::render::{
 };
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
-use crate::scene::far_props::{FarKind, FarSelection, FarStats};
+use crate::scene::far_props::{FarKind, FarStats};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
-use crate::scene::props::{
-    HandedOver, PropCell, PropKindDrawn, PropStats, PropView, pixels_per_meter, select_props,
-};
+use crate::scene::props::{PropKindDrawn, PropStats, PropView, pixels_per_meter};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
 use crate::scene::{Cameras, Character, Scene, TerrainDescription};
 
@@ -112,8 +110,8 @@ pub struct Session {
     /// The region's far props, registered (milestone 10), and the frame's selection of them:
     /// the props the near path handed over, what was drawn.
     far_kinds: Vec<FarKind>,
-    far: FarSelection,
-    handed_over: Vec<HandedOver>,
+    /// The frame's selection of props, near and far (milestone 10).
+    pub props: super::far_props::PropSelection,
     far_stats: FarStats,
     /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
     /// milestone 9, scope item 11): the kind, where, at which level.
@@ -282,8 +280,7 @@ impl Session {
             fixed_props: Vec::new(),
             prop_stats: PropStats::default(),
             far_kinds,
-            far: FarSelection::default(),
-            handed_over: Vec::new(),
+            props: super::far_props::PropSelection::default(),
             far_stats: FarStats::default(),
             cursor: None,
             pointed: None,
@@ -553,54 +550,17 @@ impl Session {
             eye: viewpoint.eye,
             pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
         };
-        let grid = *self.scene.ground.grid();
-        let props = if self.show_props {
-            let streamer = &self.streamer;
-            select_props(
-                streamer.cell_props().filter_map(|cell| {
-                    let center = cell.corner + glam::Vec2::splat(grid.cell_size / 2.0);
-                    let coord = grid.cell_of(center.x, center.y)?;
-                    Some(PropCell {
-                        index: super::far_props::region_index(&grid, coord)?,
-                        corner: cell.corner,
-                        props: &cell.placements,
-                        bounds: cell.bounds,
-                    })
-                }),
-                |kind| streamer.prop_kind(kind),
+        (self.prop_stats, self.far_stats) = if self.show_props {
+            self.props.select(
+                &self.streamer,
+                &self.far_kinds,
                 &prop_view,
                 self.show_lod,
                 &mut self.meshes,
-                &mut self.handed_over,
             )
         } else {
-            self.handed_over.clear();
-            PropStats::default()
-        };
-        self.prop_stats = props;
-        // the far props (milestone 10): the cells not drawn from their own props, and what
-        // the near path handed over
-        self.far_stats = if self.show_props {
-            let streamer = &self.streamer;
-            let near_drawn: std::collections::BTreeSet<usize> = streamer
-                .cell_props()
-                .filter(|cell| cell.bounds.is_some())
-                .filter_map(|cell| {
-                    let center = cell.corner + glam::Vec2::splat(grid.cell_size / 2.0);
-                    super::far_props::region_index(&grid, grid.cell_of(center.x, center.y)?)
-                })
-                .collect();
-            self.far.select(
-                &self.far_kinds,
-                |kind| streamer.prop_kind(kind),
-                |cell| near_drawn.contains(&cell),
-                &self.handed_over,
-                &prop_view,
-                self.show_lod,
-            )
-        } else {
-            self.far
-                .select(&[], |_| None, |_| false, &[], &prop_view, false)
+            self.props.clear(&prop_view);
+            (PropStats::default(), FarStats::default())
         };
         self.meshes.finish();
         self.renderer.prepare(
@@ -618,7 +578,7 @@ impl Session {
                     tint_lod: self.show_lod,
                 },
                 meshes: self.meshes.batch(),
-                far: self.far.frame(),
+                far: self.props.far_frame(),
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,

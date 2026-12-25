@@ -197,14 +197,13 @@ struct Seen {
 fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> Seen {
     use std::sync::Arc;
 
-    use super::far_props::{read_far_props, region_index, register_far_props};
+    use super::far_props::{PropSelection, read_far_props, register_far_props};
     use super::props::{CookedFiles, load_prop_kind};
     use super::streaming::{CookedCells, Streamer, StreamingSettings, ThreadedLoader};
     use crate::render::Registry;
     use crate::render::terrain::LayerArray;
     use crate::scene::batch::MeshBatchBuilder;
-    use crate::scene::far_props::FarSelection;
-    use crate::scene::props::{PropCell, PropView, pixels_per_meter, select_props};
+    use crate::scene::props::{PropView, pixels_per_meter};
 
     super::props::tests::cooked_props();
     let manifest = cooked_test_region().clone();
@@ -235,8 +234,7 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
     for kind in &far_kinds {
         streamer.hold_prop_kind(kind.kind);
     }
-    let grid = manifest.grid();
-    let mut ground = LoadedCells::new(grid);
+    let mut ground = LoadedCells::new(manifest.grid());
     streamer.load_ring_now(center, &mut ground, &mut registry);
     let mut batch = MeshBatchBuilder::default();
     let frustum = Frustum::of_view(viewpoint, 16.0 / 9.0);
@@ -245,41 +243,10 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
         eye: viewpoint.eye,
         pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
     };
-    let index_of = |corner: glam::Vec2| {
-        let middle = corner + glam::Vec2::splat(grid.cell_size / 2.0);
-        region_index(&grid, grid.cell_of(middle.x, middle.y)?)
-    };
-    let mut handed = Vec::new();
-    let stats = select_props(
-        streamer.cell_props().filter_map(|cell| {
-            Some(PropCell {
-                index: index_of(cell.corner)?,
-                corner: cell.corner,
-                props: &cell.placements,
-                bounds: cell.bounds,
-            })
-        }),
-        |kind| streamer.prop_kind(kind),
-        &view,
-        false,
-        &mut batch,
-        &mut handed,
-    );
+    // as the session selects them
+    let mut selection = PropSelection::default();
+    let (stats, far_stats) = selection.select(&streamer, &far_kinds, &view, false, &mut batch);
     batch.finish();
-    let near_drawn: std::collections::BTreeSet<usize> = streamer
-        .cell_props()
-        .filter(|cell| cell.bounds.is_some())
-        .filter_map(|cell| index_of(cell.corner))
-        .collect();
-    let mut selection = FarSelection::default();
-    let far_stats = selection.select(
-        &far_kinds,
-        |kind| streamer.prop_kind(kind),
-        |cell| near_drawn.contains(&cell),
-        &handed,
-        &view,
-        false,
-    );
     // each mesh's parts, to count the triangles the draws draw
     let parts: BTreeMap<crate::render::MeshId, Vec<std::ops::Range<u32>>> = (0..names.len() as u16)
         .filter_map(|kind| {
@@ -299,7 +266,7 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
             let part = &parts[&mesh][part as usize];
             (part.end - part.start) / 3 * (instances.end - instances.start)
         };
-    let frame = selection.frame();
+    let frame = selection.far_frame();
     Seen {
         stats,
         triangles: batch

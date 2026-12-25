@@ -532,6 +532,7 @@ and gets networking in phase 3.
       `acceptance_double_sided_foliage_shows_its_back_face`, `acceptance_impostor_matches_its_tree`,
       `acceptance_cross_fade_leaves_no_holes`, alpha coverage, foliage levels and impostor bake tests). The far
       trees cost the most of the summit's frame (482 532 triangles at 56 to 112 each): impostors bring them to 2
+      triangles each.
 - [ ] 12. **Cascaded shadows**
       *Notes from milestone 10*: masked materials (foliage, impostors) need their alpha in the shadow pass, with a
       plain alpha test (`discard`): alpha-to-coverage and sample masks have no meaning in a depth-only pass without

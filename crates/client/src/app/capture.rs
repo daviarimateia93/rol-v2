@@ -77,6 +77,9 @@ pub struct Setup {
     pub start: Option<Vec2>,
     /// The active view's camera from frame 0, instead of its default (milestone 10).
     pub camera: Option<OrbitCamera>,
+    /// Every far kind's far distance instead of its own (milestone 10): the far props' fade
+    /// test sees one fade near the camera.
+    pub far_distance: Option<f32>,
 }
 
 /// A prop of kind `kind` drawn at `model`, at level `level`, covering `fade` of each pixel
@@ -115,6 +118,7 @@ pub fn render_frames(
             props: true,
             start: None,
             camera: None,
+            far_distance: None,
         },
     )
 }
@@ -139,6 +143,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     session.mipmaps = setup.mipmaps;
     session.show_lod = setup.lod_tint;
     session.show_props = setup.props;
+    session.props.far_reach = setup.far_distance;
     session.make_reproducible();
     if let Some(goal) = setup.walk_to {
         session.scene.character.walk_to(goal);
@@ -223,6 +228,7 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         props: options.props,
         start: None,
         camera: None,
+        far_distance: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

@@ -614,7 +614,7 @@ pub struct Prop {
 
 /// Which of a cell file's optional sections a reader wants (the heights it always reads):
 /// the client draws the splat map and the props; the server needs neither before milestone
-/// 14.
+/// 15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sections {
     pub splat: bool,

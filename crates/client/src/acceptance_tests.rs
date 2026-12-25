@@ -86,6 +86,7 @@ fn plain(view: ViewMode) -> Setup {
         props: true,
         start: None,
         camera: None,
+        far_distance: None,
     }
 }
 
@@ -1196,6 +1197,7 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         props: true,
         start: None,
         camera: None,
+        far_distance: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -2810,16 +2812,73 @@ fn acceptance_trees_do_not_pop_at_the_ring_edge() {
     );
 }
 
-/// `[accept: acceptance_far_props_fade_at_their_end]` (milestone 10, D16 (b)): a bush drawn
-/// alone covering all, half and none of each pixel (its fade at the start, the middle and the
-/// end of its band): over the pixels it fully covers, the half one shows the average of the
-/// whole bush and the background (half of each pixel's samples, complementary over a 2 x 2
-/// block), and the faded-out one shows only the background.
+/// Compares a fade's captures over the pixels within `reach` of `center` that the whole
+/// surface fully covers (they and their neighbors differ from `bare`, the capture without it),
+/// away from edges in the surface or behind it:
+/// the half faded one shows the average of the whole one and `bare` (half of each pixel's
+/// samples, complementary over a 2 x 2 block) and the faded out one only `bare`. Returns how
+/// many pixels it compared and what it found wrong.
+fn compare_fade(
+    [whole, half, none, bare]: [&Capture; 4],
+    center: Vec2,
+    reach: (i32, i32),
+) -> (usize, Vec<String>) {
+    let (mut covered, mut wrong) = (0, Vec::new());
+    for dy in -reach.1..=reach.1 {
+        for dx in -reach.0..=reach.0 {
+            let pixel = center + Vec2::new(dx as f32, dy as f32);
+            let Some((x, y)) = whole.pixel_at(pixel) else {
+                continue;
+            };
+            if whole.under_text(pixel) {
+                continue;
+            }
+            // the fade shows nothing of it
+            let gone = none.color(x, y).distance(bare.color(x, y));
+            if gone > 0.01 {
+                wrong.push(format!(
+                    "{x}, {y}: faded out, still {gone} from the background"
+                ));
+            }
+            // fully covered: it and its neighbors differ from the background; and away from
+            // edges, in the surface or behind it (its neighbors' colors close to its own in
+            // both): there a pixel's samples see two surfaces, and the half its fade keeps
+            // need not be half of each
+            let neighbors = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .map(|(ox, oy)| ((x as i32 + ox) as u32, (y as i32 + oy) as u32));
+            let full = whole.color(x, y).distance(bare.color(x, y)) > 0.05
+                && neighbors.iter().all(|&(nx, ny)| {
+                    whole.color(nx, ny).distance(bare.color(nx, ny)) > 0.05
+                        && whole.color(nx, ny).distance(whole.color(x, y)) < 0.05
+                        && bare.color(nx, ny).distance(bare.color(x, y)) < 0.05
+                });
+            if !full {
+                continue;
+            }
+            covered += 1;
+            let expected = (whole.color(x, y) + bare.color(x, y)) / 2.0;
+            let found = half.color(x, y);
+            if found.distance(expected) > 0.03 {
+                wrong.push(format!("{x}, {y}: half faded {found}, not {expected}"));
+            }
+        }
+    }
+    (covered, wrong)
+}
+
+/// `[accept: acceptance_far_props_fade_at_their_end]` (milestone 10, D16 (b)): a prop
+/// covering all, half and none of each pixel (its fade at the start, the middle and the end
+/// of its band), on both paths: a bush drawn alone (the near path's copies) and a tree of a
+/// cell not loaded (the far props, the character 2 km away), its kind's far distance set so
+/// that the tree, 30 m from the camera, is at each point of its band. Over the pixels it
+/// fully covers, the half one shows the average of the whole prop and the background, and the
+/// faded out one shows only the background (`compare_fade`).
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_far_props_fade_at_their_end() {
     use crate::app::capture::FixedProp;
 
+    // the near path: a bush drawn alone
     let setup = |prop| Setup {
         pitch: Some(0.0),
         props: false,
@@ -2840,46 +2899,130 @@ fn acceptance_far_props_fade_at_their_end() {
     };
     let (whole, half, none) = (bush(1.0), bush(0.5), bush(0.0));
     let center = whole.project(at + Vec3::Y * 0.35).expect("in view");
-    let (mut covered, mut wrong) = (0, Vec::new());
-    for dy in -30..=30 {
-        for dx in -40..=40 {
-            let pixel = center + Vec2::new(dx as f32, dy as f32);
-            let Some((x, y)) = whole.pixel_at(pixel) else {
-                continue;
-            };
-            if whole.under_text(pixel) {
-                continue;
-            }
-            // the fade shows nothing of it
-            let gone = none.color(x, y).distance(bare.color(x, y));
-            if gone > 0.01 {
-                wrong.push(format!(
-                    "{x}, {y}: faded out, still {gone} from the background"
-                ));
-            }
-            // fully covered: it and its neighbors differ from the background
-            let full = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]
-                .iter()
-                .all(|&(ox, oy)| {
-                    let (nx, ny) = ((x as i32 + ox) as u32, (y as i32 + oy) as u32);
-                    whole.color(nx, ny).distance(bare.color(nx, ny)) > 0.05
-                });
-            if !full {
-                continue;
-            }
-            covered += 1;
-            let expected = (whole.color(x, y) + bare.color(x, y)) / 2.0;
-            let found = half.color(x, y);
-            if found.distance(expected) > 0.03 {
-                wrong.push(format!("{x}, {y}: half faded {found}, not {expected}"));
-            }
-        }
-    }
+    let (covered, wrong) = compare_fade([&whole, &half, &none, &bare], center, (40, 30));
     assert!(covered >= 200, "only {covered} pixels covered by the bush");
     assert!(
         wrong.is_empty(),
-        "{} wrong: {:#?}",
+        "the bush: {} wrong: {:#?}",
         wrong.len(),
         &wrong[..wrong.len().min(8)]
     );
+
+    // the far path: a tree of a cell not loaded
+    let (tree, setup) = far_tree_in_the_open();
+    let at_band = |far| capture_setup(setup(true, Some(far)));
+    let bare = capture_setup(setup(false, None));
+    // the band of a far distance F runs from 0.9 F to F (FADE_SHARE)
+    let (whole, half, none) = (
+        at_band(tree.distance / 0.85),
+        at_band(tree.distance / 0.95),
+        at_band(tree.distance * 0.98),
+    );
+    let center = whole.project(tree.sphere).expect("the tree in view");
+    let (covered, wrong) = compare_fade([&whole, &half, &none, &bare], center, (90, 120));
+    assert!(covered >= 200, "only {covered} pixels covered by the tree");
+    assert!(
+        wrong.is_empty(),
+        "the far tree: {} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// A far tree seen 30 m away with no other far prop near the camera: its sphere's center and
+/// its distance from the eye as the far path measures it (to its sphere), and the setup that
+/// shows it from the Main view, the character 2 km away (its cell not loaded), with props or
+/// not and a far distance.
+struct FarTree {
+    sphere: Vec3,
+    distance: f32,
+}
+
+fn far_tree_in_the_open() -> (FarTree, impl Fn(bool, Option<f32>) -> Setup) {
+    use crate::app::far_props::read_far_props;
+    use crate::app::props::{CookedFiles, load_prop_kind};
+    use crate::app::streaming::RING;
+    use crate::scene::OrbitCamera;
+    use rol_world::CellCoord;
+
+    const DISTANCE: f32 = 30.0;
+    const PITCH: f32 = 0.3;
+    let manifest = cooked_test_region();
+    let grid = manifest.grid();
+    let far = read_far_props(&cooked_root(), REGION, manifest).expect("the far props");
+    let kind = manifest
+        .prop_kinds
+        .iter()
+        .position(|kind| kind.name == "tree")
+        .expect("trees") as u16;
+    let (low, high) = load_prop_kind(
+        &CookedFiles {
+            root: cooked_root(),
+        },
+        "tree",
+    )
+    .expect("the tree loads")
+    .bounds;
+    // the far path's sphere: around the mesh's box (`PropKindDrawn::sphere`)
+    let (center, radius) = ((low + high) / 2.0, (high - low).length() / 2.0);
+    let world = |cell: &rol_cooked::far_props::FarCell, prop: &rol_cooked::far_props::FarProp| {
+        let corner = grid.corner(CellCoord::new(cell.x, cell.z));
+        Vec3::new(
+            corner.x + prop.position[0],
+            prop.position[1],
+            corner.y + prop.position[2],
+        )
+    };
+    let everything: Vec<Vec3> = far
+        .cells
+        .iter()
+        .flat_map(|cell| cell.props.iter().map(move |prop| world(cell, prop)))
+        .collect();
+    let (sphere, scale, coord, camera) = far
+        .cells
+        .iter()
+        .flat_map(|cell| {
+            cell.props
+                .iter()
+                .filter(|prop| prop.kind == kind)
+                .map(move |prop| (cell, prop))
+        })
+        .flat_map(|(cell, prop)| {
+            let sphere =
+                world(cell, prop) + glam::Quat::from_rotation_y(prop.yaw) * (center * prop.scale);
+            (0..8).map(move |turn| {
+                let camera = OrbitCamera {
+                    target: sphere,
+                    yaw: turn as f32 * std::f32::consts::FRAC_PI_4,
+                    pitch: PITCH,
+                    distance: DISTANCE,
+                    max_distance: 1000.0,
+                };
+                (sphere, prop.scale, CellCoord::new(cell.x, cell.z), camera)
+            })
+        })
+        .find(|&(sphere, _, _, camera)| {
+            // the only far prop within 60 m of the camera, in the region's middle
+            let eye = camera.eye();
+            let alone = everything
+                .iter()
+                .filter(|&&other| other.distance(eye) < 60.0)
+                .count()
+                == 1;
+            alone && sphere.x.abs() < 1500.0 && sphere.z.abs() < 1500.0
+        })
+        .expect("a far tree in the open");
+    let eye = camera.eye();
+    let distance = sphere.distance(eye) - radius * scale;
+    // 2 km away along x, inside the region: the tree's cell not loaded
+    let away = Vec2::new(sphere.x - 2000.0_f32.copysign(sphere.x), sphere.z);
+    assert!(grid.distance_to(away, coord) > RING.unload_radius);
+    let setup = move |props, far_distance| Setup {
+        start: Some(away),
+        camera: Some(camera),
+        props,
+        far_distance,
+        ..plain(ViewMode::Main)
+    };
+    (FarTree { sphere, distance }, setup)
 }

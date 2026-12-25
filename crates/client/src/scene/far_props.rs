@@ -26,7 +26,6 @@
 //!
 //! No state between frames: the same view and data give the same draws.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use glam::{Vec2, Vec3, Vec4};
@@ -109,16 +108,28 @@ pub struct FarStats {
     pub culled: u32,
 }
 
-/// The slices and handed-over props of one (kind, level, fading) group.
-#[derive(Debug, Default)]
-struct Group {
-    slices: Vec<Range<u32>>,
-    handed: Vec<FarPropInstance>,
+/// What a kind's group of a (level, fading) draws: a cell's slice, or a handed-over prop.
+#[derive(Debug, Clone)]
+enum Item {
+    Slice(Range<u32>),
+    Handed(FarPropInstance),
+}
+
+/// One item of a kind's selection, with its group's key and the order it came in: sorted
+/// in place (no scratch memory), the push order keeping slices before handed-over props and
+/// neighbors next to each other.
+#[derive(Debug, Clone)]
+struct Entry {
+    key: (u32, bool),
+    order: u32,
+    item: Item,
 }
 
 /// The far props a frame draws, rebuilt every frame in the same memory.
 #[derive(Debug, Default)]
 pub struct FarSelection {
+    /// A kind's items, grouped by sorting (reused from kind to kind and frame to frame).
+    entries: Vec<Entry>,
     copies: Vec<FarCopy>,
     writes: Vec<FarWrite>,
     written: Vec<FarPropInstance>,
@@ -174,7 +185,12 @@ impl FarSelection {
                     )
                 })
             };
-            let mut groups: BTreeMap<(u32, bool), Group> = BTreeMap::new();
+            self.entries.clear();
+            let mut order = 0;
+            let mut push = |entries: &mut Vec<Entry>, key, item| {
+                entries.push(Entry { key, order, item });
+                order += 1;
+            };
             for (index, cell) in far_kind.cells.iter().enumerate() {
                 if cell.range.is_empty() || near_drawn(index) {
                     continue;
@@ -184,11 +200,7 @@ impl FarSelection {
                     Some(key) => {
                         stats.cells += 1;
                         stats.drawn += count;
-                        groups
-                            .entry(key)
-                            .or_default()
-                            .slices
-                            .push(cell.range.clone());
+                        push(&mut self.entries, key, Item::Slice(cell.range.clone()));
                     }
                     None => stats.culled += count,
                 }
@@ -201,38 +213,52 @@ impl FarSelection {
                     .and_then(&place)
                     .unwrap_or((kind.level_at(0.0, view.pixels_per_meter), true));
                 stats.drawn += 1;
-                groups.entry(key).or_default().handed.push(handed.instance);
+                push(&mut self.entries, key, Item::Handed(handed.instance));
             }
-            for ((level, faded), group) in groups {
+            self.entries
+                .sort_unstable_by_key(|entry| (entry.key, entry.order));
+            let mut start = 0;
+            while start < self.entries.len() {
+                let (level, faded) = self.entries[start].key;
+                let end = self.entries[start..]
+                    .iter()
+                    .position(|entry| entry.key != (level, faded))
+                    .map_or(self.entries.len(), |count| start + count);
                 let first = self.instance_count;
-                for slice in group.slices {
-                    let count = slice.end - slice.start;
-                    match self.copies.last_mut() {
-                        // the next slice of the records right after: one copy
-                        Some(copy)
-                            if copy.records == far_kind.records
-                                && copy.source.end == slice.start
-                                && copy.destination + (copy.source.end - copy.source.start)
-                                    == self.instance_count =>
-                        {
-                            copy.source.end = slice.end;
+                let written_from = self.written.len() as u32;
+                for entry in &self.entries[start..end] {
+                    match &entry.item {
+                        Item::Slice(slice) => {
+                            let count = slice.end - slice.start;
+                            match self.copies.last_mut() {
+                                // the next slice of the records right after: one copy
+                                Some(copy)
+                                    if copy.records == far_kind.records
+                                        && copy.source.end == slice.start
+                                        && copy.destination
+                                            + (copy.source.end - copy.source.start)
+                                            == self.instance_count =>
+                                {
+                                    copy.source.end = slice.end;
+                                }
+                                _ => self.copies.push(FarCopy {
+                                    records: far_kind.records,
+                                    source: slice.clone(),
+                                    destination: self.instance_count,
+                                }),
+                            }
+                            self.instance_count += count;
                         }
-                        _ => self.copies.push(FarCopy {
-                            records: far_kind.records,
-                            source: slice,
-                            destination: self.instance_count,
-                        }),
+                        Item::Handed(instance) => self.written.push(*instance),
                     }
-                    self.instance_count += count;
                 }
-                if !group.handed.is_empty() {
-                    let start = self.written.len() as u32;
-                    self.written.extend_from_slice(&group.handed);
+                let written = self.written.len() as u32 - written_from;
+                if written > 0 {
                     self.writes.push(FarWrite {
                         destination: self.instance_count,
-                        instances: start..self.written.len() as u32,
+                        instances: written_from..written_from + written,
                     });
-                    self.instance_count += group.handed.len() as u32;
+                    self.instance_count += written;
                 }
                 let level = level.min(kind.level_errors.len() as u32 - 1);
                 for (submesh, &material) in kind.materials.iter().enumerate() {
@@ -247,6 +273,7 @@ impl FarSelection {
                         faded,
                     });
                 }
+                start = end;
             }
         }
         stats
