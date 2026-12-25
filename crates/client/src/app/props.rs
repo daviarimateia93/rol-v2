@@ -1,0 +1,237 @@
+//! Reading cooked props (milestone 9): a prop kind's cooked mesh and materials, read from the
+//! cooked root (`rol-cooked`'s formats, written by the cooker), checked, and registered with
+//! the renderer as one mesh (a part per level and submesh) and a material per submesh.
+//!
+//! The streamer loads them on its loader threads (`super::streaming`): reading and decoding
+//! the files and building the mesh's vertices there ([`load_prop_kind`]), registering them on
+//! the frame thread. The bytes come through an [`AssetSource`], the mirror of the cells'
+//! `CellSource`: loose cooked files today, packages later (milestone 24), without touching
+//! the streamer.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use rol_cooked::keys::{prop_mesh_key, resolve};
+use rol_cooked::{CookedMaterial, CookedMesh};
+
+use crate::render::{Bounds, Material, MeshData, Registrar, Vertex, bounds_of};
+use crate::scene::props::PropKindDrawn;
+
+/// Where assets' bytes come from (milestone 9, D10 (b), expert review): the cooked files
+/// today, packages later. `Send + Sync`: the loader threads share it.
+pub trait AssetSource: Send + Sync + 'static {
+    /// The bytes of the asset `key` names.
+    fn read(&self, key: &str) -> Result<Vec<u8>, String>;
+    /// What `key` is read from, for errors.
+    fn file(&self, key: &str) -> String;
+}
+
+/// The cooked files under a root (`target/cooked/`).
+pub struct CookedFiles {
+    pub root: PathBuf,
+}
+
+impl AssetSource for CookedFiles {
+    fn read(&self, key: &str) -> Result<Vec<u8>, String> {
+        let path = resolve(&self.root, key).map_err(|error| error.to_string())?;
+        std::fs::read(&path).map_err(|error| error.to_string())
+    }
+
+    fn file(&self, key: &str) -> String {
+        resolve(&self.root, key).map_or_else(|_| key.to_owned(), |path| path.display().to_string())
+    }
+}
+
+/// A prop kind that could not be loaded: its name, the file at fault and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropLoadError {
+    pub kind: String,
+    pub file: String,
+    pub reason: String,
+}
+
+impl fmt::Display for PropLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cannot load prop kind {:?} ({}): {}",
+            self.kind, self.file, self.reason
+        )
+    }
+}
+
+/// A prop kind as a loader thread prepares it: its mesh (a part per level and submesh), a
+/// flat material per submesh, each level's error and the mesh's bounds; registering it is
+/// left to the frame thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropKindProducts {
+    pub mesh: MeshData,
+    pub materials: Vec<Material>,
+    pub level_errors: Vec<f32>,
+    pub bounds: Bounds,
+}
+
+impl PropKindProducts {
+    /// The GPU bytes its mesh takes.
+    pub fn gpu_bytes(&self) -> u64 {
+        self.mesh.gpu_bytes()
+    }
+
+    /// Registers its mesh and materials.
+    pub fn register(&self, registrar: &mut impl Registrar) -> PropKindDrawn {
+        PropKindDrawn {
+            mesh: registrar.add_mesh(&self.mesh),
+            materials: self
+                .materials
+                .iter()
+                .map(|&material| registrar.add_material(material))
+                .collect(),
+            level_errors: self.level_errors.clone(),
+            bounds: self.bounds,
+        }
+    }
+
+    /// Frees what [`Self::register`] registered.
+    pub fn unregister(drawn: &PropKindDrawn, registrar: &mut impl Registrar) {
+        let removed = registrar.remove_mesh(drawn.mesh);
+        debug_assert!(removed, "a prop kind's mesh is freed once");
+        for &material in &drawn.materials {
+            let removed = registrar.remove_material(material);
+            debug_assert!(removed, "a prop kind's material is freed once");
+        }
+    }
+}
+
+/// Reads prop kind `kind`'s cooked mesh and materials from `source` and prepares them (on a
+/// loader thread).
+pub fn load_prop_kind(
+    source: &dyn AssetSource,
+    kind: &str,
+) -> Result<PropKindProducts, PropLoadError> {
+    let error = |key: &str, reason: String| PropLoadError {
+        kind: kind.to_owned(),
+        file: source.file(key),
+        reason,
+    };
+    let mesh_key = prop_mesh_key(kind);
+    let bytes = source
+        .read(&mesh_key)
+        .map_err(|reason| error(&mesh_key, reason))?;
+    let mesh = CookedMesh::decode(&bytes).map_err(|reason| error(&mesh_key, reason.to_string()))?;
+    let materials = mesh
+        .submeshes
+        .iter()
+        .map(|key| {
+            let bytes = source.read(key).map_err(|reason| error(key, reason))?;
+            CookedMaterial::decode(&bytes).map_err(|reason| error(key, reason.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let data = mesh_data(&mesh);
+    let bounds = bounds_of(data.vertices.iter().map(|v| glam::Vec3::from(v.position)));
+    Ok(PropKindProducts {
+        mesh: data,
+        materials: materials.iter().map(flat_material).collect(),
+        level_errors: mesh.levels.iter().map(|level| level.error).collect(),
+        bounds,
+    })
+}
+
+/// A cooked material as the renderer's: flat (a cooked material's texture is not read before
+/// milestone 10's cooked textures, D16 (b)).
+fn flat_material(material: &CookedMaterial) -> Material {
+    Material {
+        base_color: None,
+        tint: material.tint.into(),
+        uv_scale: material.uv_scale.into(),
+    }
+}
+
+/// A cooked mesh as the renderer's mesh: the same vertices and indices, and its parts level
+/// by level, each level's submeshes in order (`PropKindDrawn::part`).
+pub fn mesh_data(mesh: &CookedMesh) -> MeshData {
+    MeshData {
+        vertices: mesh
+            .vertices
+            .iter()
+            .map(|vertex| Vertex {
+                position: vertex.position,
+                normal: vertex.normal,
+                uv: vertex.uv,
+            })
+            .collect(),
+        indices: mesh.indices.clone(),
+        parts: mesh
+            .levels
+            .iter()
+            .flat_map(|level| level.ranges.iter().cloned())
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::app::assets::cooked_root;
+    use crate::render::Registry;
+
+    /// The cooked test props, cooked by the cooker once per test process.
+    pub fn cooked_props() -> &'static [String] {
+        static KINDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        KINDS.get_or_init(|| {
+            rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &cooked_root(), false)
+                .expect("the props cook")
+                .0
+        })
+    }
+
+    fn cooked_files() -> CookedFiles {
+        cooked_props();
+        CookedFiles {
+            root: cooked_root(),
+        }
+    }
+
+    #[test]
+    fn the_cooked_props_load_register_and_unregister() {
+        assert_eq!(cooked_props(), ["bush", "rock", "tree"]);
+        let products = load_prop_kind(&cooked_files(), "tree").expect("loads");
+        assert_eq!(products.materials.len(), 2);
+        assert_eq!(products.mesh.check(), Ok(()));
+        assert_eq!(products.mesh.parts.len(), products.level_errors.len() * 2);
+        assert!(products.bounds.1.y > 4.5);
+        let mut registry = Registry::default();
+        let drawn = products.register(&mut registry);
+        assert_eq!(drawn.materials.len(), 2);
+        assert_eq!(drawn.level_errors[0], 0.0);
+        let leaves = registry.material(drawn.materials[1]).expect("registered");
+        assert_eq!(leaves.tint, glam::Vec3::new(0.05, 0.20, 0.05));
+        assert_eq!(registry.memory().meshes, products.gpu_bytes());
+        PropKindProducts::unregister(&drawn, &mut registry);
+        assert_eq!(registry.memory().meshes, 0);
+        assert!(registry.material(drawn.materials[0]).is_none());
+    }
+
+    #[test]
+    fn a_missing_or_bad_prop_kind_is_an_error_naming_its_file() {
+        let error = load_prop_kind(&cooked_files(), "no-such-prop").expect_err("missing");
+        assert!(error.to_string().contains("no-such-prop.mesh"), "{error}");
+        /// A source whose mesh is fine and whose materials are garbage.
+        struct Garbled(CookedFiles);
+        impl AssetSource for Garbled {
+            fn read(&self, key: &str) -> Result<Vec<u8>, String> {
+                if key.ends_with(".material") {
+                    Ok(b"garbage".to_vec())
+                } else {
+                    self.0.read(key)
+                }
+            }
+            fn file(&self, key: &str) -> String {
+                self.0.file(key)
+            }
+        }
+        let error = load_prop_kind(&Garbled(cooked_files()), "rock").expect_err("garbage");
+        let message = error.to_string();
+        assert!(message.contains("stone.material"), "{message}");
+        assert!(message.contains("not a cooked material"), "{message}");
+    }
+}

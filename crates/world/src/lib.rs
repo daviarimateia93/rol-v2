@@ -24,7 +24,10 @@ mod raycast;
 mod region;
 mod rings;
 
-pub use format::{Cell, CellHeader, FormatError, HeightStep, RegionManifest};
+pub use format::{
+    Cell, CellHeader, FormatError, HeightStep, Prop, PropKind, RegionManifest, Sections,
+    TerrainLayer,
+};
 pub use grid::{CellCoord, CellRect, RegionGrid};
 pub use ground::Ground;
 pub use heightmap::{HeightEncoding, Heightmap, HeightmapError, square_gradients};

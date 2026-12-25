@@ -16,9 +16,10 @@
 //! 5. **record**: the renderer records the main pass; the caller submits it
 //!    and presents (or reads the image back).
 //!
-//! Before the first frame, [`Session::new`] loads the scene's textures from disk, cooks
-//! the test region if needed, reads its horizon map (milestone 8: without it the start
-//! fails, naming its file) and loads the ring of cells around the spawn point, waiting
+//! Before the first frame, [`Session::new`] loads the scene's textures from disk, reads the
+//! cooked region's manifest and horizon map (milestones 8 and 9: without them the start
+//! fails, naming the file and `cargo xtask cook`) and loads the ring of cells around the
+//! spawn point, waiting
 //! for them: the only time the window's frame thread may wait for the disk
 //! (docs/CONVENTIONS.md, section 9). From then on the cells stream around the character
 //! (`super::streaming`): the update places the finished cells in the ground (a few per
@@ -34,28 +35,32 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{
     asset_root, cooked_root, load_layers, load_texture, or_fallback, register_materials,
 };
-use super::cooked::{REGION, ensure_region, read_horizon_map};
+use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
+use super::props::CookedFiles;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
 };
-use crate::debug::stats::{CellStats, FrameReport, FrameTimes, write_overlay};
+use crate::debug::stats::{CellStats, FrameReport, FrameTimes, PropOverlay, write_overlay};
 use crate::debug::{DebugLines, DebugText};
-use crate::render::terrain::LAYER_COUNT;
 use crate::render::{
-    GpuContext, MeshId, MeshInstance, Registrar, RenderFrame, Renderer, TerrainFrame,
-    TerrainHorizonId, TextureFiltering,
+    GpuContext, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame, TerrainHorizonId,
+    TextureFiltering,
 };
+use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
+use crate::scene::props::{
+    PropCell, PropKindDrawn, PropStats, PropView, pixels_per_meter, select_props,
+};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
-use crate::scene::{Cameras, Character, Scene};
+use crate::scene::{Cameras, Character, Scene, TerrainDescription};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -81,8 +86,10 @@ pub struct Session {
     pub show_unwalkable: bool,
     /// Debug setting (`C` in the window): outline the cells near the character, by state.
     pub show_cells: bool,
-    /// Debug setting (`L` in the window): tint the terrain by level of detail.
+    /// Debug setting (`L` in the window): tint the terrain and the props by level of detail.
     pub show_lod: bool,
+    /// Whether the region's props are drawn (`--no-props` in captures: the bare terrain).
+    pub show_props: bool,
     /// Streams the region's cells around the character.
     streamer: Streamer<ThreadedLoader>,
     /// The horizon map, registered, and its min/max pyramid (milestone 8).
@@ -95,9 +102,15 @@ pub struct Session {
     fixed_step: FixedStep,
     /// Real time since the start, in whole nanoseconds.
     elapsed: Duration,
-    /// The frame's mesh instances: the scene's objects and the character, rebuilt every
-    /// frame in the same memory.
-    instances: Vec<MeshInstance>,
+    /// The frame's copies of meshes grouped into instanced draws: the scene's objects, the
+    /// character and the props, rebuilt every frame in the same memory.
+    meshes: MeshBatchBuilder,
+    /// What the props' selection did last frame, shown in the overlay (the statistics shown
+    /// are the latest known).
+    prop_stats: PropStats,
+    /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
+    /// milestone 9, scope item 11): the kind, where, at which level.
+    fixed_props: Vec<(PropKindDrawn, Mat4, u32)>,
     /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
     /// outside the window and in captures.
     pub cursor: Option<Vec2>,
@@ -142,22 +155,22 @@ impl Session {
             &mut registrar,
         );
 
-        // the region: cooked if needed, its shared parts registered, the spawn's ring loaded
+        // the scene names its meshes by table index before registering them, so they come
+        // before the props' (milestone 9), which the spawn's ring registers
+        for (index, mesh) in scene.meshes.iter().enumerate() {
+            let id = registrar.add_mesh(mesh);
+            assert_eq!(
+                id,
+                MeshId::from_index(index as u32),
+                "mesh ids must equal the table's indices"
+            );
+        }
+
+        // the region, as the cooker wrote it: its shared parts registered, the spawn's ring
+        // loaded
         let cooked = cooked_root();
-        let manifest =
-            ensure_region(&cooked, REGION, &scene.terrain).map_err(|error| error.to_string())?;
-        let keys: [&str; LAYER_COUNT] = manifest
-            .layers
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|keys: Vec<&str>| {
-                format!(
-                    "the region's manifest lists {} terrain layers, the terrain has {LAYER_COUNT}",
-                    keys.len()
-                )
-            })?;
+        let manifest = read_manifest(&cooked, REGION).map_err(|error| error.to_string())?;
+        let terrain = TerrainDescription::from_manifest(&manifest)?;
         let horizon =
             read_horizon_map(&cooked, REGION, &manifest).map_err(|error| error.to_string())?;
         let (low, high) = horizon.header().height_range();
@@ -167,10 +180,11 @@ impl Session {
             horizon.layout().samples_z(),
             horizon.layout().spacing(manifest.spacing)
         );
+        let keys = terrain.layers.each_ref().map(String::as_str);
         let layers = load_layers(&keys, |key| load_texture(&root, key));
         let layers_id = registrar.add_terrain_layers(&layers);
         let (horizon_data, horizon_pyramid) =
-            horizon_source(&horizon, manifest.spacing, scene.terrain.repeat_lengths)
+            horizon_source(&horizon, manifest.spacing, terrain.repeat_lengths)
                 .map_err(|error| format!("the horizon map cannot be drawn: {error}"))?;
         let horizon_id = registrar.add_terrain_horizon(&horizon_data, layers_id);
         let grid = manifest.grid();
@@ -183,35 +197,42 @@ impl Session {
             layers.first().height,
             layers.first().levels.len()
         );
+        let prop_kinds = manifest.prop_kinds.clone();
+        log::info!(
+            "props: {} kind(s): {}",
+            prop_kinds.len(),
+            prop_kinds
+                .iter()
+                .map(|kind| kind.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let assets = Arc::new(CookedFiles {
+            root: cooked.clone(),
+        });
         let source = Arc::new(CookedCells {
             root: cooked,
             region: REGION.to_owned(),
             manifest,
-            repeat_lengths: scene.terrain.repeat_lengths,
+            repeat_lengths: terrain.repeat_lengths,
         });
+        let names = prop_kinds.iter().map(|kind| kind.name.clone()).collect();
         let mut streamer = Streamer::new(
-            ThreadedLoader::new(source, LOADER_THREADS),
+            ThreadedLoader::with_props(source, assets, names, LOADER_THREADS),
             grid,
             StreamingSettings::default(),
             layers_id,
-        );
+        )
+        .with_prop_kinds(prop_kinds);
         scene.ground = LoadedCells::new(grid);
         streamer.load_ring_now(SPAWN, &mut scene.ground, &mut registrar);
         scene.character = Character::spawn(&scene.ground).ok_or_else(|| {
             format!(
-                "there is no ground at the spawn point {SPAWN}: its cell {:?} did not load",
+                "there is no ground at the spawn point {SPAWN}: its cell {:?} did not load \
+                 (cook the region with `{COOK_COMMAND}`)",
                 grid.cell_of(SPAWN.x, SPAWN.y)
             )
         })?;
-        // the scene names its meshes by table index before registering them
-        for (index, mesh) in scene.meshes.iter().enumerate() {
-            let id = registrar.add_mesh(mesh);
-            assert_eq!(
-                id,
-                MeshId::from_index(index as u32),
-                "mesh ids must equal the table's indices"
-            );
-        }
         Ok(Self {
             renderer,
             scene,
@@ -220,13 +241,16 @@ impl Session {
             show_unwalkable: false,
             show_cells: false,
             show_lod: false,
+            show_props: true,
             streamer,
             horizon: horizon_id,
             horizon_pyramid,
             lod: TerrainLod::new(LodSettings::default()),
             fixed_step: FixedStep::default(),
             elapsed: Duration::ZERO,
-            instances: Vec::new(),
+            meshes: MeshBatchBuilder::default(),
+            fixed_props: Vec::new(),
+            prop_stats: PropStats::default(),
             cursor: None,
             pointed: None,
             image_size: Vec2::new(width as f32, height as f32),
@@ -271,6 +295,26 @@ impl Session {
     /// were none.
     pub fn text_bounds(&self) -> Option<(Vec2, Vec2)> {
         self.text.glyph_bounds()
+    }
+
+    /// Draws prop kind `kind` alone at `model`, at `level`, from the next frame: its cooked
+    /// files read and registered now (blocking: only before the first frame, in captures).
+    pub fn show_prop(
+        &mut self,
+        context: &GpuContext,
+        kind: &str,
+        model: Mat4,
+        level: u32,
+    ) -> Result<(), String> {
+        let source = super::props::CookedFiles {
+            root: cooked_root(),
+        };
+        let products =
+            super::props::load_prop_kind(&source, kind).map_err(|error| error.to_string())?;
+        let mut registrar = self.renderer.registrar(&context.device, &context.queue);
+        let drawn = products.register(&mut registrar);
+        self.fixed_props.push((drawn, model, level));
+        Ok(())
     }
 
     /// Tells the character to walk to a point on the ground, from the next tick.
@@ -389,6 +433,13 @@ impl Session {
             lod_levels: LEVELS,
             lod_tinted: self.show_lod,
         });
+        self.report.props = Some(PropOverlay {
+            per_level: self.prop_stats.per_level,
+            culled: self.prop_stats.culled,
+            kinds_ready: streaming.props.ready,
+            kinds: self.streamer.prop_kind_count(),
+            bytes: streaming.props.bytes,
+        });
         write_overlay(&mut self.overlay, &self.report, self.cameras.view.label());
 
         self.lines.clear();
@@ -431,9 +482,37 @@ impl Session {
 
         // extract: plain data only, the renderer sees nothing else of the game. The
         // character is not one of the scene's objects (cubes): it joins them here
-        self.instances.clear();
-        self.instances.extend_from_slice(&self.scene.objects);
-        self.instances.push(self.scene.character.instance());
+        self.meshes.clear();
+        for object in &self.scene.objects {
+            self.meshes.push_instance(object);
+        }
+        self.meshes.push_instance(&self.scene.character.instance());
+        for (kind, model, level) in &self.fixed_props {
+            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO);
+        }
+        // the props of the loaded cells: culled, each at its level of detail (milestone 9)
+        let props = if self.show_props {
+            let streamer = &self.streamer;
+            select_props(
+                streamer.cell_props().map(|cell| PropCell {
+                    corner: cell.corner,
+                    props: &cell.placements,
+                    bounds: cell.bounds,
+                }),
+                |kind| streamer.prop_kind(kind),
+                &PropView {
+                    frustum: &frustum,
+                    eye: viewpoint.eye,
+                    pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
+                },
+                self.show_lod,
+                &mut self.meshes,
+            )
+        } else {
+            PropStats::default()
+        };
+        self.prop_stats = props;
+        self.meshes.finish();
         self.renderer.prepare(
             device,
             queue,
@@ -448,7 +527,7 @@ impl Session {
                     lod_center: position,
                     tint_lod: self.show_lod,
                 },
-                meshes: &self.instances,
+                meshes: self.meshes.batch(),
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,

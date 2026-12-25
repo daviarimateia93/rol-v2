@@ -51,51 +51,9 @@ pub fn cooked_root() -> PathBuf {
     workspace_root().join("target").join("cooked")
 }
 
-/// Why a key cannot name a file under the asset root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AssetKeyError {
-    Empty,
-    Absolute,
-    /// An empty, `.` or `..` component, or one with `\` or `:` (which a platform
-    /// could read as a separator or a drive).
-    BadComponent(String),
-}
-
-impl fmt::Display for AssetKeyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => write!(f, "the asset key is empty"),
-            Self::Absolute => write!(f, "asset keys are relative to the asset root"),
-            Self::BadComponent(component) => write!(
-                f,
-                "{component:?} is not allowed in an asset key (no empty, '.' or '..' parts, \
-                 no '\\' or ':')"
-            ),
-        }
-    }
-}
-
-/// The file a logical asset key names, under `root`.
-pub fn resolve(root: &Path, key: &str) -> Result<PathBuf, AssetKeyError> {
-    if key.is_empty() {
-        return Err(AssetKeyError::Empty);
-    }
-    if key.starts_with(['/', '\\']) {
-        return Err(AssetKeyError::Absolute);
-    }
-    let mut path = root.to_path_buf();
-    for component in key.split('/') {
-        let bad = component.is_empty()
-            || component == "."
-            || component == ".."
-            || component.contains(['\\', ':']);
-        if bad {
-            return Err(AssetKeyError::BadComponent(component.to_owned()));
-        }
-        path.push(component);
-    }
-    Ok(path)
-}
+/// Keys and their resolution are shared with the cooker, which writes under the same keys
+/// (milestone 9).
+pub use rol_cooked::keys::resolve;
 
 /// An asset that could not be loaded as what it should be, naming what it is, the key,
 /// the file and the reason.
@@ -261,45 +219,6 @@ mod tests {
     use crate::render::texture::{TextureFormat, encode_png};
     use crate::scene::Scene;
 
-    #[test]
-    fn key_resolves_to_its_components_under_the_root() {
-        let root = Path::new("some").join("root");
-        assert_eq!(
-            resolve(&root, "textures/ground.png"),
-            Ok(root.join("textures").join("ground.png"))
-        );
-        assert_eq!(resolve(&root, "a.png"), Ok(root.join("a.png")));
-    }
-
-    #[test]
-    fn keys_that_could_leave_the_root_are_refused() {
-        let root = Path::new("root");
-        let cases = [
-            ("", AssetKeyError::Empty),
-            ("/etc/passwd", AssetKeyError::Absolute),
-            ("\\windows\\x.png", AssetKeyError::Absolute),
-            ("../secret.png", AssetKeyError::BadComponent("..".into())),
-            (
-                "textures/../../x.png",
-                AssetKeyError::BadComponent("..".into()),
-            ),
-            (
-                "textures//x.png",
-                AssetKeyError::BadComponent(String::new()),
-            ),
-            ("textures/", AssetKeyError::BadComponent(String::new())),
-            ("./x.png", AssetKeyError::BadComponent(".".into())),
-            ("C:/x.png", AssetKeyError::BadComponent("C:".into())),
-            (
-                "textures\\x.png",
-                AssetKeyError::BadComponent("textures\\x.png".into()),
-            ),
-        ];
-        for (key, expected) in cases {
-            assert_eq!(resolve(root, key), Err(expected), "{key:?}");
-        }
-    }
-
     /// A directory of its own for one test, emptied first.
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir()
@@ -419,7 +338,9 @@ mod tests {
         let root = asset_root();
         let scene = Scene::default();
         let materials = scene.materials.iter().filter_map(|m| m.texture);
-        for key in materials.chain(scene.terrain.layers) {
+        let manifest = rol_assets::region::RegionDescription::test_region().manifest();
+        let layers = manifest.layers.iter().map(|layer| layer.key.as_str());
+        for key in materials.chain(layers) {
             let path = resolve(&root, key).expect("a valid key");
             assert!(path.starts_with(root.join("textures")), "{key}");
             assert!(path.is_file(), "{key} names no file: {}", path.display());
@@ -475,7 +396,8 @@ mod tests {
     #[test]
     fn the_terrain_layers_load_from_the_committed_files() {
         let root = asset_root();
-        for key in crate::scene::TerrainDescription::test_region().layers {
+        for layer in rol_assets::region::RegionDescription::test_region().layers {
+            let key = layer.key.as_str();
             let layer = load_texture(&root, key).expect("the layer loads");
             assert_eq!((layer.width, layer.height), (256, 256), "{key}");
         }

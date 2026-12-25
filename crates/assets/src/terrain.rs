@@ -21,32 +21,33 @@
 //! - **The same samples on every platform**: only integer hashing and `+`, `-`, `*`, `/`
 //!   and `sqrt` on floats, which IEEE 754 rounds correctly.
 //!
-//! **Cooked, not committed** (D2 (b)): the cells are written to `target/cooked/` by
-//! `super::cooked`, generated before the first frame when missing or made by another
-//! version of this generator. The generator is in the client's binary only until milestone
-//! 9's cooker writes the cells.
+//! - **The props** (milestone 9, D8): scattered over the cell by `super::scatter`'s rules, from
+//!   its ground and splat map, written in its props section.
+//!
+//! **Cooked, not committed** (milestone 7, D2 (b)): the cooker writes the cells to
+//! `target/cooked/` (`super::cook`) when missing or stamped by another version of this
+//! generator. Moved from the client in milestone 9 (scope item 2), generating the same
+//! heights and splat maps byte for byte.
 
 use glam::Vec2;
+use rol_world::format::SPLAT_CHANNELS as LAYER_COUNT;
 #[cfg(test)]
 use rol_world::square_gradients;
-use rol_world::{Cell, CellCoord, HeightStep, Heightmap, RegionManifest};
+use rol_world::{Cell, CellCoord, Heightmap};
 
 use super::noise::{signed_lattice_noise, smooth};
-use crate::render::terrain::LAYER_COUNT;
-use crate::scene::TerrainDescription;
-use crate::scene::terrain::{
-    DIRT_LAYER, GRASS_LAYER, MOSS_LAYER, ROCK_LAYER, SAMPLE_SPACING, SAMPLES_PER_SIDE,
+use super::region::{
+    DIRT_LAYER, GRASS_LAYER, MOSS_LAYER, ROCK_LAYER, SAMPLE_SPACING, SAMPLES_PER_SIDE, height_step,
+    source,
 };
+use super::scatter::scatter_cell;
 
 /// The test region's seed.
 pub const SEED: u32 = 11;
-/// This generator's version: a cooked cell made by another version is made again. Raise it
-/// whenever the generator's output changes.
+/// This generator's version: part of the cooked files' stamp (`super::region::source`), so
+/// a cell made by another version is cooked again. Raise it whenever the generator's
+/// output changes.
 pub const GENERATOR_VERSION: u32 = 1;
-/// The source's stamp written in the manifest and every cell: the version and the seed.
-pub const SOURCE: u64 = ((GENERATOR_VERSION as u64) << 32) | SEED as u64;
-/// The global height step (D3): 2^-8 m = 1/256 m, about 4 mm, milestone 5's.
-pub const HEIGHT_STEP_EXPONENT: i32 = -8;
 
 /// The hills' octaves: (weight, lattice cell in meters). The weights sum to 1.
 const OCTAVES: [(f32, u32); 3] = [(0.55, 128), (0.32, 64), (0.13, 32)];
@@ -82,11 +83,6 @@ const MOSS_HEIGHTS: (f32, f32) = (-8.0, -14.0);
 /// 0 before `from`, 1 after `to`, smooth between (`from` may be above `to`).
 fn fade(value: f32, (from, to): (f32, f32)) -> f32 {
     smooth(((value - from) / (to - from)).clamp(0.0, 1.0))
-}
-
-/// The global height step.
-pub fn height_step() -> HeightStep {
-    HeightStep::new(HEIGHT_STEP_EXPONENT).expect("a valid exponent")
 }
 
 /// The steepest of the two triangles of square `(i, j)`, as rise over run: the length of
@@ -162,23 +158,8 @@ fn splat_texel(slope: f32, height: f32) -> [u8; LAYER_COUNT] {
     texel
 }
 
-/// The region's manifest (D12): the test region's grid, samples, step, source and layers.
-pub fn region_manifest(description: &TerrainDescription) -> RegionManifest {
-    RegionManifest {
-        extent: description.region.extent,
-        samples_per_side: SAMPLES_PER_SIDE,
-        spacing: SAMPLE_SPACING,
-        step: height_step(),
-        source: SOURCE,
-        layers: description
-            .layers
-            .iter()
-            .map(|&key| key.to_owned())
-            .collect(),
-    }
-}
-
-/// Generates one cell of the test region (see the module's documentation).
+/// Generates one cell of the test region (see the module's documentation): its heights, its
+/// splat map and its props.
 pub fn generate_cell(cell: CellCoord) -> Cell {
     let step = height_step();
     let steps: Vec<i32> = raw_heights(cell, SLOPE_FACTOR)
@@ -194,7 +175,7 @@ pub fn generate_cell(cell: CellCoord) -> Cell {
     let ground = Heightmap::with_border(SAMPLES_PER_SIDE, SAMPLE_SPACING, corner, heights)
         .expect("the generator makes a valid heightmap");
     let side = SAMPLES_PER_SIDE;
-    let splat = (0..side * side)
+    let splat: Vec<u8> = (0..side * side)
         .flat_map(|index| {
             let (i, j) = (index % side, index / side);
             let normal = ground.sample_normal(i, j);
@@ -202,12 +183,13 @@ pub fn generate_cell(cell: CellCoord) -> Cell {
             splat_texel(slope, ground.sample(i, j))
         })
         .collect();
-    Cell::from_steps(cell, side, step, SOURCE, &steps, Some(splat))
+    let props = scatter_cell(cell, &ground, &splat);
+    Cell::from_steps(cell, side, step, source(), &steps, Some(splat))
+        .and_then(|generated| generated.with_props(props))
         .expect("the test region's hills fit in 16 bits of steps")
 }
 
 /// The splat weights of sample `(i, j)` of a cell's texels, each 0 to 1, by layer.
-#[cfg(test)]
 pub fn splat_weights(splat: &[u8], i: u32, j: u32) -> [f32; LAYER_COUNT] {
     let at = ((j * SAMPLES_PER_SIDE + i) * LAYER_COUNT as u32) as usize;
     std::array::from_fn(|layer| f32::from(splat[at + layer]) / 255.0)
@@ -215,11 +197,10 @@ pub fn splat_weights(splat: &[u8], i: u32, j: u32) -> [f32; LAYER_COUNT] {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
     use rol_world::CellRect;
 
     use super::*;
-    use crate::scene::terrain::TEST_REGION;
+    use crate::region::TEST_REGION;
 
     /// The four cells around the origin: milestone 5's test cell covered their inner
     /// quarters.
@@ -409,61 +390,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// The terrain acceptance tests need places where one layer has nearly all the weight,
-    /// near the origin: grass and rock, and rock slopes facing towards and away from the
-    /// sun.
-    #[test]
-    fn every_test_case_has_enough_single_layer_samples() {
-        let sun = crate::scene::Scene::default().lighting.direction_to_sun;
-        let sun_across = Vec3::new(sun.x, 0.0, sun.z).normalize();
-        let (mut grass, mut rock, mut rock_facing_sun, mut rock_facing_away) = (0, 0, 0, 0);
-        for coord in central() {
-            let cell = generate_cell(coord);
-            let ground = ground(&cell);
-            let splat = cell.splat().expect("a splat map");
-            for j in 0..SAMPLES_PER_SIDE {
-                for i in 0..SAMPLES_PER_SIDE {
-                    let weights = splat_weights(splat, i, j);
-                    if weights[GRASS_LAYER] >= 0.95 {
-                        grass += 1;
-                    }
-                    if weights[ROCK_LAYER] >= 0.95 {
-                        rock += 1;
-                        let normal = ground.sample_normal(i, j);
-                        let facing = Vec3::new(normal.x, 0.0, normal.z)
-                            .normalize()
-                            .dot(sun_across);
-                        if facing > 0.5 {
-                            rock_facing_sun += 1;
-                        } else if facing < -0.5 {
-                            rock_facing_away += 1;
-                        }
-                    }
-                }
-            }
-        }
-        assert!(grass >= 5000, "only {grass} grass samples");
-        assert!(rock >= 2000, "only {rock} rock samples");
-        assert!(
-            rock_facing_sun >= 300,
-            "only {rock_facing_sun} rock samples face the sun"
-        );
-        assert!(
-            rock_facing_away >= 300,
-            "only {rock_facing_away} rock samples face away"
-        );
-    }
-
-    #[test]
-    fn the_manifest_describes_the_test_region() {
-        let manifest = region_manifest(&TerrainDescription::test_region());
-        assert_eq!(manifest.grid(), TEST_REGION);
-        assert_eq!(manifest.step.meters(), 1.0 / 256.0);
-        assert_eq!(manifest.source, (1 << 32) | 11);
-        assert_eq!(manifest.layers.len(), LAYER_COUNT);
-        let cell = generate_cell(CellCoord::new(0, 0));
-        assert_eq!(manifest.check(cell.header()), Ok(()));
     }
 }

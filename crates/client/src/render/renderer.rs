@@ -14,13 +14,14 @@
 //!   which shader stages see them). The pipeline is built against layouts, so any
 //!   bind group with the same layout can be swapped in between draws.
 //!
-//! The mesh pipeline has three bind groups, from what changes least to what changes
-//! most when draws are sorted by material: group 0 per frame (globals and the
-//! texture sampler), group 1 per material (texture and material uniform), group 2
-//! per object (its matrices). Switching a bind group between draws costs the driver
-//! some work, so a material's group is only set again when the material changes;
-//! when per-object data moves to an instance buffer (milestone 9), group 2 simply
-//! disappears.
+//! The mesh pipeline has two bind groups, from what changes least to what changes most
+//! when draws are sorted by material: group 0 per frame (globals and the texture sampler),
+//! group 1 per material (texture and material uniform). Switching a bind group between
+//! draws costs the driver some work, so a material's group is only set again when the
+//! material changes. Where each copy of a mesh is comes from an **instance buffer**
+//! (milestone 9): the frame's [`MeshBatch`] lists every copy and the draws that place a
+//! mesh's part with a material over a range of them, one draw per group however many
+//! copies it has (instancing).
 //!
 //! A *sampler* says how a shader reads a texture: *filtering* blends the nearest
 //! texels (linear) instead of taking the closest one (nearest), within a mip level
@@ -37,10 +38,11 @@
 //! The multisampled textures only live during the pass (`TRANSIENT_ATTACHMENT`,
 //! `StoreOp::Discard`): on Apple GPUs they never leave on-chip tile memory.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 use wgpu::util::DeviceExt;
 
@@ -52,8 +54,9 @@ use super::lines::{LineRenderer, LineVertex};
 use super::material::{
     Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
-use super::mesh::{GpuMesh, MeshData, MeshId, Vertex};
+use super::mesh::{GpuMesh, MeshData, MeshId, MeshInstanceGpu, Vertex};
 use super::sky::{Fog, Sky};
+use super::stream_buffer::StreamBuffer;
 use super::terrain::{
     LayerArray, TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId,
     TerrainNodeInstance, TerrainSourceData,
@@ -116,23 +119,6 @@ pub struct GlobalsUniform {
     pub fog: [f32; 4],
 }
 
-/// Rust twin of `Object` in mesh.wgsl. The color is the material's now.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-pub struct ObjectUniform {
-    pub model: [[f32; 4]; 4],
-    pub normal_matrix: [[f32; 4]; 4],
-}
-
-impl ObjectUniform {
-    pub fn new(model: Mat4) -> Self {
-        Self {
-            model: model.to_cols_array_2d(),
-            normal_matrix: model.inverse().transpose().to_cols_array_2d(),
-        }
-    }
-}
-
 /// Lighting: one sun plus ambient light. Colors are linear RGB. The values are the
 /// scene's choice (`scene::Scene::lighting`); the renderer only applies them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -143,7 +129,9 @@ pub struct Lighting {
     pub ambient_ground: Vec3,
 }
 
-/// One mesh to draw: a registered mesh placed by its model matrix, in world space.
+/// One mesh to draw: a registered mesh placed by its model matrix, in world space. The
+/// scene's objects and the character are described so; they reach the renderer as a
+/// [`MeshBatch`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshInstance {
     /// Which shape; registered with the renderer before drawing.
@@ -151,6 +139,33 @@ pub struct MeshInstance {
     pub model: Mat4,
     /// What its surface looks like; registered with the renderer before drawing.
     pub material: MaterialId,
+}
+
+/// Where one copy of a mesh is drawn, in world space (made relative to the render origin on
+/// upload), and a debug color mixed into its surface by `tint.w` (0: none).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshPlacement {
+    pub model: Mat4,
+    pub tint: Vec4,
+}
+
+/// One instanced draw (milestone 9, D12 (a)): part `part` of mesh `mesh` with `material`,
+/// once for each placement in `instances` (a range of the batch's placements).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshDraw {
+    pub mesh: MeshId,
+    pub part: u32,
+    pub material: MaterialId,
+    pub instances: Range<u32>,
+}
+
+/// The meshes a frame draws: every copy's placement, and the draws grouped over them. The
+/// layers above group the copies (the scene's `MeshBatchBuilder`); the renderer only
+/// uploads and draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshBatch<'a> {
+    pub placements: &'a [MeshPlacement],
+    pub draws: &'a [MeshDraw],
 }
 
 /// The terrain a frame draws (milestone 8): the nodes the scene selected, grouped by
@@ -177,7 +192,7 @@ pub struct RenderFrame<'a> {
     /// The haze that fades distant surfaces into the sky.
     pub fog: &'a Fog,
     pub terrain: TerrainFrame<'a>,
-    pub meshes: &'a [MeshInstance],
+    pub meshes: MeshBatch<'a>,
     /// In world space; made camera-relative on upload.
     pub lines: &'a [LineVertex],
     /// In pixels from the top-left corner of the image.
@@ -200,12 +215,6 @@ pub struct TextureFiltering {
 pub struct DrawCounts {
     pub draw_calls: u32,
     pub triangles: u32,
-}
-
-/// One drawable thing: its own uniform buffer and the bind group pointing at it.
-struct DrawObject {
-    uniform_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
 }
 
 /// A material on the GPU: its uniform (written once) and its bind group.
@@ -271,18 +280,18 @@ pub struct Renderer {
     globals_bind_group: wgpu::BindGroup,
     globals_bind_group_without_mipmaps: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
-    object_layout: wgpu::BindGroupLayout,
     /// Which id is what; `textures`, `materials` and `meshes` are indexed by those ids.
     registry: Registry,
     textures: Vec<GpuTexture>,
-    materials: Vec<GpuMaterial>,
-    meshes: Vec<GpuMesh>,
-    objects: Vec<DrawObject>,
-    /// The mesh and material of each object of the current frame, reused between frames.
-    object_draws: Vec<(MeshId, MaterialId)>,
-    /// The order the objects are drawn in: grouped by mesh, then by material, so vertex
-    /// buffers and material bind groups are set only when they change. Reused.
-    draw_order: Vec<usize>,
+    /// By id; `None` once removed (ids are never reused).
+    materials: Vec<Option<GpuMaterial>>,
+    meshes: Vec<Option<GpuMesh>>,
+    /// The frame's copies of meshes, relative to the render origin: built in the same memory
+    /// every frame, then uploaded to `instance_buffer`.
+    instances: Vec<MeshInstanceGpu>,
+    instance_buffer: StreamBuffer,
+    /// The frame's mesh draws, kept from prepare to render in the same memory.
+    draws: Vec<MeshDraw>,
     mipmaps: bool,
     terrain: TerrainRenderer,
     sky: SkyRenderer,
@@ -302,7 +311,6 @@ impl Renderer {
     ) -> Self {
         let globals_layout = globals_layout(device);
         let material_layout = material_layout(device);
-        let object_layout = uniform_layout::<ObjectUniform>(device, "object layout");
 
         let globals_buffer = uniform_buffer::<GlobalsUniform>(device, "globals");
         let sampler = texture_sampler(device, "texture sampler", filtering.anisotropy, true);
@@ -330,11 +338,7 @@ impl Renderer {
         // index in this list = the `@group(N)` number in the shader
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh pipeline layout"),
-            bind_group_layouts: &[
-                Some(&globals_layout),
-                Some(&material_layout),
-                Some(&object_layout),
-            ],
+            bind_group_layouts: &[Some(&globals_layout), Some(&material_layout)],
             immediate_size: 0,
         });
 
@@ -344,7 +348,8 @@ impl Renderer {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(Vertex::LAYOUT)],
+                // slot 0 steps per vertex (the mesh), slot 1 per instance (each copy)
+                buffers: &[Some(Vertex::LAYOUT), Some(MeshInstanceGpu::LAYOUT)],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -394,14 +399,18 @@ impl Renderer {
             globals_bind_group,
             globals_bind_group_without_mipmaps,
             material_layout,
-            object_layout,
             registry,
             textures: vec![white],
             materials: Vec::new(),
             meshes: Vec::new(),
-            objects: Vec::new(),
-            object_draws: Vec::new(),
-            draw_order: Vec::new(),
+            instances: Vec::new(),
+            instance_buffer: StreamBuffer::new(
+                device,
+                "mesh instances",
+                wgpu::BufferUsages::VERTEX,
+                256 * size_of::<MeshInstanceGpu>() as u64,
+            ),
+            draws: Vec::new(),
             mipmaps: true,
             terrain,
             sky: SkyRenderer::new(device, color_format, &globals_layout),
@@ -443,10 +452,10 @@ impl Renderer {
             &texture.view,
             &uniform_buffer,
         );
-        self.materials.push(GpuMaterial {
+        self.materials.push(Some(GpuMaterial {
             _uniform_buffer: uniform_buffer,
             bind_group,
-        });
+        }));
         debug_assert_eq!(self.materials.len() - 1, id.index());
         id
     }
@@ -503,12 +512,39 @@ impl Renderer {
     }
 
     /// Uploads a mesh and gives its id.
+    ///
+    /// # Panics
+    ///
+    /// If the mesh cannot be drawn ([`MeshData::check`]): whoever reads a mesh from a file
+    /// checks it first, so this is a bug.
     pub fn add_mesh(&mut self, device: &wgpu::Device, mesh: &MeshData) -> MeshId {
+        if let Err(error) = mesh.check() {
+            panic!("an invalid mesh was registered: {error}");
+        }
         let id = self.registry.push_mesh(mesh);
         let label = format!("mesh {}", id.index());
-        self.meshes.push(GpuMesh::upload(device, &label, mesh));
+        self.meshes
+            .push(Some(GpuMesh::upload(device, &label, mesh)));
         debug_assert_eq!(self.meshes.len() - 1, id.index());
         id
+    }
+
+    /// Frees a mesh's GPU buffers (wgpu keeps them until the GPU is done with them); `false`
+    /// if the id names no registered mesh.
+    pub fn remove_mesh(&mut self, id: MeshId) -> bool {
+        let removed = self.registry.remove_mesh(id);
+        let freed = self.meshes.get_mut(id.index()).and_then(Option::take);
+        debug_assert_eq!(removed, freed.is_some());
+        removed
+    }
+
+    /// Frees a material's uniform and bind group; `false` if the id names no registered
+    /// material.
+    pub fn remove_material(&mut self, id: MaterialId) -> bool {
+        let removed = self.registry.remove_material(id);
+        let freed = self.materials.get_mut(id.index()).and_then(Option::take);
+        debug_assert_eq!(removed, freed.is_some());
+        removed
     }
 
     /// Registration through the [`Registrar`] trait, for code that also runs
@@ -562,43 +598,45 @@ impl Renderer {
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        // one uniform buffer per object, created the first time it is needed
-        while self.objects.len() < frame.meshes.len() {
-            let label = format!("object {}", self.objects.len());
-            let uniform_buffer = uniform_buffer::<ObjectUniform>(device, &label);
-            let bind_group =
-                uniform_bind_group(device, &label, &self.object_layout, &uniform_buffer);
-            self.objects.push(DrawObject {
-                uniform_buffer,
-                bind_group,
-            });
-        }
-        // the camera moves every frame, so every origin-relative matrix may change too
-        for (mesh, gpu) in frame.meshes.iter().zip(&self.objects) {
-            let uniform = ObjectUniform::new(relative_to(mesh.model, origin));
-            // the copy is queued and happens before the next submitted commands run
-            queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
-        }
-        self.object_draws.clear();
-        for mesh in frame.meshes {
-            // ids only come from `add_material` and `add_mesh`, so an unknown one is a bug
+        // the copies of meshes: the camera moves every frame, so every origin-relative matrix
+        // may change too
+        self.instances.clear();
+        self.instances
+            .extend(frame.meshes.placements.iter().map(|placement| {
+                MeshInstanceGpu::new(relative_to(placement.model, origin), placement.tint)
+            }));
+        self.instance_buffer
+            .write(device, queue, bytemuck::cast_slice(&self.instances));
+        self.draws.clear();
+        for draw in frame.meshes.draws {
+            // ids and ranges only come from registrations and the batch builder: a bad one
+            // is a bug
             assert!(
-                self.registry.material(mesh.material).is_some(),
-                "mesh instance with an unregistered material {:?}",
-                mesh.material
+                self.registry.material(draw.material).is_some(),
+                "mesh draw with an unregistered material {:?}",
+                draw.material
+            );
+            let parts = self
+                .meshes
+                .get(draw.mesh.index())
+                .and_then(Option::as_ref)
+                .map(|mesh| mesh.parts.len())
+                .unwrap_or_else(|| panic!("mesh draw with an unregistered mesh {:?}", draw.mesh));
+            assert!(
+                (draw.part as usize) < parts,
+                "mesh {:?} has {parts} parts, part {} was drawn",
+                draw.mesh,
+                draw.part
             );
             assert!(
-                self.registry.mesh_bounds(mesh.mesh).is_some(),
-                "mesh instance with an unregistered mesh {:?}",
-                mesh.mesh
+                draw.instances.start <= draw.instances.end
+                    && draw.instances.end as usize <= self.instances.len(),
+                "mesh draw of instances {:?} out of {}",
+                draw.instances,
+                self.instances.len()
             );
-            self.object_draws.push((mesh.mesh, mesh.material));
+            self.draws.push(draw.clone());
         }
-        self.draw_order.clear();
-        self.draw_order.extend(0..frame.meshes.len());
-        // stable: objects with the same mesh and material keep the frame's order
-        let draws = &self.object_draws;
-        self.draw_order.sort_by_key(|&object| draws[object]);
         self.mipmaps = frame.mipmaps;
 
         self.terrain.prepare(device, queue, &frame.terrain, origin);
@@ -663,24 +701,35 @@ impl Renderer {
 
         pass.set_pipeline(&self.mesh_pipeline);
         pass.set_bind_group(0, globals, &[]);
+        pass.set_vertex_buffer(1, self.instance_buffer.buffer().slice(..));
         let (mut bound_mesh, mut bound_material) = (None, None);
-        for &object in &self.draw_order {
-            let (mesh_id, material) = self.object_draws[object];
-            let mesh = &self.meshes[mesh_id.index()];
+        for draw in &self.draws {
+            if draw.instances.is_empty() {
+                continue;
+            }
+            let mesh = self.meshes[draw.mesh.index()]
+                .as_ref()
+                .expect("checked in prepare");
             // switching buffers and bind groups has a cost: only when they change
-            if bound_mesh != Some(mesh_id) {
+            if bound_mesh != Some(draw.mesh) {
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-                bound_mesh = Some(mesh_id);
+                pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
+                bound_mesh = Some(draw.mesh);
             }
-            if bound_material != Some(material) {
-                pass.set_bind_group(1, &self.materials[material.index()].bind_group, &[]);
-                bound_material = Some(material);
+            if bound_material != Some(draw.material) {
+                let material = self.materials[draw.material.index()]
+                    .as_ref()
+                    .expect("checked in prepare");
+                pass.set_bind_group(1, &material.bind_group, &[]);
+                bound_material = Some(draw.material);
             }
-            pass.set_bind_group(2, &self.objects[object].bind_group, &[]);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            // the part's indices, once for each instance of the range: the instance index
+            // starts at the range's first, so the shader reads those copies
+            let part = mesh.parts[draw.part as usize].clone();
+            let triangles = (part.end - part.start) / 3;
+            pass.draw_indexed(part, 0, draw.instances.clone());
             counts.draw_calls += 1;
-            counts.triangles += mesh.index_count / 3;
+            counts.triangles += triangles * (draw.instances.end - draw.instances.start);
         }
 
         // the sky where nothing opaque is: after the meshes and the terrain (it tests their
@@ -737,13 +786,6 @@ pub(super) fn uniform_entry<T>(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn uniform_layout<T>(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(label),
-        entries: &[uniform_entry::<T>(0)],
-    })
-}
-
 pub(super) fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -751,22 +793,6 @@ pub(super) fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> wgpu::Buf
         // COPY_DST: we update it from the CPU with `queue.write_buffer`
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    })
-}
-
-fn uniform_bind_group(
-    device: &wgpu::Device,
-    label: &str,
-    layout: &wgpu::BindGroupLayout,
-    buffer: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
     })
 }
 
@@ -928,6 +954,14 @@ impl Registrar for RendererRegistrar<'_> {
 
     fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
         self.renderer.remove_terrain_cell(id)
+    }
+
+    fn remove_mesh(&mut self, id: MeshId) -> bool {
+        self.renderer.remove_mesh(id)
+    }
+
+    fn remove_material(&mut self, id: MaterialId) -> bool {
+        self.renderer.remove_material(id)
     }
 }
 
@@ -1108,20 +1142,6 @@ mod tests {
     }
 
     #[test]
-    fn object_layout_matches_wgsl() {
-        assert_layout_matches(
-            "mesh.wgsl",
-            MESH_SHADER,
-            "Object",
-            size_of::<ObjectUniform>(),
-            &[
-                ("model", offset_of!(ObjectUniform, model)),
-                ("normal_matrix", offset_of!(ObjectUniform, normal_matrix)),
-            ],
-        );
-    }
-
-    #[test]
     fn material_layout_matches_wgsl() {
         assert_layout_matches(
             "mesh.wgsl",
@@ -1150,33 +1170,16 @@ mod tests {
         );
     }
 
+    /// The vertex (locations 0 to 2) and the instance (3 to 6, milestone 9) together are
+    /// every input of the mesh shader's vertex stage.
     #[test]
-    fn mesh_vertex_matches_the_shader_inputs() {
-        assert_vertex_inputs_match(
-            "mesh.wgsl",
-            MESH_SHADER,
-            "vs_main",
-            Vertex::LAYOUT.attributes,
-        );
-    }
-
-    /// Stretching an object (non-uniform scale) must not tilt its normals: the top
-    /// of a flattened box still has to face straight up.
-    #[test]
-    fn normal_matrix_keeps_normals_perpendicular_under_non_uniform_scale() {
-        let model = Mat4::from_scale(Vec3::new(4.0, 0.25, 1.0)) * Mat4::from_rotation_z(0.3);
-        let uniform = ObjectUniform::new(model);
-        let normal_matrix = Mat4::from_cols_array_2d(&uniform.normal_matrix);
-
-        // a surface along `tangent` with normal `normal` (perpendicular in object space)
-        let tangent = Vec3::new(1.0, 1.0, 0.0).normalize();
-        let normal = Vec3::new(-1.0, 1.0, 0.0).normalize();
-        let world_tangent = model.transform_vector3(tangent);
-        let world_normal = normal_matrix.transform_vector3(normal);
-        assert!(world_tangent.dot(world_normal).abs() < 1e-5);
-
-        // the naive way (using `model` for normals) gets this wrong
-        let naive_normal = model.transform_vector3(normal);
-        assert!(world_tangent.dot(naive_normal).abs() > 0.1);
+    fn mesh_vertex_and_instance_match_the_shader_inputs() {
+        let attributes: Vec<wgpu::VertexAttribute> = Vertex::LAYOUT
+            .attributes
+            .iter()
+            .chain(MeshInstanceGpu::LAYOUT.attributes)
+            .copied()
+            .collect();
+        assert_vertex_inputs_match("mesh.wgsl", MESH_SHADER, "vs_main", &attributes);
     }
 }
