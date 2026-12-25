@@ -1,4 +1,4 @@
-//! The character on the ground (milestone 6): its presentation, the seed of milestone 12's
+//! The character on the ground (milestone 6): its presentation, the seed of milestone 13's
 //! mirror. The rules are `rol-sim`'s; this module runs them as the authority of a single
 //! player (no network yet), keeps the last two states of the simulation and draws the
 //! character **between them**.
@@ -22,7 +22,7 @@ use crate::debug::DebugLines;
 use crate::render::MeshInstance;
 
 /// The capsule's size (docs/DESIGN.md, section 3; provisional, revisited with the real
-/// character in milestone 15): a person.
+/// character in milestone 16): a person.
 pub const CHARACTER_HEIGHT: f32 = 1.8;
 pub const CHARACTER_RADIUS: f32 = 0.35;
 /// The height above its feet the chase camera aims at: the head.
@@ -172,7 +172,7 @@ impl Character {
 
 /// Outlines, lifted a little above the ground, every drawn triangle whose center is within
 /// `radius` of `center` (horizontally) and whose slope `rol-sim` does not walk on: the rule
-/// at work, which milestone 14's A* grid will draw too.
+/// at work, which milestone 15's A* grid will draw too.
 pub fn draw_unwalkable(lines: &mut DebugLines, ground: &Heightmap, center: Vec3, radius: f32) {
     let spacing = ground.spacing();
     let corner = ground.corner();

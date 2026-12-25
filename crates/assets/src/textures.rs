@@ -1,6 +1,6 @@
 //! The generator of the first textures (milestone 4, D4): small stylized test
 //! patterns drawn by code, so they are original, ours and reproducible. They are
-//! not the game's art (the art style is decided before milestone 15). Milestone 5 adds
+//! not the game's art (the art style is decided before milestone 16). Milestone 5 adds
 //! the terrain's other layers (dirt, rock, moss), drawn the same way as the ground.
 //!
 //! The PNG files are committed in `assets/textures/`. When this generator changes,

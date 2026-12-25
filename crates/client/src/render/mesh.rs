@@ -235,7 +235,7 @@ impl MeshData {
     /// A capsule standing on the origin: a cylinder capped by two half-spheres of
     /// `radius`, `height` tall from its base at y = 0 to its top, its axis along +y. The
     /// origin is the center of its base, at the feet, as a skinned glTF character's is
-    /// (milestone 15), so an instance's translation is the point on the ground.
+    /// (milestone 16), so an instance's translation is the point on the ground.
     ///
     /// Rows of points circle the axis, from the bottom pole up to the top one: the bottom
     /// half-sphere's rows up to its equator at y = radius, then the top half-sphere's from

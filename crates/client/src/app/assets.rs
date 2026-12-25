@@ -5,7 +5,7 @@
 //! The scene names assets by **logical keys** such as `"textures/ground.png"`:
 //! relative, with `/` separators on every platform, and not file system paths. One
 //! function, [`resolve`], turns a key into a file under the asset root; when assets
-//! come from versioned packages (milestone 24), only it changes. A key is split into
+//! come from versioned packages (milestone 25), only it changes. A key is split into
 //! its components and joined with `Path::join`, so no path is built by hand and a key
 //! can never leave the root.
 //!
@@ -36,7 +36,7 @@ use crate::render::{Material, MaterialId, Registrar, TextureData, TextureId};
 use crate::scene::MaterialDescription;
 
 /// The workspace root, found from where this crate was built. Works with `cargo run` and
-/// `cargo test` from any directory; a moved binary will need other roots (milestone 24,
+/// `cargo test` from any directory; a moved binary will need other roots (milestone 25,
 /// distribution).
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

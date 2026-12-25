@@ -1,6 +1,6 @@
 //! The world's data and its queries: what the ground is, shared by the client (drawing it,
 //! picking with the mouse), the simulation (walking on it, milestone 6), the cooker
-//! (milestone 9) and the server (milestone 12).
+//! (milestone 9) and the server (milestone 13).
 //!
 //! Plain data and pure functions (docs/CONVENTIONS.md, sections 4 and 6): no IO, no
 //! threads, no global state, the same answer for the same input. The crate interprets

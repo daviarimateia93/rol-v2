@@ -12,8 +12,8 @@ use rol_world::Ground;
 use crate::tick::TICKS_PER_SECOND;
 
 /// A player's walking speed, horizontal, in meters per second (docs/DESIGN.md, section 4;
-/// provisional, revisited with the real character in milestone 15). The default a player's
-/// [`Movement`] carries: monsters (milestone 14) and speed attributes (milestone 17) give
+/// provisional, revisited with the real character in milestone 16). The default a player's
+/// [`Movement`] carries: monsters (milestone 15) and speed attributes (milestone 18) give
 /// their own.
 pub const PLAYER_SPEED: f32 = 5.0;
 
@@ -24,7 +24,7 @@ pub const WALKABLE_SLOPE: f32 = 1.0;
 
 /// Whether ground with this gradient (dh/dx, dh/dz, `rol_world::Heightmap::gradient`) can be
 /// walked on: its slope is at most [`WALKABLE_SLOPE`]. Compares the squared gradient with
-/// the squared tangent, so only `*` and `+` decide. The rule milestone 14's A* grid marks
+/// the squared tangent, so only `*` and `+` decide. The rule milestone 15's A* grid marks
 /// blocked squares with.
 pub fn is_walkable(gradient: Vec2) -> bool {
     gradient.length_squared() <= WALKABLE_SLOPE * WALKABLE_SLOPE
@@ -82,7 +82,7 @@ impl Movement {
     ///
     /// If `speed` is not a positive, finite number of meters per second (a programming
     /// error: speeds come from the game's constants). Once speeds come from data tables
-    /// (milestone 17), a bad one is bad data and becomes a `Result` instead.
+    /// (milestone 18), a bad one is bad data and becomes a `Result` instead.
     pub fn standing(ground: &(impl Ground + ?Sized), at: Vec2, speed: f32) -> Option<Self> {
         assert!(
             speed.is_finite() && speed > 0.0,

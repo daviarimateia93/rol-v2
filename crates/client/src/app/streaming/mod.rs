@@ -176,7 +176,7 @@ impl fmt::Display for CellLoadError {
     }
 }
 
-/// Where cells come from: the cooked files today, packages later (milestone 24). The
+/// Where cells come from: the cooked files today, packages later (milestone 25). The
 /// streamer only knows this seam. `Send + Sync`: the loader threads share it.
 pub trait CellSource: Send + Sync + 'static {
     /// Reads, decodes and prepares a cell (on a loader thread).

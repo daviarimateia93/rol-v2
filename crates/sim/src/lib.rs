@@ -1,12 +1,12 @@
 //! The game's deterministic rules, shared by the client (which predicts with them,
-//! milestone 13) and the server (which is the authority, milestone 12). Today: walking on
+//! milestone 14) and the server (which is the authority, milestone 13). Today: walking on
 //! the ground, one tick at a time.
 //!
 //! A **functional core** (docs/CONVENTIONS.md, section 4): plain data and pure functions,
 //! the next state computed from the previous one. No IO, threads, clock or global state
 //! (section 6): time is the [`Tick`], a fixed step of 50 ms, never the system clock, and the
 //! same state with the same commands gives the same next state. Nothing here is DDD: the
-//! server's aggregates (milestone 12) will call these rules.
+//! server's aggregates (milestone 13) will call these rules.
 //!
 //! **Floating-point practice.** Only glam's scalar types (`Vec2`, `Vec3`, never the SIMD
 //! `Vec3A` or `Vec4`) and only `+`, `-`, `*`, `/` and `sqrt`, which IEEE 754 rounds

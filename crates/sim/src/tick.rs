@@ -13,7 +13,7 @@ pub const TICKS_PER_SECOND: u32 = 20;
 pub const TICK: Duration = Duration::from_millis(50);
 
 /// The number of a tick, counted from 0 when the simulation starts. Commands carry the tick
-/// they apply to, which is what a replay (and milestone 13's prediction) runs again.
+/// they apply to, which is what a replay (and milestone 14's prediction) runs again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Tick(u64);
 

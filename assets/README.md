@@ -25,7 +25,7 @@ file system paths.
 
 ## Generated textures
 
-The textures above are test patterns, not the game's art (the art style is decided before milestone 15). They are
+The textures above are test patterns, not the game's art (the art style is decided before milestone 16). They are
 drawn by a deterministic generator; after changing it, rewrite the files with
 
 ```

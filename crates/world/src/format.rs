@@ -1,7 +1,7 @@
 //! The cell format and the region manifest (milestone 7, D3 and D12): our own versioned,
 //! uncompressed binary files, encoded and decoded here by pure functions (this crate
 //! interprets bytes and never opens files). The client, the cooker (milestone 9) and the
-//! server (milestone 12) share this one reader.
+//! server (milestone 13) share this one reader.
 //!
 //! Both files start with a **magic tag** (8 bytes saying what the file is) and a **format
 //! version**; every number is **little-endian** (least significant byte first). A reader
@@ -34,7 +34,7 @@
 //!   editor or a burying depth can change it), its rotation about +y (`f32`, radians) and
 //!   its uniform scale (`f32`): 22 bytes each. A prop belongs to the cell whose half-open
 //!   square holds its position. Version 1 still: a reader that does not know the section
-//!   skips it (the server, which needs no props before milestone 14).
+//!   skips it (the server, which needs no props before milestone 15).
 //!
 //! Heights use **one global step** (a power of two, 1/256 m for the test region) and an
 //! **integer base per cell**: two neighbors decode their shared edge samples to exactly the

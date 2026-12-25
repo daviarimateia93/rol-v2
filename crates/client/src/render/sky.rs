@@ -11,7 +11,7 @@
 //!   (infinitely far, in reversed-Z), with a depth test of "equal": a pixel nothing else
 //!   covered still holds the cleared depth 0, and only those are shaded. On tile-based GPUs
 //!   (Apple's) the hidden pixels then cost almost nothing.
-//! - **Colors in 0..1, linear RGB**: no HDR before milestone 16, so the glow is clamped. A
+//! - **Colors in 0..1, linear RGB**: no HDR before milestone 17, so the glow is clamped. A
 //!   physically based sky (an atmosphere model) waits for HDR and tonemapping, which can
 //!   carry the sun's real brightness.
 //! - **Exponential height fog**: air holds more haze low down, so the fog's density falls

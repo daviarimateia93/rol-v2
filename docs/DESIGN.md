@@ -30,7 +30,7 @@ world and art are our own.
   judged on the drawn triangle the character stands on. A character walking towards steeper ground **stops** at
   most one step before it, going up or down: a cliff is a wall both ways. One already on steep ground (a spawn, a
   teleport, a knockback) may move only where it does not climb, so it can always get off but never further up.
-  Monsters (milestone 14) follow the same rule. To be lowered (40° or 35°) if the real terrain makes "rock means you
+  Monsters (milestone 15) follow the same rule. To be lowered (40° or 35°) if the real terrain makes "rock means you
   cannot climb" read better.
 - **Open:** how many regions at launch and the theme of each; biomes (forest, desert, snow...); cities and points
   of interest; the world's story; do the day and night cycle and the weather affect gameplay?
@@ -40,7 +40,7 @@ world and art are our own.
 - **ROSE reference:** attributes (Strength, Dexterity, Intelligence, Concentration, Charm, Sense), a high level
   cap, the starting "Visitor" class and a first class chosen at level 10 (Soldier, Muse, Hawker, Dealer), a
   second class later.
-- **Decided for now (milestone 6, D3 and D9; provisional, revisited with the real character in milestone 15):**
+- **Decided for now (milestone 6, D3 and D9; provisional, revisited with the real character in milestone 16):**
   - movement: click on the ground to walk there in a straight line; one speed, **5 m/s measured horizontally**
     (the same uphill and downhill), the default of a player, since every character carries its own speed
     (monsters, speed attributes later);
