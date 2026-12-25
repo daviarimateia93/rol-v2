@@ -254,6 +254,8 @@ fn props_seen_from(
 
 /// `[check: prop budget test]`: the props drawn from the spawn's character view stay under
 /// the budgets: 300 000 triangles and 50 draw calls (milestone 9), with every kind loaded.
+/// So do they from the overview, the test view that shows the most of them (515 584
+/// triangles at level 0 alone: the levels of detail bring them under).
 #[test]
 fn the_spawns_props_draw_under_the_budget() {
     let ground = {
@@ -265,13 +267,18 @@ fn the_spawns_props_draw_under_the_budget() {
     cameras
         .character
         .follow(character.aim_point(), &ground, 1.0 / 60.0);
-    let (stats, triangles, draws) = props_seen_from(&cameras.character.orbit.viewpoint());
-    assert!(stats.drawn() > 0, "no prop in the character view");
-    assert!(
-        triangles < 300_000 && draws < 50,
-        "{} props draw {triangles} triangles in {draws} draws",
-        stats.drawn()
-    );
+    for (view, viewpoint) in [
+        ("character", cameras.character.orbit.viewpoint()),
+        ("overview", cameras.overview.viewpoint()),
+    ] {
+        let (stats, triangles, draws) = props_seen_from(&viewpoint);
+        assert!(stats.drawn() > 0, "no prop in the {view} view");
+        assert!(
+            triangles < 300_000 && draws < 50,
+            "{view}: {} props draw {triangles} triangles in {draws} draws",
+            stats.drawn()
+        );
+    }
 }
 
 /// The scatter keeps props other than rocks off ground the character cannot walk on: its

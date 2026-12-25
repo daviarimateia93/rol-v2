@@ -2058,3 +2058,270 @@ fn acceptance_props_stand_where_placed() {
         &wrong[..wrong.len().min(8)]
     );
 }
+
+/// `[accept: acceptance_prop_levels_switch_unnoticed]`: the test tree drawn alone (the test
+/// setup of scope item 11) against the sky, at the distance where the selection switches
+/// between two of its levels (for each pair drawn within its draw distance), with its level
+/// forced to each: away from the silhouette (more than a pixel from either level's edge),
+/// the two images differ beyond a color tolerance of 0.1 in under 2% of the tree's pixels,
+/// so a switch at the selection's distance is barely visible. On the silhouette they may
+/// differ: a level's error is a pixel there by construction (D11), and a pixel's shift of
+/// a dark crown against the sky is a large color change for that pixel (measured: 4% of the
+/// tree's pixels at 93 m, 13% at 317 m, the share growing as the tree gets smaller).
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_prop_levels_switch_unnoticed() {
+    use crate::app::capture::FixedProp;
+    use crate::app::props::{CookedFiles, load_prop_kind};
+    use crate::scene::props::{ERROR_THRESHOLD, pixels_per_meter};
+
+    let manifest = cooked_test_region();
+    let tree = manifest
+        .prop_kinds
+        .iter()
+        .find(|kind| kind.name == "tree")
+        .expect("a tree kind");
+    let products = load_prop_kind(
+        &CookedFiles {
+            root: cooked_root(),
+        },
+        "tree",
+    )
+    .expect("the tree loads");
+    let errors = &products.level_errors;
+    assert!(errors.len() >= 4, "{errors:?}");
+    // looking up from the character, the props of the region left out
+    let setup = |prop| Setup {
+        pitch: Some(-0.25),
+        props: false,
+        prop,
+        ..plain(ViewMode::Character)
+    };
+    let empty = capture_setup(setup(None));
+    let viewpoint = empty.camera.viewpoint();
+    let center = (products.bounds.0 + products.bounds.1) / 2.0;
+    let radius = (products.bounds.1 - products.bounds.0).length() / 2.0;
+    let mut checked = 0;
+    for level in 0..errors.len() - 1 {
+        // the selection switches to the coarser level where its error covers the threshold
+        let distance =
+            errors[level + 1] * pixels_per_meter(viewpoint.vertical_fov) / ERROR_THRESHOLD;
+        if distance + radius > tree.draw_distance {
+            continue;
+        }
+        // the tree's sphere `distance` meters from the eye (its surface), on the ray through
+        // a pixel of sky right of the character
+        let ray = viewpoint.ray_through_pixel(Vec2::new(960.0, 300.0), empty.image_size());
+        let at = viewpoint.eye + ray * (distance + radius) - center;
+        let capture = |forced: u32| {
+            capture_setup(setup(Some(FixedProp {
+                kind: "tree",
+                model: Mat4::from_translation(at),
+                level: forced,
+            })))
+        };
+        let (fine, coarse) = (capture(level as u32), capture(level as u32 + 1));
+        let (width, height) = (empty.image.width as i32, empty.image.height as i32);
+        // where each level draws the tree (the overlay's numbers change with the triangles)
+        let covers = |image: &Capture, x: i32, y: i32| {
+            x >= 0
+                && y >= 0
+                && x < width
+                && y < height
+                && !image.under_text(center_of(x as u32, y as u32))
+                && image
+                    .color(x as u32, y as u32)
+                    .distance(empty.color(x as u32, y as u32))
+                    > 0.02
+        };
+        let (mut tree_pixels, mut differing, mut inside) = (0, 0, 0);
+        for y in 0..height {
+            for x in 0..width {
+                if fine.under_text(center_of(x as u32, y as u32)) {
+                    continue;
+                }
+                let (a, b) = (covers(&fine, x, y), covers(&coarse, x, y));
+                if !a && !b {
+                    continue;
+                }
+                tree_pixels += 1;
+                let (fine_color, coarse_color) = (
+                    fine.color(x as u32, y as u32),
+                    coarse.color(x as u32, y as u32),
+                );
+                if fine_color.distance(coarse_color) <= 0.1 {
+                    continue;
+                }
+                differing += 1;
+                // within a pixel of either level's silhouette: the shift the error allows
+                let on_silhouette = (-1..=1).any(|dy| {
+                    (-1..=1).any(|dx| {
+                        covers(&fine, x + dx, y + dy) != a || covers(&coarse, x + dx, y + dy) != b
+                    })
+                }) || a != b;
+                if !on_silhouette {
+                    inside += 1;
+                }
+            }
+        }
+        assert!(
+            tree_pixels > 20,
+            "level {level}: the tree covers {tree_pixels} pixels"
+        );
+        let share = inside as f32 / tree_pixels as f32;
+        assert!(
+            share < 0.02,
+            "levels {level} and {} at {distance} m: {inside} of the tree's {tree_pixels} pixels \
+             differ away from its silhouette ({differing} in all)",
+            level + 1
+        );
+        checked += 1;
+    }
+    assert!(checked >= 2, "only {checked} switches checked");
+}
+
+/// `[accept: acceptance_props_are_tinted_by_level]`: the overview with `--lod-tint`: the
+/// pixel of a point inside each prop's main material (away from its silhouette, in front of
+/// everything else) has the color of the level the selection gives it at its distance (its
+/// material mixed with that level's tint, lit and fogged), nearer it than any other level's;
+/// at least two levels show, and the finer ones are nearer the eye.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_props_are_tinted_by_level() {
+    use crate::render::terrain::{LOD_TINT_AMOUNT, lod_tint};
+    use crate::scene::props::pixels_per_meter;
+
+    let tinted = capture_setup(Setup {
+        lod_tint: true,
+        ..plain(ViewMode::Overview)
+    });
+    // the terrain tinted too: only the props differ
+    let bare = capture_setup(Setup {
+        lod_tint: true,
+        props: false,
+        ..plain(ViewMode::Overview)
+    });
+    let (props, kinds) = placed_props(&tinted);
+    let manifest = cooked_test_region();
+    let names: Vec<&str> = manifest
+        .prop_kinds
+        .iter()
+        .map(|kind| kind.name.as_str())
+        .collect();
+    let probe = |kind: usize| match names[kind] {
+        "rock" => Some((Vec3::new(0.0, 0.35, 0.0), 0)),
+        "tree" => Some((Vec3::new(0.0, 3.6, 0.0), 1)),
+        _ => None,
+    };
+    let viewpoint = tinted.camera.viewpoint();
+    let eye = viewpoint.eye;
+    let scale = pixels_per_meter(viewpoint.vertical_fov);
+    let lighting = tinted.scene.lighting;
+    let excluded = object_rectangles(&tinted);
+    // each kind's checked distances, by level
+    let mut distances = vec![vec![Vec::new(); 8]; names.len()];
+    let (mut checked, mut wrong) = (0, Vec::new());
+    for (index, prop) in props.iter().enumerate() {
+        let Some((local, material)) = probe(prop.kind) else {
+            continue;
+        };
+        let point = prop.model.transform_point3(local);
+        let products = &kinds[prop.kind];
+        // the level the selection gives it: from the eye to its sphere
+        let center = (products.bounds.0 + products.bounds.1) / 2.0;
+        let radius = (products.bounds.1 - products.bounds.0).length() / 2.0;
+        let scale_of = prop.model.x_axis.truncate().length();
+        let sphere = prop.model.transform_point3(center);
+        let distance = (sphere.distance(eye) - radius * scale_of).max(0.0);
+        if distance > manifest.prop_kinds[prop.kind].draw_distance - 20.0 {
+            continue;
+        }
+        let expected = products
+            .level_errors
+            .iter()
+            .rposition(|&error| error * scale <= distance)
+            .unwrap_or(0);
+        let Some(pixel) = tinted.project(point) else {
+            continue;
+        };
+        let clear = !tinted.under_text(pixel)
+            && !inside_any(&excluded, pixel)
+            && !tinted
+                .scene
+                .ground
+                .raycast(eye, point - eye, 0.0, point.distance(eye))
+                .is_some_and(|hit| hit.distance < point.distance(eye) - 0.05)
+            && !props.iter().enumerate().any(|(other, box_)| {
+                other != index && segment_crosses_box(eye, point, box_.low, box_.high)
+            })
+            && [-2.0, 0.0, 2.0].iter().all(|&dx| {
+                [-2.0, 0.0, 2.0].iter().all(|&dy| {
+                    let around = pixel + Vec2::new(dx, dy);
+                    tinted.color_at(around).distance(bare.color_at(around)) > 0.02
+                })
+            });
+        if !clear {
+            continue;
+        }
+        checked += 1;
+        distances[prop.kind][expected].push(distance);
+        // how far the pixel is from each level's range of colors (dark to lit, fogged)
+        let base = products.materials[material].tint;
+        let color = tinted.color_at(pixel);
+        let gap = |level: usize| {
+            let surface = base.lerp(lod_tint(level as f32), LOD_TINT_AMOUNT);
+            let fog = |light: Vec3| {
+                fogged(
+                    surface * light,
+                    point,
+                    eye,
+                    &tinted.scene.sky,
+                    &tinted.scene.fog,
+                    lighting.direction_to_sun,
+                )
+            };
+            let (dark, bright) = (
+                fog(lighting.ambient_ground),
+                fog(lighting.ambient_sky + lighting.sun_color),
+            );
+            // the nearest point of the segment from dark to bright
+            let along = bright - dark;
+            let t = ((color - dark).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+            color.distance(dark + along * t)
+        };
+        let nearest = (0..products.level_errors.len())
+            .min_by(|&a, &b| gap(a).total_cmp(&gap(b)))
+            .expect("levels");
+        if nearest != expected {
+            wrong.push(format!(
+                "a {} {distance:.0} m away (pixel {pixel}, {color}) looks like level {nearest}, \
+                 not {expected}",
+                names[prop.kind]
+            ));
+        }
+    }
+    assert!(checked >= 20, "only {checked} props checked");
+    assert!(
+        wrong.is_empty(),
+        "{} of {checked} props: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+    // for each kind, the finer levels nearer; at least two levels in all
+    let mut levels_seen = 0;
+    for (kind, by_level) in distances.iter().enumerate() {
+        let averages: Vec<(usize, f32)> = by_level
+            .iter()
+            .enumerate()
+            .filter(|(_, seen)| !seen.is_empty())
+            .map(|(level, seen)| (level, seen.iter().sum::<f32>() / seen.len() as f32))
+            .collect();
+        levels_seen += averages.len();
+        assert!(
+            averages.windows(2).all(|pair| pair[0].1 < pair[1].1),
+            "{}: the finer levels are not nearer: {averages:?}",
+            names[kind]
+        );
+    }
+    assert!(levels_seen >= 2, "only {levels_seen} levels seen");
+}

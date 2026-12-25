@@ -384,4 +384,39 @@ mod tests {
         // grouped by (mesh, part, material): one draw per level and submesh drawn
         assert!(first.drawn() > 0 && batch.batch().draws.len() <= 6);
     }
+
+    /// `[check: prop tint and overlay text tests]`: with `L` each copy carries its level's
+    /// tint (the terrain's colors, mixed in as much), without it none.
+    #[test]
+    fn the_level_tint_reaches_the_props() {
+        let (frustum, eye) = view();
+        let kind = kind();
+        let props = [prop(0.0, -10.0), prop(0.0, -50.0)];
+        let cells = [cell(Vec2::ZERO, &props)];
+        let mut batch = MeshBatchBuilder::default();
+        let view = PropView {
+            frustum: &frustum,
+            eye,
+            pixels_per_meter: pixels_per_meter(FRAC_PI_4),
+        };
+        select_props(
+            cells.iter().copied(),
+            |_| Some((&kind, 1000.0)),
+            &view,
+            true,
+            &mut batch,
+        );
+        batch.finish();
+        let tints: Vec<Vec4> = batch.batch().placements.iter().map(|p| p.tint).collect();
+        assert!(tints.contains(&lod_tint(0.0).extend(LOD_TINT_AMOUNT)));
+        assert!(tints.contains(&lod_tint(1.0).extend(LOD_TINT_AMOUNT)));
+        let (_, untinted) = select(&cells, 1000.0);
+        assert!(
+            untinted
+                .batch()
+                .placements
+                .iter()
+                .all(|p| p.tint == Vec4::ZERO)
+        );
+    }
 }

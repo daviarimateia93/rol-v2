@@ -14,11 +14,12 @@ use rol_cooked::{CookedMaterial, CookedMesh, MeshLevel};
 
 use super::cook::{CookError, write_atomically};
 use super::import::{ImportedMesh, import_glb};
+use super::simplify::{PROP_SETTINGS, lod_chain};
 use super::stable_hash::StableHasher;
 
 /// The props cooker's version: part of every cooked prop's stamp. Raise it whenever what it
-/// writes for the same source changes.
-pub const PROP_COOKER_VERSION: u32 = 1;
+/// writes for the same source changes (2: the levels of detail, `super::simplify`).
+pub const PROP_COOKER_VERSION: u32 = 2;
 
 /// The prop kinds under `assets_root`: the stems of the `.glb` files in `props/`, sorted.
 pub fn prop_kinds(assets_root: &Path) -> Result<Vec<String>, CookError> {
@@ -51,23 +52,43 @@ pub fn prop_stamp(source: &[u8]) -> u64 {
         .finish()
 }
 
-/// The cooked mesh and materials of an imported prop: level 0 is the source's triangles,
-/// the submeshes' indices one after the other.
+/// The cooked mesh and materials of an imported prop: its chain of levels of detail
+/// (`super::simplify`, the props' settings), level 0 the source's triangles; each level's
+/// submeshes' indices one after the other, the levels one after the other, over one
+/// vertex buffer.
 pub fn cooked_prop(
     kind: &str,
     imported: &ImportedMesh,
     source: u64,
 ) -> (CookedMesh, Vec<(String, CookedMaterial)>) {
+    let submeshes: Vec<Vec<u32>> = imported
+        .submeshes
+        .iter()
+        .map(|(_, indices)| indices.clone())
+        .collect();
+    let chain = lod_chain(&imported.vertices, &submeshes, &PROP_SETTINGS);
     let mut indices = Vec::new();
-    let mut ranges = Vec::new();
-    let mut submeshes = Vec::new();
+    let mut levels = Vec::new();
+    for level in &chain {
+        let ranges = level
+            .submeshes
+            .iter()
+            .map(|submesh| {
+                let first = indices.len() as u32;
+                indices.extend_from_slice(submesh);
+                first..indices.len() as u32
+            })
+            .collect();
+        levels.push(MeshLevel {
+            error: level.error,
+            ranges,
+        });
+    }
+    let mut keys = Vec::new();
     let mut materials = Vec::new();
-    for (material, submesh) in &imported.submeshes {
-        let first = indices.len() as u32;
-        indices.extend_from_slice(submesh);
-        ranges.push(first..indices.len() as u32);
+    for (material, _) in &imported.submeshes {
         let key = prop_material_key(kind, &material.name);
-        submeshes.push(key.clone());
+        keys.push(key.clone());
         materials.push((
             key,
             CookedMaterial {
@@ -81,8 +102,8 @@ pub fn cooked_prop(
     let mesh = CookedMesh {
         vertices: imported.vertices.clone(),
         indices,
-        submeshes,
-        levels: vec![MeshLevel { error: 0.0, ranges }],
+        submeshes: keys,
+        levels,
         source,
     };
     (mesh, materials)
@@ -147,11 +168,17 @@ pub fn cook_props(
         write_atomically(&mesh_path, &mesh.encode())
             .map_err(|e| error("prop mesh", &mesh_key, Some(&mesh_path), e.to_string()))?;
         log::info!(
-            "cooked prop {kind}: {} vertices, {} triangles, {} submesh(es), {} level(s)",
+            "cooked prop {kind}: {} vertices, {} submesh(es), levels (triangles, error): {}",
             mesh.vertices.len(),
-            mesh.indices.len() / 3,
             mesh.submeshes.len(),
-            mesh.levels.len()
+            mesh.levels
+                .iter()
+                .map(|level| {
+                    let triangles: u32 = level.ranges.iter().map(|r| (r.end - r.start) / 3).sum();
+                    format!("({triangles}, {:.3} m)", level.error)
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
         );
         cooked += 1;
     }
@@ -186,8 +213,13 @@ mod tests {
                 prop_material_key("tree", "leaves")
             ]
         );
-        assert_eq!(tree.levels.len(), 1);
+        assert!(tree.levels.len() >= 4, "{} levels", tree.levels.len());
         assert_eq!(tree.levels[0].error, 0.0);
+        assert!(
+            tree.levels
+                .windows(2)
+                .all(|pair| pair[1].error >= pair[0].error)
+        );
         let leaves = CookedMaterial::decode(&read(&tree.submeshes[1])).expect("a material");
         assert_eq!(leaves.tint, [0.05, 0.20, 0.05]);
         assert_eq!(leaves.base_color, None);

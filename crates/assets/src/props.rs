@@ -143,6 +143,13 @@ fn icosphere(subdivisions: u32) -> Shape {
     }
 }
 
+/// The unit sphere of [`icosphere`]'s triangles, for the simplifier's tests.
+#[cfg(test)]
+pub fn tests_sphere(subdivisions: u32) -> (Vec<Vec3>, Vec<u32>) {
+    let shape = icosphere(subdivisions);
+    (shape.positions, shape.indices)
+}
+
 /// A unit direction drawn from `seed` and `k`.
 fn direction(seed: u32, k: u32) -> Vec3 {
     let value = |axis: u32| 2.0 * unit(hash(k, axis, seed)) - 1.0;
