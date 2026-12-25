@@ -605,7 +605,7 @@ impl CellHeader {
 /// prop table), its position relative to the cell's corner (y is its height), its rotation
 /// about +y in radians and its uniform scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PropPlacement {
+pub struct Prop {
     pub kind: u16,
     pub position: [f32; 3],
     pub yaw: f32,
@@ -643,7 +643,7 @@ pub struct Cell {
     /// `side^2` RGBA texels, if present.
     splat: Option<Vec<u8>>,
     /// The props placed in the cell, if the file has them and the reader wanted them.
-    props: Option<Vec<PropPlacement>>,
+    props: Option<Vec<Prop>>,
 }
 
 impl Cell {
@@ -710,7 +710,7 @@ impl Cell {
 
     /// The same cell with its props (each refused if it is not finite or its scale is not
     /// positive).
-    pub fn with_props(mut self, props: Vec<PropPlacement>) -> Result<Self, CellEncodeError> {
+    pub fn with_props(mut self, props: Vec<Prop>) -> Result<Self, CellEncodeError> {
         if let Some(index) = props.iter().position(|prop| !prop_is_valid(prop)) {
             return Err(CellEncodeError::BadProp { index });
         }
@@ -719,12 +719,12 @@ impl Cell {
     }
 
     /// The props placed in the cell, if it has them.
-    pub fn props(&self) -> Option<&[PropPlacement]> {
+    pub fn props(&self) -> Option<&[Prop]> {
         self.props.as_deref()
     }
 
     /// Takes the props out of the cell.
-    pub fn take_props(&mut self) -> Option<Vec<PropPlacement>> {
+    pub fn take_props(&mut self) -> Option<Vec<Prop>> {
         self.props.take()
     }
 
@@ -890,7 +890,7 @@ impl Cell {
     }
 }
 
-fn prop_is_valid(prop: &PropPlacement) -> bool {
+fn prop_is_valid(prop: &Prop) -> bool {
     prop.position
         .iter()
         .chain([&prop.yaw, &prop.scale])
@@ -899,7 +899,7 @@ fn prop_is_valid(prop: &PropPlacement) -> bool {
 }
 
 /// The props of a `PROP` section.
-fn read_props(payload: &[u8]) -> Result<Vec<PropPlacement>, FormatError> {
+fn read_props(payload: &[u8]) -> Result<Vec<Prop>, FormatError> {
     let mut reader = Reader::new(payload);
     let count = reader.u32("the prop count")? as usize;
     let expected = 4 + count * PROP_BYTES;
@@ -912,7 +912,7 @@ fn read_props(payload: &[u8]) -> Result<Vec<PropPlacement>, FormatError> {
     }
     let mut props = Vec::with_capacity(count);
     for index in 0..count {
-        let prop = PropPlacement {
+        let prop = Prop {
             kind: reader.u16("a prop's kind")?,
             position: [
                 reader.f32("a prop's position")?,
@@ -1070,7 +1070,7 @@ impl RegionManifest {
 
     /// Whether a cell's props belong to this region: every kind in its prop table, every
     /// position inside the cell (relative to its corner, the half-open square).
-    pub fn check_props(&self, props: &[PropPlacement]) -> Result<(), FormatError> {
+    pub fn check_props(&self, props: &[Prop]) -> Result<(), FormatError> {
         let side = self.cell_size();
         for (index, prop) in props.iter().enumerate() {
             if usize::from(prop.kind) >= self.prop_kinds.len() {
@@ -1388,13 +1388,13 @@ mod tests {
     #[test]
     fn a_cells_props_round_trip_and_are_checked() {
         let props = vec![
-            PropPlacement {
+            Prop {
                 kind: 1,
                 position: [10.5, -3.25, 255.75],
                 yaw: 1.5,
                 scale: 0.9,
             },
-            PropPlacement {
+            Prop {
                 kind: 0,
                 position: [0.0, 12.0, 0.0],
                 yaw: 0.0,

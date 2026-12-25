@@ -352,6 +352,8 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | heightmap | `Heightmap` | the heights of a cell's ground on a square grid of samples; its surface is the triangles the terrain mesh draws |
 | cell coordinate | `CellCoord` | a cell's integer position in its region's grid |
 | loaded cells | `LoadedCells` | the cells of a region in memory now, which answer the ground queries |
+| prop | `Prop` | a static object placed in the world (a rock, a tree), an instance of a prop kind, drawn from a cooked mesh with its levels of detail; placed in its cell's props section (milestone 9) |
+| prop kind | `PropKind` | what a prop is an instance of: its cooked mesh and materials, named in the region's prop table (milestone 9) |
 | ring | `Ring` | the cells within a distance of a center, loaded and kept as a unit of streaming |
 | horizon map | `HorizonMap` | the whole region's heights and splat at a low resolution, always loaded, drawn where the full-resolution cells are not |
 | area of interest | `AreaOfInterest` (AoI) | the nearby cells whose events a player receives |

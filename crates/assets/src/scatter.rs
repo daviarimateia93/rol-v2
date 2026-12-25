@@ -25,7 +25,7 @@ use std::f32::consts::TAU;
 
 use glam::Vec2;
 use rol_world::format::SPLAT_CHANNELS;
-use rol_world::{CellCoord, Heightmap, PropKind, PropPlacement};
+use rol_world::{CellCoord, Heightmap, Prop, PropKind};
 
 use super::noise::{hash, unit};
 use super::region::{CELL_SIZE, DIRT_LAYER, GRASS_LAYER, MOSS_LAYER, ROCK_LAYER, SAMPLES_PER_SIDE};
@@ -116,7 +116,7 @@ fn chances(weights: [f32; SPLAT_CHANNELS]) -> [f32; KINDS.len()] {
 
 /// The props of cell `cell`, from its ground (`ground`, the cell's heightmap) and its splat
 /// map (`side^2` RGBA texels): positions relative to the cell's corner.
-pub fn scatter_cell(cell: CellCoord, ground: &Heightmap, splat: &[u8]) -> Vec<PropPlacement> {
+pub fn scatter_cell(cell: CellCoord, ground: &Heightmap, splat: &[u8]) -> Vec<Prop> {
     let corner = Vec2::new(cell.x as f32 * CELL_SIZE, cell.z as f32 * CELL_SIZE);
     let mut props = Vec::new();
     for j in 0..SQUARES_PER_CELL {
@@ -159,7 +159,7 @@ pub fn scatter_cell(cell: CellCoord, ground: &Heightmap, splat: &[u8]) -> Vec<Pr
             if steep && !KINDS[kind].on_steep_ground {
                 continue;
             }
-            props.push(PropPlacement {
+            props.push(Prop {
                 kind: kind as u16,
                 position: [local.x, height, local.y],
                 yaw: random(3) * TAU,

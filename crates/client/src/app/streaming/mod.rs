@@ -56,8 +56,8 @@ use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 use rol_world::{
-    CellCoord, Heightmap, LoadedCells, PropKind, PropPlacement, RangePyramid, RegionGrid,
-    RegionManifest, Ring, priority,
+    CellCoord, Heightmap, LoadedCells, Prop, PropKind, RangePyramid, RegionGrid, RegionManifest,
+    Ring, priority,
 };
 
 pub use assets::{PROP_UPLOAD_CAP, PropAssets, PropAssetsReport};
@@ -94,7 +94,7 @@ pub struct CellProducts {
     /// Its min/max pyramid, for the terrain's level of detail.
     pub bounds: RangePyramid,
     /// Its props (milestone 9), positions relative to its corner.
-    pub props: Vec<PropPlacement>,
+    pub props: Vec<Prop>,
 }
 
 /// A loaded cell's props (milestone 9): where they are, the kinds they use (each acquired
@@ -103,14 +103,14 @@ pub struct CellProducts {
 pub struct CellProps {
     /// The cell's corner, in world space (x, z): the props' positions are relative to it.
     pub corner: Vec2,
-    pub placements: Vec<PropPlacement>,
+    pub placements: Vec<Prop>,
     /// The distinct kinds of `placements`, sorted: what the cell acquired.
     pub kinds: Vec<u16>,
     pub bounds: Option<Bounds>,
 }
 
 impl CellProps {
-    fn new(corner: Vec2, placements: Vec<PropPlacement>) -> Self {
+    fn new(corner: Vec2, placements: Vec<Prop>) -> Self {
         let mut kinds: Vec<u16> = placements.iter().map(|prop| prop.kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
@@ -760,7 +760,7 @@ impl<L: Loader> Streamer<L> {
     }
 
     /// Releases the prop kinds a cell's props acquired.
-    fn release_props(&mut self, props: &[PropPlacement]) {
+    fn release_props(&mut self, props: &[Prop]) {
         let mut kinds: Vec<u16> = props.iter().map(|prop| prop.kind).collect();
         kinds.sort_unstable();
         kinds.dedup();

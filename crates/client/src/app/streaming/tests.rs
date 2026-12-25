@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use rol_world::{CellRect, Ground, PropKind, PropPlacement};
+use rol_world::{CellRect, Ground, Prop, PropKind};
 
 use super::*;
 use crate::render::terrain::LayerArray;
@@ -95,7 +95,7 @@ impl ManualLoader {
         } else {
             let mut products = products(cell);
             for (index, &kind) in self.cell_kinds.get(&cell).into_iter().flatten().enumerate() {
-                products.props.push(PropPlacement {
+                products.props.push(Prop {
                     kind,
                     position: [index as f32 * 0.5, 0.0, 1.0],
                     yaw: 0.0,

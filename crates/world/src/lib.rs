@@ -25,7 +25,7 @@ mod region;
 mod rings;
 
 pub use format::{
-    Cell, CellHeader, FormatError, HeightStep, PropKind, PropPlacement, RegionManifest, Sections,
+    Cell, CellHeader, FormatError, HeightStep, Prop, PropKind, RegionManifest, Sections,
     TerrainLayer,
 };
 pub use grid::{CellCoord, CellRect, RegionGrid};

@@ -18,7 +18,7 @@
 //! 3. **a copy of each submesh** pushed to the batch, tinted by its level with `L`.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
-use rol_world::PropPlacement;
+use rol_world::Prop;
 
 use super::batch::MeshBatchBuilder;
 use crate::render::terrain::{LOD_TINT_AMOUNT, lod_tint};
@@ -105,7 +105,7 @@ pub fn pixels_per_meter(vertical_fov: f32) -> f32 {
 #[derive(Debug, Clone, Copy)]
 pub struct PropCell<'a> {
     pub corner: Vec2,
-    pub props: &'a [PropPlacement],
+    pub props: &'a [Prop],
     pub bounds: Option<Bounds>,
 }
 
@@ -184,7 +184,7 @@ pub fn select_props<'a>(
 }
 
 /// A placed prop's model matrix, its position relative to its cell's `corner` (x, z).
-pub fn placement_model(prop: &PropPlacement, corner: Vec2) -> Mat4 {
+pub fn placement_model(prop: &Prop, corner: Vec2) -> Mat4 {
     let [x, y, z] = prop.position;
     prop_model(
         Vec3::new(corner.x + x, y, corner.y + z),
@@ -194,7 +194,7 @@ pub fn placement_model(prop: &PropPlacement, corner: Vec2) -> Mat4 {
 }
 
 /// The world-space box of a placed prop whose kind's mesh has `bounds` (object space).
-pub fn prop_world_bounds(bounds: Bounds, prop: &PropPlacement, corner: Vec2) -> Bounds {
+pub fn prop_world_bounds(bounds: Bounds, prop: &Prop, corner: Vec2) -> Bounds {
     transformed_bounds(placement_model(prop, corner), bounds)
 }
 
@@ -216,8 +216,8 @@ mod tests {
         }
     }
 
-    fn prop(x: f32, z: f32) -> PropPlacement {
-        PropPlacement {
+    fn prop(x: f32, z: f32) -> Prop {
+        Prop {
             kind: 0,
             position: [x, 0.0, z],
             yaw: 0.3,
@@ -236,7 +236,7 @@ mod tests {
     }
 
     /// The cell's box from its props, as the streamer computes it.
-    fn cell<'a>(corner: Vec2, props: &'a [PropPlacement]) -> PropCell<'a> {
+    fn cell<'a>(corner: Vec2, props: &'a [Prop]) -> PropCell<'a> {
         let bounds =
             props
                 .iter()
@@ -366,7 +366,7 @@ mod tests {
     /// selected before, in the same order.
     #[test]
     fn the_selection_is_a_pure_function_of_the_view() {
-        let props: Vec<PropPlacement> = (0..50)
+        let props: Vec<Prop> = (0..50)
             .map(|k| prop((k % 7) as f32 - 3.0, -(k as f32) * 3.0))
             .collect();
         let cells = [cell(Vec2::ZERO, &props)];
