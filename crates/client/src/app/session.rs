@@ -327,7 +327,19 @@ impl Session {
         let products =
             super::props::load_prop_kind(&source, kind).map_err(|error| error.to_string())?;
         let mut registrar = self.renderer.registrar(&context.device, &context.queue);
-        let drawn = products.register(&mut registrar);
+        // its textures loaded now, each its own (no sharing for one prop drawn alone)
+        let drawn = products.register_alone(&mut registrar, |key| {
+            or_fallback(
+                super::props::load_prop_texture(&source, key).map_err(|error| {
+                    super::assets::AssetLoadError {
+                        kind: "texture",
+                        key: error.key,
+                        path: None,
+                        reason: format!("{} ({})", error.reason, error.file),
+                    }
+                }),
+            )
+        });
         self.fixed_props.push((drawn, model, level));
         Ok(())
     }

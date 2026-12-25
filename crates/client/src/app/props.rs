@@ -1,6 +1,10 @@
 //! Reading cooked props (milestone 9): a prop kind's cooked mesh and materials, read from the
 //! cooked root (`rol-cooked`'s formats, written by the cooker), checked, and registered with
-//! the renderer as one mesh (a part per level and submesh) and a material per submesh.
+//! the renderer as one mesh (a part per level and submesh) and a material per submesh. Since
+//! milestone 10 a material names its base color texture: the asset table
+//! (`super::streaming::assets`) loads each texture once, shared by every material naming it,
+//! and registers a kind's materials once their textures are there ([`load_prop_texture`]
+//! reads one on a loader thread).
 //!
 //! The streamer loads them on its loader threads (`super::streaming`): reading and decoding
 //! the files and building the mesh's vertices there ([`load_prop_kind`]), registering them on
@@ -11,10 +15,12 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use rol_cooked::keys::{prop_mesh_key, resolve};
-use rol_cooked::{CookedMaterial, CookedMesh};
+use rol_cooked::keys::{cooked_texture_key, prop_mesh_key, resolve};
+use rol_cooked::{CookedMaterial, CookedMesh, CookedTexture};
 
-use crate::render::{Bounds, Material, MeshData, Registrar, Vertex, bounds_of};
+use crate::render::{
+    Bounds, Material, MeshData, Registrar, TextureData, TextureId, Vertex, bounds_of,
+};
 use crate::scene::props::PropKindDrawn;
 
 /// Where assets' bytes come from (milestone 9, D10 (b), expert review): the cooked files
@@ -60,13 +66,14 @@ impl fmt::Display for PropLoadError {
     }
 }
 
-/// A prop kind as a loader thread prepares it: its mesh (a part per level and submesh), a
-/// flat material per submesh, each level's error and the mesh's bounds; registering it is
-/// left to the frame thread.
+/// A prop kind as a loader thread prepares it: its mesh (a part per level and submesh), its
+/// cooked materials by key (one per submesh, in order), each level's error and the mesh's
+/// bounds; registering it is left to the frame thread, once its materials' textures are
+/// there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropKindProducts {
     pub mesh: MeshData,
-    pub materials: Vec<Material>,
+    pub materials: Vec<(String, CookedMaterial)>,
     pub level_errors: Vec<f32>,
     pub bounds: Bounds,
 }
@@ -77,29 +84,81 @@ impl PropKindProducts {
         self.mesh.gpu_bytes()
     }
 
-    /// Registers its mesh and materials.
-    pub fn register(&self, registrar: &mut impl Registrar) -> PropKindDrawn {
+    /// Registers it alone, with its own textures, each loaded by `texture` (one per material
+    /// naming one, not shared): a prop the acceptance tests draw at a fixed place, before
+    /// the first frame.
+    pub fn register_alone(
+        &self,
+        registrar: &mut impl Registrar,
+        mut texture: impl FnMut(&str) -> TextureData,
+    ) -> PropKindDrawn {
         PropKindDrawn {
             mesh: registrar.add_mesh(&self.mesh),
             materials: self
                 .materials
                 .iter()
-                .map(|&material| registrar.add_material(material))
+                .map(|(_, cooked)| {
+                    let id = cooked
+                        .base_color
+                        .as_deref()
+                        .map(|key| registrar.add_texture(&texture(key)));
+                    registrar.add_material(material_of(cooked, id))
+                })
                 .collect(),
             level_errors: self.level_errors.clone(),
             bounds: self.bounds,
         }
     }
+}
 
-    /// Frees what [`Self::register`] registered.
-    pub fn unregister(drawn: &PropKindDrawn, registrar: &mut impl Registrar) {
-        let removed = registrar.remove_mesh(drawn.mesh);
-        debug_assert!(removed, "a prop kind's mesh is freed once");
-        for &material in &drawn.materials {
-            let removed = registrar.remove_material(material);
-            debug_assert!(removed, "a prop kind's material is freed once");
-        }
+/// A cooked material as the renderer's, its base color texture `texture` (registered).
+pub fn material_of(material: &CookedMaterial, texture: Option<TextureId>) -> Material {
+    Material {
+        base_color: texture,
+        tint: material.tint.into(),
+        uv_scale: material.uv_scale.into(),
     }
+}
+
+/// A texture of a prop's material that could not be loaded: its key, the file and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextureLoadError {
+    pub key: String,
+    pub file: String,
+    pub reason: String,
+}
+
+impl fmt::Display for TextureLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cannot load texture {:?} ({}): {}",
+            self.key, self.file, self.reason
+        )
+    }
+}
+
+/// Reads the cooked texture of the source texture `key` names from `source` (on a loader
+/// thread): a 2D texture, every level.
+pub fn load_prop_texture(
+    source: &dyn AssetSource,
+    key: &str,
+) -> Result<TextureData, TextureLoadError> {
+    let cooked_key = cooked_texture_key(key);
+    let error = |reason: String| TextureLoadError {
+        key: key.to_owned(),
+        file: source.file(&cooked_key),
+        reason,
+    };
+    let bytes = source.read(&cooked_key).map_err(error)?;
+    let cooked = CookedTexture::decode(&bytes).map_err(|reason| error(reason.to_string()))?;
+    if cooked.layers != 1 {
+        return Err(error(format!(
+            "{} layers, a 2D texture has one",
+            cooked.layers
+        )));
+    }
+    Ok(cooked.layer(0))
 }
 
 /// Reads prop kind `kind`'s cooked mesh and materials from `source` and prepares them (on a
@@ -123,27 +182,19 @@ pub fn load_prop_kind(
         .iter()
         .map(|key| {
             let bytes = source.read(key).map_err(|reason| error(key, reason))?;
-            CookedMaterial::decode(&bytes).map_err(|reason| error(key, reason.to_string()))
+            CookedMaterial::decode(&bytes)
+                .map(|material| (key.clone(), material))
+                .map_err(|reason| error(key, reason.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let data = mesh_data(&mesh);
     let bounds = bounds_of(data.vertices.iter().map(|v| glam::Vec3::from(v.position)));
     Ok(PropKindProducts {
         mesh: data,
-        materials: materials.iter().map(flat_material).collect(),
+        materials,
         level_errors: mesh.levels.iter().map(|level| level.error).collect(),
         bounds,
     })
-}
-
-/// A cooked material as the renderer's: flat (a cooked material's texture is not read before
-/// milestone 10's cooked textures, D16 (b)).
-fn flat_material(material: &CookedMaterial) -> Material {
-    Material {
-        base_color: None,
-        tint: material.tint.into(),
-        uv_scale: material.uv_scale.into(),
-    }
 }
 
 /// A cooked mesh as the renderer's mesh: the same vertices and indices, and its parts level
@@ -191,24 +242,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// The cooked test props load, their materials naming their textures (milestone 10), and
+    /// each texture loads cooked from its source key.
     #[test]
-    fn the_cooked_props_load_register_and_unregister() {
+    fn the_cooked_props_and_their_textures_load() {
         assert_eq!(cooked_props(), ["bush", "rock", "tree"]);
+        crate::app::cooked::tests::cooked_textures();
         let products = load_prop_kind(&cooked_files(), "tree").expect("loads");
         assert_eq!(products.materials.len(), 2);
         assert_eq!(products.mesh.check(), Ok(()));
         assert_eq!(products.mesh.parts.len(), products.level_errors.len() * 2);
         assert!(products.bounds.1.y > 4.5);
+        let (key, leaves) = &products.materials[1];
+        assert_eq!(key, "props/tree/leaves.material");
+        assert_eq!(
+            leaves.base_color.as_deref(),
+            Some("textures/prop-foliage.png")
+        );
+        let texture =
+            load_prop_texture(&cooked_files(), "textures/prop-foliage.png").expect("loads");
+        assert_eq!(
+            texture.format,
+            crate::render::texture::TextureFormat::Bc7Srgb
+        );
+        assert_eq!((texture.width, texture.height), (256, 256));
         let mut registry = Registry::default();
-        let drawn = products.register(&mut registry);
+        let mut loaded = Vec::new();
+        let drawn = products.register_alone(&mut registry, |key| {
+            loaded.push(key.to_owned());
+            texture.clone()
+        });
+        assert_eq!(
+            loaded,
+            ["textures/prop-bark.png", "textures/prop-foliage.png"]
+        );
         assert_eq!(drawn.materials.len(), 2);
-        assert_eq!(drawn.level_errors[0], 0.0);
         let leaves = registry.material(drawn.materials[1]).expect("registered");
-        assert_eq!(leaves.tint, glam::Vec3::new(0.05, 0.20, 0.05));
-        assert_eq!(registry.memory().meshes, products.gpu_bytes());
-        PropKindProducts::unregister(&drawn, &mut registry);
-        assert_eq!(registry.memory().meshes, 0);
-        assert!(registry.material(drawn.materials[0]).is_none());
+        assert_eq!(leaves.tint, glam::Vec3::ONE);
+        assert!(leaves.base_color.is_some());
+        let error = load_prop_texture(&cooked_files(), "textures/missing.png").expect_err("none");
+        let message = error.to_string();
+        assert!(message.contains("textures/missing.texture"), "{message}");
     }
 
     #[test]

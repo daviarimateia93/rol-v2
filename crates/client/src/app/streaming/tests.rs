@@ -75,6 +75,13 @@ struct ManualLoader {
     props_failing: BTreeSet<u16>,
     /// Cells whose ground arrives at another cell's place (its insert fails).
     misplaced: BTreeSet<CellCoord>,
+    /// Each prop kind's materials (key, texture key) (milestone 10); a flat cube's if absent.
+    kind_materials: std::collections::BTreeMap<u16, Vec<(String, Option<String>)>>,
+    /// Textures submitted, in order; loading; arrived; failing (milestone 10).
+    textures_submitted: Vec<String>,
+    textures_pending: Vec<String>,
+    textures_arrived: VecDeque<Finished<String, TextureResult>>,
+    textures_failing: BTreeSet<String>,
 }
 
 impl ManualLoader {
@@ -128,10 +135,42 @@ impl ManualLoader {
                 reason: "not a cooked mesh".to_owned(),
             })
         } else {
-            Ok(prop_products())
+            let mut products = prop_products();
+            if let Some(materials) = self.kind_materials.get(&kind) {
+                products.materials = materials
+                    .iter()
+                    .map(|(key, texture)| (key.clone(), cooked_material(texture.as_deref())))
+                    .collect();
+            }
+            Ok(products)
         };
         self.props_arrived.push_back(Finished {
             job: kind,
+            output: Ok(output),
+        });
+    }
+
+    /// Texture `key`'s load finishes now: a 4 x 4 one, or an error if it is failing.
+    fn deliver_texture(&mut self, key: &str) {
+        let index = self
+            .textures_pending
+            .iter()
+            .position(|pending| pending == key)
+            .unwrap_or_else(|| panic!("texture {key} is not loading"));
+        self.textures_pending.remove(index);
+        let output = if self.textures_failing.contains(key) {
+            Err(crate::app::props::TextureLoadError {
+                key: key.to_owned(),
+                file: format!("{key}.texture"),
+                reason: "not a cooked texture".to_owned(),
+            })
+        } else {
+            Ok(TextureData::fallback_sized(4, 4)
+                .expect("valid")
+                .to_solid_bc7())
+        };
+        self.textures_arrived.push_back(Finished {
+            job: key.to_owned(),
             output: Ok(output),
         });
     }
@@ -203,6 +242,40 @@ impl Loader for ManualLoader {
     fn props_in_flight(&self) -> usize {
         self.props_pending.len() + self.props_arrived.len()
     }
+
+    fn submit_texture(&mut self, key: &str) {
+        self.textures_submitted.push(key.to_owned());
+        self.textures_pending.push(key.to_owned());
+    }
+
+    fn poll_texture(&mut self) -> Polled<Finished<String, TextureResult>> {
+        self.textures_arrived
+            .pop_front()
+            .map_or(Polled::Pending, Polled::Ready)
+    }
+
+    fn wait_texture(&mut self) -> Option<Finished<String, TextureResult>> {
+        if self.textures_arrived.is_empty()
+            && let Some(first) = self.textures_pending.first().cloned()
+        {
+            self.deliver_texture(&first);
+        }
+        self.textures_arrived.pop_front()
+    }
+
+    fn textures_in_flight(&self) -> usize {
+        self.textures_pending.len() + self.textures_arrived.len()
+    }
+}
+
+/// A cooked material of a white tint and the texture `texture` names, if any.
+fn cooked_material(texture: Option<&str>) -> rol_cooked::CookedMaterial {
+    rol_cooked::CookedMaterial {
+        tint: [1.0; 3],
+        uv_scale: [1.0; 2],
+        base_color: texture.map(str::to_owned),
+        source: 0,
+    }
 }
 
 /// A prop kind's products: a cube of one level and one material.
@@ -211,11 +284,7 @@ fn prop_products() -> crate::app::props::PropKindProducts {
     crate::app::props::PropKindProducts {
         bounds: mesh.bounds(),
         mesh,
-        materials: vec![crate::render::Material {
-            base_color: None,
-            tint: glam::Vec3::ONE,
-            uv_scale: Vec2::ONE,
-        }],
+        materials: vec![("props/cube/flat.material".to_owned(), cooked_material(None))],
         level_errors: vec![0.0],
     }
 }
@@ -809,6 +878,216 @@ fn cells_share_a_kind_counted_once_each_and_free_it_with_the_last() {
     frame(&mut streamer, CENTER, &mut ground, &mut registry);
     let (_, second_id) = streamer.prop_assets().count(1).expect("acquired again");
     assert_ne!(second_id, first_id, "ids are never reused");
+}
+
+/// The materials and textures of the props tests (milestone 10): the rock (0) and the tree (1)
+/// share a bark texture; the tree also has leaves; the bush (2) shares the tree's leaves
+/// material.
+fn textured_kinds(streamer: &mut Streamer<ManualLoader>) {
+    let material = |key: &str, texture: Option<&str>| (key.to_owned(), texture.map(str::to_owned));
+    streamer.loader_mut().kind_materials = [
+        (
+            0,
+            vec![material(
+                "props/rock/bark.material",
+                Some("textures/bark.png"),
+            )],
+        ),
+        (
+            1,
+            vec![
+                material("props/tree/bark.material", Some("textures/bark.png")),
+                material("props/tree/leaves.material", Some("textures/leaves.png")),
+            ],
+        ),
+        (
+            2,
+            vec![material(
+                "props/tree/leaves.material",
+                Some("textures/leaves.png"),
+            )],
+        ),
+    ]
+    .into_iter()
+    .collect();
+}
+
+/// `[check: asset handle tests]` (milestone 10): materials are entries of their own, shared by
+/// key, and each holds its texture: two kinds sharing a texture load it once; a kind is drawn
+/// only once its textures are registered; a texture is freed (in the prepare phase) only when
+/// its last material is freed, a material only with its last kind; texture ids are never
+/// reused.
+#[test]
+fn kinds_share_materials_and_textures_loaded_once_and_freed_with_the_last() {
+    let (a, b) = (CellCoord::new(0, 0), CellCoord::new(1, 0));
+    let (mut streamer, mut ground, mut registry) =
+        streamer_with_props(settings(), &[(a, vec![0, 1]), (b, vec![2])]);
+    textured_kinds(&mut streamer);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    streamer.loader_mut().deliver(b);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    for kind in [0, 1, 2] {
+        streamer.loader_mut().deliver_prop(kind);
+    }
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    // each texture asked for once, however many materials and kinds name it
+    assert_eq!(
+        streamer.loader_mut().textures_submitted,
+        ["textures/bark.png", "textures/leaves.png"]
+    );
+    let assets = streamer.prop_assets();
+    assert_eq!(assets.material_count("props/tree/leaves.material"), Some(2));
+    assert_eq!(assets.texture("textures/bark.png"), Some((2, None)));
+    assert_eq!(
+        assets.texture("textures/leaves.png").map(|(n, _)| n),
+        Some(1)
+    );
+    // no kind is drawn before its textures are there
+    assert!(streamer.prop_kind(0).is_none() && streamer.prop_kind(1).is_none());
+    let textures_before = registry.memory().textures;
+    streamer.loader_mut().deliver_texture("textures/bark.png");
+    for _ in 0..3 {
+        frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    }
+    assert!(
+        streamer.prop_kind(0).is_some(),
+        "the rock needs only the bark"
+    );
+    assert!(
+        streamer.prop_kind(1).is_none(),
+        "the tree waits for its leaves"
+    );
+    streamer.loader_mut().deliver_texture("textures/leaves.png");
+    for _ in 0..3 {
+        frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    }
+    let texture_bytes = 2 * TextureData::fallback_sized(4, 4)
+        .expect("valid")
+        .to_solid_bc7()
+        .bytes();
+    assert_eq!(registry.memory().textures, textures_before + texture_bytes);
+    let rock = streamer.prop_kind(0).expect("ready").0.clone();
+    let tree = streamer.prop_kind(1).expect("ready").0.clone();
+    let bush = streamer.prop_kind(2).expect("ready").0.clone();
+    let bark = registry
+        .material(rock.materials[0])
+        .expect("registered")
+        .base_color;
+    assert_eq!(
+        bark,
+        registry
+            .material(tree.materials[0])
+            .expect("registered")
+            .base_color
+    );
+    assert_ne!(
+        rock.materials[0], tree.materials[0],
+        "two materials sharing a texture"
+    );
+    assert_eq!(
+        bush.materials[0], tree.materials[1],
+        "the leaves material is shared"
+    );
+    let (_, Some(bark_id)) = streamer
+        .prop_assets()
+        .texture("textures/bark.png")
+        .expect("there")
+    else {
+        panic!("the bark is registered");
+    };
+    assert_eq!(bark, Some(bark_id));
+    // cell b leaves: the bush goes, its leaves stay with the tree
+    let near_a = Vec2::new(-5.0, 2.0);
+    streamer.update(near_a, &mut ground);
+    streamer.prepare(&mut registry);
+    assert!(streamer.prop_kind(2).is_none());
+    assert_eq!(
+        streamer
+            .prop_assets()
+            .material_count("props/tree/leaves.material"),
+        Some(1)
+    );
+    assert!(registry.material(tree.materials[1]).is_some());
+    // every cell leaves: the materials, then the textures, are freed in the prepare
+    let far = Vec2::new(-30.0, -30.0);
+    streamer.update(far, &mut ground);
+    assert_eq!(streamer.prop_assets().texture("textures/bark.png"), None);
+    assert!(registry.has_texture(bark_id), "not before the prepare");
+    streamer.prepare(&mut registry);
+    assert!(!registry.has_texture(bark_id));
+    assert!(registry.material(rock.materials[0]).is_none());
+    assert_eq!(registry.memory().textures, textures_before);
+    // back again: the bark loaded anew, with a new id
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver_prop(0);
+    streamer.loader_mut().deliver_prop(1);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver_texture("textures/bark.png");
+    streamer.loader_mut().deliver_texture("textures/leaves.png");
+    for _ in 0..3 {
+        frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    }
+    let (_, again) = streamer
+        .prop_assets()
+        .texture("textures/bark.png")
+        .expect("there");
+    assert!(
+        again.is_some_and(|id| id != bark_id),
+        "texture ids are never reused"
+    );
+}
+
+/// `[check: asset handle tests]` (milestone 10): a texture that fails to load is logged naming
+/// its file, and its materials sample the fallback checkerboard: the kind is still drawn.
+#[test]
+fn a_failed_texture_shows_the_fallback_and_never_stops_the_kind() {
+    let a = CellCoord::new(0, 0);
+    let (mut streamer, mut ground, mut registry) = streamer_with_props(settings(), &[(a, vec![1])]);
+    textured_kinds(&mut streamer);
+    streamer
+        .loader_mut()
+        .textures_failing
+        .insert("textures/leaves.png".to_owned());
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver_prop(1);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver_texture("textures/bark.png");
+    streamer.loader_mut().deliver_texture("textures/leaves.png");
+    for _ in 0..3 {
+        frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    }
+    let (tree, _) = streamer.prop_kind(1).expect("drawn with the fallback");
+    let leaves = registry
+        .material(tree.materials[1])
+        .expect("registered")
+        .base_color;
+    let bark = registry
+        .material(tree.materials[0])
+        .expect("registered")
+        .base_color;
+    assert!(leaves.is_some() && bark.is_some() && leaves != bark);
+    assert_eq!(
+        streamer
+            .prop_assets()
+            .texture("textures/leaves.png")
+            .map(|(_, id)| id),
+        Some(None),
+        "failed: never registered"
+    );
+    let failed = streamer.prop_assets().failed_textures();
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0]
+            .to_string()
+            .contains("textures/leaves.png.texture"),
+        "{}",
+        failed[0]
+    );
 }
 
 /// A kind whose cells all leave while it loads is thrown away when it arrives; a cell

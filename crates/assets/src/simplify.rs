@@ -916,9 +916,11 @@ mod tests {
             seen.dedup();
             seen.len()
         };
+        // changed by design (milestone 10): 17 vertices a rim, its 16 directions and the UV
+        // seam's copy of the first (the trunk's texture goes around it)
         for level in &levels {
-            assert_eq!(rim(level, -0.4), 16);
-            assert_eq!(rim(level, 3.4), 16);
+            assert_eq!(rim(level, -0.4), 17);
+            assert_eq!(rim(level, 3.4), 17);
         }
     }
 

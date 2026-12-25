@@ -112,7 +112,9 @@ pub struct MemoryUsage {
 /// go with ids from a counter that only goes up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registry {
-    texture_count: u32,
+    /// Each texture's bytes and whether they are block-compressed, by id; `None` once removed
+    /// (milestone 10: a prop kind's textures are freed with their last material).
+    textures: Vec<Option<(u64, bool)>>,
     white: TextureId,
     /// Each material by id; `None` once removed.
     materials: Vec<Option<Material>>,
@@ -130,8 +132,9 @@ pub struct Registry {
 impl Default for Registry {
     /// A registry holding only the built-in white texture.
     fn default() -> Self {
+        let white = TextureData::white();
         Self {
-            texture_count: 1,
+            textures: vec![Some((texture_bytes(&white), false))],
             white: TextureId(0),
             materials: Vec::new(),
             meshes: Vec::new(),
@@ -140,11 +143,7 @@ impl Default for Registry {
             next_cell: 0,
             cells: BTreeMap::new(),
             memory: MemoryUsage {
-                textures: TextureData::white()
-                    .levels
-                    .iter()
-                    .map(|l| l.len() as u64)
-                    .sum(),
+                textures: texture_bytes(&white),
                 ..MemoryUsage::default()
             },
         }
@@ -162,20 +161,46 @@ impl Registry {
     }
 
     pub fn push_texture(&mut self, texture: &TextureData) -> TextureId {
-        let id = TextureId(self.texture_count);
-        self.texture_count += 1;
-        self.memory.textures += texture_bytes(texture);
-        if texture.format.is_compressed() {
-            self.memory.compressed += texture_bytes(texture);
+        let id = TextureId(self.textures.len() as u32);
+        let (bytes, compressed) = (texture_bytes(texture), texture.format.is_compressed());
+        self.textures.push(Some((bytes, compressed)));
+        self.memory.textures += bytes;
+        if compressed {
+            self.memory.compressed += bytes;
         }
         id
     }
 
+    /// Removes a texture (milestone 10); `false` if the id names no registered texture (or the
+    /// built-in white one, which stays). Its id is never given again.
+    pub fn remove_texture(&mut self, id: TextureId) -> bool {
+        if id == self.white {
+            return false;
+        }
+        match self.textures.get_mut(id.0 as usize).and_then(Option::take) {
+            Some((bytes, compressed)) => {
+                self.memory.textures -= bytes;
+                if compressed {
+                    self.memory.compressed -= bytes;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the id names a registered texture (not removed).
+    pub fn has_texture(&self, id: TextureId) -> bool {
+        self.textures
+            .get(id.0 as usize)
+            .is_some_and(Option::is_some)
+    }
+
     pub fn push_material(&mut self, material: Material) -> MaterialId {
         if let Some(texture) = material.base_color {
-            // ids only come from this registry, so an unknown one is a bug
+            // ids only come from this registry, so an unknown or removed one is a bug
             assert!(
-                texture.0 < self.texture_count,
+                self.has_texture(texture),
                 "material names an unregistered texture {texture:?}"
             );
         }
@@ -335,6 +360,9 @@ pub trait Registrar {
     fn remove_mesh(&mut self, id: MeshId) -> bool;
     /// Frees a material; `false` if the id names no registered material.
     fn remove_material(&mut self, id: MaterialId) -> bool;
+    /// Frees a texture (milestone 10: a prop kind's); `false` if the id names no registered
+    /// texture.
+    fn remove_texture(&mut self, id: TextureId) -> bool;
 }
 
 impl Registrar for Registry {
@@ -380,6 +408,10 @@ impl Registrar for Registry {
 
     fn remove_material(&mut self, id: MaterialId) -> bool {
         Registry::remove_material(self, id)
+    }
+
+    fn remove_texture(&mut self, id: TextureId) -> bool {
+        Registry::remove_texture(self, id)
     }
 }
 
@@ -515,6 +547,26 @@ mod tests {
             repeat_lengths: [1.0; LAYER_COUNT],
             sample_spacing: 1.0,
         }
+    }
+
+    /// `[check: asset handle tests]` (milestone 10): a removed texture frees its bytes, its id
+    /// names nothing any more and is never given again; the built-in white one stays.
+    #[test]
+    fn removed_textures_free_their_bytes_and_ids_are_never_reused() {
+        let mut registry = Registry::default();
+        let before = registry.memory();
+        let bc7 = TextureData::fallback_sized(16, 16)
+            .expect("valid")
+            .to_solid_bc7();
+        let id = registry.add_texture(&bc7);
+        assert!(registry.has_texture(id));
+        assert!(registry.remove_texture(id));
+        assert!(!registry.has_texture(id));
+        assert!(!registry.remove_texture(id), "removed once");
+        assert_eq!(registry.memory(), before);
+        let later: Vec<_> = (0..5).map(|_| registry.add_texture(&bc7)).collect();
+        assert!(later.iter().all(|&later| later != id));
+        assert!(!registry.remove_texture(registry.white()));
     }
 
     /// `[check: texture memory test]` (milestone 10): the memory counted is what is uploaded:

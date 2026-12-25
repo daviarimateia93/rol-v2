@@ -1970,9 +1970,11 @@ fn acceptance_props_stand_where_placed() {
                 .all(|&dx| around.iter().all(|&dy| differs(pixel + Vec2::new(dx, dy))));
             if covered {
                 checked_props += 1;
-                let base = kinds[prop.kind].materials[material].tint;
+                // changed by design (milestone 10): the material's color is its tint times
+                // its texture, anywhere between the texture's darkest and brightest texels
+                let (_, low, high) = material_colors(&kinds[prop.kind].materials[material].1);
                 let dark = fogged(
-                    base * lighting.ambient_ground,
+                    low * lighting.ambient_ground,
                     point,
                     eye,
                     &with.scene.sky,
@@ -1980,7 +1982,7 @@ fn acceptance_props_stand_where_placed() {
                     lighting.direction_to_sun,
                 );
                 let bright = fogged(
-                    base * (lighting.ambient_sky + lighting.sun_color),
+                    high * (lighting.ambient_sky + lighting.sun_color),
                     point,
                     eye,
                     &with.scene.sky,
@@ -2267,8 +2269,10 @@ fn acceptance_props_are_tinted_by_level() {
         }
         checked += 1;
         distances[prop.kind][expected].push(distance);
-        // how far the pixel is from each level's range of colors (dark to lit, fogged)
-        let base = products.materials[material].tint;
+        // how far the pixel is from each level's range of colors (dark to lit, fogged);
+        // changed by design (milestone 10): the material's color is its tint times its
+        // texture's average, what a distant prop shows through its small mip levels
+        let (base, _, _) = material_colors(&products.materials[material].1);
         let color = tinted.color_at(pixel);
         let gap = |level: usize| {
             let surface = base.lerp(lod_tint(level as f32), LOD_TINT_AMOUNT);
@@ -2326,6 +2330,41 @@ fn acceptance_props_are_tinted_by_level() {
         );
     }
     assert!(levels_seen >= 2, "only {levels_seen} levels seen");
+}
+
+/// A prop material's colors, linear (milestone 10: its tint times its texture): the texture's
+/// average, and its darkest and brightest texel by channel. A flat material's are its tint.
+fn material_colors(material: &rol_cooked::CookedMaterial) -> (Vec3, Vec3, Vec3) {
+    use rol_cooked::texture::srgb_byte_to_linear;
+
+    let tint = Vec3::from(material.tint);
+    let Some(key) = &material.base_color else {
+        return (tint, tint, tint);
+    };
+    let (_, rgba) = rol_assets::textures::generated()
+        .into_iter()
+        .find(|(generated, _)| generated == key)
+        .unwrap_or_else(|| panic!("{key} is not a generated texture"));
+    let texels: Vec<Vec3> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, _]| {
+            Vec3::new(
+                srgb_byte_to_linear(r),
+                srgb_byte_to_linear(g),
+                srgb_byte_to_linear(b),
+            )
+        })
+        .collect();
+    let mean = texels.iter().sum::<Vec3>() / texels.len() as f32;
+    let low = texels
+        .iter()
+        .fold(Vec3::INFINITY, |low, &texel| low.min(texel));
+    let high = texels
+        .iter()
+        .fold(Vec3::NEG_INFINITY, |high, &texel| high.max(texel));
+    (tint * mean, tint * low, tint * high)
 }
 
 /// `[accept: acceptance_stress_scene_reports_its_numbers]` (milestone 10, D11): the stress
@@ -2398,4 +2437,112 @@ fn acceptance_stress_scene_reports_its_numbers() {
     for numbers in &report.views {
         assert_eq!(text.matches(numbers.view.name).count(), 4, "{text}");
     }
+}
+
+/// `[accept: acceptance_props_show_their_textures]` (milestone 10): the test tree drawn alone
+/// 5 m in front of the camera, looking level: its trunk shows its bark texture. The bark has
+/// `BARK_BANDS` bands around the trunk, dark and light, each over two of the trunk's 16
+/// faces; at a band's edge turned towards the camera, the pixel of the face on the dark side
+/// shows a dark band's color and the one on the light side a light band's (each within its
+/// texels' range, from the ground's ambient to fully lit, fogged), the light one clearly
+/// brighter (two faces side by side are lit alike).
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_props_show_their_textures() {
+    use std::f32::consts::TAU;
+
+    use crate::app::capture::FixedProp;
+    use rol_assets::textures::{BARK_BANDS, BARK_DARK, BARK_LIGHT};
+    use rol_cooked::texture::srgb_byte_to_linear;
+
+    // where on the trunk, and its radius there (the generator's 0.2 m at 0.6 m, 0.18 m at
+    // 1.3 m); the probes a little inside the surface
+    const HEIGHT: f32 = 1.0;
+    const RADIUS: f32 = 0.19;
+    const FACES: u32 = 16;
+    let setup = |prop| Setup {
+        pitch: Some(0.0),
+        props: false,
+        prop,
+        ..plain(ViewMode::Character)
+    };
+    let empty = capture_setup(setup(None));
+    let viewpoint = empty.camera.viewpoint();
+    let ray = viewpoint.ray_through_pixel(Vec2::new(900.0, 420.0), empty.image_size());
+    let axis = viewpoint.eye + ray * 5.0;
+    let capture = capture_setup(setup(Some(FixedProp {
+        kind: "tree",
+        model: Mat4::from_translation(axis - Vec3::Y * HEIGHT),
+        level: 0,
+    })));
+    // face k lies between the trunk's directions k and k + 1, from +z towards +x
+    let normal = |k: u32| {
+        let angle = (k % FACES) as f32 * TAU / FACES as f32 + TAU / FACES as f32 / 2.0;
+        Vec3::new(angle.sin(), 0.0, angle.cos())
+    };
+    let to_eye = (viewpoint.eye - axis).with_y(0.0).normalize();
+    // a band's edge lies between faces 2b + 1 and 2b + 2: the one whose two faces look most
+    // towards the eye
+    let edge = (0..BARK_BANDS)
+        .map(|band| 2 * band + 1)
+        .max_by(|&a, &b| {
+            let facing = |k: u32| normal(k).dot(to_eye).min(normal(k + 1).dot(to_eye));
+            facing(a).total_cmp(&facing(b))
+        })
+        .expect("bands");
+    assert!(normal(edge).dot(to_eye) > 0.5 && normal(edge + 1).dot(to_eye) > 0.5);
+    let lighting = capture.scene.lighting;
+    let linear = |[r, g, b]: [u8; 3]| {
+        Vec3::new(
+            srgb_byte_to_linear(r),
+            srgb_byte_to_linear(g),
+            srgb_byte_to_linear(b),
+        )
+    };
+    // each band's texels between its two colors (the grain mixes them)
+    let (dark_low, dark_high) = (linear(BARK_DARK), linear([86, 56, 32]));
+    let (light_low, light_high) = (linear([150, 104, 68]), linear(BARK_LIGHT));
+    let mut seen = Vec::new();
+    for face in [edge, edge + 1] {
+        let point = axis + normal(face) * RADIUS * 0.85;
+        let pixel = capture.project(point).expect("in view").floor() + 0.5;
+        assert!(!capture.under_text(pixel), "{pixel}");
+        // the band face `face` shows: band (face / 2), dark when even
+        let dark = ((face % FACES) / 2).is_multiple_of(2);
+        let (low, high) = if dark {
+            (dark_low, dark_high)
+        } else {
+            (light_low, light_high)
+        };
+        let fog = |color: Vec3| {
+            fogged(
+                color,
+                point,
+                viewpoint.eye,
+                &capture.scene.sky,
+                &capture.scene.fog,
+                lighting.direction_to_sun,
+            )
+        };
+        let (lowest, highest) = (
+            fog(low * lighting.ambient_ground),
+            fog(high * (lighting.ambient_sky + lighting.sun_color)),
+        );
+        let color = capture.color_at(pixel);
+        let tolerance = Vec3::splat(0.01);
+        assert!(
+            color.cmpge(lowest - tolerance).all() && color.cmple(highest + tolerance).all(),
+            "face {face} ({}) at pixel {pixel} is {color}, not between {lowest} and {highest}",
+            if dark { "dark" } else { "light" }
+        );
+        seen.push((dark, color));
+    }
+    let (dark, light) = match seen[..] {
+        [(true, dark), (false, light)] | [(false, light), (true, dark)] => (dark, light),
+        _ => panic!("a band's edge has a dark and a light side: {seen:?}"),
+    };
+    assert!(
+        light.y > 2.0 * dark.y && light.x > 2.0 * dark.x,
+        "the light band {light} is not clearly brighter than the dark one {dark}"
+    );
 }

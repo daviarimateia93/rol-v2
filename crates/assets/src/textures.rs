@@ -22,6 +22,18 @@ use super::region::{DIRT_LAYER, MOSS_LAYER, ROCK_LAYER, RegionDescription};
 pub const GROUND_TEXTURE: &str = "textures/ground.png";
 pub const TEST_TEXTURE: &str = "textures/test-quadrants.png";
 pub const TILES_TEXTURE: &str = "textures/tiles.png";
+/// The keys of the test props' textures (milestone 10, D4 (ii)): the props' `.glb` files name
+/// them by URI, and every kind naming one shares it.
+pub const PROP_BARK_TEXTURE: &str = "textures/prop-bark.png";
+pub const PROP_ROCK_TEXTURE: &str = "textures/prop-rock.png";
+pub const PROP_FOLIAGE_TEXTURE: &str = "textures/prop-foliage.png";
+
+/// The bark's bands around the trunk (milestone 10): `BARK_BANDS` vertical bands across u,
+/// alternating `BARK_DARK` and `BARK_LIGHT` (sRGB), so a test knows which color a point of the
+/// trunk shows. The trunk's u goes once around it, over 16 faces: a band covers two faces.
+pub const BARK_BANDS: u32 = 8;
+pub const BARK_DARK: [u8; 3] = [70, 45, 25];
+pub const BARK_LIGHT: [u8; 3] = [170, 120, 80];
 
 /// Every generated texture is this many texels per side: a power of two, and a
 /// multiple of the 4 x 4 blocks of GPU-compressed formats.
@@ -134,6 +146,34 @@ pub fn tiles() -> Vec<u8> {
     })
 }
 
+/// The bark (milestone 10): [`BARK_BANDS`] vertical bands, dark and light, with a fine
+/// vertical grain, so it reads as bark on a trunk; tiles across both edges.
+pub fn prop_bark() -> Vec<u8> {
+    let band = SIDE / BARK_BANDS;
+    image(|x, y| {
+        let (dark, light) = if (x / band).is_multiple_of(2) {
+            (BARK_DARK, [86, 56, 32])
+        } else {
+            ([150, 104, 68], BARK_LIGHT)
+        };
+        // the grain varies along u (columns) more than along v: streaks up the trunk
+        let grain = 0.7 * unit(hash(x, y / 16, 40)) + 0.3 * unit(hash(x, y, 41));
+        mix(dark, light, grain)
+    })
+}
+
+/// The test rock's stone (milestone 10): warm grays, large blotches.
+pub fn prop_rock() -> Vec<u8> {
+    speckled([150, 140, 130], [195, 185, 172], 64, 50)
+}
+
+/// The foliage of the tree's crown and of the bush (milestone 10, shared by both kinds):
+/// greens, small blotches like clusters of leaves. Opaque: milestone 11's leaf cards
+/// replace it.
+pub fn prop_foliage() -> Vec<u8> {
+    speckled([45, 100, 40], [85, 150, 80], 16, 60)
+}
+
 /// The asset key of the test region's terrain layer `layer`, as the cooker writes it in
 /// the region's manifest (milestone 9, D17 (a)).
 fn layer_key(layer: usize) -> String {
@@ -141,7 +181,7 @@ fn layer_key(layer: usize) -> String {
 }
 
 /// Every generated texture: its asset key and RGBA pixels (sRGB, top row first).
-pub fn generated() -> [(String, Vec<u8>); 6] {
+pub fn generated() -> [(String, Vec<u8>); 9] {
     [
         (GROUND_TEXTURE.to_owned(), ground()),
         (TEST_TEXTURE.to_owned(), test_quadrants()),
@@ -149,6 +189,9 @@ pub fn generated() -> [(String, Vec<u8>); 6] {
         (layer_key(DIRT_LAYER), dirt()),
         (layer_key(ROCK_LAYER), rock()),
         (layer_key(MOSS_LAYER), moss()),
+        (PROP_BARK_TEXTURE.to_owned(), prop_bark()),
+        (PROP_ROCK_TEXTURE.to_owned(), prop_rock()),
+        (PROP_FOLIAGE_TEXTURE.to_owned(), prop_foliage()),
     ]
 }
 

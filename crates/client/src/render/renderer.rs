@@ -331,7 +331,8 @@ pub struct Renderer {
     material_layout: wgpu::BindGroupLayout,
     /// Which id is what; `textures`, `materials` and `meshes` are indexed by those ids.
     registry: Registry,
-    textures: Vec<GpuTexture>,
+    /// By id; `None` once removed (ids are never reused).
+    textures: Vec<Option<GpuTexture>>,
     /// By id; `None` once removed (ids are never reused).
     materials: Vec<Option<GpuMaterial>>,
     meshes: Vec<Option<GpuMesh>>,
@@ -449,7 +450,7 @@ impl Renderer {
             globals_bind_group_without_mipmaps,
             material_layout,
             registry,
-            textures: vec![white],
+            textures: vec![Some(white)],
             materials: Vec::new(),
             meshes: Vec::new(),
             instances: Vec::new(),
@@ -479,9 +480,19 @@ impl Renderer {
         let id = self.registry.push_texture(texture);
         let label = format!("texture {}", id.index());
         self.textures
-            .push(GpuTexture::upload(device, queue, &label, texture));
+            .push(Some(GpuTexture::upload(device, queue, &label, texture)));
         debug_assert_eq!(self.textures.len() - 1, id.index());
         id
+    }
+
+    /// Frees a texture (wgpu keeps it until the GPU and every bind group using it are done
+    /// with it); `false` if the id names no registered texture.
+    pub fn remove_texture(&mut self, id: TextureId) -> bool {
+        let removed = self.registry.remove_texture(id);
+        if removed {
+            self.textures[id.index()] = None;
+        }
+        removed
     }
 
     /// Creates a material's uniform and bind group and gives its id.
@@ -493,7 +504,9 @@ impl Renderer {
             contents: bytemuck::bytes_of(&MaterialUniform::new(&material)),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let texture = &self.textures[self.registry.bound_texture(&material).index()];
+        let texture = self.textures[self.registry.bound_texture(&material).index()]
+            .as_ref()
+            .expect("the registry checked the material's texture");
         let bind_group = material_bind_group(
             device,
             &label,
@@ -1024,6 +1037,10 @@ impl Registrar for RendererRegistrar<'_> {
 
     fn remove_material(&mut self, id: MaterialId) -> bool {
         self.renderer.remove_material(id)
+    }
+
+    fn remove_texture(&mut self, id: TextureId) -> bool {
+        self.renderer.remove_texture(id)
     }
 }
 
