@@ -66,6 +66,23 @@ pub const RULES: &[Rule] = &[
         reason: "sim holds the deterministic rules shared by client prediction and the server",
     },
     Rule {
+        krate: "rol-cooked",
+        forbidden: &[
+            RENDER[0],
+            RENDER[1],
+            RENDER[2],
+            "rol-assets",
+            "rol-server",
+            "rol-infrastructure",
+            // the formats only (milestone 9, D1 (b)): the client links this crate, so nothing
+            // of the cooker's comes with it
+            "png",
+            "gltf",
+            "serde_json",
+        ],
+        reason: "cooked holds only the cooked data's formats, which the client links: no cooker, decoder or renderer",
+    },
+    Rule {
         krate: "rol-assets",
         forbidden: &[
             RENDER[0],
@@ -99,8 +116,10 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         krate: "rol-client",
-        forbidden: &["rol-server", "rol-infrastructure"],
-        reason: "the client predicts with rol-sim but never contains server authority",
+        // its tests cook through rol-assets as a dev-dependency, which this check (normal
+        // and build dependencies only) does not see (milestone 9, D2)
+        forbidden: &["rol-server", "rol-infrastructure", "rol-assets"],
+        reason: "the client predicts with rol-sim but never contains server authority, and reads cooked data without linking the cooker",
     },
 ];
 

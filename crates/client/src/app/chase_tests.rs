@@ -8,9 +8,10 @@ use std::f32::consts::TAU;
 use glam::Vec3;
 use rol_world::{CellCoord, CellRect, LoadedCells};
 
+use rol_assets::noise::hash;
+use rol_assets::terrain::FLAT_RADIUS;
+
 use super::cooked::tests::cooked_ground;
-use super::generated_terrain::FLAT_RADIUS;
-use super::noise::hash;
 use crate::scene::ChaseCamera;
 use crate::scene::camera::{
     CHASE_GROUND_MARGIN, CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, MAX_PITCH,

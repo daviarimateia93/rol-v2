@@ -1,0 +1,17 @@
+[package]
+name = "rol-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rol-world.workspace = true
+rol-cooked.workspace = true
+glam.workspace = true
+log.workspace = true
+env_logger.workspace = true
+gltf.workspace = true

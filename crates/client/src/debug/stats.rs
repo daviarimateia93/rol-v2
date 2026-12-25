@@ -89,6 +89,19 @@ pub struct CellStats {
     pub lod_tinted: bool,
 }
 
+/// The props a frame drew (milestone 9): how many at each level of detail, how many the
+/// culling left out, and their kinds' assets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PropOverlay {
+    pub per_level: [u32; 8],
+    pub culled: u32,
+    /// The kinds registered, of the region's table.
+    pub kinds_ready: usize,
+    pub kinds: usize,
+    /// The registered kinds' GPU bytes.
+    pub bytes: u64,
+}
+
 /// Everything the overlay shows about one frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameReport {
@@ -111,6 +124,8 @@ pub struct FrameReport {
     pub unwalkable: bool,
     /// The terrain cells and the GPU memory, once there is a region.
     pub cells: Option<CellStats>,
+    /// The props, once there is a region (milestone 9).
+    pub props: Option<PropOverlay>,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -235,6 +250,27 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             }
         );
     }
+    if let Some(props) = report.props {
+        let drawn: u32 = props.per_level.iter().sum();
+        // the levels up to the coarsest drawn, at least one
+        let levels = props
+            .per_level
+            .iter()
+            .rposition(|&count| count > 0)
+            .map_or(1, |last| last + 1);
+        let _ = write!(out, "props: {drawn} drawn, LOD");
+        for count in &props.per_level[..levels] {
+            let _ = write!(out, " {count}");
+        }
+        let _ = writeln!(
+            out,
+            ", {} culled; kinds {}/{}, {:.1} MiB",
+            props.culled,
+            props.kinds_ready,
+            props.kinds,
+            mib(props.bytes)
+        );
+    }
     let _ = write!(out, "{context}; Café naïve: Latin-1 accents");
 }
 
@@ -281,6 +317,7 @@ mod tests {
             character: None,
             unwalkable: false,
             cells: None,
+            props: None,
             reproducible: false,
         };
         let mut out = String::new();
@@ -293,6 +330,29 @@ mod tests {
         assert!(out.contains("7 draw calls, 120 triangles"), "{out}");
         assert!(out.contains("mipmaps: on"), "{out}");
         assert!(out.contains("Café naïve"), "{out}");
+    }
+
+    /// Milestone 9: the props drawn per level, the ones culled and their kinds' memory.
+    #[test]
+    fn overlay_shows_the_props() {
+        let mut out = String::new();
+        let report = FrameReport {
+            props: Some(PropOverlay {
+                per_level: [1200, 30, 4, 0, 0, 0, 0, 0],
+                culled: 560,
+                kinds_ready: 2,
+                kinds: 3,
+                bytes: 3 << 19,
+            }),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &report, "character");
+        assert!(
+            out.contains("props: 1234 drawn, LOD 1200 30 4, 560 culled; kinds 2/3, 1.5 MiB"),
+            "{out}"
+        );
+        write_overlay(&mut out, &FrameReport::default(), "character");
+        assert!(!out.contains("props:"), "{out}");
     }
 
     /// Milestone 5: the ground point under the cursor, or "none" when there is no hit.

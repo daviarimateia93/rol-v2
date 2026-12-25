@@ -30,11 +30,21 @@
 //! **bounds** (the min/max pyramid the terrain's level of detail selects with). One ring
 //! serves them all (milestone 8: the horizon map draws everything beyond it).
 //!
+//! **Props** (milestone 9): a cell's props section is decoded on the loader thread with the
+//! rest of the cell. When the cell arrives it acquires its prop kinds' assets
+//! (`assets::PropAssets`: counted, loaded once on the same loader threads as jobs of their
+//! own, registered by priority under a cap per frame), and releases them when it is
+//! unloaded or thrown away. A cell is placed when its terrain arrives; its props are drawn
+//! once their kinds are ready (D10 (i)), a frame or more later only for a kind not loaded
+//! before. Its props' box (around all of them, for culling) is computed then, from the kinds'
+//! bounds, never written in the cell.
+//!
 //! Before the first frame the whole ring around the spawn is loaded on the same path,
 //! waiting and with no cap ([`Streamer::load_ring_now`]). In the verification mode (D10)
 //! each frame waits for every load in flight, then registers under the same cap, so a
 //! capture is the same image every run; the window never waits.
 
+mod assets;
 mod pool;
 #[cfg(test)]
 mod tests;
@@ -44,17 +54,21 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use rol_world::{
-    CellCoord, Heightmap, LoadedCells, RangePyramid, RegionGrid, RegionManifest, Ring, priority,
+    CellCoord, Heightmap, LoadedCells, Prop, PropKind, RangePyramid, RegionGrid, RegionManifest,
+    Ring, priority,
 };
 
+pub use assets::{PROP_UPLOAD_CAP, PropAssetId, PropAssets, PropAssetsReport};
 pub use pool::{Finished, Polled, Pool};
 
 use super::cooked::read_cell;
+use super::props::{AssetSource, PropKindProducts, PropLoadError, load_prop_kind};
 use crate::render::terrain::{LAYER_COUNT, TerrainSourceData};
-use crate::render::{Registrar, TerrainCellId, TerrainLayersId};
+use crate::render::{Bounds, Registrar, TerrainCellId, TerrainLayersId};
 use crate::scene::CellShown;
+use crate::scene::props::{PropKindDrawn, prop_world_bounds};
 use crate::scene::terrain::{cell_pyramid, cell_source};
 
 /// The rings of D5: load within 500 m of the character, unload beyond 600 m.
@@ -79,6 +93,65 @@ pub struct CellProducts {
     pub drawn: TerrainSourceData,
     /// Its min/max pyramid, for the terrain's level of detail.
     pub bounds: RangePyramid,
+    /// Its props (milestone 9), positions relative to its corner.
+    pub props: Vec<Prop>,
+}
+
+/// The distinct kinds of some props, sorted.
+fn distinct_kinds(props: &[Prop]) -> Vec<u16> {
+    let mut kinds: Vec<u16> = props.iter().map(|prop| prop.kind).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
+}
+
+/// A loaded cell's props (milestone 9): where they are, the kinds they use (each acquired
+/// once), and the box around all of them in world space, once every kind is ready.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellProps {
+    /// The cell's corner, in world space (x, z): the props' positions are relative to it.
+    pub corner: Vec2,
+    pub placements: Vec<Prop>,
+    /// The distinct kinds of `placements`, sorted.
+    pub kinds: Vec<u16>,
+    /// What the cell acquired for them, given back when it leaves.
+    pub assets: Vec<PropAssetId>,
+    pub bounds: Option<Bounds>,
+}
+
+impl CellProps {
+    fn new(corner: Vec2, placements: Vec<Prop>, assets: Vec<PropAssetId>) -> Self {
+        Self {
+            corner,
+            kinds: distinct_kinds(&placements),
+            placements,
+            assets,
+            bounds: None,
+        }
+    }
+
+    /// The box around every prop whose kind is ready, once none of its kinds is still
+    /// loading (`resolved`: `None` while loading, `Some(None)` for a kind that failed, whose
+    /// props are left out).
+    fn compute_bounds(&self, resolved: impl Fn(u16) -> Option<Option<Bounds>>) -> Option<Bounds> {
+        let kinds: Vec<Option<Bounds>> = self
+            .kinds
+            .iter()
+            .map(|&kind| resolved(kind))
+            .collect::<Option<_>>()?;
+        let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for prop in &self.placements {
+            let index = self
+                .kinds
+                .binary_search(&prop.kind)
+                .expect("its kinds are listed");
+            if let Some(kind) = kinds[index] {
+                let (low, high) = prop_world_bounds(kind, prop, self.corner);
+                bounds = (bounds.0.min(low), bounds.1.max(high));
+            }
+        }
+        Some(bounds)
+    }
 }
 
 /// A cell that could not be loaded, naming its file and why.
@@ -143,6 +216,7 @@ impl CellSource for CookedCells {
         let splat = read
             .take_splat()
             .ok_or_else(|| error("the cell has no splat map to draw it with".to_owned()))?;
+        let props = read.take_props().unwrap_or_default();
         let drawn = cell_source(
             &read.bordered_heights(),
             &ground,
@@ -154,20 +228,25 @@ impl CellSource for CookedCells {
             drawn,
             bounds: cell_pyramid(&ground),
             ground,
+            props,
         })
     }
 
     fn file(&self, cell: CellCoord) -> String {
-        let key = super::cooked::cell_key(&self.region, cell);
+        let key = super::cooked::cell_key(&self.region, cell.x, cell.z);
         super::assets::resolve(&self.root, &key).map_or(key, |path| path.display().to_string())
     }
 }
 
 /// What a loader gives back for a cell.
 pub type CellResult = Result<CellProducts, CellLoadError>;
+/// What a loader gives back for a prop kind (milestone 9).
+pub type PropResult = Result<PropKindProducts, PropLoadError>;
 
-/// Loads cells somewhere else than the frame: the threaded pool in the game, a hand-driven
-/// one in the tests, so the streaming logic is tested without threads.
+/// Loads cells (and, from milestone 9, prop kinds) somewhere else than the frame: the
+/// threaded pool in the game, a hand-driven one in the tests, so the streaming logic is
+/// tested without threads. The prop kinds' methods do nothing by default: a loader of
+/// cells without props never gets a prop job.
 pub trait Loader {
     fn submit(&mut self, cell: CellCoord);
     /// A finished cell, without waiting.
@@ -178,43 +257,242 @@ pub trait Loader {
     fn in_flight(&self) -> usize;
     /// What the cell is read from, for errors.
     fn file(&self, cell: CellCoord) -> String;
+    /// Loads prop kind `kind` (an index into the region's prop table).
+    fn submit_prop(&mut self, _kind: u16) {}
+    /// A finished prop kind, without waiting.
+    fn poll_prop(&mut self) -> Polled<Finished<u16, PropResult>> {
+        Polled::Pending
+    }
+    /// The next finished prop kind, waiting; `None` when none is in flight.
+    fn wait_prop(&mut self) -> Option<Finished<u16, PropResult>> {
+        None
+    }
+    fn props_in_flight(&self) -> usize {
+        0
+    }
+    /// What prop kind `kind` is read from, for errors.
+    fn prop_file(&self, kind: u16) -> String {
+        format!("prop kind {kind}")
+    }
 }
 
-/// The game's loader: a [`Pool`] of threads loading from a [`CellSource`].
+/// A job of the loader threads: a cell, or a prop kind's assets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Cell(CellCoord),
+    Prop(u16),
+}
+
+/// What a job gives back.
+enum Output {
+    Cell(CellResult),
+    Prop(PropResult),
+}
+
+/// The game's loader: a [`Pool`] of threads loading cells from a [`CellSource`] and prop
+/// kinds from an [`AssetSource`], as jobs of their own on the same threads (milestone 9).
+/// Results of one kind that arrive while the other is asked for wait in their own queue.
 pub struct ThreadedLoader {
-    pool: Pool<CellCoord, CellResult>,
+    pool: Pool<Job, Output>,
     source: Arc<dyn CellSource>,
+    assets: Arc<dyn AssetSource>,
+    /// The region's prop kinds' names, by index.
+    kinds: Arc<Vec<String>>,
+    cells: std::collections::VecDeque<Finished<CellCoord, CellResult>>,
+    props: std::collections::VecDeque<Finished<u16, PropResult>>,
+    cells_in_flight: usize,
+    props_in_flight: usize,
+    lost: bool,
 }
 
 impl ThreadedLoader {
+    /// A loader of cells only (no prop kinds).
+    #[cfg(test)]
     pub fn new(source: Arc<dyn CellSource>, threads: usize) -> Self {
-        let worker = Arc::clone(&source);
-        Self {
-            pool: Pool::new("cell loader", threads, move |&cell| worker.load(cell)),
-            source,
+        /// No assets: never read, since no prop kind is ever submitted.
+        struct NoAssets;
+        impl AssetSource for NoAssets {
+            fn read(&self, key: &str) -> Result<Vec<u8>, String> {
+                Err(format!("no assets to read {key} from"))
+            }
+            fn file(&self, key: &str) -> String {
+                key.to_owned()
+            }
         }
+        Self::with_props(source, Arc::new(NoAssets), Vec::new(), threads)
+    }
+
+    /// A loader of cells and of the prop kinds `kinds` names (the region's prop table).
+    pub fn with_props(
+        source: Arc<dyn CellSource>,
+        assets: Arc<dyn AssetSource>,
+        kinds: Vec<String>,
+        threads: usize,
+    ) -> Self {
+        let kinds = Arc::new(kinds);
+        let (cell_worker, asset_worker, names) =
+            (Arc::clone(&source), Arc::clone(&assets), Arc::clone(&kinds));
+        let work = move |job: &Job| match *job {
+            Job::Cell(cell) => Output::Cell(cell_worker.load(cell)),
+            Job::Prop(kind) => {
+                let name = names.get(usize::from(kind)).map_or("", String::as_str);
+                Output::Prop(load_prop_kind(asset_worker.as_ref(), name))
+            }
+        };
+        Self {
+            pool: Pool::new("loader", threads, work),
+            source,
+            assets,
+            kinds,
+            cells: Default::default(),
+            props: Default::default(),
+            cells_in_flight: 0,
+            props_in_flight: 0,
+            lost: false,
+        }
+    }
+
+    /// Puts a finished job in its queue.
+    fn route(&mut self, finished: Finished<Job, Output>) {
+        let Finished { job, output } = finished;
+        match job {
+            Job::Cell(cell) => self.cells.push_back(Finished {
+                job: cell,
+                output: output.map(|output| match output {
+                    Output::Cell(result) => result,
+                    Output::Prop(_) => unreachable!("a cell job gives a cell"),
+                }),
+            }),
+            Job::Prop(kind) => self.props.push_back(Finished {
+                job: kind,
+                output: output.map(|output| match output {
+                    Output::Prop(result) => result,
+                    Output::Cell(_) => unreachable!("a prop job gives a prop kind"),
+                }),
+            }),
+        }
+    }
+
+    /// Moves every finished job to its queue, without waiting; false if the threads are gone.
+    fn drain(&mut self) -> bool {
+        loop {
+            match self.pool.poll() {
+                Polled::Ready(finished) => self.route(finished),
+                Polled::Pending => return true,
+                Polled::Lost => {
+                    self.lost = true;
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Waits for finished jobs until `ready` says a queue has what is wanted; false if the
+    /// threads are gone.
+    fn wait_until(&mut self, ready: impl Fn(&Self) -> bool) -> bool {
+        while !ready(self) {
+            match self.pool.wait() {
+                Some(finished) => self.route(finished),
+                None => {
+                    self.lost = true;
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
 impl Loader for ThreadedLoader {
     fn submit(&mut self, cell: CellCoord) {
-        self.pool.submit(cell);
+        self.pool.submit(Job::Cell(cell));
+        self.cells_in_flight += 1;
     }
 
     fn poll(&mut self) -> Polled<Finished<CellCoord, CellResult>> {
-        self.pool.poll()
+        if self.cells.is_empty() && !self.lost {
+            self.drain();
+        }
+        match self.cells.pop_front() {
+            Some(finished) => {
+                self.cells_in_flight -= 1;
+                Polled::Ready(finished)
+            }
+            None if self.lost => {
+                self.cells_in_flight = 0;
+                Polled::Lost
+            }
+            None => Polled::Pending,
+        }
     }
 
     fn wait(&mut self) -> Option<Finished<CellCoord, CellResult>> {
-        self.pool.wait()
+        if self.cells_in_flight == 0 {
+            return None;
+        }
+        if !self.lost {
+            self.wait_until(|loader| !loader.cells.is_empty());
+        }
+        let finished = self.cells.pop_front();
+        match &finished {
+            Some(_) => self.cells_in_flight -= 1,
+            None => self.cells_in_flight = 0,
+        }
+        finished
     }
 
     fn in_flight(&self) -> usize {
-        self.pool.in_flight()
+        self.cells_in_flight
     }
 
     fn file(&self, cell: CellCoord) -> String {
         self.source.file(cell)
+    }
+
+    fn submit_prop(&mut self, kind: u16) {
+        self.pool.submit(Job::Prop(kind));
+        self.props_in_flight += 1;
+    }
+
+    fn poll_prop(&mut self) -> Polled<Finished<u16, PropResult>> {
+        if self.props.is_empty() && !self.lost {
+            self.drain();
+        }
+        match self.props.pop_front() {
+            Some(finished) => {
+                self.props_in_flight -= 1;
+                Polled::Ready(finished)
+            }
+            None if self.lost => {
+                self.props_in_flight = 0;
+                Polled::Lost
+            }
+            None => Polled::Pending,
+        }
+    }
+
+    fn wait_prop(&mut self) -> Option<Finished<u16, PropResult>> {
+        if self.props_in_flight == 0 {
+            return None;
+        }
+        if !self.lost {
+            self.wait_until(|loader| !loader.props.is_empty());
+        }
+        let finished = self.props.pop_front();
+        match &finished {
+            Some(_) => self.props_in_flight -= 1,
+            None => self.props_in_flight = 0,
+        }
+        finished
+    }
+
+    fn props_in_flight(&self) -> usize {
+        self.props_in_flight
+    }
+
+    fn prop_file(&self, kind: u16) -> String {
+        let name = self.kinds.get(usize::from(kind)).map_or("", String::as_str);
+        self.assets.file(&rol_cooked::keys::prop_mesh_key(name))
     }
 }
 
@@ -225,18 +503,20 @@ enum CellState {
     Loading,
     /// Sent to the loader, then dropped by the ring: thrown away when it arrives.
     Discarded,
-    /// Arrived, waiting for its turn to be placed.
-    Ready(Box<CellProducts>),
+    /// Arrived, waiting for its turn to be placed, with the props' assets it acquired.
+    Ready(Box<CellProducts>, Vec<PropAssetId>),
     /// In the ground since this frame's update; its drawn data waits for the prepare phase.
     Placed {
         drawn: Box<TerrainSourceData>,
         bytes: u64,
         bounds: RangePyramid,
+        props: CellProps,
     },
     Loaded {
         id: TerrainCellId,
         bytes: u64,
         bounds: RangePyramid,
+        props: CellProps,
     },
     /// Could not be loaded: no ground. Not asked for again until it leaves the ring. The
     /// error is logged when the cell fails and kept here for the tests to check.
@@ -277,6 +557,8 @@ pub struct StreamingReport {
     /// The loaded cells' GPU bytes.
     pub cell_bytes: u64,
     pub budget: u64,
+    /// The prop kinds' assets (milestone 9).
+    pub props: PropAssetsReport,
 }
 
 /// Streams the cells of one region (see the module's documentation).
@@ -292,6 +574,8 @@ pub struct Streamer<L: Loader> {
     /// Cells unloaded by the update whose GPU data the next prepare frees.
     removals: Vec<TerrainCellId>,
     warned_budget: bool,
+    /// The prop kinds' assets the cells use (milestone 9).
+    props: PropAssets,
 }
 
 impl<L: Loader> Streamer<L> {
@@ -312,7 +596,14 @@ impl<L: Loader> Streamer<L> {
             memory: 0,
             removals: Vec::new(),
             warned_budget: false,
+            props: PropAssets::new(Vec::new(), PROP_UPLOAD_CAP),
         }
+    }
+
+    /// The region's prop table (milestone 9): a cell's props name kinds by index into it.
+    pub fn with_prop_kinds(mut self, kinds: Vec<PropKind>) -> Self {
+        self.props = PropAssets::new(kinds, PROP_UPLOAD_CAP);
+        self
     }
 
     pub fn set_wait_for_loads(&mut self, wait: bool) {
@@ -328,7 +619,7 @@ impl<L: Loader> Streamer<L> {
         registrar: &mut impl Registrar,
     ) {
         self.step(center, ground, true, usize::MAX);
-        self.prepare(registrar);
+        self.prepare_capped(registrar, false);
     }
 
     /// The update phase of a frame of streaming around `center`: the ground's cells change
@@ -341,11 +632,18 @@ impl<L: Loader> Streamer<L> {
     /// The prepare phase: frees the GPU data of the cells the update unloaded and registers
     /// the cells it placed.
     pub fn prepare(&mut self, registrar: &mut impl Registrar) {
+        self.prepare_capped(registrar, true);
+    }
+
+    /// The prepare phase, with the prop kinds' upload cap (`capped`) or without it (before
+    /// the first frame).
+    fn prepare_capped(&mut self, registrar: &mut impl Registrar, capped: bool) {
         profiling::scope!("upload cells");
         for id in self.removals.drain(..) {
             let removed = registrar.remove_terrain_cell(id);
             debug_assert!(removed, "{id:?} was registered");
         }
+        self.props.prepare(registrar, !capped);
         let placed: Vec<CellCoord> = self
             .cells
             .iter()
@@ -357,11 +655,29 @@ impl<L: Loader> Streamer<L> {
                 drawn,
                 bytes,
                 bounds,
+                props,
             }) = self.cells.remove(&cell)
             {
                 let id = registrar.add_terrain_cell(&drawn, self.layers);
-                self.cells
-                    .insert(cell, CellState::Loaded { id, bytes, bounds });
+                self.cells.insert(
+                    cell,
+                    CellState::Loaded {
+                        id,
+                        bytes,
+                        bounds,
+                        props,
+                    },
+                );
+            }
+        }
+        // the props' boxes, once their kinds are ready (the cells placed this frame included)
+        let props = &self.props;
+        for state in self.cells.values_mut() {
+            if let CellState::Loaded { props: cell, .. } = state
+                && cell.bounds.is_none()
+                && !cell.placements.is_empty()
+            {
+                cell.bounds = cell.compute_bounds(|kind| props.resolved(kind));
             }
         }
     }
@@ -397,17 +713,37 @@ impl<L: Loader> Streamer<L> {
         if wait {
             while self.loader.in_flight() > 0 {
                 match self.loader.wait() {
-                    Some(finished) => self.arrived(finished),
+                    Some(finished) => self.arrived(finished, center),
                     None => self.lost(),
+                }
+            }
+            // the prop kinds the arrived cells asked for, too (a capture draws them)
+            while self.loader.props_in_flight() > 0 {
+                match self.loader.wait_prop() {
+                    Some(finished) => self.prop_arrived(finished),
+                    None => {
+                        self.props.lost();
+                        break;
+                    }
                 }
             }
         } else {
             loop {
                 match self.loader.poll() {
-                    Polled::Ready(finished) => self.arrived(finished),
+                    Polled::Ready(finished) => self.arrived(finished, center),
                     Polled::Pending => break,
                     Polled::Lost => {
                         self.lost();
+                        break;
+                    }
+                }
+            }
+            loop {
+                match self.loader.poll_prop() {
+                    Polled::Ready(finished) => self.prop_arrived(finished),
+                    Polled::Pending => break,
+                    Polled::Lost => {
+                        self.props.lost();
                         break;
                     }
                 }
@@ -416,12 +752,25 @@ impl<L: Loader> Streamer<L> {
         let mut ready: Vec<CellCoord> = self
             .cells
             .iter()
-            .filter(|(_, state)| matches!(state, CellState::Ready(_)))
+            .filter(|(_, state)| matches!(state, CellState::Ready(..)))
             .map(|(&cell, _)| cell)
             .collect();
         ready.sort_by(|&a, &b| priority(&self.grid, center, a, b));
         for cell in ready.into_iter().take(cap) {
             self.place(cell, center, ground);
+        }
+    }
+
+    /// A prop kind came back from the loader.
+    fn prop_arrived(&mut self, finished: Finished<u16, PropResult>) {
+        let loader = &self.loader;
+        self.props.arrived(finished, |kind| loader.prop_file(kind));
+    }
+
+    /// Gives back the props' assets a cell acquired.
+    fn release_props(&mut self, assets: &[PropAssetId]) {
+        for &id in assets {
+            self.props.release(id);
         }
     }
 
@@ -434,7 +783,9 @@ impl<L: Loader> Streamer<L> {
             }
             Some(CellState::Discarded) | None => {}
             Some(_) => {
-                self.cells.remove(&cell);
+                if let Some(CellState::Ready(_, assets)) = self.cells.remove(&cell) {
+                    self.release_props(&assets);
+                }
             }
         }
     }
@@ -443,11 +794,17 @@ impl<L: Loader> Streamer<L> {
     /// Memory is freed, so the cells that did not fit are asked for again.
     fn unload(&mut self, cell: CellCoord, ground: &mut LoadedCells) {
         let bytes = match self.cells.remove(&cell) {
-            Some(CellState::Loaded { id, bytes, .. }) => {
+            Some(CellState::Loaded {
+                id, bytes, props, ..
+            }) => {
                 self.removals.push(id);
+                self.release_props(&props.assets);
                 bytes
             }
-            Some(CellState::Placed { bytes, .. }) => bytes,
+            Some(CellState::Placed { bytes, props, .. }) => {
+                self.release_props(&props.assets);
+                bytes
+            }
             Some(other) => {
                 self.cells.insert(cell, other);
                 return;
@@ -460,8 +817,9 @@ impl<L: Loader> Streamer<L> {
             .retain(|_, state| !matches!(state, CellState::OverBudget));
     }
 
-    /// A cell came back from the loader.
-    fn arrived(&mut self, finished: Finished<CellCoord, CellResult>) {
+    /// A cell came back from the loader: it acquires its props' kinds now, so they start
+    /// loading before it is placed.
+    fn arrived(&mut self, finished: Finished<CellCoord, CellResult>, center: Vec2) {
         let cell = finished.job;
         match self.cells.get(&cell) {
             Some(CellState::Discarded) => {
@@ -477,7 +835,16 @@ impl<L: Loader> Streamer<L> {
                     })
                 });
                 let state = match loaded {
-                    Ok(products) => CellState::Ready(Box::new(products)),
+                    Ok(products) => {
+                        let middle =
+                            self.grid.corner(cell) + Vec2::splat(self.grid.cell_size / 2.0);
+                        let priority = middle.distance_squared(center);
+                        let assets = distinct_kinds(&products.props)
+                            .into_iter()
+                            .map(|kind| self.props.acquire(kind, priority, &mut self.loader))
+                            .collect();
+                        CellState::Ready(Box::new(products), assets)
+                    }
                     Err(error) => {
                         log::error!("{error}; the cell has no ground");
                         CellState::Failed(error)
@@ -515,7 +882,7 @@ impl<L: Loader> Streamer<L> {
 
     /// Places a cell that arrived in the ground, within the budget; the prepare registers it.
     fn place(&mut self, cell: CellCoord, center: Vec2, ground: &mut LoadedCells) {
-        let Some(CellState::Ready(products)) = self.cells.remove(&cell) else {
+        let Some(CellState::Ready(products, assets)) = self.cells.remove(&cell) else {
             return;
         };
         let bytes = products.drawn.gpu_bytes();
@@ -541,6 +908,7 @@ impl<L: Loader> Streamer<L> {
                         );
                         self.warned_budget = true;
                     }
+                    self.release_props(&assets);
                     self.cells.insert(cell, CellState::OverBudget);
                     return;
                 }
@@ -550,8 +918,10 @@ impl<L: Loader> Streamer<L> {
             ground: map,
             drawn,
             bounds,
+            props,
         } = *products;
         if let Err(error) = ground.insert(cell, map) {
+            self.release_props(&assets);
             let error = CellLoadError {
                 cell,
                 file: self.loader.file(cell),
@@ -562,12 +932,14 @@ impl<L: Loader> Streamer<L> {
             return;
         }
         self.memory += bytes;
+        let corner = self.grid.corner(cell);
         self.cells.insert(
             cell,
             CellState::Placed {
                 drawn: Box::new(drawn),
                 bytes,
                 bounds,
+                props: CellProps::new(corner, props, assets),
             },
         );
     }
@@ -592,11 +964,36 @@ impl<L: Loader> Streamer<L> {
         }
     }
 
+    /// The loaded cells' props (milestone 9), in coordinate order: what the props' selection
+    /// reads.
+    pub fn cell_props(&self) -> impl Iterator<Item = &CellProps> + '_ {
+        self.cells.values().filter_map(|state| match state {
+            CellState::Loaded { props, .. } if !props.placements.is_empty() => Some(props),
+            _ => None,
+        })
+    }
+
+    /// The region's prop kinds, ready or not.
+    pub fn prop_kind_count(&self) -> usize {
+        self.props.kinds().len()
+    }
+
+    /// Prop kind `kind` ready to draw, with its draw distance.
+    pub fn prop_kind(&self, kind: u16) -> Option<(&PropKindDrawn, f32)> {
+        self.props.drawn(kind)
+    }
+
+    /// The prop kinds' assets, for the tests.
+    #[cfg(test)]
+    pub fn prop_assets(&self) -> &PropAssets {
+        &self.props
+    }
+
     /// The cells to outline (`C`): loaded, or on their way (loading or arrived).
     pub fn shown(&self) -> impl Iterator<Item = (CellCoord, CellShown)> + '_ {
         self.cells.iter().filter_map(|(&cell, state)| match state {
             CellState::Loaded { .. } | CellState::Placed { .. } => Some((cell, CellShown::Loaded)),
-            CellState::Loading | CellState::Ready(_) => Some((cell, CellShown::Loading)),
+            CellState::Loading | CellState::Ready(..) => Some((cell, CellShown::Loading)),
             _ => None,
         })
     }
@@ -623,9 +1020,10 @@ impl<L: Loader> Streamer<L> {
             loaded: count(|state| {
                 matches!(state, CellState::Loaded { .. } | CellState::Placed { .. })
             }),
-            loading: count(|state| matches!(state, CellState::Loading | CellState::Ready(_))),
+            loading: count(|state| matches!(state, CellState::Loading | CellState::Ready(..))),
             cell_bytes: self.memory,
             budget: self.settings.budget,
+            props: self.props.report(),
         }
     }
 

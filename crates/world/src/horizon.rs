@@ -757,6 +757,13 @@ impl RegionManifest {
                 (self.samples_per_side - 1).to_string(),
             );
         }
+        if header.layout.stride != self.horizon_stride {
+            return disagrees(
+                "stride",
+                header.layout.stride.to_string(),
+                self.horizon_stride.to_string(),
+            );
+        }
         if header.step != self.step {
             return disagrees(
                 "height step",
@@ -802,6 +809,8 @@ mod tests {
             step: step(),
             source: SOURCE,
             layers: Vec::new(),
+            horizon_stride: STRIDE,
+            prop_kinds: Vec::new(),
         }
     }
 
@@ -1178,6 +1187,10 @@ mod tests {
         extent.layout.extent = CellRect::new(CellCoord::new(-1, -1), 3, 3);
         let mut squares = header;
         squares.layout.stride = 2;
+        // the same squares per cell, sampled every 2nd sample instead of every 4th
+        let mut strided = header;
+        strided.layout.stride = STRIDE / 2;
+        strided.layout.squares_per_cell *= 2;
         let mut stepped = header;
         stepped.step = HeightStep::new(-7).expect("valid");
         let mut stamped = header;
@@ -1185,6 +1198,7 @@ mod tests {
         for (header, text) in [
             (extent, "extent"),
             (squares, "squares per cell"),
+            (strided, "stride"),
             (stepped, "height step"),
             (stamped, "source stamp"),
         ] {

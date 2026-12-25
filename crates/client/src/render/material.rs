@@ -103,16 +103,18 @@ pub struct MemoryUsage {
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
 /// mesh's bounding box, and counts the bytes uploaded. The renderer keeps one next to its
-/// GPU resources. Textures, materials, meshes, layer arrays and horizon maps are never
-/// removed, so their ids are indices; terrain cells come and go, and their ids are never
-/// reused.
+/// GPU resources. Ids are never reused: textures, layer arrays and horizon maps are never
+/// removed, so their ids are indices; materials and meshes are indices too, and a removed
+/// one (a prop kind's, milestone 9) leaves its slot empty for good; terrain cells come and
+/// go with ids from a counter that only goes up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registry {
     texture_count: u32,
     white: TextureId,
-    materials: Vec<Material>,
-    /// The bounding box of each registered mesh, in object space, by id.
-    mesh_bounds: Vec<Bounds>,
+    /// Each material by id; `None` once removed.
+    materials: Vec<Option<Material>>,
+    /// The bounding box and GPU bytes of each registered mesh, by id; `None` once removed.
+    meshes: Vec<Option<(Bounds, u64)>>,
     layer_sets: u32,
     horizons: u32,
     /// The next terrain cell's id: only goes up.
@@ -129,7 +131,7 @@ impl Default for Registry {
             texture_count: 1,
             white: TextureId(0),
             materials: Vec::new(),
-            mesh_bounds: Vec::new(),
+            meshes: Vec::new(),
             layer_sets: 0,
             horizons: 0,
             next_cell: 0,
@@ -172,26 +174,47 @@ impl Registry {
             );
         }
         let id = MaterialId(self.materials.len() as u32);
-        self.materials.push(material);
+        self.materials.push(Some(material));
         id
     }
 
+    /// A registered material, `None` for an id never given or removed.
     pub fn material(&self, id: MaterialId) -> Option<&Material> {
-        self.materials.get(id.index())
+        self.materials.get(id.index())?.as_ref()
+    }
+
+    /// Removes a material; `false` if the id names no registered material.
+    pub fn remove_material(&mut self, id: MaterialId) -> bool {
+        self.materials
+            .get_mut(id.index())
+            .and_then(Option::take)
+            .is_some()
     }
 
     /// Registers a mesh by its bounding box and size, and gives its id.
     pub fn push_mesh(&mut self, mesh: &MeshData) -> MeshId {
-        let id = MeshId::from_index(self.mesh_bounds.len() as u32);
-        self.mesh_bounds.push(mesh.bounds());
-        self.memory.meshes += (std::mem::size_of_val(mesh.vertices.as_slice())
-            + std::mem::size_of_val(mesh.indices.as_slice())) as u64;
+        let id = MeshId::from_index(self.meshes.len() as u32);
+        let bytes = mesh.gpu_bytes();
+        self.meshes.push(Some((mesh.bounds(), bytes)));
+        self.memory.meshes += bytes;
         id
     }
 
+    /// Removes a mesh; `false` if the id names no registered mesh.
+    pub fn remove_mesh(&mut self, id: MeshId) -> bool {
+        match self.meshes.get_mut(id.index()).and_then(Option::take) {
+            Some((_, bytes)) => {
+                self.memory.meshes -= bytes;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A registered mesh's bounding box, in object space.
+    #[cfg(test)]
     pub fn mesh_bounds(&self, id: MeshId) -> Option<Bounds> {
-        self.mesh_bounds.get(id.index()).copied()
+        self.meshes.get(id.index())?.map(|(bounds, _)| bounds)
     }
 
     pub fn push_terrain_layers(&mut self, layers: &LayerArray) -> TerrainLayersId {
@@ -299,6 +322,10 @@ pub trait Registrar {
     ) -> TerrainCellId;
     /// Frees a cell's own data; `false` if the id names no registered cell.
     fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool;
+    /// Frees a mesh (milestone 9: a prop kind's); `false` if the id names no registered mesh.
+    fn remove_mesh(&mut self, id: MeshId) -> bool;
+    /// Frees a material; `false` if the id names no registered material.
+    fn remove_material(&mut self, id: MaterialId) -> bool;
 }
 
 impl Registrar for Registry {
@@ -336,6 +363,14 @@ impl Registrar for Registry {
 
     fn remove_terrain_cell(&mut self, id: TerrainCellId) -> bool {
         Registry::remove_terrain_cell(self, id)
+    }
+
+    fn remove_mesh(&mut self, id: MeshId) -> bool {
+        Registry::remove_mesh(self, id)
+    }
+
+    fn remove_material(&mut self, id: MaterialId) -> bool {
+        Registry::remove_material(self, id)
     }
 }
 
@@ -414,6 +449,30 @@ mod tests {
         let (_, top) = registry.mesh_bounds(capsule).expect("registered");
         assert!((top.y - 1.8).abs() < 1e-6);
         assert_eq!(registry.mesh_bounds(MeshId::from_index(2)), None);
+    }
+
+    /// Milestone 9: a removed mesh or material frees its bytes, its id names nothing any
+    /// more, and the next registration gets a new id (never the removed one).
+    #[test]
+    fn removed_meshes_and_materials_free_their_bytes_and_ids_are_never_reused() {
+        let mut registry = Registry::default();
+        let cube = registry.add_mesh(&MeshData::cube());
+        let capsule = registry.add_mesh(&MeshData::capsule(1.8, 0.35));
+        let before = registry.memory().meshes;
+        assert!(registry.remove_mesh(cube));
+        assert!(!registry.remove_mesh(cube), "removed twice");
+        assert_eq!(
+            registry.memory().meshes,
+            before - MeshData::cube().gpu_bytes()
+        );
+        assert_eq!(registry.mesh_bounds(cube), None);
+        let again = registry.add_mesh(&MeshData::cube());
+        assert!(again != cube && again != capsule);
+        let material = registry.add_material(flat(Vec3::ONE));
+        assert!(registry.remove_material(material));
+        assert!(!registry.remove_material(material));
+        assert!(registry.material(material).is_none());
+        assert_ne!(registry.add_material(flat(Vec3::ONE)), material);
     }
 
     #[test]

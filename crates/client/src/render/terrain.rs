@@ -44,7 +44,7 @@ use glam::Vec3;
 use super::texture::{TextureData, TextureError, TextureFormat};
 
 /// Layers of the terrain: one per channel of the splat map (RGBA).
-pub const LAYER_COUNT: usize = 4;
+pub const LAYER_COUNT: usize = rol_world::format::SPLAT_CHANNELS;
 
 /// The layers' size when none could be loaded to impose one.
 pub const DEFAULT_LAYER_SIDE: u32 = 256;
@@ -430,9 +430,13 @@ impl TerrainDrawUniform {
     }
 }
 
-/// The colors of the levels of detail when `L` tints the terrain, linear RGB, 0 the finest:
-/// the CPU twin of `lod_tint`'s palette in terrain.wgsl.
-#[cfg(test)]
+/// How strongly the tint covers a surface's own color: the shapes stay readable. The CPU twin
+/// of `TINT_AMOUNT` in terrain.wgsl (a test compares them), used for the props' tint
+/// (milestone 9).
+pub const LOD_TINT_AMOUNT: f32 = 0.65;
+
+/// The colors of the levels of detail when `L` tints the terrain (and, from milestone 9, the
+/// props), linear RGB, 0 the finest: the CPU twin of `lod_tint`'s palette in terrain.wgsl.
 pub const LOD_TINTS: [[f32; 3]; 8] = [
     [0.9, 0.1, 0.1],
     [0.95, 0.55, 0.05],
@@ -446,8 +450,7 @@ pub const LOD_TINTS: [[f32; 3]; 8] = [
 
 /// The tint of a level of detail plus its morph (`level + morph`): its level's color,
 /// blended towards the next level's across the morph. The CPU twin of `lod_tint` in
-/// terrain.wgsl.
-#[cfg(test)]
+/// terrain.wgsl; the props' tint (milestone 9).
 pub fn lod_tint(lod: f32) -> Vec3 {
     let level = lod.floor().clamp(0.0, 7.0) as usize;
     let next = (level + 1).min(7);
@@ -715,6 +718,11 @@ mod tests {
             }
         }
         assert_eq!(lod_tint(2.0), Vec3::from(LOD_TINTS[2]));
+        // the props' tint covers their color as the terrain's does
+        assert!(
+            super::super::gpu_terrain::TERRAIN_SHADER
+                .contains(&format!("const TINT_AMOUNT: f32 = {LOD_TINT_AMOUNT};"))
+        );
         let halfway = lod_tint(2.5);
         assert!(
             halfway.distance(Vec3::from(LOD_TINTS[2]).lerp(Vec3::from(LOD_TINTS[3]), 0.5)) < 1e-6

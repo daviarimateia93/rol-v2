@@ -1,96 +1,30 @@
-//! The cooked region on disk (milestone 7, D2 (b) and D12): the region's manifest, one
-//! file per cell, in our own format (`rol_world::format`), and the region's **horizon
-//! map** (milestone 8, D2: `rol_world::horizon`), under the **cooked root**
-//! (`target/cooked/`, next to the asset root and found the same way: ignored by git,
-//! cloned into every worktree, cleaned by `cargo clean`).
+//! The cooked region on disk, read side (milestone 7, D2 (b) and D12; milestone 9, D2 (c)):
+//! the region's manifest, one file per cell (`rol_world::format`) and the region's horizon
+//! map (`rol_world::horizon`), under the cooked root (`target/cooked/`).
 //!
-//! The cells are **cooked data**, made from the generator's code and seed (the source), not
-//! committed: [`ensure_region`], the single entry point, writes the manifest, every cell
-//! that is missing or was made by another version of the generator, and the horizon map,
-//! before the first frame. Milestone 9's cooker will write the same files, and the
-//! generator leaves the client then.
+//! **The client only reads them**: the cooker (`rol-assets`, `cargo xtask cook`; `cargo xtask
+//! run` cooks, then starts the client) writes them, and the game's binary never carries the
+//! generator. The client's check is by headers and versions only: the manifest must be of
+//! the version this client reads, and every cell's and the horizon map's header must agree
+//! with it (the same source stamp). It cannot tell a manifest made by an older generator
+//! (it does not know the cooker's stamp); `cargo xtask run` cooks first, so it is current.
 //!
-//! - **Up to date by the header** (milestone 8, D11 (i)): a cell or the horizon map is
-//!   current when its header agrees with the manifest (the same source stamp). Its body is
-//!   not read: decoding all 1 024 cells of the 8 km region (about 408 MB) at every start
-//!   would cost more than anything else the start does. A damaged body under a good header
-//!   is not cooked again; it fails when it loads, naming its file (no ground for a cell, no
-//!   start for the horizon map), until `target/cooked/` is deleted.
-//! - **In parallel**: the first cooking generates every cell on all the machine's cores
-//!   (scoped threads, a shared counter handing out cells). Each cell gives the horizon map
-//!   its contribution as it is generated, so the horizon map is built from world positions
-//!   without reading every cooked cell back, and no thread ever holds all the cells.
-//! - **Atomic writes**: a file is written under a unique temporary name, then renamed over
-//!   the final one. A rename within a directory is atomic, so no reader ever sees half a
-//!   file, even with parallel tests or two sessions generating the same cell at once.
+//! **What a missing or bad cooked file does** (milestone 9, scope item 2): the manifest and
+//! the horizon map stop the start with an error naming the file and the cook command, as
+//! does a missing spawn cell (`super::session`); any other cell is no ground (milestone 7,
+//! D14 (b)).
 
-use std::fs::File;
-use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
 
-use rol_world::format::CELL_HEADER_SIZE;
-use rol_world::horizon::HORIZON_HEADER_SIZE;
-use rol_world::{
-    Cell, CellCoord, CellHeader, HorizonBuilder, HorizonContribution, HorizonHeader, HorizonLayout,
-    HorizonMap, RegionManifest,
-};
+use rol_world::{Cell, CellCoord, HorizonMap, RegionManifest};
 
 use super::assets::{AssetLoadError, resolve};
-use super::generated_terrain::{generate_cell, region_manifest};
-use crate::scene::TerrainDescription;
+pub use rol_cooked::keys::{REGION, cell_key, horizon_key, manifest_key};
 
-/// The key of the test region's directory under the cooked root.
-pub const REGION: &str = "region";
+/// What cooks the region, named by the errors that stop the start.
+pub const COOK_COMMAND: &str = "cargo xtask cook";
 
-/// The key of a region's manifest.
-pub fn manifest_key(region: &str) -> String {
-    format!("{region}/region.manifest")
-}
-
-/// The key of a cell's file.
-pub fn cell_key(region: &str, cell: CellCoord) -> String {
-    format!("{region}/cell_{}_{}.cell", cell.x, cell.z)
-}
-
-/// The key of a region's horizon map.
-pub fn horizon_key(region: &str) -> String {
-    format!("{region}/region.horizon")
-}
-
-/// Writes `bytes` to `path` atomically: a temporary file in the same directory, then a
-/// rename over `path`.
-pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::other("a file to write is in a directory"))?;
-    std::fs::create_dir_all(directory)?;
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    // unique within this process (the counter) and between processes (the process id)
-    let temporary = directory.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = File::create(&temporary).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    match written.and_then(|()| std::fs::rename(&temporary, path)) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = std::fs::remove_file(&temporary);
-            Err(error)
-        }
-    }
-}
-
-/// The error of a cooked file that cannot be read or written.
+/// The error of a cooked file that cannot be read.
 fn cooked_error(
     kind: &'static str,
     key: &str,
@@ -105,176 +39,38 @@ fn cooked_error(
     }
 }
 
-/// Reads the first bytes of a file, up to `count`.
-fn read_start(path: &Path, count: usize) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(count);
-    File::open(path)?
-        .take(count as u64)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// Whether the cell file at `path` is up to date for `manifest`: its header (only the
-/// header is read, D11 (i)) is `cell`'s and agrees with the manifest (same source stamp).
-fn is_current(path: &Path, cell: CellCoord, manifest: &RegionManifest) -> bool {
-    read_start(path, CELL_HEADER_SIZE)
-        .ok()
-        .and_then(|bytes| CellHeader::decode(&bytes).ok())
-        .is_some_and(|header| header.coord == cell && manifest.check(&header).is_ok())
-}
-
-/// Whether the horizon map at `path` is up to date: its header (only) agrees with the
-/// manifest and has the layout wanted.
-fn horizon_is_current(path: &Path, manifest: &RegionManifest, layout: HorizonLayout) -> bool {
-    read_start(path, HORIZON_HEADER_SIZE)
-        .ok()
-        .and_then(|bytes| HorizonHeader::decode(&bytes).ok())
-        .is_some_and(|header| header.layout == layout && manifest.check_horizon(&header).is_ok())
-}
-
-/// The layout of the horizon map `description` asks for.
-fn horizon_layout(
-    manifest: &RegionManifest,
-    description: &TerrainDescription,
+/// The same error, telling how to cook the file again: for the files without which the
+/// region cannot start.
+fn startup_error(
+    kind: &'static str,
     key: &str,
-) -> Result<HorizonLayout, AssetLoadError> {
-    HorizonLayout::for_region(manifest, description.horizon_stride).ok_or_else(|| {
-        cooked_error(
-            "horizon map",
-            key,
-            None,
-            format!(
-                "a stride of {} does not divide a cell's {} squares",
-                description.horizon_stride,
-                manifest.samples_per_side - 1
-            ),
-        )
-    })
+    path: Option<&Path>,
+    reason: impl std::fmt::Display,
+) -> AssetLoadError {
+    cooked_error(
+        kind,
+        key,
+        path,
+        format!("{reason} (cook the region with `{COOK_COMMAND}`)"),
+    )
 }
 
-/// Generates `cells` on all the machine's cores, writing the files of those `write` says,
-/// and returns their horizon map contributions when `layout` is given.
-fn cook_cells(
-    root: &Path,
-    region: &str,
-    cells: &[CellCoord],
-    write: impl Fn(CellCoord) -> bool + Sync,
-    layout: Option<HorizonLayout>,
-) -> Result<Vec<HorizonContribution>, AssetLoadError> {
-    let next = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, cells.len().max(1));
-    let work = || -> Result<Vec<HorizonContribution>, AssetLoadError> {
-        let mut contributions = Vec::new();
-        while let Some(&cell) = cells.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let generated = generate_cell(cell);
-            if write(cell) {
-                let key = cell_key(region, cell);
-                let path =
-                    resolve(root, &key).map_err(|error| cooked_error("cell", &key, None, error))?;
-                write_atomically(&path, &generated.encode())
-                    .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
-            }
-            if let Some(layout) = layout {
-                let contribution = layout.contribution(&generated).map_err(|error| {
-                    cooked_error("horizon map", &horizon_key(region), None, error)
-                })?;
-                contributions.push(contribution);
-            }
-        }
-        Ok(contributions)
-    };
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        let mut contributions = Vec::with_capacity(cells.len());
-        for worker in workers {
-            contributions.extend(worker.join().expect("the generator does not panic")?);
-        }
-        Ok(contributions)
-    })
-}
-
-/// Makes sure the region `description` describes is cooked under `root` in the directory
-/// `region`: writes its manifest if missing or different, generates every cell that is
-/// missing or out of date (another generator version), and the horizon map if missing or
-/// out of date (from every cell, generated again in memory). Returns the manifest. Blocks:
-/// only before the first frame (docs/CONVENTIONS.md, section 9) and in tests.
-pub fn ensure_region(
-    root: &Path,
-    region: &str,
-    description: &TerrainDescription,
-) -> Result<RegionManifest, AssetLoadError> {
-    let manifest = region_manifest(description);
+/// Reads the cooked region's manifest. The error names the file and the cook command: a
+/// missing manifest, or one of another version, means the region was never cooked or was
+/// cooked by another version of the cooker.
+pub fn read_manifest(root: &Path, region: &str) -> Result<RegionManifest, AssetLoadError> {
     let key = manifest_key(region);
     let path =
         resolve(root, &key).map_err(|error| cooked_error("region manifest", &key, None, error))?;
-    let written = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| RegionManifest::decode(&bytes).ok());
-    if written.as_ref() != Some(&manifest) {
-        write_atomically(&path, &manifest.encode())
-            .map_err(|error| cooked_error("region manifest", &key, Some(&path), error))?;
-    }
-
-    let horizon = horizon_key(region);
-    let horizon_path = resolve(root, &horizon)
-        .map_err(|error| cooked_error("horizon map", &horizon, None, error))?;
-    let layout = horizon_layout(&manifest, description, &horizon)?;
-    let mut stale = std::collections::BTreeSet::new();
-    for cell in manifest.extent.cells() {
-        let key = cell_key(region, cell);
-        let path = resolve(root, &key).map_err(|error| cooked_error("cell", &key, None, error))?;
-        if !is_current(&path, cell, &manifest) {
-            stale.insert(cell);
-        }
-    }
-    let horizon_stale = !horizon_is_current(&horizon_path, &manifest, layout);
-    // the horizon map needs every cell's contribution: all generated again, in memory
-    let cells: Vec<CellCoord> = if horizon_stale {
-        manifest.extent.cells().collect()
-    } else {
-        stale.iter().copied().collect()
-    };
-    if cells.is_empty() {
-        return Ok(manifest);
-    }
-    let started = Instant::now();
-    let contributions = cook_cells(
-        root,
-        region,
-        &cells,
-        |cell| stale.contains(&cell),
-        horizon_stale.then_some(layout),
-    )?;
-    if horizon_stale {
-        let mut builder = HorizonBuilder::new(layout, manifest.step, manifest.source);
-        let built = contributions
-            .iter()
-            .try_for_each(|contribution| builder.add(contribution))
-            .and_then(|()| builder.finish())
-            .map_err(|error| cooked_error("horizon map", &horizon, Some(&horizon_path), error))?;
-        write_atomically(&horizon_path, &built.encode())
-            .map_err(|error| cooked_error("horizon map", &horizon, Some(&horizon_path), error))?;
-    }
-    log::info!(
-        "cooked {} cell(s){} of the region in {} in {:.2} s",
-        stale.len(),
-        if horizon_stale {
-            " and the horizon map"
-        } else {
-            ""
-        },
-        path.parent()
-            .map_or_else(|| root.display().to_string(), |p| p.display().to_string()),
-        started.elapsed().as_secs_f64()
-    );
-    Ok(manifest)
+    let bytes = std::fs::read(&path)
+        .map_err(|error| startup_error("region manifest", &key, Some(&path), error))?;
+    RegionManifest::decode(&bytes)
+        .map_err(|error| startup_error("region manifest", &key, Some(&path), error))
 }
 
 /// Reads the cooked region's horizon map, decoded and checked against the region's
-/// manifest. The error names the file: without its horizon map the region cannot be drawn
-/// (milestone 8, D15), so the start fails on it.
+/// manifest. The error names the file and the cook command: without its horizon map the
+/// region cannot be drawn (milestone 8, D15), so the start fails on it.
 pub fn read_horizon_map(
     root: &Path,
     region: &str,
@@ -284,10 +80,10 @@ pub fn read_horizon_map(
     let path =
         resolve(root, &key).map_err(|error| cooked_error("horizon map", &key, None, error))?;
     let bytes = std::fs::read(&path)
-        .map_err(|error| cooked_error("horizon map", &key, Some(&path), error))?;
+        .map_err(|error| startup_error("horizon map", &key, Some(&path), error))?;
     HorizonMap::decode(&bytes)
         .and_then(|map| manifest.check_horizon(map.header()).map(|()| map))
-        .map_err(|error| cooked_error("horizon map", &key, Some(&path), error))
+        .map_err(|error| startup_error("horizon map", &key, Some(&path), error))
 }
 
 /// Reads a cooked cell: the file of `cell` under `root`, decoded and checked against the
@@ -298,27 +94,33 @@ pub fn read_cell(
     manifest: &RegionManifest,
     cell: CellCoord,
 ) -> Result<Cell, AssetLoadError> {
-    let key = cell_key(region, cell);
+    let key = cell_key(region, cell.x, cell.z);
     let path: PathBuf =
         resolve(root, &key).map_err(|error| cooked_error("cell", &key, None, error))?;
     let bytes =
         std::fs::read(&path).map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
-    let decoded = Cell::decode(&bytes, cell, true)
+    let decoded = Cell::decode(&bytes, cell, rol_world::Sections::ALL)
         .and_then(|decoded| manifest.check(decoded.header()).map(|()| decoded))
+        .and_then(|decoded| {
+            manifest
+                .check_props(decoded.props().unwrap_or_default())
+                .map(|()| decoded)
+        })
         .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
     Ok(decoded)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::OnceLock;
 
+    use rol_assets::cook::{cook_region, write_atomically};
+    use rol_assets::region::{RegionDescription, TEST_REGION};
+    use rol_assets::terrain::generate_cell;
     use rol_world::{CellRect, HeightStep};
 
     use super::*;
     use crate::app::assets::cooked_root;
-    use crate::scene::terrain::TEST_REGION;
 
     /// A directory of its own for one test, emptied first.
     pub fn scratch_dir(name: &str) -> PathBuf {
@@ -330,14 +132,24 @@ pub(crate) mod tests {
         dir
     }
 
-    /// The cooked test region's manifest, the region cooked under the cooked root once per
-    /// test process (milestone 8: checking 1 024 cells' headers is cheap, but not 13 times).
+    /// The cooked test region's manifest, the region cooked under the cooked root by the
+    /// cooker once per test process (milestone 9, D2: the tests cook through the
+    /// dev-dependency, so `cargo xtask check` needs no manual step), then read back as the
+    /// client reads it.
     pub fn cooked_test_region() -> &'static RegionManifest {
         static MANIFEST: OnceLock<RegionManifest> = OnceLock::new();
         MANIFEST.get_or_init(|| {
-            ensure_region(&cooked_root(), REGION, &TerrainDescription::test_region())
-                .expect("the region cooks")
+            let root = cooked_root();
+            cook_region(&root, REGION, &RegionDescription::test_region(), false)
+                .expect("the region cooks");
+            read_manifest(&root, REGION).expect("the manifest reads")
         })
+    }
+
+    /// Cooks `description` under `root` (a test's own directory) and reads its manifest.
+    pub fn cook_into(root: &Path, description: &RegionDescription) -> RegionManifest {
+        cook_region(root, REGION, description, false).expect("the region cooks");
+        read_manifest(root, REGION).expect("the manifest reads")
     }
 
     /// The cooked test region's ground over `cells` (cooked first if needed), as the
@@ -382,10 +194,10 @@ pub(crate) mod tests {
         cells
     }
 
-    /// A small region of 2 x 1 cells, for tests that write their own.
-    pub fn small_region() -> TerrainDescription {
-        let mut description = TerrainDescription::test_region();
-        description.region.extent = CellRect::new(CellCoord::new(-1, 0), 2, 1);
+    /// A small region of 2 x 1 cells, for tests that cook their own.
+    pub fn small_region() -> RegionDescription {
+        let mut description = RegionDescription::test_region();
+        description.grid.extent = CellRect::new(CellCoord::new(-1, 0), 2, 1);
         description
     }
 
@@ -464,191 +276,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A cell made by another version of the generator (another source stamp), or a
-    /// missing one, is made again; a current one is left alone. Changed by design
-    /// (milestone 8, D11 (i)): only the header says whether a cell is current, so a damaged
-    /// body under a good header is no longer cooked again: it fails when it is read,
-    /// naming its file.
-    #[test]
-    fn a_cell_cooked_by_another_generator_version_is_regenerated() {
-        let root = scratch_dir("stale");
-        let description = small_region();
-        let manifest = ensure_region(&root, REGION, &description).expect("cooks");
-        let path = |cell| resolve(&root, &cell_key(REGION, cell)).expect("a valid key");
-        let (old, bad, current) = (
-            CellCoord::new(-1, 0),
-            CellCoord::new(0, 0),
-            CellCoord::new(0, 0),
-        );
-        let step = HeightStep::new(-8).expect("valid");
-        let stale = Cell::from_steps(
-            old,
-            257,
-            step,
-            manifest.source + 1,
-            &vec![0; 259 * 259],
-            None,
-        )
-        .expect("valid");
-        write_atomically(&path(old), &stale.encode()).expect("write");
-        assert!(!is_current(&path(old), old, &manifest));
-        let modified = |cell| {
-            std::fs::metadata(path(cell))
-                .and_then(|m| m.modified())
-                .expect("a file")
-        };
-        let before = modified(current);
-        ensure_region(&root, REGION, &description).expect("cooks");
-        assert_eq!(
-            read_cell(&root, REGION, &manifest, old).expect("reads"),
-            generate_cell(old)
-        );
-        assert_eq!(
-            modified(current),
-            before,
-            "a current cell is not written again"
-        );
-        // a damaged body under a good header is left: it fails when read, naming its file
-        let mut damaged = generate_cell(old).encode();
-        damaged.truncate(damaged.len() - 100);
-        write_atomically(&path(old), &damaged).expect("write");
-        assert!(is_current(&path(old), old, &manifest));
-        ensure_region(&root, REGION, &description).expect("cooks");
-        let error = read_cell(&root, REGION, &manifest, old).expect_err("a damaged body");
-        assert!(
-            error.to_string().contains(&path(old).display().to_string()),
-            "{error}"
-        );
-        // a missing cell is cooked again
-        std::fs::remove_file(path(old)).expect("remove");
-        ensure_region(&root, REGION, &description).expect("cooks");
-        assert_eq!(
-            read_cell(&root, REGION, &manifest, old).expect("reads"),
-            generate_cell(old)
-        );
-        std::fs::write(path(bad), b"garbage").expect("write");
-        let error = read_cell(&root, REGION, &manifest, bad).expect_err("bad bytes");
-        assert!(
-            error.to_string().contains(&path(bad).display().to_string()),
-            "{error}"
-        );
-        ensure_region(&root, REGION, &description).expect("cooks");
-        assert_eq!(
-            read_cell(&root, REGION, &manifest, bad).expect("reads"),
-            generate_cell(bad)
-        );
-    }
-
-    /// A reader polling a file while it is rewritten many times never sees half of it.
-    #[test]
-    fn a_cooked_file_is_written_atomically() {
-        let root = scratch_dir("atomic");
-        let path = root.join("region").join("file.cell");
-        let (small, large) = (vec![1_u8; 1000], vec![2_u8; 400_000]);
-        write_atomically(&path, &small).expect("write");
-        let done = Arc::new(AtomicBool::new(false));
-        let reader = {
-            let (path, done) = (path.clone(), Arc::clone(&done));
-            std::thread::spawn(move || {
-                let mut reads = 0;
-                while !done.load(Ordering::Relaxed) || reads < 10 {
-                    let bytes = std::fs::read(&path).expect("the file is always there");
-                    let whole = (bytes.len() == 1000 && bytes.iter().all(|&b| b == 1))
-                        || (bytes.len() == 400_000 && bytes.iter().all(|&b| b == 2));
-                    assert!(whole, "read {} bytes of a half-written file", bytes.len());
-                    reads += 1;
-                }
-                reads
-            })
-        };
-        for round in 0..40 {
-            write_atomically(&path, if round % 2 == 0 { &large } else { &small }).expect("write");
-        }
-        done.store(true, Ordering::Relaxed);
-        assert!(reader.join().expect("the reader finishes") >= 10);
-        // no temporary file is left behind
-        let names: Vec<_> = std::fs::read_dir(path.parent().expect("a directory"))
-            .expect("readable")
-            .map(|entry| entry.expect("an entry").file_name())
-            .collect();
-        assert_eq!(names, ["file.cell"]);
-    }
-
-    /// The horizon map is written with the cells, from the generator, and agrees with its
-    /// manifest; a missing or stale one (another source stamp) is written again, a current
-    /// one is left alone; a damaged one is refused when read, naming its file (the start
-    /// then fails, D15).
-    #[test]
-    fn the_horizon_map_is_written_with_the_cells_and_rewritten_when_stale() {
-        let root = scratch_dir("horizon");
-        let description = small_region();
-        let manifest = ensure_region(&root, REGION, &description).expect("cooks");
-        let path = resolve(&root, &horizon_key(REGION)).expect("a valid key");
-        let horizon = read_horizon_map(&root, REGION, &manifest).expect("written");
-        let layout = HorizonLayout::for_region(&manifest, 8).expect("valid");
-        let mut builder = HorizonBuilder::new(layout, manifest.step, manifest.source);
-        for cell in manifest.extent.cells() {
-            let contribution = layout.contribution(&generate_cell(cell)).expect("valid");
-            builder.add(&contribution).expect("agrees");
-        }
-        assert_eq!(horizon, builder.finish().expect("complete"));
-        let modified = || {
-            std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .expect("a file")
-        };
-        let before = modified();
-        ensure_region(&root, REGION, &description).expect("cooks");
-        assert_eq!(
-            modified(),
-            before,
-            "a current horizon map is not written again"
-        );
-        // stale: another source stamp in its header
-        let mut stale = horizon.encode();
-        stale[48..56].copy_from_slice(&(manifest.source + 1).to_le_bytes());
-        write_atomically(&path, &stale).expect("write");
-        ensure_region(&root, REGION, &description).expect("cooks");
-        assert_eq!(
-            read_horizon_map(&root, REGION, &manifest),
-            Ok(horizon.clone())
-        );
-        // missing
-        std::fs::remove_file(&path).expect("remove");
-        ensure_region(&root, REGION, &description).expect("cooks");
-        assert_eq!(
-            read_horizon_map(&root, REGION, &manifest),
-            Ok(horizon.clone())
-        );
-        // damaged under a good header: refused when read, naming the file
-        let mut damaged = horizon.encode();
-        damaged.truncate(damaged.len() - 100);
-        write_atomically(&path, &damaged).expect("write");
-        ensure_region(&root, REGION, &description).expect("cooks");
-        let error = read_horizon_map(&root, REGION, &manifest).expect_err("damaged");
-        let message = error.to_string();
-        assert!(message.contains(&path.display().to_string()), "{message}");
-        assert!(message.contains("horizon map"), "{message}");
-        // missing when read
-        std::fs::remove_file(&path).expect("remove");
-        let error = read_horizon_map(&root, REGION, &manifest).expect_err("missing");
-        assert!(
-            error.to_string().contains(&path.display().to_string()),
-            "{error}"
-        );
-    }
-
-    /// The manifest is written once and read back; a cell whose header disagrees with it
-    /// is refused when read, with the file named.
+    /// A cell whose header disagrees with the manifest is refused when read, with the
+    /// file named.
     #[test]
     fn a_cell_disagreeing_with_the_manifest_is_refused_naming_the_file() {
         let root = scratch_dir("manifest");
-        let description = small_region();
-        let manifest = ensure_region(&root, REGION, &description).expect("cooks");
-        let path = resolve(&root, &manifest_key(REGION)).expect("a valid key");
-        let read =
-            RegionManifest::decode(&std::fs::read(&path).expect("written")).expect("decodes");
-        assert_eq!(read, manifest);
+        let manifest = cook_into(&root, &small_region());
         let cell = CellCoord::new(0, 0);
         let other = Cell::from_steps(
             cell,
@@ -659,7 +292,7 @@ pub(crate) mod tests {
             None,
         )
         .expect("valid");
-        let cell_path = resolve(&root, &cell_key(REGION, cell)).expect("a valid key");
+        let cell_path = resolve(&root, &cell_key(REGION, cell.x, cell.z)).expect("a valid key");
         write_atomically(&cell_path, &other.encode()).expect("write");
         let error = read_cell(&root, REGION, &manifest, cell).expect_err("another step");
         let message = error.to_string();
@@ -668,5 +301,69 @@ pub(crate) mod tests {
             message.contains(&cell_path.display().to_string()),
             "{message}"
         );
+    }
+
+    /// The files the start cannot do without stop it with an error naming the file and the
+    /// cook command (milestone 9, scope item 2): a missing manifest, one of another version,
+    /// a missing horizon map, one of another source.
+    #[test]
+    fn a_missing_or_stale_region_names_the_cook_command() {
+        let root = scratch_dir("startup");
+        let manifest_path = resolve(&root, &manifest_key(REGION)).expect("a valid key");
+        let names_the_command = |error: AssetLoadError, path: &Path| {
+            let message = error.to_string();
+            assert!(message.contains(COOK_COMMAND), "{message}");
+            assert!(message.contains(&path.display().to_string()), "{message}");
+        };
+        names_the_command(
+            read_manifest(&root, REGION).expect_err("missing"),
+            &manifest_path,
+        );
+        let manifest = cook_into(&root, &small_region());
+        let mut old = manifest.encode();
+        old[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        write_atomically(&manifest_path, &old).expect("write");
+        let error = read_manifest(&root, REGION).expect_err("version 1");
+        assert!(error.to_string().contains("version 1"), "{error}");
+        names_the_command(error, &manifest_path);
+        let horizon_path = resolve(&root, &horizon_key(REGION)).expect("a valid key");
+        let mut other = manifest.clone();
+        other.source = other.source.wrapping_add(1);
+        let error = read_horizon_map(&root, REGION, &other).expect_err("another source");
+        assert!(error.to_string().contains("source stamp"), "{error}");
+        names_the_command(error, &horizon_path);
+        std::fs::remove_file(&horizon_path).expect("remove");
+        names_the_command(
+            read_horizon_map(&root, REGION, &manifest).expect_err("missing"),
+            &horizon_path,
+        );
+    }
+
+    /// A cell's props are checked against the region's prop table when read (a kind past
+    /// it would load a kind with no name).
+    #[test]
+    fn a_cell_with_a_prop_outside_the_table_is_refused_naming_the_file() {
+        let root = scratch_dir("props");
+        let manifest = cook_into(&root, &small_region());
+        let cell = CellCoord::new(0, 0);
+        let path = resolve(&root, &cell_key(REGION, cell.x, cell.z)).expect("a valid key");
+        let read = read_cell(&root, REGION, &manifest, cell).expect("reads");
+        let mut props = read.props().expect("props").to_vec();
+        props.push(rol_world::Prop {
+            kind: 9,
+            position: [1.0, 0.0, 1.0],
+            yaw: 0.0,
+            scale: 1.0,
+        });
+        let bad = read.with_props(props).expect("valid values");
+        write_atomically(&path, &bad.encode()).expect("write");
+        let message = read_cell(&root, REGION, &manifest, cell)
+            .expect_err("kind 9")
+            .to_string();
+        assert!(
+            message.contains("past the region's 3 prop kinds"),
+            "{message}"
+        );
+        assert!(message.contains(&path.display().to_string()), "{message}");
     }
 }

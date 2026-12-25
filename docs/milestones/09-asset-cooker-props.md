@@ -1,6 +1,6 @@
 # Milestone 9: asset cooker and instanced props
 
-Status: Approved (2026-12-24)
+Status: Done (2026-12-25, PR #20)
 
 ## Goal
 
