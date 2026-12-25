@@ -18,7 +18,8 @@
 //! work (update, extract, prepare, record and submit), then the GPU is waited for, so the CPU
 //! time never includes a wait for the GPU and each frame's **GPU time** (the main pass's
 //! timestamps) is its own; the median, the 95th percentile and the longest of each. The
-//! triangles and draws by kind and the GPU memory by kind are the last frame's.
+//! triangles and draws by kind (terrain, props, far props, objects, other) and the GPU memory
+//! by kind are the last frame's.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -325,16 +326,20 @@ impl StressReport {
             );
         }
         let _ = writeln!(out, "\n## Draws / triangles\n");
-        let _ = writeln!(out, "| view | terrain | props | objects | other | total |");
-        let _ = writeln!(out, "|---|---|---|---|---|---|");
+        let _ = writeln!(
+            out,
+            "| view | terrain | props | far props | objects | other | total |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|");
         for numbers in &self.views {
             let counts = numbers.counts;
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
                 draws(counts.terrain),
                 draws(counts.props),
+                draws(counts.far_props),
                 draws(counts.objects),
                 draws(counts.other),
                 draws(counts.total())
@@ -343,14 +348,14 @@ impl StressReport {
         let _ = writeln!(out, "\n## GPU memory (MiB)\n");
         let _ = writeln!(
             out,
-            "| view | textures | terrain layers | of which BC7 | meshes | terrain cells | horizon map | of which prop kinds |"
+            "| view | textures | terrain layers | of which BC7 | meshes | terrain cells | horizon map | far props | of which prop kinds |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|");
         for numbers in &self.views {
             let memory = numbers.memory;
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
                 mib(memory.textures),
                 mib(memory.terrain_layers),
@@ -358,6 +363,7 @@ impl StressReport {
                 mib(memory.meshes),
                 mib(memory.terrain_cells),
                 mib(memory.terrain_horizon),
+                mib(memory.far_props),
                 mib(numbers.prop_kinds)
             );
         }
@@ -669,6 +675,10 @@ mod tests {
                 draw_calls: 7,
                 triangles: 6_000,
             },
+            far_props: KindCounts {
+                draw_calls: 3,
+                triangles: 900,
+            },
             ..DrawCounts::default()
         };
         StressReport {
@@ -698,6 +708,7 @@ mod tests {
                     counts,
                     memory: MemoryUsage {
                         textures: 1 << 20,
+                        far_props: 2 << 20,
                         ..MemoryUsage::default()
                     },
                     prop_kinds: 1 << 19,
@@ -737,8 +748,8 @@ mod tests {
             "120 warm-up, 300 measured",
             "| densest spot, nearest zoom | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 | 6.00 |",
             "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a |",
-            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 0 / 0 | 0 / 0 | 19 / 46000 |",
-            "| densest spot, nearest zoom | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.5 |",
+            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 3 / 900 | 0 / 0 | 0 / 0 | 22 / 46900 |",
+            "| densest spot, nearest zoom | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 | 0.5 |",
             "| densest spot, nearest zoom | -640.0, 384.0 | 1.0, 2.0, 3.0 | 0.000, 0.000, -1.000 |",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in\n{text}");

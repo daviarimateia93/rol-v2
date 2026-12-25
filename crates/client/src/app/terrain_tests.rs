@@ -180,19 +180,30 @@ fn every_terrain_test_case_has_enough_single_layer_samples() {
     );
 }
 
+/// What the props of a view draw: the near path's selection, its triangles and draws, and
+/// the far props' (milestone 10).
+struct Seen {
+    stats: crate::scene::props::PropStats,
+    triangles: u32,
+    draws: usize,
+    far_props: u32,
+    far_triangles: u32,
+    far_draws: usize,
+}
+
 /// The props of the ring around `center` as the game streams them (the real loader threads,
-/// the cooked files), seen from `viewpoint`: what they draw (props, triangles, draw calls).
-fn props_seen_from(
-    viewpoint: &crate::render::Viewpoint,
-    center: glam::Vec2,
-) -> (crate::scene::props::PropStats, u32, usize) {
+/// the cooked files), and the region's far props, seen from `viewpoint` as the session
+/// selects them: what they draw.
+fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> Seen {
     use std::sync::Arc;
 
+    use super::far_props::{read_far_props, region_index, register_far_props};
     use super::props::{CookedFiles, load_prop_kind};
     use super::streaming::{CookedCells, Streamer, StreamingSettings, ThreadedLoader};
     use crate::render::Registry;
     use crate::render::terrain::LayerArray;
     use crate::scene::batch::MeshBatchBuilder;
+    use crate::scene::far_props::FarSelection;
     use crate::scene::props::{PropCell, PropView, pixels_per_meter, select_props};
 
     super::props::tests::cooked_props();
@@ -219,28 +230,56 @@ fn props_seen_from(
         layers,
     )
     .with_prop_kinds(kinds);
-    let mut ground = LoadedCells::new(manifest.grid());
+    let far = read_far_props(&cooked_root(), REGION, &manifest).expect("the far props");
+    let far_kinds = register_far_props(&far, &manifest, &mut registry);
+    for kind in &far_kinds {
+        streamer.hold_prop_kind(kind.kind);
+    }
+    let grid = manifest.grid();
+    let mut ground = LoadedCells::new(grid);
     streamer.load_ring_now(center, &mut ground, &mut registry);
     let mut batch = MeshBatchBuilder::default();
     let frustum = Frustum::of_view(viewpoint, 16.0 / 9.0);
+    let view = PropView {
+        frustum: &frustum,
+        eye: viewpoint.eye,
+        pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
+    };
+    let index_of = |corner: glam::Vec2| {
+        let middle = corner + glam::Vec2::splat(grid.cell_size / 2.0);
+        region_index(&grid, grid.cell_of(middle.x, middle.y)?)
+    };
+    let mut handed = Vec::new();
     let stats = select_props(
-        streamer.cell_props().map(|cell| PropCell {
-            index: 0,
-            corner: cell.corner,
-            props: &cell.placements,
-            bounds: cell.bounds,
+        streamer.cell_props().filter_map(|cell| {
+            Some(PropCell {
+                index: index_of(cell.corner)?,
+                corner: cell.corner,
+                props: &cell.placements,
+                bounds: cell.bounds,
+            })
         }),
         |kind| streamer.prop_kind(kind),
-        &PropView {
-            frustum: &frustum,
-            eye: viewpoint.eye,
-            pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
-        },
+        &view,
         false,
         &mut batch,
-        &mut Vec::new(),
+        &mut handed,
     );
     batch.finish();
+    let near_drawn: std::collections::BTreeSet<usize> = streamer
+        .cell_props()
+        .filter(|cell| cell.bounds.is_some())
+        .filter_map(|cell| index_of(cell.corner))
+        .collect();
+    let mut selection = FarSelection::default();
+    let far_stats = selection.select(
+        &far_kinds,
+        |kind| streamer.prop_kind(kind),
+        |cell| near_drawn.contains(&cell),
+        &handed,
+        &view,
+        false,
+    );
     // each mesh's parts, to count the triangles the draws draw
     let parts: BTreeMap<crate::render::MeshId, Vec<std::ops::Range<u32>>> = (0..names.len() as u16)
         .filter_map(|kind| {
@@ -255,25 +294,44 @@ fn props_seen_from(
             Some((drawn.mesh, products.mesh.parts))
         })
         .collect();
-    let triangles = batch
-        .batch()
-        .draws
-        .iter()
-        .map(|draw| {
-            let part = &parts[&draw.mesh][draw.part as usize];
-            (part.end - part.start) / 3 * (draw.instances.end - draw.instances.start)
-        })
-        .sum();
-    (stats, triangles, batch.batch().draws.len())
+    let triangles_of =
+        |mesh: crate::render::MeshId, part: u32, instances: &std::ops::Range<u32>| {
+            let part = &parts[&mesh][part as usize];
+            (part.end - part.start) / 3 * (instances.end - instances.start)
+        };
+    let frame = selection.frame();
+    Seen {
+        stats,
+        triangles: batch
+            .batch()
+            .draws
+            .iter()
+            .map(|draw| triangles_of(draw.mesh, draw.part, &draw.instances))
+            .sum(),
+        draws: batch.batch().draws.len(),
+        far_props: far_stats.drawn,
+        far_triangles: frame
+            .draws
+            .iter()
+            .map(|draw| triangles_of(draw.mesh, draw.part, &draw.instances))
+            .sum(),
+        far_draws: frame.draws.len(),
+    }
 }
 
 /// The props' budgets (milestone 9, kept by milestone 10): the triangles and draw calls the
 /// props of the loaded cells may draw in one view.
 const PROP_TRIANGLE_BUDGET: u32 = 300_000;
 const PROP_DRAW_BUDGET: usize = 50;
+/// The far props' budgets (milestone 10): the triangles and draw calls the far props may draw
+/// in one view. Measured: the summit draws the most, 7 787 far props in 482 532 triangles
+/// and 10 draws (one per kind, level and submesh, not one per cell); the overview 3 513 in
+/// 234 692 and 8. Milestone 11's impostors bring the trees' share down.
+const FAR_TRIANGLE_BUDGET: u32 = 600_000;
+const FAR_DRAW_BUDGET: usize = 20;
 
 /// `[check: prop budget test]`: the props drawn from the spawn's character view stay under
-/// the budgets, with every kind loaded. So do they from the overview (515 584 triangles at
+/// the budgets, with every kind loaded; so do the far props (milestone 10). So do they from the overview (515 584 triangles at
 /// level 0 alone: the levels of detail bring them under) and from every view of the stress
 /// scene (milestone 10: the densest spot at both zooms, the summit), found from the cooked
 /// region as `cargo xtask stress` finds them.
@@ -289,6 +347,7 @@ fn the_props_draw_under_the_budget_in_the_test_and_stress_views() {
         view.configure(&mut cameras);
         views.push((view.name.to_owned(), view.start, cameras));
     }
+    let mut over = Vec::new();
     for (name, start, mut cameras) in views {
         let (ground, _, _) = ring_around(start);
         let character = Character::spawn_at(&ground, start).expect("ground at the start");
@@ -303,15 +362,24 @@ fn the_props_draw_under_the_budget_in_the_test_and_stress_views() {
             ];
         }
         for (which, viewpoint) in viewpoints {
-            let (stats, triangles, draws) = props_seen_from(&viewpoint, start);
-            assert!(stats.drawn() > 0, "no prop in the {name}{which} view");
+            let seen = props_seen_from(&viewpoint, start);
+            assert!(seen.stats.drawn() > 0, "no prop in the {name}{which} view");
             assert!(
-                triangles < PROP_TRIANGLE_BUDGET && draws < PROP_DRAW_BUDGET,
-                "{name}{which}: {} props draw {triangles} triangles in {draws} draws",
-                stats.drawn()
+                seen.triangles < PROP_TRIANGLE_BUDGET && seen.draws < PROP_DRAW_BUDGET,
+                "{name}{which}: {} props draw {} triangles in {} draws",
+                seen.stats.drawn(),
+                seen.triangles,
+                seen.draws
             );
+            if seen.far_triangles >= FAR_TRIANGLE_BUDGET || seen.far_draws >= FAR_DRAW_BUDGET {
+                over.push(format!(
+                    "{name}{which}: {} far props draw {} triangles in {} draws",
+                    seen.far_props, seen.far_triangles, seen.far_draws
+                ));
+            }
         }
     }
+    assert!(over.is_empty(), "{over:#?}");
 }
 
 /// The scatter keeps props other than rocks off ground the character cannot walk on: its

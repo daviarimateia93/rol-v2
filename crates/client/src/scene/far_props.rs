@@ -539,6 +539,50 @@ mod tests {
         assert_eq!(selection.frame().draws, first.as_slice());
     }
 
+    /// `[check: tint and overlay text tests]`: with `L` the far props carry their own tint,
+    /// none of the levels'; without it none. With no kinds (`--no-props`) nothing is drawn.
+    #[test]
+    fn the_far_props_tint_is_their_own_and_no_kinds_draw_nothing() {
+        use crate::render::terrain::{LOD_TINTS, lod_tint};
+
+        let (far, _) = far_kind(3, 1);
+        let (frustum, eye) = view(&eye());
+        let drawn = kind();
+        let view = PropView {
+            frustum: &frustum,
+            eye,
+            pixels_per_meter: pixels_per_meter(FRAC_PI_4),
+        };
+        let mut selection = FarSelection::default();
+        let draw = |selection: &mut FarSelection, tint| {
+            selection.select(
+                std::slice::from_ref(&far),
+                |k| (k == 0).then_some((&drawn, REACH)),
+                |_| false,
+                &[],
+                &view,
+                tint,
+            );
+            selection.frame().draws.to_vec()
+        };
+        let tinted = draw(&mut selection, true);
+        assert!(!tinted.is_empty());
+        assert!(
+            tinted
+                .iter()
+                .all(|draw| draw.tint == FAR_TINT.extend(LOD_TINT_AMOUNT))
+        );
+        assert!((0..LOD_TINTS.len()).all(|level| lod_tint(level as f32) != FAR_TINT));
+        assert!(
+            draw(&mut selection, false)
+                .iter()
+                .all(|draw| draw.tint == Vec4::ZERO)
+        );
+        let stats = selection.select(&[], |_| None, |_| false, &[], &view, false);
+        assert_eq!(stats, FarStats::default());
+        assert!(selection.frame().draws.is_empty() && selection.frame().instance_count == 0);
+    }
+
     /// The box of a cell's far props holds every prop's bounding sphere, whatever its turn.
     #[test]
     fn a_cells_box_holds_its_props_spheres() {

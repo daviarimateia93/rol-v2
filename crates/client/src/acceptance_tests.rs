@@ -84,6 +84,8 @@ fn plain(view: ViewMode) -> Setup {
         fog: None,
         prop: None,
         props: true,
+        start: None,
+        camera: None,
     }
 }
 
@@ -1192,6 +1194,8 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         fog: None,
         prop: None,
         props: true,
+        start: None,
+        camera: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -2123,6 +2127,7 @@ fn acceptance_prop_levels_switch_unnoticed() {
                 kind: "tree",
                 model: Mat4::from_translation(at),
                 level: forced,
+                fade: 1.0,
             })))
         };
         let (fine, coarse) = (capture(level as u32), capture(level as u32 + 1));
@@ -2474,6 +2479,7 @@ fn acceptance_props_show_their_textures() {
         kind: "tree",
         model: Mat4::from_translation(axis - Vec3::Y * HEIGHT),
         level: 0,
+        fade: 1.0,
     })));
     // face k lies between the trunk's directions k and k + 1, from +z towards +x
     let normal = |k: u32| {
@@ -2544,5 +2550,336 @@ fn acceptance_props_show_their_textures() {
     assert!(
         light.y > 2.0 * dark.y && light.x > 2.0 * dark.x,
         "the light band {light} is not clearly brighter than the dark one {dark}"
+    );
+}
+
+/// Every prop material's range of colors (milestone 10): from its texels' darkest under the
+/// ground's ambient light to their brightest fully lit, for a prop at most as far as `point`
+/// from `eye` (a nearer prop in front of it shows less fog): from unfogged to fogged there.
+fn prop_color_ranges(capture: &Capture, point: Vec3, eye: Vec3) -> Vec<(Vec3, Vec3)> {
+    use crate::app::props::{CookedFiles, load_prop_kind};
+
+    let lighting = capture.scene.lighting;
+    let mut ranges = Vec::new();
+    for kind in ["tree", "rock", "bush"] {
+        let products = load_prop_kind(
+            &CookedFiles {
+                root: cooked_root(),
+            },
+            kind,
+        )
+        .expect("the kind loads");
+        for (_, material) in &products.materials {
+            let (_, low, high) = material_colors(material);
+            let fog = |color: Vec3| {
+                fogged(
+                    color,
+                    point,
+                    eye,
+                    &capture.scene.sky,
+                    &capture.scene.fog,
+                    lighting.direction_to_sun,
+                )
+            };
+            let (dark, bright) = (
+                low * lighting.ambient_ground,
+                high * (lighting.ambient_sky + lighting.sun_color),
+            );
+            ranges.push((
+                dark.min(fog(dark)).min(bright).min(fog(bright)),
+                dark.max(fog(dark)).max(bright).max(fog(bright)),
+            ));
+        }
+    }
+    ranges
+}
+
+/// `[accept: acceptance_props_reach_beyond_the_ring]` (milestone 10): from the stress scene's
+/// summit, looking across the region, the pixels of the trees of cells beyond the ring
+/// (their cells never loaded), closer than where they fade, covered by a prop (they and
+/// their neighbors differ from the capture without props), show a prop's colors (its
+/// texels' range, lit, fogged at most as much as at the tree: a nearer prop may hide it),
+/// not the terrain's: the far props draw them.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_props_reach_beyond_the_ring() {
+    use crate::app::far_props::read_far_props;
+    use crate::app::streaming::RING;
+    use crate::app::stress::stress_views;
+    use crate::scene::OrbitCamera;
+    use crate::scene::camera::CHASE_MAX_DISTANCE;
+    use rol_world::CellCoord;
+
+    let manifest = cooked_test_region();
+    let summit = stress_views(&cooked_root()).expect("the stress views")[2];
+    let setup = |props| Setup {
+        start: Some(summit.start),
+        camera: Some(OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: summit.yaw,
+            pitch: summit.pitch,
+            distance: summit.distance,
+            max_distance: CHASE_MAX_DISTANCE,
+        }),
+        props,
+        ..plain(ViewMode::Character)
+    };
+    let (with, bare) = (capture_setup(setup(true)), capture_setup(setup(false)));
+    let eye = with.camera.eye();
+    let far = read_far_props(&cooked_root(), REGION, manifest).expect("the far props");
+    let tree = manifest
+        .prop_kinds
+        .iter()
+        .position(|kind| kind.name == "tree")
+        .expect("trees") as u16;
+    let fade_start = manifest.prop_kinds[usize::from(tree)]
+        .far_distance
+        .expect("trees reach far")
+        * 0.9;
+    let grid = manifest.grid();
+    let (mut checked, mut wrong) = (0, Vec::new());
+    for cell in &far.cells {
+        let coord = CellCoord::new(cell.x, cell.z);
+        // beyond the ring: never loaded from the summit
+        if grid.distance_to(summit.start, coord) <= RING.unload_radius {
+            continue;
+        }
+        let corner = grid.corner(coord);
+        for prop in cell.props.iter().filter(|prop| prop.kind == tree) {
+            // the crown's middle
+            let point = Vec3::new(
+                corner.x + prop.position[0],
+                prop.position[1] + 3.6 * prop.scale,
+                corner.y + prop.position[2],
+            );
+            if point.distance(eye) > fade_start {
+                continue;
+            }
+            let Some(pixel) = with.project(point) else {
+                continue;
+            };
+            let pixel = pixel.floor() + 0.5;
+            if with.under_text(pixel) {
+                continue;
+            }
+            let covered = [-1.0, 0.0, 1.0].iter().all(|&dx| {
+                [-1.0, 0.0, 1.0].iter().all(|&dy| {
+                    let around = pixel + Vec2::new(dx, dy);
+                    with.color_at(around).distance(bare.color_at(around)) > 0.02
+                })
+            });
+            if !covered {
+                continue;
+            }
+            checked += 1;
+            let color = with.color_at(pixel);
+            let tolerance = Vec3::splat(0.02);
+            let a_prop = prop_color_ranges(&with, point, eye)
+                .iter()
+                .any(|&(dark, bright)| {
+                    color.cmpge(dark.min(bright) - tolerance).all()
+                        && color.cmple(dark.max(bright) + tolerance).all()
+                });
+            if !a_prop {
+                wrong.push(format!(
+                    "a tree {:.0} m away at {pixel} shows {color}, no prop's colors",
+                    point.distance(eye)
+                ));
+            }
+        }
+    }
+    assert!(checked >= 10, "only {checked} far trees checked");
+    assert!(
+        wrong.is_empty(),
+        "{} of {checked}: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// `[accept: acceptance_trees_do_not_pop_at_the_ring_edge]` (milestone 10): the same camera
+/// looks at a tree about 520 m away, its cell loaded (the character at the camera: the
+/// near path draws it, at its own level) and then unloaded (the character 2 km away: the far
+/// props draw it, at its cell's level). The tree covers nearly the same pixels (its
+/// pixels, where each capture differs from the same capture without props, overlap by at
+/// least 70%) and its common pixels differ on average by under a level switch's error.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_trees_do_not_pop_at_the_ring_edge() {
+    use crate::app::far_props::read_far_props;
+    use crate::app::streaming::RING;
+    use crate::scene::OrbitCamera;
+    use crate::scene::character::SPAWN;
+    use rol_world::CellCoord;
+
+    let manifest = cooked_test_region();
+    let far = read_far_props(&cooked_root(), REGION, manifest).expect("the far props");
+    let tree = manifest
+        .prop_kinds
+        .iter()
+        .position(|kind| kind.name == "tree")
+        .expect("trees") as u16;
+    let grid = manifest.grid();
+    // a tree 500 to 540 m from the spawn whose cell the spawn's ring loads, the first found
+    let (crown, cell) = far
+        .cells
+        .iter()
+        .flat_map(|cell| {
+            let coord = CellCoord::new(cell.x, cell.z);
+            let corner = grid.corner(coord);
+            cell.props
+                .iter()
+                .filter(|prop| prop.kind == tree)
+                .map(move |prop| {
+                    let crown = Vec3::new(
+                        corner.x + prop.position[0],
+                        prop.position[1] + 3.0 * prop.scale,
+                        corner.y + prop.position[2],
+                    );
+                    (crown, coord)
+                })
+        })
+        .find(|&(crown, coord)| {
+            let away = Vec2::new(crown.x, crown.z).distance(SPAWN);
+            (500.0..540.0).contains(&away)
+                && grid.distance_to(SPAWN, coord) <= RING.load_radius - 20.0
+        })
+        .expect("a tree at the ring's edge");
+    // looking at it from above the spawn, a little down
+    let towards_spawn = (SPAWN - Vec2::new(crown.x, crown.z)).normalize();
+    let distance = Vec2::new(crown.x, crown.z).distance(SPAWN);
+    let camera = OrbitCamera {
+        target: crown,
+        yaw: towards_spawn.x.atan2(towards_spawn.y),
+        pitch: 0.04,
+        distance,
+        max_distance: 1000.0,
+    };
+    let setup = |start, props| Setup {
+        start: Some(start),
+        camera: Some(camera),
+        props,
+        ..plain(ViewMode::Main)
+    };
+    // the character 2 km away on the other side: the tree's cell unloaded
+    let away = SPAWN - towards_spawn * 2000.0;
+    assert!(grid.distance_to(away, cell) > RING.unload_radius);
+    let loaded = (
+        capture_setup(setup(SPAWN, true)),
+        capture_setup(setup(SPAWN, false)),
+    );
+    let unloaded = (
+        capture_setup(setup(away, true)),
+        capture_setup(setup(away, false)),
+    );
+    let center = loaded.0.project(crown).expect("the tree in view");
+    assert!(!loaded.0.under_text(center), "{center}");
+    let tree_pixels = |(with, bare): &(Capture, Capture)| {
+        let mut pixels = std::collections::BTreeSet::new();
+        for dy in -24..=24 {
+            for dx in -16..=16 {
+                let pixel = center + Vec2::new(dx as f32, dy as f32);
+                if let Some((x, y)) = with.pixel_at(pixel)
+                    && with.color(x, y).distance(bare.color(x, y)) > 0.03
+                {
+                    pixels.insert((x, y));
+                }
+            }
+        }
+        pixels
+    };
+    let (near, far_drawn) = (tree_pixels(&loaded), tree_pixels(&unloaded));
+    assert!(near.len() >= 15, "the tree covers {} pixels", near.len());
+    let common: Vec<_> = near.intersection(&far_drawn).copied().collect();
+    let union = near.union(&far_drawn).count();
+    assert!(
+        common.len() as f32 >= 0.7 * union as f32,
+        "near {} pixels, far {}, in common {}",
+        near.len(),
+        far_drawn.len(),
+        common.len()
+    );
+    let difference: f32 = common
+        .iter()
+        .map(|&(x, y)| loaded.0.color(x, y).distance(unloaded.0.color(x, y)))
+        .sum::<f32>()
+        / common.len() as f32;
+    assert!(
+        difference < 0.05,
+        "the tree's pixels differ by {difference} on average"
+    );
+}
+
+/// `[accept: acceptance_far_props_fade_at_their_end]` (milestone 10, D16 (b)): a bush drawn
+/// alone covering all, half and none of each pixel (its fade at the start, the middle and the
+/// end of its band): over the pixels it fully covers, the half one shows the average of the
+/// whole bush and the background (half of each pixel's samples, complementary over a 2 x 2
+/// block), and the faded-out one shows only the background.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_far_props_fade_at_their_end() {
+    use crate::app::capture::FixedProp;
+
+    let setup = |prop| Setup {
+        pitch: Some(0.0),
+        props: false,
+        prop,
+        ..plain(ViewMode::Character)
+    };
+    let bare = capture_setup(setup(None));
+    let viewpoint = bare.camera.viewpoint();
+    let ray = viewpoint.ray_through_pixel(Vec2::new(900.0, 480.0), bare.image_size());
+    let at = viewpoint.eye + ray * 4.0 - Vec3::Y * 0.4;
+    let bush = |fade| {
+        capture_setup(setup(Some(FixedProp {
+            kind: "bush",
+            model: Mat4::from_translation(at),
+            level: 0,
+            fade,
+        })))
+    };
+    let (whole, half, none) = (bush(1.0), bush(0.5), bush(0.0));
+    let center = whole.project(at + Vec3::Y * 0.35).expect("in view");
+    let (mut covered, mut wrong) = (0, Vec::new());
+    for dy in -30..=30 {
+        for dx in -40..=40 {
+            let pixel = center + Vec2::new(dx as f32, dy as f32);
+            let Some((x, y)) = whole.pixel_at(pixel) else {
+                continue;
+            };
+            if whole.under_text(pixel) {
+                continue;
+            }
+            // the fade shows nothing of it
+            let gone = none.color(x, y).distance(bare.color(x, y));
+            if gone > 0.01 {
+                wrong.push(format!(
+                    "{x}, {y}: faded out, still {gone} from the background"
+                ));
+            }
+            // fully covered: it and its neighbors differ from the background
+            let full = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .all(|&(ox, oy)| {
+                    let (nx, ny) = ((x as i32 + ox) as u32, (y as i32 + oy) as u32);
+                    whole.color(nx, ny).distance(bare.color(nx, ny)) > 0.05
+                });
+            if !full {
+                continue;
+            }
+            covered += 1;
+            let expected = (whole.color(x, y) + bare.color(x, y)) / 2.0;
+            let found = half.color(x, y);
+            if found.distance(expected) > 0.03 {
+                wrong.push(format!("{x}, {y}: half faded {found}, not {expected}"));
+            }
+        }
+    }
+    assert!(covered >= 200, "only {covered} pixels covered by the bush");
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
     );
 }

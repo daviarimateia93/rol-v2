@@ -117,7 +117,7 @@ pub struct Session {
     far_stats: FarStats,
     /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
     /// milestone 9, scope item 11): the kind, where, at which level.
-    fixed_props: Vec<(PropKindDrawn, Mat4, u32)>,
+    fixed_props: Vec<(PropKindDrawn, Mat4, u32, f32)>,
     /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
     /// outside the window and in captures.
     pub cursor: Option<Vec2>,
@@ -332,14 +332,16 @@ impl Session {
         self.text.glyph_bounds()
     }
 
-    /// Draws prop kind `kind` alone at `model`, at `level`, from the next frame: its cooked
-    /// files read and registered now (blocking: only before the first frame, in captures).
+    /// Draws prop kind `kind` alone at `model`, at `level`, covering `fade` of each pixel,
+    /// from the next frame: its cooked files read and registered now (blocking: only before
+    /// the first frame, in captures).
     pub fn show_prop(
         &mut self,
         context: &GpuContext,
         kind: &str,
         model: Mat4,
         level: u32,
+        fade: f32,
     ) -> Result<(), String> {
         let source = super::props::CookedFiles {
             root: cooked_root(),
@@ -360,7 +362,7 @@ impl Session {
                 }),
             )
         });
-        self.fixed_props.push((drawn, model, level));
+        self.fixed_props.push((drawn, model, level, fade));
         Ok(())
     }
 
@@ -541,8 +543,8 @@ impl Session {
             self.meshes.push_instance(object);
         }
         self.meshes.push_instance(&self.scene.character.instance());
-        for (kind, model, level) in &self.fixed_props {
-            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO, 1.0);
+        for (kind, model, level, fade) in &self.fixed_props {
+            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO, *fade);
         }
         // the props of the loaded cells: culled, each at its level of detail (milestone 9),
         // those beyond their near distance handed over to the far props (milestone 10)

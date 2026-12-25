@@ -72,14 +72,21 @@ pub struct Setup {
     /// `false` leaves the region's props out (`--no-props`, milestone 9): the tests that
     /// check the bare terrain.
     pub props: bool,
+    /// Where the character starts (x, z), if not at the spawn point (milestone 10: the far
+    /// props' tests look from a summit, and stream a cell in and out).
+    pub start: Option<Vec2>,
+    /// The active view's camera from frame 0, instead of its default (milestone 10).
+    pub camera: Option<OrbitCamera>,
 }
 
-/// A prop of kind `kind` drawn at `model`, at level `level`.
+/// A prop of kind `kind` drawn at `model`, at level `level`, covering `fade` of each pixel
+/// (milestone 10: 1, or less to see it fade).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedProp {
     pub kind: &'static str,
     pub model: Mat4,
     pub level: u32,
+    pub fade: f32,
 }
 
 /// Renders frames `0..frames` of `view` at `width` x `height` and returns the last.
@@ -106,6 +113,8 @@ pub fn render_frames(
             fog: None,
             prop: None,
             props: true,
+            start: None,
+            camera: None,
         },
     )
 }
@@ -118,12 +127,13 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     super::cooked::tests::cooked_everything();
     let context = GpuContext::headless()?;
     let target = OffscreenTarget::new(&context, width, height);
-    let mut session = Session::new(
+    let mut session = Session::new_at(
         &context,
         OffscreenTarget::FORMAT,
         width,
         height,
         CAPTURE_TEXT_SCALE,
+        setup.start.unwrap_or(crate::scene::character::SPAWN),
     )?;
     session.cameras.view = setup.view;
     session.mipmaps = setup.mipmaps;
@@ -143,6 +153,18 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         };
         orbit.pitch = pitch;
     }
+    if let Some(camera) = setup.camera {
+        let cameras = &mut session.cameras;
+        match setup.view {
+            ViewMode::Character => {
+                cameras.character.orbit = camera;
+                cameras.character.wanted_distance = camera.distance;
+            }
+            ViewMode::Main => cameras.main = camera,
+            ViewMode::Overview => cameras.overview = camera,
+            ViewMode::Far => cameras.far = camera,
+        }
+    }
     if let Some(sky) = setup.sky {
         session.scene.sky = sky;
     }
@@ -150,7 +172,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         session.scene.fog = fog;
     }
     if let Some(prop) = &setup.prop {
-        session.show_prop(&context, prop.kind, prop.model, prop.level)?;
+        session.show_prop(&context, prop.kind, prop.model, prop.level, prop.fade)?;
     }
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
@@ -199,6 +221,8 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         fog: None,
         prop: None,
         props: options.props,
+        start: None,
+        camera: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,
