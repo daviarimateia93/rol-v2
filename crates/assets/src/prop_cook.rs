@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use rol_cooked::keys::{PROPS, prop_material_key, prop_mesh_key, prop_source_key, resolve};
+use rol_cooked::keys::{PROPS, prop_material_key, prop_mesh_key, resolve};
 use rol_cooked::{CookedMaterial, CookedMesh, MeshLevel};
 
 use super::cook::{CookError, write_atomically};
@@ -20,6 +20,12 @@ use super::stable_hash::StableHasher;
 /// The props cooker's version: part of every cooked prop's stamp. Raise it whenever what it
 /// writes for the same source changes (2: the levels of detail, `super::simplify`).
 pub const PROP_COOKER_VERSION: u32 = 2;
+
+/// The key of a prop kind's source: `props/<kind>.glb` under the asset root (an authoring
+/// key: the client never reads sources, so it lives here, not in `rol-cooked`).
+pub fn prop_source_key(kind: &str) -> String {
+    format!("{PROPS}/{kind}.glb")
+}
 
 /// The prop kinds under `assets_root`: the stems of the `.glb` files in `props/`, sorted.
 pub fn prop_kinds(assets_root: &Path) -> Result<Vec<String>, CookError> {
@@ -121,6 +127,23 @@ fn stamp_of(path: &Path, offset: usize) -> Option<u64> {
 const MESH_STAMP_OFFSET: usize = 24;
 const MATERIAL_STAMP_OFFSET: usize = 12;
 
+/// Whether a cooked prop is current: its mesh and every material it names carry `stamp`.
+fn is_current(cooked_root: &Path, mesh_path: &Path, stamp: u64) -> bool {
+    if stamp_of(mesh_path, MESH_STAMP_OFFSET) != Some(stamp) {
+        return false;
+    }
+    let Some(mesh) = std::fs::read(mesh_path)
+        .ok()
+        .and_then(|bytes| CookedMesh::decode(&bytes).ok())
+    else {
+        return false;
+    };
+    mesh.submeshes.iter().all(|key| {
+        resolve(cooked_root, key)
+            .is_ok_and(|path| stamp_of(&path, MATERIAL_STAMP_OFFSET) == Some(stamp))
+    })
+}
+
 /// Cooks every prop kind under `assets_root` into `cooked_root` whose files are missing or
 /// stale (`force`: all of them). Returns the kinds and how many were cooked.
 pub fn cook_props(
@@ -147,19 +170,19 @@ pub fn cook_props(
         let mesh_key = prop_mesh_key(kind);
         let mesh_path = resolve(cooked_root, &mesh_key)
             .map_err(|e| error("prop mesh", &mesh_key, None, e.to_string()))?;
+        // current: the mesh and every material it names carry the source's stamp. Checked
+        // before importing, so an up-to-date prop costs no simplification
+        if !force && is_current(cooked_root, &mesh_path, stamp) {
+            continue;
+        }
         let imported = import_glb(&source, &source_key)
             .map_err(|e| error("prop", &source_key, Some(&source_path), e.reason))?;
         let (mesh, materials) = cooked_prop(kind, &imported, stamp);
-        let mut stale = force || stamp_of(&mesh_path, MESH_STAMP_OFFSET) != Some(stamp);
         let mut material_paths = Vec::new();
         for (key, material) in materials {
             let path = resolve(cooked_root, &key)
                 .map_err(|e| error("prop material", &key, None, e.to_string()))?;
-            stale |= stamp_of(&path, MATERIAL_STAMP_OFFSET) != Some(stamp);
             material_paths.push((key, path, material));
-        }
-        if !stale {
-            continue;
         }
         for (key, path, material) in material_paths {
             write_atomically(&path, &material.encode())

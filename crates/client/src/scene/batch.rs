@@ -4,24 +4,27 @@
 //! over a contiguous range of placements. Plain data, rebuilt every frame in the same
 //! memory (no allocation once warmed up, docs/CONVENTIONS.md, section 9).
 //!
-//! The order is deterministic: by the key, then in the order the copies were pushed (a
-//! stable sort), so the same frame always gives the same draws.
+//! The order is deterministic: by the key, then in the order the copies were pushed (the
+//! push index is part of the sort key, so an unstable sort, which sorts in place without
+//! scratch memory, gives the same order as a stable one), so the same frame always gives the
+//! same draws.
 
 use glam::{Mat4, Vec4};
 
 use crate::render::{MaterialId, MeshBatch, MeshDraw, MeshId, MeshInstance, MeshPlacement};
 
-/// One copy waiting to be grouped.
+/// One copy waiting to be grouped: its group, the order it was pushed in and its placement.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Copy {
+struct BatchEntry {
     key: (MeshId, u32, MaterialId),
+    index: u32,
     placement: MeshPlacement,
 }
 
 /// Collects a frame's copies of meshes and groups them into draws.
 #[derive(Debug, Default)]
 pub struct MeshBatchBuilder {
-    copies: Vec<Copy>,
+    copies: Vec<BatchEntry>,
     placements: Vec<MeshPlacement>,
     draws: Vec<MeshDraw>,
 }
@@ -37,8 +40,10 @@ impl MeshBatchBuilder {
     /// One copy of part `part` of `mesh`, with `material`, placed by `model` (world space),
     /// with a debug tint (`tint.w` 0 for none).
     pub fn push(&mut self, mesh: MeshId, part: u32, material: MaterialId, model: Mat4, tint: Vec4) {
-        self.copies.push(Copy {
+        let index = self.copies.len() as u32;
+        self.copies.push(BatchEntry {
             key: (mesh, part, material),
+            index,
             placement: MeshPlacement { model, tint },
         });
     }
@@ -56,8 +61,10 @@ impl MeshBatchBuilder {
 
     /// Groups the copies pushed since [`Self::clear`] into draws.
     pub fn finish(&mut self) {
-        // stable: copies of the same group keep the order they were pushed in
-        self.copies.sort_by_key(|copy| copy.key);
+        // in place, no scratch memory (a stable sort allocates above a few dozen entries);
+        // the push index keeps a group's copies in the order they were pushed
+        self.copies
+            .sort_unstable_by_key(|copy| (copy.key, copy.index));
         self.placements.clear();
         self.draws.clear();
         for copy in &self.copies {

@@ -1828,9 +1828,6 @@ dependencies = [
 [[package]]
 name = "rol-cooked"
 version = "0.1.0"
-dependencies = [
- "rol-world",
-]
 
 [[package]]
 name = "rol-protocol"

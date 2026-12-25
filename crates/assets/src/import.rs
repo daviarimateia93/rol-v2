@@ -7,7 +7,8 @@
 //! material's base color factor and `KHR_texture_transform` scale. Primitives sharing a
 //! material become one **submesh** (D18 (a)), in the order their materials first appear.
 //!
-//! What the game does not use yet is **skipped with a line in the log** (textures and images
+//! What the game does not use yet is **skipped with a line in the log** (naming the
+//! animation, material or mesh) (textures and images
 //! until milestone 10's cooked textures, other UV sets, vertex colors, skins, animations,
 //! cameras, metallic-roughness, normal, occlusion and emissive textures, `alphaMode` and
 //! `doubleSided`); what it cannot read is **refused** with an error naming the file: a
@@ -244,8 +245,11 @@ fn read_material(material: &gltf::Material) -> ImportedMaterial {
 /// What the game does not use yet in a document, as lines for the log.
 pub fn skipped(document: &gltf::Document) -> Vec<String> {
     let mut skipped = Vec::new();
+    for animation in document.animations() {
+        let name = animation.name().unwrap_or("unnamed");
+        skipped.push(format!("animation {name:?}"));
+    }
     for (what, count) in [
-        ("animations", document.animations().count()),
         ("skins", document.skins().count()),
         ("cameras", document.cameras().count()),
         ("images", document.images().count()),
@@ -485,13 +489,40 @@ mod tests {
                 );
             },
         );
+        // a base color texture (its image outside the file: never read)
+        let bytes = with_json(&bytes, |root| {
+            root.images.push(json::Image {
+                buffer_view: None,
+                mime_type: None,
+                name: None,
+                uri: Some("bark.png".to_owned()),
+                extensions: None,
+                extras: Default::default(),
+            });
+            root.textures.push(json::Texture {
+                name: None,
+                sampler: None,
+                source: json::Index::new(0),
+                extensions: None,
+                extras: Default::default(),
+            });
+            root.materials[1].pbr_metallic_roughness.base_color_texture =
+                Some(json::texture::Info {
+                    index: json::Index::new(0),
+                    tex_coord: 0,
+                    extensions: None,
+                    extras: Default::default(),
+                });
+        });
         let gltf = gltf::Gltf::from_slice(&bytes).expect("valid");
         let skipped = skipped(&gltf.document);
         assert_eq!(
             skipped,
             [
+                "1 images",
                 "material \"Bark Brown\"'s alpha mode (drawn opaque)",
                 "material \"Bark Brown\"'s double-sidedness (drawn single-sided)",
+                "material \"leaves\"'s base color texture",
                 "mesh \"thing\"'s UV set 1",
             ]
         );

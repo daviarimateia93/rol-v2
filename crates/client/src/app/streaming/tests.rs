@@ -73,6 +73,8 @@ struct ManualLoader {
     props_pending: Vec<u16>,
     props_arrived: VecDeque<Finished<u16, PropResult>>,
     props_failing: BTreeSet<u16>,
+    /// Cells whose ground arrives at another cell's place (its insert fails).
+    misplaced: BTreeSet<CellCoord>,
 }
 
 impl ManualLoader {
@@ -93,7 +95,11 @@ impl ManualLoader {
                 reason: "not a cell file".to_owned(),
             }))
         } else {
-            let mut products = products(cell);
+            let mut products = if self.misplaced.contains(&cell) {
+                products(CellCoord::new(cell.x + 1, cell.z))
+            } else {
+                products(cell)
+            };
             for (index, &kind) in self.cell_kinds.get(&cell).into_iter().flatten().enumerate() {
                 products.props.push(Prop {
                     kind,
@@ -769,7 +775,18 @@ fn cells_share_a_kind_counted_once_each_and_free_it_with_the_last() {
     let (drawn, distance) = streamer.prop_kind(1).expect("ready");
     assert_eq!(distance, 100.0);
     let mesh = drawn.mesh;
-    assert!(streamer.cell_props().all(|cell| cell.bounds.is_some()));
+    // each cell's box holds every one of its props
+    for cell in streamer.cell_props() {
+        let (low, high) = cell.bounds.expect("its kinds are ready");
+        for prop in &cell.placements {
+            let (a, b) = crate::scene::props::prop_world_bounds(
+                crate::render::MeshData::cube().bounds(),
+                prop,
+                cell.corner,
+            );
+            assert!(a.cmpge(low).all() && b.cmple(high).all(), "{prop:?}");
+        }
+    }
     // the ring leaves both cells behind: the last release frees kind 1 in the prepare
     let far = Vec2::new(-30.0, -30.0);
     streamer.update(far, &mut ground);
@@ -899,4 +916,43 @@ fn kinds_are_registered_by_priority_under_the_cap_and_only_captures_wait() {
     frame(&mut capture, CENTER, &mut ground, &mut registry);
     assert!(capture.prop_kind(1).is_some());
     assert_eq!(capture.report().props.ready, 1);
+}
+
+/// The cells that never reach the ground give their kinds back: over the budget, and a
+/// ground that cannot be inserted (`streaming/mod.rs`'s two other exits).
+#[test]
+fn cells_over_the_budget_or_failing_to_insert_release_their_kinds() {
+    let budget = cell_bytes();
+    let wanted = TEST_RING.wanted(&GRID, CENTER);
+    let kinds: Vec<(CellCoord, Vec<u16>)> = wanted.iter().map(|&cell| (cell, vec![0])).collect();
+    let (mut streamer, mut ground, mut registry) = streamer_with_props(
+        StreamingSettings {
+            budget,
+            upload_cap: usize::MAX,
+            wait_for_loads: true,
+            ..settings()
+        },
+        &kinds,
+    );
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert_eq!(loaded(&streamer).len(), 1, "one cell fits");
+    // every arrived cell acquired kind 0; all but the loaded one gave it back
+    assert_eq!(streamer.prop_assets().count(0).map(|(n, _)| n), Some(1));
+    // a ground that cannot be inserted: the cell fails and gives its kind back
+    let (a, b) = (CellCoord::new(0, 0), CellCoord::new(-1, 0));
+    let (mut streamer, mut ground, mut registry) =
+        streamer_with_props(settings(), &[(a, vec![1]), (b, vec![1])]);
+    streamer.loader_mut().misplaced.insert(a);
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    streamer.loader_mut().deliver(a);
+    streamer.loader_mut().deliver(b);
+    // both acquired kind 1 on arrival (one load); the nearer, `a`, is placed in the same
+    // frame, fails, and gives it back
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert_eq!(streamer.loader_mut().props_submitted, [1]);
+    assert!(streamer.failed().any(|(cell, _)| cell == a));
+    assert_eq!(streamer.prop_assets().count(1).map(|(n, _)| n), Some(1));
+    frame(&mut streamer, CENTER, &mut ground, &mut registry);
+    assert!(loaded(&streamer).contains(&b));
+    assert_eq!(streamer.prop_assets().count(1).map(|(n, _)| n), Some(1));
 }

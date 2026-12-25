@@ -100,6 +100,13 @@ pub fn prop_table() -> Vec<PropKind> {
         .collect()
 }
 
+/// A position inside a square, 0 to 1, from 18 bits of a hash: in steps of 2^-18, so
+/// `square + jitter` is exact in an `f32` for every square of a cell (up to 32), and never
+/// rounds onto the next square's edge (24 bits could: `31 + (1 - 2^-24)` rounds to 32).
+fn jitter(h: u32) -> f32 {
+    (h >> 14) as f32 / (1 << 18) as f32
+}
+
 /// The chance that a square's candidate is each kind, from the splat weights under it: its
 /// density there times the square's area (in hectares).
 fn chances(weights: [f32; SPLAT_CHANNELS]) -> [f32; KINDS.len()] {
@@ -128,8 +135,8 @@ pub fn scatter_cell(cell: CellCoord, ground: &Heightmap, splat: &[u8]) -> Vec<Pr
             );
             let random = |k: u32| unit(hash(gx as u32, gz as u32, SEED + k));
             let local = Vec2::new(
-                (i as f32 + random(0)) * SQUARE,
-                (j as f32 + random(1)) * SQUARE,
+                (i as f32 + jitter(hash(gx as u32, gz as u32, SEED))) * SQUARE,
+                (j as f32 + jitter(hash(gx as u32, gz as u32, SEED + 1))) * SQUARE,
             );
             let world = corner + local;
             if world.length_squared() < EXCLUDED_RADIUS * EXCLUDED_RADIUS {
@@ -210,6 +217,17 @@ mod tests {
                 assert!((SCALES.0..=SCALES.1).contains(&prop.scale));
                 assert!((0.0..TAU).contains(&prop.yaw));
             }
+        }
+    }
+
+    /// The largest jitter keeps a candidate inside its square in every square of a cell.
+    #[test]
+    fn the_jitter_never_reaches_the_next_square() {
+        let largest = jitter(u32::MAX);
+        assert!(largest < 1.0);
+        for i in 0..SQUARES_PER_CELL {
+            let x = (i as f32 + largest) * SQUARE;
+            assert!(x < (i + 1) as f32 * SQUARE, "square {i}: {x}");
         }
     }
 

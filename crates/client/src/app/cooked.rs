@@ -94,13 +94,18 @@ pub fn read_cell(
     manifest: &RegionManifest,
     cell: CellCoord,
 ) -> Result<Cell, AssetLoadError> {
-    let key = cell_key(region, cell);
+    let key = cell_key(region, cell.x, cell.z);
     let path: PathBuf =
         resolve(root, &key).map_err(|error| cooked_error("cell", &key, None, error))?;
     let bytes =
         std::fs::read(&path).map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
     let decoded = Cell::decode(&bytes, cell, rol_world::Sections::ALL)
         .and_then(|decoded| manifest.check(decoded.header()).map(|()| decoded))
+        .and_then(|decoded| {
+            manifest
+                .check_props(decoded.props().unwrap_or_default())
+                .map(|()| decoded)
+        })
         .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
     Ok(decoded)
 }
@@ -287,7 +292,7 @@ pub(crate) mod tests {
             None,
         )
         .expect("valid");
-        let cell_path = resolve(&root, &cell_key(REGION, cell)).expect("a valid key");
+        let cell_path = resolve(&root, &cell_key(REGION, cell.x, cell.z)).expect("a valid key");
         write_atomically(&cell_path, &other.encode()).expect("write");
         let error = read_cell(&root, REGION, &manifest, cell).expect_err("another step");
         let message = error.to_string();
@@ -332,5 +337,33 @@ pub(crate) mod tests {
             read_horizon_map(&root, REGION, &manifest).expect_err("missing"),
             &horizon_path,
         );
+    }
+
+    /// A cell's props are checked against the region's prop table when read (a kind past
+    /// it would load a kind with no name).
+    #[test]
+    fn a_cell_with_a_prop_outside_the_table_is_refused_naming_the_file() {
+        let root = scratch_dir("props");
+        let manifest = cook_into(&root, &small_region());
+        let cell = CellCoord::new(0, 0);
+        let path = resolve(&root, &cell_key(REGION, cell.x, cell.z)).expect("a valid key");
+        let read = read_cell(&root, REGION, &manifest, cell).expect("reads");
+        let mut props = read.props().expect("props").to_vec();
+        props.push(rol_world::Prop {
+            kind: 9,
+            position: [1.0, 0.0, 1.0],
+            yaw: 0.0,
+            scale: 1.0,
+        });
+        let bad = read.with_props(props).expect("valid values");
+        write_atomically(&path, &bad.encode()).expect("write");
+        let message = read_cell(&root, REGION, &manifest, cell)
+            .expect_err("kind 9")
+            .to_string();
+        assert!(
+            message.contains("past the region's 3 prop kinds"),
+            "{message}"
+        );
+        assert!(message.contains(&path.display().to_string()), "{message}");
     }
 }

@@ -18,9 +18,9 @@ pub fn manifest_key(region: &str) -> String {
     format!("{region}/region.manifest")
 }
 
-/// The key of a cell's file.
-pub fn cell_key(region: &str, cell: rol_world::CellCoord) -> String {
-    format!("{region}/cell_{}_{}.cell", cell.x, cell.z)
+/// The key of the file of cell `(x, z)` (its coordinate in the region's grid).
+pub fn cell_key(region: &str, x: i32, z: i32) -> String {
+    format!("{region}/cell_{x}_{z}.cell")
 }
 
 /// The key of a region's horizon map.
@@ -31,11 +31,6 @@ pub fn horizon_key(region: &str) -> String {
 /// The directory of the props' sources under the asset root, and of their cooked files
 /// under the cooked root.
 pub const PROPS: &str = "props";
-
-/// The key of a prop kind's source: `props/<kind>.glb` under the asset root.
-pub fn prop_source_key(kind: &str) -> String {
-    format!("{PROPS}/{kind}.glb")
-}
 
 /// The key of a prop kind's cooked mesh, under the cooked root.
 pub fn prop_mesh_key(kind: &str) -> String {
@@ -97,8 +92,6 @@ pub fn resolve(root: &Path, key: &str) -> Result<PathBuf, AssetKeyError> {
 
 #[cfg(test)]
 mod tests {
-    use rol_world::CellCoord;
-
     use super::*;
 
     #[test]
@@ -143,7 +136,7 @@ mod tests {
     #[test]
     fn the_region_files_have_valid_keys() {
         let root = Path::new("cooked");
-        let cell = cell_key(REGION, CellCoord::new(-3, 12));
+        let cell = cell_key(REGION, -3, 12);
         assert_eq!(cell, "region/cell_-3_12.cell");
         assert_eq!(prop_mesh_key("tree"), "props/tree.mesh");
         assert_eq!(
@@ -154,7 +147,6 @@ mod tests {
             manifest_key(REGION),
             horizon_key(REGION),
             cell,
-            prop_source_key("rock"),
             prop_mesh_key("rock"),
             prop_material_key("rock", "stone"),
         ] {

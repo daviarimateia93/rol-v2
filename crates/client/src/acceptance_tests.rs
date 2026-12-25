@@ -2062,12 +2062,14 @@ fn acceptance_props_stand_where_placed() {
 /// `[accept: acceptance_prop_levels_switch_unnoticed]`: the test tree drawn alone (the test
 /// setup of scope item 11) against the sky, at the distance where the selection switches
 /// between two of its levels (for each pair drawn within its draw distance), with its level
-/// forced to each: away from the silhouette (more than a pixel from either level's edge),
+/// forced to each: away from the silhouette (more than a pixel from the finer level's edge),
 /// the two images differ beyond a color tolerance of 0.1 in under 2% of the tree's pixels,
-/// so a switch at the selection's distance is barely visible. On the silhouette they may
-/// differ: a level's error is a pixel there by construction (D11), and a pixel's shift of
-/// a dark crown against the sky is a large color change for that pixel (measured: 4% of the
-/// tree's pixels at 93 m, 13% at 317 m, the share growing as the tree gets smaller).
+/// so a switch at the selection's distance is barely visible. Within a pixel of the finer
+/// level's silhouette they may differ: a level's error is a pixel there by construction
+/// (D11), and a pixel's shift of a dark crown against the sky is a large color change for
+/// that pixel (measured: 4% of the tree's pixels at 93 m, 13% at 317 m, the share growing as
+/// the tree gets smaller). A coarser level drawn more than a pixel from the finer one's edge
+/// differs away from it, so a displaced level fails.
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_prop_levels_switch_unnoticed() {
@@ -2153,12 +2155,11 @@ fn acceptance_prop_levels_switch_unnoticed() {
                     continue;
                 }
                 differing += 1;
-                // within a pixel of either level's silhouette: the shift the error allows
-                let on_silhouette = (-1..=1).any(|dy| {
-                    (-1..=1).any(|dx| {
-                        covers(&fine, x + dx, y + dy) != a || covers(&coarse, x + dx, y + dy) != b
-                    })
-                }) || a != b;
+                // within a pixel of the fine level's silhouette: the shift the error allows.
+                // Only the fine level's edge counts, so a coarse level drawn more than a pixel
+                // away from it differs "inside" and fails
+                let on_silhouette =
+                    (-1..=1).any(|dy| (-1..=1).any(|dx| covers(&fine, x + dx, y + dy) != a));
                 if !on_silhouette {
                     inside += 1;
                 }

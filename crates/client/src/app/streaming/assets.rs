@@ -18,8 +18,13 @@
 //!   the middle of an update. The table is shaped so "zero = evictable" can become an LRU
 //!   under a budget (milestone 10), keeping a kind a little longer against thrashing at the
 //!   ring's edge.
-//! - **Ids never reused** (milestone 7, D8 (b)): each time a kind is loaded anew it gets a
-//!   new [`PropAssetId`].
+//! - **Deduplicated by key, released by id** (D10 (b)): an entry is keyed by its asset key
+//!   (the kind's cooked mesh, `props/<name>.mesh`); `acquire` gives an opaque
+//!   [`PropAssetId`], which the cell keeps and gives back to `release`. Ids are never
+//!   reused (milestone 7, D8 (b)): each time a kind is loaded anew it gets a new one.
+//! - **A kind holds its mesh and its materials**: they are loaded, registered and freed
+//!   together. Materials become entries of their own, shared between kinds by key, when
+//!   they hold textures (milestone 10's cooked textures).
 
 use std::collections::BTreeMap;
 
@@ -49,6 +54,8 @@ enum State {
 #[derive(Debug)]
 struct Entry {
     id: PropAssetId,
+    /// The kind's index in the region's table: what the loader's job names.
+    kind: u16,
     /// The cells using it.
     count: u32,
     state: State,
@@ -72,7 +79,10 @@ pub struct PropAssetsReport {
 pub struct PropAssets {
     /// The region's prop table: a cell's props name kinds by index into it.
     kinds: Vec<PropKind>,
-    entries: BTreeMap<u16, Entry>,
+    /// By asset key.
+    entries: BTreeMap<String, Entry>,
+    /// The key of each id given and not released for good.
+    ids: BTreeMap<PropAssetId, String>,
     next_id: u64,
     /// Registered kinds whose count fell to zero: freed by the next prepare.
     removals: Vec<PropKindDrawn>,
@@ -84,6 +94,7 @@ impl PropAssets {
         Self {
             kinds,
             entries: BTreeMap::new(),
+            ids: BTreeMap::new(),
             next_id: 0,
             removals: Vec::new(),
             upload_cap,
@@ -95,10 +106,18 @@ impl PropAssets {
         &self.kinds
     }
 
+    /// The asset key of kind `kind` (its cooked mesh), if the table has it.
+    fn key_of(&self, kind: u16) -> Option<String> {
+        self.kinds
+            .get(usize::from(kind))
+            .map(|kind| rol_cooked::keys::prop_mesh_key(&kind.name))
+    }
+
     /// A cell asks for kind `kind` (its distance squared `priority`): counted, and loaded if
-    /// nobody had it.
+    /// nobody had it. The id is what the cell releases.
     pub fn acquire(&mut self, kind: u16, priority: f32, loader: &mut impl Loader) -> PropAssetId {
-        if let Some(entry) = self.entries.get_mut(&kind) {
+        let key = self.key_of(kind).unwrap_or_default();
+        if let Some(entry) = self.entries.get_mut(&key) {
             entry.count += 1;
             entry.priority = entry.priority.min(priority);
             return entry.id;
@@ -106,10 +125,12 @@ impl PropAssets {
         let id = PropAssetId(self.next_id);
         self.next_id += 1;
         loader.submit_prop(kind);
+        self.ids.insert(id, key.clone());
         self.entries.insert(
-            kind,
+            key,
             Entry {
                 id,
+                kind,
                 count: 1,
                 state: State::Loading,
                 priority,
@@ -118,13 +139,21 @@ impl PropAssets {
         id
     }
 
-    /// A cell lets go of kind `kind`. At zero a registered kind is freed by the next prepare;
-    /// one still loading is thrown away when it arrives (unless asked for again).
-    pub fn release(&mut self, kind: u16) {
-        let Some(entry) = self.entries.get_mut(&kind) else {
-            debug_assert!(false, "kind {kind} released without being acquired");
+    /// Removes an entry for good (its id too).
+    fn forget(&mut self, key: &str) -> Option<Entry> {
+        let entry = self.entries.remove(key)?;
+        self.ids.remove(&entry.id);
+        Some(entry)
+    }
+
+    /// A cell lets go of the asset `id` it acquired. At zero a registered kind is freed by the
+    /// next prepare; one still loading is thrown away when it arrives (unless asked for again).
+    pub fn release(&mut self, id: PropAssetId) {
+        let Some(key) = self.ids.get(&id).cloned() else {
+            debug_assert!(false, "{id:?} released without being acquired");
             return;
         };
+        let entry = self.entries.get_mut(&key).expect("an id names an entry");
         entry.count -= 1;
         if entry.count > 0 {
             return;
@@ -136,13 +165,13 @@ impl PropAssets {
                 if let Some(Entry {
                     state: State::Registered { drawn, .. },
                     ..
-                }) = self.entries.remove(&kind)
+                }) = self.forget(&key)
                 {
                     self.removals.push(drawn);
                 }
             }
             State::Arrived(_) | State::Failed(_) => {
-                self.entries.remove(&kind);
+                self.forget(&key);
             }
         }
     }
@@ -150,12 +179,15 @@ impl PropAssets {
     /// A kind came back from the loader.
     pub fn arrived(&mut self, finished: Finished<u16, PropResult>, file: impl Fn(u16) -> String) {
         let kind = finished.job;
-        let Some(entry) = self.entries.get_mut(&kind) else {
+        let Some(key) = self.key_of(kind) else {
+            return;
+        };
+        let Some(entry) = self.entries.get_mut(&key) else {
             return;
         };
         if entry.count == 0 {
             // nobody wants it any more
-            self.entries.remove(&kind);
+            self.forget(&key);
             return;
         }
         let loaded = finished.output.unwrap_or_else(|panic| {
@@ -179,12 +211,14 @@ impl PropAssets {
 
     /// The loader is gone: every kind still loading fails.
     pub fn lost(&mut self) {
-        let kinds = &self.kinds;
-        self.entries.retain(|&kind, entry| {
+        let (kinds, ids) = (&self.kinds, &mut self.ids);
+        self.entries.retain(|_, entry| {
+            let kind = entry.kind;
             if !matches!(entry.state, State::Loading) {
                 return true;
             }
             if entry.count == 0 {
+                ids.remove(&entry.id);
                 return false;
             }
             let error = PropLoadError {
@@ -206,11 +240,12 @@ impl PropAssets {
         for drawn in self.removals.drain(..) {
             PropKindProducts::unregister(&drawn, registrar);
         }
-        let mut arrived: Vec<(f32, u16)> = self
+        // nearest first, then by the kind's index in the table
+        let mut arrived: Vec<(f32, u16, String)> = self
             .entries
             .iter()
             .filter(|(_, entry)| matches!(entry.state, State::Arrived(_)))
-            .map(|(&kind, entry)| (entry.priority, kind))
+            .map(|(key, entry)| (entry.priority, entry.kind, key.clone()))
             .collect();
         arrived.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let cap = if uncapped {
@@ -218,8 +253,8 @@ impl PropAssets {
         } else {
             self.upload_cap
         };
-        for (_, kind) in arrived.into_iter().take(cap) {
-            let entry = self.entries.get_mut(&kind).expect("listed above");
+        for (_, _, key) in arrived.into_iter().take(cap) {
+            let entry = self.entries.get_mut(&key).expect("listed above");
             let state = std::mem::replace(&mut entry.state, State::Loading);
             let State::Arrived(products) = state else {
                 unreachable!("listed as arrived");
@@ -234,7 +269,7 @@ impl PropAssets {
     /// Kind `kind` ready to draw, with its draw distance; `None` while it loads, or if it
     /// failed or nobody uses it.
     pub fn drawn(&self, kind: u16) -> Option<(&PropKindDrawn, f32)> {
-        match &self.entries.get(&kind)?.state {
+        match &self.entries.get(&self.key_of(kind)?)?.state {
             State::Registered { drawn, .. } => {
                 Some((drawn, self.kinds.get(usize::from(kind))?.draw_distance))
             }
@@ -245,7 +280,8 @@ impl PropAssets {
     /// Where kind `kind` stands for a cell's box: `None` while it loads, `Some(bounds)`
     /// once registered (`Some(None)` if it failed, or nobody has it: its props are left out).
     pub fn resolved(&self, kind: u16) -> Option<Option<crate::render::Bounds>> {
-        match self.entries.get(&kind).map(|entry| &entry.state) {
+        let key = self.key_of(kind).unwrap_or_default();
+        match self.entries.get(&key).map(|entry| &entry.state) {
             Some(State::Loading | State::Arrived(_)) => None,
             Some(State::Registered { drawn, .. }) => Some(Some(drawn.bounds)),
             Some(State::Failed(_)) | None => Some(None),
@@ -270,16 +306,18 @@ impl PropAssets {
     /// A kind's count and id, for the tests.
     #[cfg(test)]
     pub fn count(&self, kind: u16) -> Option<(u32, PropAssetId)> {
-        self.entries.get(&kind).map(|entry| (entry.count, entry.id))
+        self.entries
+            .get(&self.key_of(kind)?)
+            .map(|entry| (entry.count, entry.id))
     }
 
     /// The kinds that failed, for the tests.
     #[cfg(test)]
     pub fn failed(&self) -> Vec<(u16, &PropLoadError)> {
         self.entries
-            .iter()
-            .filter_map(|(&kind, entry)| match &entry.state {
-                State::Failed(error) => Some((kind, error)),
+            .values()
+            .filter_map(|entry| match &entry.state {
+                State::Failed(error) => Some((entry.kind, error)),
                 _ => None,
             })
             .collect()

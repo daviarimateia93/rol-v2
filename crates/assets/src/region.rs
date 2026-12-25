@@ -35,8 +35,9 @@ pub const HORIZON_STRIDE: u32 = 8;
 /// The global height step's exponent (milestone 7, D3): 2^-8 m = 1/256 m, about 4 mm.
 pub const HEIGHT_STEP_EXPONENT: i32 = -8;
 /// The scatter rules' version (milestone 9, D8 (i)): part of the stamp. Raise it whenever
-/// the props' placement changes (2: the first props; 1 stamped the cells before them).
-pub const SCATTER_RULES_VERSION: u32 = 2;
+/// the props' placement changes (2: the first props; 3: an 18-bit jitter; 1 stamped the
+/// cells before props).
+pub const SCATTER_RULES_VERSION: u32 = 3;
 
 // The layers, in splat map channel order.
 /// Flat and gentle ground: milestone 4's ground texture, so the ground under the test
@@ -110,11 +111,17 @@ pub fn height_step() -> HeightStep {
 /// The source stamp of the test region's cooked files: a stable hash of the terrain
 /// generator's version, the scatter rules' version and the seed.
 pub fn source() -> u64 {
-    StableHasher::new()
-        .text("rol-v2 test region")
-        .u32(GENERATOR_VERSION)
-        .u32(SCATTER_RULES_VERSION)
-        .u32(SEED)
+    // the prop table too: a cell names kinds by index, so a reordered table must re-cook it
+    super::scatter::KINDS
+        .iter()
+        .fold(
+            StableHasher::new()
+                .text("rol-v2 test region")
+                .u32(GENERATOR_VERSION)
+                .u32(SCATTER_RULES_VERSION)
+                .u32(SEED),
+            |hasher, kind| hasher.text(kind.name),
+        )
         .finish()
 }
 
@@ -146,12 +153,30 @@ mod tests {
     fn the_source_stamp_is_a_stable_hash_of_what_made_the_region() {
         assert_ne!(source(), (1 << 32) | 11);
         assert_eq!(source(), source());
-        let other_rules = StableHasher::new()
-            .text("rol-v2 test region")
-            .u32(GENERATOR_VERSION)
-            .u32(SCATTER_RULES_VERSION + 1)
-            .u32(SEED)
-            .finish();
-        assert_ne!(source(), other_rules);
+        let stamp = |rules: u32, kinds: &[&str]| {
+            kinds
+                .iter()
+                .fold(
+                    StableHasher::new()
+                        .text("rol-v2 test region")
+                        .u32(GENERATOR_VERSION)
+                        .u32(rules)
+                        .u32(SEED),
+                    |hasher, kind| hasher.text(kind),
+                )
+                .finish()
+        };
+        assert_eq!(
+            source(),
+            stamp(SCATTER_RULES_VERSION, &["rock", "tree", "bush"])
+        );
+        assert_ne!(
+            source(),
+            stamp(SCATTER_RULES_VERSION + 1, &["rock", "tree", "bush"])
+        );
+        assert_ne!(
+            source(),
+            stamp(SCATTER_RULES_VERSION, &["tree", "rock", "bush"])
+        );
     }
 }

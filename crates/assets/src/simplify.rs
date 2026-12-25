@@ -825,6 +825,27 @@ mod tests {
                 level.error
             );
         }
+        // independent of the grid's search too: the two coarsest levels by brute force (every
+        // sample against every triangle)
+        let brute = |from: &[[Vec3; 3]], to: &[[Vec3; 3]]| -> f32 {
+            from.iter()
+                .flat_map(samples)
+                .map(|point| {
+                    to.iter()
+                        .map(|triangle| point_triangle_distance(point, triangle))
+                        .fold(f32::INFINITY, f32::min)
+                })
+                .fold(0.0, f32::max)
+        };
+        for level in levels.iter().rev().take(2) {
+            let triangles = triangles_of(&imported.vertices, &level.submeshes);
+            let measured = brute(&original, &triangles).max(brute(&triangles, &original));
+            assert!(
+                (measured - level.error).abs() <= 1e-4 || measured <= level.error,
+                "recorded {} m, brute force finds {measured} m",
+                level.error
+            );
+        }
     }
 
     /// Borders of open surfaces stay where they are (a tube keeps its two rims), seams

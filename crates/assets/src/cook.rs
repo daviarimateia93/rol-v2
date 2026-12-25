@@ -135,6 +135,7 @@ fn horizon_is_current(path: &Path, manifest: &RegionManifest, layout: HorizonLay
 fn cook_cells(
     root: &Path,
     region: &str,
+    manifest: &RegionManifest,
     cells: &[CellCoord],
     write: impl Fn(CellCoord) -> bool + Sync,
     layout: Option<HorizonLayout>,
@@ -147,8 +148,13 @@ fn cook_cells(
         let mut contributions = Vec::new();
         while let Some(&cell) = cells.get(next.fetch_add(1, Ordering::Relaxed)) {
             let generated = generate_cell(cell);
+            if let Some(props) = generated.props() {
+                manifest.check_props(props).map_err(|error| {
+                    cook_error("cell", &cell_key(region, cell.x, cell.z), None, error)
+                })?;
+            }
             if write(cell) {
-                let key = cell_key(region, cell);
+                let key = cell_key(region, cell.x, cell.z);
                 let path =
                     resolve(root, &key).map_err(|error| cook_error("cell", &key, None, error))?;
                 write_atomically(&path, &generated.encode())
@@ -222,7 +228,7 @@ pub fn cook_region(
         })?;
     let mut stale = BTreeSet::new();
     for cell in manifest.extent.cells() {
-        let key = cell_key(region, cell);
+        let key = cell_key(region, cell.x, cell.z);
         let path = resolve(root, &key).map_err(|error| cook_error("cell", &key, None, error))?;
         if force || !is_current(&path, cell, &manifest) {
             stale.insert(cell);
@@ -247,6 +253,7 @@ pub fn cook_region(
     let contributions = cook_cells(
         root,
         region,
+        &manifest,
         &cells,
         |cell| stale.contains(&cell),
         horizon_stale.then_some(layout),
@@ -318,7 +325,8 @@ pub(crate) mod tests {
     }
 
     fn read_cell(root: &Path, cell: CellCoord) -> Cell {
-        let bytes = std::fs::read(path(root, &cell_key(REGION, cell))).expect("a cell file");
+        let bytes =
+            std::fs::read(path(root, &cell_key(REGION, cell.x, cell.z))).expect("a cell file");
         Cell::decode(&bytes, cell, rol_world::Sections::ALL).expect("a valid cell")
     }
 
@@ -443,7 +451,12 @@ pub(crate) mod tests {
             .manifest;
         cook_region(&b, REGION, &description, false).expect("cooks");
         let mut keys = vec![manifest_key(REGION), horizon_key(REGION)];
-        keys.extend(manifest.extent.cells().map(|cell| cell_key(REGION, cell)));
+        keys.extend(
+            manifest
+                .extent
+                .cells()
+                .map(|cell| cell_key(REGION, cell.x, cell.z)),
+        );
         for key in keys {
             let bytes = |root: &Path| std::fs::read(path(root, &key)).expect("a file");
             assert!(bytes(&a) == bytes(&b), "{key} differs");
@@ -460,7 +473,7 @@ pub(crate) mod tests {
         let cooked = cook_region(&root, REGION, &description, false).expect("cooks");
         assert_eq!((cooked.cells, cooked.horizon), (2, true));
         let manifest = cooked.manifest;
-        let cell_path = |cell| path(&root, &cell_key(REGION, cell));
+        let cell_path = |cell: CellCoord| path(&root, &cell_key(REGION, cell.x, cell.z));
         let (old, current) = (CellCoord::new(-1, 0), CellCoord::new(0, 0));
         let step = HeightStep::new(-8).expect("valid");
         let stale = Cell::from_steps(

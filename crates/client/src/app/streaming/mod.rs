@@ -60,7 +60,7 @@ use rol_world::{
     Ring, priority,
 };
 
-pub use assets::{PROP_UPLOAD_CAP, PropAssets, PropAssetsReport};
+pub use assets::{PROP_UPLOAD_CAP, PropAssetId, PropAssets, PropAssetsReport};
 pub use pool::{Finished, Polled, Pool};
 
 use super::cooked::read_cell;
@@ -97,6 +97,14 @@ pub struct CellProducts {
     pub props: Vec<Prop>,
 }
 
+/// The distinct kinds of some props, sorted.
+fn distinct_kinds(props: &[Prop]) -> Vec<u16> {
+    let mut kinds: Vec<u16> = props.iter().map(|prop| prop.kind).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
+}
+
 /// A loaded cell's props (milestone 9): where they are, the kinds they use (each acquired
 /// once), and the box around all of them in world space, once every kind is ready.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,20 +112,20 @@ pub struct CellProps {
     /// The cell's corner, in world space (x, z): the props' positions are relative to it.
     pub corner: Vec2,
     pub placements: Vec<Prop>,
-    /// The distinct kinds of `placements`, sorted: what the cell acquired.
+    /// The distinct kinds of `placements`, sorted.
     pub kinds: Vec<u16>,
+    /// What the cell acquired for them, given back when it leaves.
+    pub assets: Vec<PropAssetId>,
     pub bounds: Option<Bounds>,
 }
 
 impl CellProps {
-    fn new(corner: Vec2, placements: Vec<Prop>) -> Self {
-        let mut kinds: Vec<u16> = placements.iter().map(|prop| prop.kind).collect();
-        kinds.sort_unstable();
-        kinds.dedup();
+    fn new(corner: Vec2, placements: Vec<Prop>, assets: Vec<PropAssetId>) -> Self {
         Self {
             corner,
+            kinds: distinct_kinds(&placements),
             placements,
-            kinds,
+            assets,
             bounds: None,
         }
     }
@@ -225,7 +233,7 @@ impl CellSource for CookedCells {
     }
 
     fn file(&self, cell: CellCoord) -> String {
-        let key = super::cooked::cell_key(&self.region, cell);
+        let key = super::cooked::cell_key(&self.region, cell.x, cell.z);
         super::assets::resolve(&self.root, &key).map_or(key, |path| path.display().to_string())
     }
 }
@@ -495,8 +503,8 @@ enum CellState {
     Loading,
     /// Sent to the loader, then dropped by the ring: thrown away when it arrives.
     Discarded,
-    /// Arrived, waiting for its turn to be placed.
-    Ready(Box<CellProducts>),
+    /// Arrived, waiting for its turn to be placed, with the props' assets it acquired.
+    Ready(Box<CellProducts>, Vec<PropAssetId>),
     /// In the ground since this frame's update; its drawn data waits for the prepare phase.
     Placed {
         drawn: Box<TerrainSourceData>,
@@ -744,7 +752,7 @@ impl<L: Loader> Streamer<L> {
         let mut ready: Vec<CellCoord> = self
             .cells
             .iter()
-            .filter(|(_, state)| matches!(state, CellState::Ready(_)))
+            .filter(|(_, state)| matches!(state, CellState::Ready(..)))
             .map(|(&cell, _)| cell)
             .collect();
         ready.sort_by(|&a, &b| priority(&self.grid, center, a, b));
@@ -759,13 +767,10 @@ impl<L: Loader> Streamer<L> {
         self.props.arrived(finished, |kind| loader.prop_file(kind));
     }
 
-    /// Releases the prop kinds a cell's props acquired.
-    fn release_props(&mut self, props: &[Prop]) {
-        let mut kinds: Vec<u16> = props.iter().map(|prop| prop.kind).collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        for kind in kinds {
-            self.props.release(kind);
+    /// Gives back the props' assets a cell acquired.
+    fn release_props(&mut self, assets: &[PropAssetId]) {
+        for &id in assets {
+            self.props.release(id);
         }
     }
 
@@ -778,8 +783,8 @@ impl<L: Loader> Streamer<L> {
             }
             Some(CellState::Discarded) | None => {}
             Some(_) => {
-                if let Some(CellState::Ready(products)) = self.cells.remove(&cell) {
-                    self.release_props(&products.props);
+                if let Some(CellState::Ready(_, assets)) = self.cells.remove(&cell) {
+                    self.release_props(&assets);
                 }
             }
         }
@@ -793,11 +798,11 @@ impl<L: Loader> Streamer<L> {
                 id, bytes, props, ..
             }) => {
                 self.removals.push(id);
-                self.release_props(&props.placements);
+                self.release_props(&props.assets);
                 bytes
             }
             Some(CellState::Placed { bytes, props, .. }) => {
-                self.release_props(&props.placements);
+                self.release_props(&props.assets);
                 bytes
             }
             Some(other) => {
@@ -834,14 +839,11 @@ impl<L: Loader> Streamer<L> {
                         let middle =
                             self.grid.corner(cell) + Vec2::splat(self.grid.cell_size / 2.0);
                         let priority = middle.distance_squared(center);
-                        let mut kinds: Vec<u16> =
-                            products.props.iter().map(|prop| prop.kind).collect();
-                        kinds.sort_unstable();
-                        kinds.dedup();
-                        for kind in kinds {
-                            self.props.acquire(kind, priority, &mut self.loader);
-                        }
-                        CellState::Ready(Box::new(products))
+                        let assets = distinct_kinds(&products.props)
+                            .into_iter()
+                            .map(|kind| self.props.acquire(kind, priority, &mut self.loader))
+                            .collect();
+                        CellState::Ready(Box::new(products), assets)
                     }
                     Err(error) => {
                         log::error!("{error}; the cell has no ground");
@@ -880,7 +882,7 @@ impl<L: Loader> Streamer<L> {
 
     /// Places a cell that arrived in the ground, within the budget; the prepare registers it.
     fn place(&mut self, cell: CellCoord, center: Vec2, ground: &mut LoadedCells) {
-        let Some(CellState::Ready(products)) = self.cells.remove(&cell) else {
+        let Some(CellState::Ready(products, assets)) = self.cells.remove(&cell) else {
             return;
         };
         let bytes = products.drawn.gpu_bytes();
@@ -906,7 +908,7 @@ impl<L: Loader> Streamer<L> {
                         );
                         self.warned_budget = true;
                     }
-                    self.release_props(&products.props);
+                    self.release_props(&assets);
                     self.cells.insert(cell, CellState::OverBudget);
                     return;
                 }
@@ -919,7 +921,7 @@ impl<L: Loader> Streamer<L> {
             props,
         } = *products;
         if let Err(error) = ground.insert(cell, map) {
-            self.release_props(&props);
+            self.release_props(&assets);
             let error = CellLoadError {
                 cell,
                 file: self.loader.file(cell),
@@ -937,7 +939,7 @@ impl<L: Loader> Streamer<L> {
                 drawn: Box::new(drawn),
                 bytes,
                 bounds,
-                props: CellProps::new(corner, props),
+                props: CellProps::new(corner, props, assets),
             },
         );
     }
@@ -991,7 +993,7 @@ impl<L: Loader> Streamer<L> {
     pub fn shown(&self) -> impl Iterator<Item = (CellCoord, CellShown)> + '_ {
         self.cells.iter().filter_map(|(&cell, state)| match state {
             CellState::Loaded { .. } | CellState::Placed { .. } => Some((cell, CellShown::Loaded)),
-            CellState::Loading | CellState::Ready(_) => Some((cell, CellShown::Loading)),
+            CellState::Loading | CellState::Ready(..) => Some((cell, CellShown::Loading)),
             _ => None,
         })
     }
@@ -1018,7 +1020,7 @@ impl<L: Loader> Streamer<L> {
             loaded: count(|state| {
                 matches!(state, CellState::Loaded { .. } | CellState::Placed { .. })
             }),
-            loading: count(|state| matches!(state, CellState::Loading | CellState::Ready(_))),
+            loading: count(|state| matches!(state, CellState::Loading | CellState::Ready(..))),
             cell_bytes: self.memory,
             budget: self.settings.budget,
             props: self.props.report(),
