@@ -16,6 +16,7 @@ pub mod cook;
 pub mod glb;
 pub mod import;
 pub mod noise;
+pub mod png_image;
 pub mod prop_cook;
 pub mod props;
 pub mod region;
@@ -23,6 +24,8 @@ pub mod scatter;
 pub mod simplify;
 pub mod stable_hash;
 pub mod terrain;
+pub mod texture_cook;
+pub mod textures;
 
 use std::path::{Path, PathBuf};
 

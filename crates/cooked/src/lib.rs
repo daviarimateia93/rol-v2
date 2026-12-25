@@ -1,5 +1,5 @@
 //! What the cooker writes and the game reads (milestone 9, D1 (b)): the cooked data's
-//! formats and where each file goes, shared by the cooker (`rol-assets`) and the client.
+//! formats (meshes, materials and, since milestone 10, textures and the region's far props) and where each file goes, shared by the cooker (`rol-assets`) and the client.
 //!
 //! The same split as `rol-protocol` for the network: the client reads what the cooker
 //! writes without ever linking the cooker (its glTF reader, its simplifier, its
@@ -8,10 +8,14 @@
 //! `rol-world`, which the server reads too.
 
 mod bytes;
+pub mod far_props;
 pub mod keys;
 pub mod material;
 pub mod mesh;
+pub mod texture;
 
 pub use bytes::CookedError;
+pub use far_props::{FarCell, FarProp, FarProps};
 pub use material::CookedMaterial;
 pub use mesh::{CookedMesh, MeshLevel, MeshVertex};
+pub use texture::{CookedTexture, TextureData, TextureFormat};

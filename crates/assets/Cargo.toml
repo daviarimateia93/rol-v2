@@ -15,3 +15,5 @@ glam.workspace = true
 log.workspace = true
 env_logger.workspace = true
 gltf.workspace = true
+png.workspace = true
+block_compression.workspace = true

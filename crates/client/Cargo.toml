@@ -27,7 +27,6 @@ env_logger.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 font8x8.workspace = true
-png.workspace = true
 profiling.workspace = true
 puffin_http = { workspace = true, optional = true }
 

@@ -1,6 +1,6 @@
 //! The cooker's program: `cargo xtask cook [--force]` runs it (milestone 9, D2 (c)).
-//! Cooks what is stale under `target/cooked/` (the props, then the region); `--force` cooks
-//! everything again.
+//! Cooks what is stale under `target/cooked/` (the textures, the props, then the region);
+//! `--force` cooks everything again.
 
 use std::process::ExitCode;
 
@@ -21,6 +21,17 @@ fn main() -> ExitCode {
         }
     }
     let root = rol_assets::cooked_root();
+    match rol_assets::texture_cook::cook_textures(&rol_assets::asset_root(), &root, force) {
+        Ok((textures, cooked)) => log::info!(
+            "textures up to date in {}: {} texture(s), {cooked} cooked",
+            root.display(),
+            textures.len()
+        ),
+        Err(error) => {
+            log::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    }
     match rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &root, force) {
         Ok((kinds, cooked)) => log::info!(
             "props up to date in {}: {} kind(s), {cooked} cooked",
@@ -43,10 +54,11 @@ fn main() -> ExitCode {
                 "region up to date in {}: {} cell(s) cooked{}",
                 root.display(),
                 cooked.cells,
-                if cooked.horizon {
-                    ", horizon map cooked"
-                } else {
-                    ""
+                match (cooked.horizon, cooked.far_props) {
+                    (true, true) => ", horizon map and far props cooked",
+                    (true, false) => ", horizon map cooked",
+                    (false, true) => ", far props cooked",
+                    (false, false) => "",
                 }
             );
             ExitCode::SUCCESS

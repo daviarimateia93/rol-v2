@@ -30,7 +30,7 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 
 - A milestone starts only from an **approved spec** in `docs/milestones/`. Use the `start-milestone` skill to
   begin (it never starts from a draft: it records the owner's answers to the open decisions first) and the
-  `finish-milestone` skill to end (see it working, plan update, pull request, `reviewer` agent; `main` merged in
+  `finish-milestone` skill to end (see it working, the stress scene's numbers, plan update, pull request, `reviewer` agent; `main` merged in
   and the check passing before every push). Finishing milestone N launches the draft of N+1 (`draft-spec`
   skill, reviewed by the `planner` agent, with an independent expert view from the `game-architect` agent on
   every open decision), so specs stay one milestone ahead (`docs/CONVENTIONS.md`, 13a). Agents never decide

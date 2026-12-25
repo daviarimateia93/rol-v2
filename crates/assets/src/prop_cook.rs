@@ -3,23 +3,38 @@
 //! (`super::import`) and written as one cooked mesh (`props/<kind>.mesh`) and one cooked
 //! material per submesh (`props/<kind>/<material>.material`), formats of `rol-cooked`.
 //!
+//! A material's base color texture (milestone 10) is written into the cooked material as its
+//! source's key: an image file under the asset root (cooked by the textures' sweep,
+//! `super::texture_cook`, and shared by every kind naming it), or an image embedded in the
+//! `.glb`, cooked here under the kind's key (`props/<kind>/<image>.png`, cooked to
+//! `props/<kind>/<image>.texture`).
+//!
 //! Only what is stale is cooked again: every file is stamped with a stable hash of the
 //! props cooker's version and the source's bytes, and a cooked file whose stamp is another
 //! is written again.
 
 use std::path::Path;
 
-use rol_cooked::keys::{PROPS, prop_material_key, prop_mesh_key, resolve};
+use rol_cooked::keys::{PROPS, cooked_texture_key, prop_material_key, prop_mesh_key, resolve};
 use rol_cooked::{CookedMaterial, CookedMesh, MeshLevel};
 
 use super::cook::{CookError, write_atomically};
-use super::import::{ImportedMesh, import_glb};
+use super::import::{ImportedImage, ImportedMesh, import_glb};
 use super::simplify::{PROP_SETTINGS, lod_chain};
 use super::stable_hash::StableHasher;
+use super::texture_cook::{cook_color_texture, texture_stamp};
 
 /// The props cooker's version: part of every cooked prop's stamp. Raise it whenever what it
-/// writes for the same source changes (2: the levels of detail, `super::simplify`).
-pub const PROP_COOKER_VERSION: u32 = 2;
+/// writes for the same source changes (2: the levels of detail, `super::simplify`; 3: the
+/// base color textures, milestone 10).
+pub const PROP_COOKER_VERSION: u32 = 3;
+
+/// The source key of an image embedded in kind `kind`'s `.glb`, named `image`: under the
+/// kind's own folder, as if a file (`props/tree/leaf-cluster.png`), cooked to
+/// `props/tree/leaf-cluster.texture`.
+pub fn embedded_image_key(kind: &str, image: &str) -> String {
+    format!("{PROPS}/{kind}/{image}.png")
+}
 
 /// The key of a prop kind's source: `props/<kind>.glb` under the asset root (an authoring
 /// key: the client never reads sources, so it lives here, not in `rol-cooked`).
@@ -58,15 +73,20 @@ pub fn prop_stamp(source: &[u8]) -> u64 {
         .finish()
 }
 
+/// A prop's cooked mesh, its materials (by key) and the images embedded in its `.glb` (by
+/// source key, with their PNG bytes).
+pub type CookedProp = (
+    CookedMesh,
+    Vec<(String, CookedMaterial)>,
+    Vec<(String, Vec<u8>)>,
+);
+
 /// The cooked mesh and materials of an imported prop: its chain of levels of detail
 /// (`super::simplify`, the props' settings), level 0 the source's triangles; each level's
 /// submeshes' indices one after the other, the levels one after the other, over one
-/// vertex buffer.
-pub fn cooked_prop(
-    kind: &str,
-    imported: &ImportedMesh,
-    source: u64,
-) -> (CookedMesh, Vec<(String, CookedMaterial)>) {
+/// vertex buffer. A material's base color texture is its source's key; the images embedded
+/// in the `.glb` come back to be cooked under the kind's key.
+pub fn cooked_prop(kind: &str, imported: &ImportedMesh, source: u64) -> CookedProp {
     let submeshes: Vec<Vec<u32>> = imported
         .submeshes
         .iter()
@@ -92,15 +112,29 @@ pub fn cooked_prop(
     }
     let mut keys = Vec::new();
     let mut materials = Vec::new();
+    let mut embedded = Vec::new();
     for (material, _) in &imported.submeshes {
         let key = prop_material_key(kind, &material.name);
         keys.push(key.clone());
+        let base_color = material
+            .base_color_texture
+            .as_ref()
+            .map(|image| match image {
+                ImportedImage::File(key) => key.clone(),
+                ImportedImage::Embedded { name, png } => {
+                    let key = embedded_image_key(kind, name);
+                    if !embedded.iter().any(|(known, _)| *known == key) {
+                        embedded.push((key.clone(), png.clone()));
+                    }
+                    key
+                }
+            });
         materials.push((
             key,
             CookedMaterial {
                 tint: material.tint,
                 uv_scale: material.uv_scale,
-                base_color: None,
+                base_color,
                 source,
             },
         ));
@@ -112,7 +146,7 @@ pub fn cooked_prop(
         levels,
         source,
     };
-    (mesh, materials)
+    (mesh, materials, embedded)
 }
 
 /// The stamp a cooked file carries, from its header: after the magic and version, at
@@ -127,7 +161,8 @@ fn stamp_of(path: &Path, offset: usize) -> Option<u64> {
 const MESH_STAMP_OFFSET: usize = 24;
 const MATERIAL_STAMP_OFFSET: usize = 12;
 
-/// Whether a cooked prop is current: its mesh and every material it names carry `stamp`.
+/// Whether a cooked prop is current: its mesh and every material it names carry `stamp`, and
+/// the images embedded in its `.glb` are cooked.
 fn is_current(cooked_root: &Path, mesh_path: &Path, stamp: u64) -> bool {
     if stamp_of(mesh_path, MESH_STAMP_OFFSET) != Some(stamp) {
         return false;
@@ -139,8 +174,22 @@ fn is_current(cooked_root: &Path, mesh_path: &Path, stamp: u64) -> bool {
         return false;
     };
     mesh.submeshes.iter().all(|key| {
-        resolve(cooked_root, key)
-            .is_ok_and(|path| stamp_of(&path, MATERIAL_STAMP_OFFSET) == Some(stamp))
+        let Ok(path) = resolve(cooked_root, key) else {
+            return false;
+        };
+        if stamp_of(&path, MATERIAL_STAMP_OFFSET) != Some(stamp) {
+            return false;
+        }
+        // an embedded image's cooked texture, under the kind's folder
+        let texture = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| CookedMaterial::decode(&bytes).ok())
+            .and_then(|material| material.base_color);
+        texture.is_none_or(|texture| {
+            !texture.starts_with(&format!("{PROPS}/"))
+                || resolve(cooked_root, &cooked_texture_key(&texture))
+                    .is_ok_and(|path| path.is_file())
+        })
     })
 }
 
@@ -177,7 +226,30 @@ pub fn cook_props(
         }
         let imported = import_glb(&source, &source_key)
             .map_err(|e| error("prop", &source_key, Some(&source_path), e.reason))?;
-        let (mesh, materials) = cooked_prop(kind, &imported, stamp);
+        let (mesh, materials, embedded) = cooked_prop(kind, &imported, stamp);
+        // a texture named by URI must be a source the textures' sweep cooks
+        for (key, material) in &materials {
+            if let Some(texture) = &material.base_color
+                && !embedded.iter().any(|(embedded, _)| embedded == texture)
+                && !resolve(assets_root, texture).is_ok_and(|path| path.is_file())
+            {
+                return Err(error(
+                    "prop",
+                    &source_key,
+                    Some(&source_path),
+                    format!("material {key:?} names the texture {texture:?}, which is no file"),
+                ));
+            }
+        }
+        for (key, png) in &embedded {
+            let cooked = cook_color_texture(png, texture_stamp(png))
+                .map_err(|e| error("embedded texture", key, Some(&source_path), e.to_string()))?;
+            let cooked_key = cooked_texture_key(key);
+            let path = resolve(cooked_root, &cooked_key)
+                .map_err(|e| error("cooked texture", &cooked_key, None, e.to_string()))?;
+            write_atomically(&path, &cooked.encode())
+                .map_err(|e| error("cooked texture", &cooked_key, Some(&path), e.to_string()))?;
+        }
         let mut material_paths = Vec::new();
         for (key, material) in materials {
             let path = resolve(cooked_root, &key)
@@ -220,10 +292,7 @@ mod tests {
     #[test]
     fn the_test_props_cook_and_only_stale_ones_again() {
         let (assets, cooked) = (scratch_dir("props-assets"), scratch_dir("props-cooked"));
-        std::fs::create_dir_all(assets.join(PROPS)).expect("directory");
-        for (key, bytes) in crate::props::test_props() {
-            std::fs::write(resolve(&assets, key).expect("key"), bytes).expect("write");
-        }
+        write_test_props(&assets);
         let (kinds, count) = cook_props(&assets, &cooked, false).expect("cooks");
         assert_eq!(kinds, ["bush", "rock", "tree"]);
         assert_eq!(count, 3);
@@ -243,9 +312,13 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[1].error >= pair[0].error)
         );
+        // changed by design (milestone 10): the leaves name their texture, the tint is white
         let leaves = CookedMaterial::decode(&read(&tree.submeshes[1])).expect("a material");
-        assert_eq!(leaves.tint, [0.05, 0.20, 0.05]);
-        assert_eq!(leaves.base_color, None);
+        assert_eq!(leaves.tint, [1.0, 1.0, 1.0]);
+        assert_eq!(
+            leaves.base_color.as_deref(),
+            Some("textures/prop-foliage.png")
+        );
         assert_eq!(cook_props(&assets, &cooked, false).expect("cooks").1, 0);
         assert_eq!(cook_props(&assets, &cooked, true).expect("cooks").1, 3);
         // a changed source: only that kind
@@ -260,6 +333,71 @@ mod tests {
         // a missing material file: its kind again
         std::fs::remove_file(resolve(&cooked, &tree.submeshes[0]).expect("key")).expect("remove");
         assert_eq!(cook_props(&assets, &cooked, false).expect("cooks").1, 1);
+    }
+
+    /// The test props and the textures they name, under `assets`.
+    fn write_test_props(assets: &Path) {
+        std::fs::create_dir_all(assets.join(PROPS)).expect("directory");
+        std::fs::create_dir_all(assets.join(rol_cooked::keys::TEXTURES)).expect("directory");
+        for (key, bytes) in crate::props::test_props() {
+            std::fs::write(resolve(assets, key).expect("key"), bytes).expect("write");
+        }
+        for (key, rgba) in crate::textures::generated() {
+            let png = crate::png_image::encode_rgba_png(
+                crate::textures::SIDE,
+                crate::textures::SIDE,
+                &rgba,
+            );
+            std::fs::write(resolve(assets, &key).expect("key"), png).expect("write");
+        }
+    }
+
+    /// `[check: gltf texture import tests]` (milestone 10): an image embedded in a `.glb` is
+    /// cooked under its kind's key and its material names it; a material naming a texture
+    /// file that is not there is refused naming the prop and the texture.
+    #[test]
+    fn embedded_images_are_cooked_and_missing_textures_refused() {
+        use crate::glb::GlbImage;
+        use rol_cooked::CookedTexture;
+
+        let (assets, cooked) = (
+            scratch_dir("embedded-assets"),
+            scratch_dir("embedded-cooked"),
+        );
+        write_test_props(&assets);
+        let mut rock = crate::props::rock();
+        let png = crate::png_image::encode_rgba_png(8, 8, &[120; 256]);
+        rock.materials[0].base_color_texture = Some(GlbImage::Embedded {
+            name: "Moss Patch".into(),
+            png,
+        });
+        let rock_path = resolve(&assets, "props/rock.glb").expect("key");
+        std::fs::write(&rock_path, crate::glb::write_glb(&rock)).expect("write");
+        cook_props(&assets, &cooked, false).expect("cooks");
+        let read = |key: &str| std::fs::read(resolve(&cooked, key).expect("key")).expect("a file");
+        let stone =
+            CookedMaterial::decode(&read(&prop_material_key("rock", "stone"))).expect("a material");
+        assert_eq!(
+            stone.base_color.as_deref(),
+            Some("props/rock/moss-patch.png")
+        );
+        let texture =
+            CookedTexture::decode(&read("props/rock/moss-patch.texture")).expect("a texture");
+        assert_eq!((texture.width, texture.height), (8, 8));
+        // the cooked texture gone: the kind is cooked again
+        std::fs::remove_file(resolve(&cooked, "props/rock/moss-patch.texture").expect("key"))
+            .expect("remove");
+        assert_eq!(cook_props(&assets, &cooked, false).expect("cooks").1, 1);
+        // a texture file that is not there
+        rock.materials[0].base_color_texture =
+            Some(GlbImage::Uri("../textures/missing.png".into()));
+        std::fs::write(&rock_path, crate::glb::write_glb(&rock)).expect("write");
+        let error = cook_props(&assets, &cooked, false).expect_err("missing texture");
+        let message = error.to_string();
+        assert!(
+            message.contains("props/rock.glb") && message.contains("textures/missing.png"),
+            "{message}"
+        );
     }
 
     /// The same source gives the same bytes; a mesh too large for 16-bit indices is cooked
@@ -277,7 +415,7 @@ mod tests {
         let extra = large.vertices[0];
         large.vertices.resize(70_000, extra);
         large.submeshes[0].1.extend_from_slice(&[0, 69_999, 1]);
-        let (mesh, _) = cooked_prop("tree", &large, 1);
+        let (mesh, ..) = cooked_prop("tree", &large, 1);
         assert_eq!(mesh.index_width(), 4);
         assert_eq!(CookedMesh::decode(&mesh.encode()), Ok(mesh));
     }

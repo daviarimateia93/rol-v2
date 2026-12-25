@@ -1,7 +1,7 @@
 //! The generator of the test region (milestone 5, D3 and D7; milestone 7, D2): the heights
 //! and splat map of each cell, drawn by deterministic code so they are original, ours and
 //! reproducible. A test region, not the game's world: real terrain and biomes come from
-//! milestone 19's rules, which can start from this.
+//! milestone 20's rules, which can start from this.
 //!
 //! - **Heights**: *fractal Brownian motion* (fBm), value noise (milestone 4's) summed over a
 //!   few **octaves**: a broad, strong layer of hills, then narrower and weaker ones adding

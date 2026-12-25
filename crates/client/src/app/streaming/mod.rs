@@ -64,11 +64,14 @@ pub use assets::{PROP_UPLOAD_CAP, PropAssetId, PropAssets, PropAssetsReport};
 pub use pool::{Finished, Polled, Pool};
 
 use super::cooked::read_cell;
-use super::props::{AssetSource, PropKindProducts, PropLoadError, load_prop_kind};
+use super::props::{
+    AssetSource, PropKindProducts, PropLoadError, TextureLoadError, load_prop_kind,
+    load_prop_texture,
+};
 use crate::render::terrain::{LAYER_COUNT, TerrainSourceData};
-use crate::render::{Bounds, Registrar, TerrainCellId, TerrainLayersId};
+use crate::render::{Bounds, Registrar, TerrainCellId, TerrainLayersId, TextureData};
 use crate::scene::CellShown;
-use crate::scene::props::{PropKindDrawn, prop_world_bounds};
+use crate::scene::props::{PropKindDrawn, PropReach, prop_world_bounds};
 use crate::scene::terrain::{cell_pyramid, cell_source};
 
 /// The rings of D5: load within 500 m of the character, unload beyond 600 m.
@@ -173,7 +176,7 @@ impl fmt::Display for CellLoadError {
     }
 }
 
-/// Where cells come from: the cooked files today, packages later (milestone 24). The
+/// Where cells come from: the cooked files today, packages later (milestone 25). The
 /// streamer only knows this seam. `Send + Sync`: the loader threads share it.
 pub trait CellSource: Send + Sync + 'static {
     /// Reads, decodes and prepares a cell (on a loader thread).
@@ -242,6 +245,8 @@ impl CellSource for CookedCells {
 pub type CellResult = Result<CellProducts, CellLoadError>;
 /// What a loader gives back for a prop kind (milestone 9).
 pub type PropResult = Result<PropKindProducts, PropLoadError>;
+/// What a loader gives back for a texture of a prop's material (milestone 10).
+pub type TextureResult = Result<TextureData, TextureLoadError>;
 
 /// Loads cells (and, from milestone 9, prop kinds) somewhere else than the frame: the
 /// threaded pool in the game, a hand-driven one in the tests, so the streaming logic is
@@ -274,19 +279,38 @@ pub trait Loader {
     fn prop_file(&self, kind: u16) -> String {
         format!("prop kind {kind}")
     }
+    /// Loads the texture its source key `key` names (milestone 10: a prop material's).
+    fn submit_texture(&mut self, _key: &str) {}
+    /// A finished texture, without waiting.
+    fn poll_texture(&mut self) -> Polled<Finished<String, TextureResult>> {
+        Polled::Pending
+    }
+    /// The next finished texture, waiting; `None` when none is in flight.
+    fn wait_texture(&mut self) -> Option<Finished<String, TextureResult>> {
+        None
+    }
+    fn textures_in_flight(&self) -> usize {
+        0
+    }
+    /// What texture `key` is read from, for errors.
+    fn texture_file(&self, key: &str) -> String {
+        key.to_owned()
+    }
 }
 
-/// A job of the loader threads: a cell, or a prop kind's assets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A job of the loader threads: a cell, a prop kind's mesh and materials, or a texture.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Job {
     Cell(CellCoord),
     Prop(u16),
+    Texture(String),
 }
 
 /// What a job gives back.
 enum Output {
     Cell(CellResult),
     Prop(PropResult),
+    Texture(TextureResult),
 }
 
 /// The game's loader: a [`Pool`] of threads loading cells from a [`CellSource`] and prop
@@ -300,8 +324,10 @@ pub struct ThreadedLoader {
     kinds: Arc<Vec<String>>,
     cells: std::collections::VecDeque<Finished<CellCoord, CellResult>>,
     props: std::collections::VecDeque<Finished<u16, PropResult>>,
+    textures: std::collections::VecDeque<Finished<String, TextureResult>>,
     cells_in_flight: usize,
     props_in_flight: usize,
+    textures_in_flight: usize,
     lost: bool,
 }
 
@@ -332,12 +358,13 @@ impl ThreadedLoader {
         let kinds = Arc::new(kinds);
         let (cell_worker, asset_worker, names) =
             (Arc::clone(&source), Arc::clone(&assets), Arc::clone(&kinds));
-        let work = move |job: &Job| match *job {
-            Job::Cell(cell) => Output::Cell(cell_worker.load(cell)),
+        let work = move |job: &Job| match job {
+            Job::Cell(cell) => Output::Cell(cell_worker.load(*cell)),
             Job::Prop(kind) => {
-                let name = names.get(usize::from(kind)).map_or("", String::as_str);
+                let name = names.get(usize::from(*kind)).map_or("", String::as_str);
                 Output::Prop(load_prop_kind(asset_worker.as_ref(), name))
             }
+            Job::Texture(key) => Output::Texture(load_prop_texture(asset_worker.as_ref(), key)),
         };
         Self {
             pool: Pool::new("loader", threads, work),
@@ -346,8 +373,10 @@ impl ThreadedLoader {
             kinds,
             cells: Default::default(),
             props: Default::default(),
+            textures: Default::default(),
             cells_in_flight: 0,
             props_in_flight: 0,
+            textures_in_flight: 0,
             lost: false,
         }
     }
@@ -360,14 +389,21 @@ impl ThreadedLoader {
                 job: cell,
                 output: output.map(|output| match output {
                     Output::Cell(result) => result,
-                    Output::Prop(_) => unreachable!("a cell job gives a cell"),
+                    _ => unreachable!("a cell job gives a cell"),
                 }),
             }),
             Job::Prop(kind) => self.props.push_back(Finished {
                 job: kind,
                 output: output.map(|output| match output {
                     Output::Prop(result) => result,
-                    Output::Cell(_) => unreachable!("a prop job gives a prop kind"),
+                    _ => unreachable!("a prop job gives a prop kind"),
+                }),
+            }),
+            Job::Texture(key) => self.textures.push_back(Finished {
+                job: key,
+                output: output.map(|output| match output {
+                    Output::Texture(result) => result,
+                    _ => unreachable!("a texture job gives a texture"),
                 }),
             }),
         }
@@ -493,6 +529,51 @@ impl Loader for ThreadedLoader {
     fn prop_file(&self, kind: u16) -> String {
         let name = self.kinds.get(usize::from(kind)).map_or("", String::as_str);
         self.assets.file(&rol_cooked::keys::prop_mesh_key(name))
+    }
+
+    fn submit_texture(&mut self, key: &str) {
+        self.pool.submit(Job::Texture(key.to_owned()));
+        self.textures_in_flight += 1;
+    }
+
+    fn poll_texture(&mut self) -> Polled<Finished<String, TextureResult>> {
+        if self.textures.is_empty() && !self.lost {
+            self.drain();
+        }
+        match self.textures.pop_front() {
+            Some(finished) => {
+                self.textures_in_flight -= 1;
+                Polled::Ready(finished)
+            }
+            None if self.lost => {
+                self.textures_in_flight = 0;
+                Polled::Lost
+            }
+            None => Polled::Pending,
+        }
+    }
+
+    fn wait_texture(&mut self) -> Option<Finished<String, TextureResult>> {
+        if self.textures_in_flight == 0 {
+            return None;
+        }
+        if !self.lost {
+            self.wait_until(|loader| !loader.textures.is_empty());
+        }
+        let finished = self.textures.pop_front();
+        match &finished {
+            Some(_) => self.textures_in_flight -= 1,
+            None => self.textures_in_flight = 0,
+        }
+        finished
+    }
+
+    fn textures_in_flight(&self) -> usize {
+        self.textures_in_flight
+    }
+
+    fn texture_file(&self, key: &str) -> String {
+        self.assets.file(&rol_cooked::keys::cooked_texture_key(key))
     }
 }
 
@@ -717,14 +798,27 @@ impl<L: Loader> Streamer<L> {
                     None => self.lost(),
                 }
             }
-            // the prop kinds the arrived cells asked for, too (a capture draws them)
-            while self.loader.props_in_flight() > 0 {
-                match self.loader.wait_prop() {
-                    Some(finished) => self.prop_arrived(finished),
-                    None => {
-                        self.props.lost();
-                        break;
+            // the prop kinds the arrived cells asked for, and the textures the kinds' materials
+            // asked for, too (a capture draws them)
+            loop {
+                if self.loader.props_in_flight() > 0 {
+                    match self.loader.wait_prop() {
+                        Some(finished) => self.prop_arrived(finished),
+                        None => {
+                            self.props.lost();
+                            break;
+                        }
                     }
+                } else if self.loader.textures_in_flight() > 0 {
+                    match self.loader.wait_texture() {
+                        Some(finished) => self.texture_arrived(finished),
+                        None => {
+                            self.props.lost();
+                            break;
+                        }
+                    }
+                } else {
+                    break;
                 }
             }
         } else {
@@ -748,6 +842,16 @@ impl<L: Loader> Streamer<L> {
                     }
                 }
             }
+            loop {
+                match self.loader.poll_texture() {
+                    Polled::Ready(finished) => self.texture_arrived(finished),
+                    Polled::Pending => break,
+                    Polled::Lost => {
+                        self.props.lost();
+                        break;
+                    }
+                }
+            }
         }
         let mut ready: Vec<CellCoord> = self
             .cells
@@ -763,8 +867,14 @@ impl<L: Loader> Streamer<L> {
 
     /// A prop kind came back from the loader.
     fn prop_arrived(&mut self, finished: Finished<u16, PropResult>) {
-        let loader = &self.loader;
-        self.props.arrived(finished, |kind| loader.prop_file(kind));
+        let file = self.loader.prop_file(finished.job);
+        self.props.arrived(finished, file, &mut self.loader);
+    }
+
+    /// A texture of a prop's material came back from the loader (milestone 10).
+    fn texture_arrived(&mut self, finished: Finished<String, TextureResult>) {
+        let file = self.loader.texture_file(&finished.job);
+        self.props.texture_arrived(finished, file);
     }
 
     /// Gives back the props' assets a cell acquired.
@@ -973,14 +1083,25 @@ impl<L: Loader> Streamer<L> {
         })
     }
 
+    /// The region's grid of cells.
+    pub fn grid(&self) -> RegionGrid {
+        self.grid
+    }
+
     /// The region's prop kinds, ready or not.
     pub fn prop_kind_count(&self) -> usize {
         self.props.kinds().len()
     }
 
-    /// Prop kind `kind` ready to draw, with its draw distance.
-    pub fn prop_kind(&self, kind: u16) -> Option<(&PropKindDrawn, f32)> {
+    /// Prop kind `kind` ready to draw, with how far it reaches.
+    pub fn prop_kind(&self, kind: u16) -> Option<(&PropKindDrawn, PropReach)> {
         self.props.drawn(kind)
+    }
+
+    /// Holds prop kind `kind` for good (milestone 10: the far props draw it whichever cells
+    /// are loaded, so it is never freed); loaded like any kind.
+    pub fn hold_prop_kind(&mut self, kind: u16) {
+        self.props.acquire(kind, 0.0, &mut self.loader);
     }
 
     /// The prop kinds' assets, for the tests.

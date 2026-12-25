@@ -1,7 +1,7 @@
 //! The cell format and the region manifest (milestone 7, D3 and D12): our own versioned,
 //! uncompressed binary files, encoded and decoded here by pure functions (this crate
 //! interprets bytes and never opens files). The client, the cooker (milestone 9) and the
-//! server (milestone 12) share this one reader.
+//! server (milestone 13) share this one reader.
 //!
 //! Both files start with a **magic tag** (8 bytes saying what the file is) and a **format
 //! version**; every number is **little-endian** (least significant byte first). A reader
@@ -34,7 +34,7 @@
 //!   editor or a burying depth can change it), its rotation about +y (`f32`, radians) and
 //!   its uniform scale (`f32`): 22 bytes each. A prop belongs to the cell whose half-open
 //!   square holds its position. Version 1 still: a reader that does not know the section
-//!   skips it (the server, which needs no props before milestone 14).
+//!   skips it (the server, which needs no props before milestone 15).
 //!
 //! Heights use **one global step** (a power of two, 1/256 m for the test region) and an
 //! **integer base per cell**: two neighbors decode their shared edge samples to exactly the
@@ -68,7 +68,7 @@ use super::heightmap::{Heightmap, HeightmapError};
 /// The cell format's version this crate reads and writes.
 pub const CELL_FORMAT_VERSION: u32 = 1;
 /// The region manifest's version this crate reads and writes.
-pub const MANIFEST_FORMAT_VERSION: u32 = 2;
+pub const MANIFEST_FORMAT_VERSION: u32 = 3;
 
 const CELL_MAGIC: &[u8; 8] = b"ROLCELL\0";
 const MANIFEST_MAGIC: &[u8; 8] = b"ROLREGN\0";
@@ -614,7 +614,7 @@ pub struct Prop {
 
 /// Which of a cell file's optional sections a reader wants (the heights it always reads):
 /// the client draws the splat map and the props; the server needs neither before milestone
-/// 14.
+/// 15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sections {
     pub splat: bool,
@@ -961,11 +961,15 @@ pub struct RegionManifest {
 }
 
 /// One prop kind of a region's table (milestone 9): its name (its cooked files are
-/// `props/<name>.mesh` and its materials) and how far from the eye its props are drawn.
+/// `props/<name>.mesh` and its materials) and how far from the eye its props are drawn from
+/// their cells (the near path); since milestone 10 (manifest version 3), whether it has a
+/// **far representation** and how far it reaches: its props are drawn from the region's far
+/// props beyond (`None`: they end at the draw distance).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropKind {
     pub name: String,
     pub draw_distance: f32,
+    pub far_distance: Option<f32>,
 }
 
 /// One terrain layer as the manifest describes it: its color texture's asset key and how
@@ -1062,6 +1066,8 @@ impl RegionManifest {
                 kinds.extend_from_slice(&length.to_le_bytes());
                 kinds.extend_from_slice(kind.name.as_bytes());
                 kinds.extend_from_slice(&kind.draw_distance.to_le_bytes());
+                // 0: no far representation
+                kinds.extend_from_slice(&kind.far_distance.unwrap_or(0.0).to_le_bytes());
             }
             write_section(&mut out, PROP_KINDS_TAG, &kinds);
         }
@@ -1175,9 +1181,24 @@ fn read_prop_kinds(reader: &mut Reader<'_>) -> Result<Vec<PropKind>, FormatError
                 reason: format!("its draw distance {draw_distance} m is not positive"),
             });
         }
+        let far = reader.f32("a prop kind's far distance")?;
+        let far_distance = if far == 0.0 {
+            None
+        } else if far.is_finite() && far >= draw_distance {
+            Some(far)
+        } else {
+            return Err(FormatError::BadPropKind {
+                index,
+                reason: format!(
+                    "its far distance {far} m is not 0 (none) nor at least its draw distance \
+                     {draw_distance} m"
+                ),
+            });
+        };
         kinds.push(PropKind {
             name,
             draw_distance,
+            far_distance,
         });
     }
     Ok(kinds)
@@ -1478,10 +1499,12 @@ mod tests {
                 PropKind {
                     name: "rock".into(),
                     draw_distance: 500.0,
+                    far_distance: Some(1500.0),
                 },
                 PropKind {
                     name: "bush é".into(),
                     draw_distance: 150.0,
+                    far_distance: None,
                 },
             ],
         }
@@ -1546,15 +1569,20 @@ mod tests {
         let mut unknown = good.clone();
         write_section(&mut unknown, *b"NAVM", b"a future section");
         assert_eq!(RegionManifest::decode(&unknown), Ok(bare));
-        // the prop table: a draw distance that is not positive, a name cut short
+        // the prop table: a draw distance that is not positive, a far distance short of the
+        // draw distance (milestone 10), a name cut short
         let with_props = manifest().encode();
         let mut distance = with_props.clone();
-        let last = distance.len() - 4;
-        distance[last..].copy_from_slice(&(-1.0f32).to_le_bytes());
+        let draw = distance.len() - 8;
+        distance[draw..draw + 4].copy_from_slice(&(-1.0f32).to_le_bytes());
         refused(&distance, "prop kind 1: its draw distance -1 m");
+        let mut far = with_props.clone();
+        let last = far.len() - 4;
+        far[last..].copy_from_slice(&100.0f32.to_le_bytes());
+        refused(&far, "prop kind 1: its far distance 100 m");
         let mut name = with_props.clone();
-        // the second kind's name length, 4 + 7 bytes (its name and distance) from the end
-        let at = name.len() - (4 + "bush é".len() + 2);
+        // the second kind's name length, 2 + its name + 8 bytes (two distances) from the end
+        let at = name.len() - (8 + "bush é".len() + 2);
         name[at] = 200;
         refused(&name, "a prop kind's name");
     }
