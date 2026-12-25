@@ -529,7 +529,37 @@ away (1 304 on the stress scene's 1080 lines), so a 5 m tree is about 22 pixels 
   - **Drafter's recommendation** (written after the planner raised it): **(b)**: it keeps milestone 10's guarantee,
     gives the milestone a visible half that pays off on its own (the summit's far trees down to two triangles each),
     and puts the riskiest new piece, the baker, before the content that depends on it.
-  - **Expert view**: not asked (raised by the planner review, after the expert review).
+  - **Expert view** (`game-architect`, 2026-12-25): **keep (b)**, with a narrower first step and three conditions.
+    (b) is the only option with an exit: with (a), a baker that resists leaves the largest milestone so far with
+    nothing to merge, since foliage alone may not ship. It also changes one thing at a time: the stress run after
+    the impostors compares the same opaque trees with milestone 10's numbers, then the cards are measured with
+    their cure in place, where (a)'s step 3 measures a state never shipped (far trees of irreducible cards out to
+    3 km). Building on the opaque tree first reworks no code (checked in milestone 10's code at `8da0dfc`):
+    `prop_stamp` hashes the cooker's version and the `.glb`, so with the impostor's stamp covering it the leafy
+    tree is a re-cook; the atlas, its file and the far records do not change; in the cross-fade the impostor half
+    is masked from the start, the opaque mesh half is today's `fs_faded` with `fade_mask`, and the masked mesh
+    half added with the cards is the combination rule the bushes' end needs anyway (item 3). What is redone is
+    tuning: a porous crown is the impostor's hard case (three frames with different holes blended, leaves smaller
+    than a texel turned into supersampled coverage), so the frame size, margin, band and
+    `acceptance_impostor_matches_its_tree`'s thresholds fixed on lumps are provisional, fixed again with the cards
+    (a rewrite by design, CONVENTIONS 11). **Narrower first step**: an impostor of the opaque tree needs no
+    `ROLMATL` version 2, no `alphaMode` or `doubleSided` import, no D2 cooking order and no double-sided pipeline
+    (its pipeline is chosen by being an impostor, not by a material); step 1 should hold only what it needs
+    (coverage-preserving mipmaps with filled texels and the `alpha_*` preset as functions the atlas uses, the
+    masked sample-mask path, the complementary masks, tested on a card built in code), the rest coming with the
+    cards; otherwise a stop ships a reordered cook and a material version that no content uses, and leaves the
+    next milestone thin. **Conditions**: (1) the baker's material input carries the alpha mode, cutoff and
+    sidedness from the start (opaque by default), the cutoff and the back face's normal rule unit-tested on a
+    synthetic masked double-sided card, so the cards add content, not baker code; (2) the spec lists now what
+    moves if the cards move (items, decisions, criteria, tests, the `[owner]` stress run "after foliage" becoming
+    "after the impostors"), as milestone 10's D1 did, so the split is not improvised mid-milestone; (3) if they
+    move, they are the very next milestone, before cascaded shadows, whose masked `discard` and impostor-shadow
+    questions assume the leafy tree (a second renumbering in a row: the docs and about 30 code comments,
+    milestone 10's count). Be plain about the half's payoff: on the M1 Pro the far props added 0.27 ms of GPU at
+    the summit (0.58 to 0.85 ms); the far trees fall to two triangles each, but the GPU time may fall little, the
+    impostor trading vertices for masked fragments with six texture samples each (D5 (ii)); the larger payoff is
+    between 200 and 600 m once trees carry cards (D7). The drafter is right that milestone 10's "baked again"
+    argument weighs little once a stamped baker exists.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
