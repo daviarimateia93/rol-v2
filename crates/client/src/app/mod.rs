@@ -1,7 +1,7 @@
 //! Layer 4, application: the program itself (docs/CONVENTIONS.md, section 7.1).
 //!
 //! The command line, the two modes (the interactive window and the verification
-//! mode that captures frames offscreen), the frame loop that runs the phases of a
+//! mode that captures frames offscreen; the stress scene, milestone 10), the frame loop that runs the phases of a
 //! frame in order (with the fixed step of the simulation), input handling (telling a
 //! click from a drag), the optional profiler, and IO and threads: reading asset files and
 //! the cooked region, and streaming its cells on loader threads (milestone 7). The region
@@ -27,6 +27,7 @@ mod profiler;
 pub mod props;
 pub mod session;
 pub mod streaming;
+pub mod stress;
 #[cfg(test)]
 mod terrain_tests;
 mod window;
@@ -63,5 +64,6 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             ExitCode::SUCCESS
         }
         cli::Mode::Capture(options) => capture::run_capture(&options),
+        cli::Mode::Stress(options) => stress::run_stress(&options),
     }
 }

@@ -26,6 +26,18 @@ fn spawn_ring() -> (
     BTreeMap<CellCoord, (TerrainCellId, RangePyramid)>,
     RangePyramid,
 ) {
+    ring_around(SPAWN)
+}
+
+/// The ring around `center` loaded (its ground and its pyramids) and the horizon map's
+/// pyramid.
+fn ring_around(
+    center: glam::Vec2,
+) -> (
+    LoadedCells,
+    BTreeMap<CellCoord, (TerrainCellId, RangePyramid)>,
+    RangePyramid,
+) {
     let root = cooked_root();
     let manifest = cooked_test_region();
     let grid = manifest.grid();
@@ -34,7 +46,7 @@ fn spawn_ring() -> (
     for (number, cell) in manifest
         .extent
         .cells()
-        .filter(|&cell| grid.distance_to(SPAWN, cell) <= RING.load_radius)
+        .filter(|&cell| grid.distance_to(center, cell) <= RING.load_radius)
         .enumerate()
     {
         let read = read_cell(&root, REGION, manifest, cell).expect("the cell reads");
@@ -168,10 +180,11 @@ fn every_terrain_test_case_has_enough_single_layer_samples() {
     );
 }
 
-/// The props of the spawn's ring as the game streams them (the real loader threads, the
-/// cooked files), seen from `viewpoint`: what they draw (props, triangles, draw calls).
+/// The props of the ring around `center` as the game streams them (the real loader threads,
+/// the cooked files), seen from `viewpoint`: what they draw (props, triangles, draw calls).
 fn props_seen_from(
     viewpoint: &crate::render::Viewpoint,
+    center: glam::Vec2,
 ) -> (crate::scene::props::PropStats, u32, usize) {
     use std::sync::Arc;
 
@@ -207,7 +220,7 @@ fn props_seen_from(
     )
     .with_prop_kinds(kinds);
     let mut ground = LoadedCells::new(manifest.grid());
-    streamer.load_ring_now(SPAWN, &mut ground, &mut registry);
+    streamer.load_ring_now(center, &mut ground, &mut registry);
     let mut batch = MeshBatchBuilder::default();
     let frustum = Frustum::of_view(viewpoint, 16.0 / 9.0);
     let stats = select_props(
@@ -252,32 +265,50 @@ fn props_seen_from(
     (stats, triangles, batch.batch().draws.len())
 }
 
+/// The props' budgets (milestone 9, kept by milestone 10): the triangles and draw calls the
+/// props of the loaded cells may draw in one view.
+const PROP_TRIANGLE_BUDGET: u32 = 300_000;
+const PROP_DRAW_BUDGET: usize = 50;
+
 /// `[check: prop budget test]`: the props drawn from the spawn's character view stay under
-/// the budgets: 300 000 triangles and 50 draw calls (milestone 9), with every kind loaded.
-/// So do they from the overview, the test view that shows the most of them (515 584
-/// triangles at level 0 alone: the levels of detail bring them under).
+/// the budgets, with every kind loaded. So do they from the overview (515 584 triangles at
+/// level 0 alone: the levels of detail bring them under) and from every view of the stress
+/// scene (milestone 10: the densest spot at both zooms, the summit), found from the cooked
+/// region as `cargo xtask stress` finds them.
 #[test]
-fn the_spawns_props_draw_under_the_budget() {
-    let ground = {
-        let (ground, _, _) = spawn_ring();
-        ground
-    };
-    let character = Character::spawn(&ground).expect("ground at the spawn");
-    let mut cameras = Cameras::default();
-    cameras
-        .character
-        .follow(character.aim_point(), &ground, 1.0 / 60.0);
-    for (view, viewpoint) in [
-        ("character", cameras.character.orbit.viewpoint()),
-        ("overview", cameras.overview.viewpoint()),
-    ] {
-        let (stats, triangles, draws) = props_seen_from(&viewpoint);
-        assert!(stats.drawn() > 0, "no prop in the {view} view");
-        assert!(
-            triangles < 300_000 && draws < 50,
-            "{view}: {} props draw {triangles} triangles in {draws} draws",
-            stats.drawn()
-        );
+fn the_props_draw_under_the_budget_in_the_test_and_stress_views() {
+    use crate::app::stress::stress_views;
+
+    let mut views = vec![("spawn".to_owned(), SPAWN, Cameras::default())];
+    super::props::tests::cooked_props();
+    cooked_test_region();
+    for view in stress_views(&cooked_root()).expect("the stress views") {
+        let mut cameras = Cameras::default();
+        view.configure(&mut cameras);
+        views.push((view.name.to_owned(), view.start, cameras));
+    }
+    for (name, start, mut cameras) in views {
+        let (ground, _, _) = ring_around(start);
+        let character = Character::spawn_at(&ground, start).expect("ground at the start");
+        cameras
+            .character
+            .follow(character.aim_point(), &ground, 1.0 / 60.0);
+        let mut viewpoints = vec![("", cameras.active().viewpoint())];
+        if name == "spawn" {
+            viewpoints = vec![
+                (" (character)", cameras.character.orbit.viewpoint()),
+                (" (overview)", cameras.overview.viewpoint()),
+            ];
+        }
+        for (which, viewpoint) in viewpoints {
+            let (stats, triangles, draws) = props_seen_from(&viewpoint, start);
+            assert!(stats.drawn() > 0, "no prop in the {name}{which} view");
+            assert!(
+                triangles < PROP_TRIANGLE_BUDGET && draws < PROP_DRAW_BUDGET,
+                "{name}{which}: {} props draw {triangles} triangles in {draws} draws",
+                stats.drawn()
+            );
+        }
     }
 }
 

@@ -149,10 +149,23 @@ pub struct MeshPlacement {
     pub tint: Vec4,
 }
 
+/// What a mesh draw shows, for the frame's statistics only (milestone 10, the stress scene
+/// counts triangles and draws by kind): the renderer draws every kind the same way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DrawKind {
+    /// The scene's objects and the character.
+    #[default]
+    Object,
+    /// The region's props.
+    Prop,
+}
+
 /// One instanced draw (milestone 9, D12 (a)): part `part` of mesh `mesh` with `material`,
 /// once for each placement in `instances` (a range of the batch's placements).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshDraw {
+    /// What it shows, for the statistics.
+    pub kind: DrawKind,
     pub mesh: MeshId,
     pub part: u32,
     pub material: MaterialId,
@@ -210,11 +223,47 @@ pub struct TextureFiltering {
     pub anisotropy: u16,
 }
 
-/// How much work a frame sent to the GPU.
+/// How much work some of a frame's draws sent to the GPU.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DrawCounts {
+pub struct KindCounts {
     pub draw_calls: u32,
     pub triangles: u32,
+}
+
+impl KindCounts {
+    fn add(&mut self, draw_calls: u32, triangles: u32) {
+        self.draw_calls += draw_calls;
+        self.triangles += triangles;
+    }
+}
+
+impl std::ops::Add for KindCounts {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            draw_calls: self.draw_calls + other.draw_calls,
+            triangles: self.triangles + other.triangles,
+        }
+    }
+}
+
+/// How much work a frame sent to the GPU, by kind (milestone 10: the stress scene reports
+/// them apart).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawCounts {
+    pub terrain: KindCounts,
+    /// The scene's objects and the character.
+    pub objects: KindCounts,
+    pub props: KindCounts,
+    /// The sky, the debug lines and the text.
+    pub other: KindCounts,
+}
+
+impl DrawCounts {
+    pub fn total(&self) -> KindCounts {
+        self.terrain + self.objects + self.props + self.other
+    }
 }
 
 /// A material on the GPU: its uniform (written once) and its bind group.
@@ -696,8 +745,7 @@ impl Renderer {
         // the terrain first: it covers most of the image, and whatever it hides fails
         // the depth test before its fragment shader runs
         let (terrain_draws, terrain_triangles) = self.terrain.draw(&mut pass, globals);
-        counts.draw_calls += terrain_draws;
-        counts.triangles += terrain_triangles;
+        counts.terrain.add(terrain_draws, terrain_triangles);
 
         pass.set_pipeline(&self.mesh_pipeline);
         pass.set_bind_group(0, globals, &[]);
@@ -728,23 +776,25 @@ impl Renderer {
             let part = mesh.parts[draw.part as usize].clone();
             let triangles = (part.end - part.start) / 3;
             pass.draw_indexed(part, 0, draw.instances.clone());
-            counts.draw_calls += 1;
-            counts.triangles += triangles * (draw.instances.end - draw.instances.start);
+            let kind = match draw.kind {
+                DrawKind::Object => &mut counts.objects,
+                DrawKind::Prop => &mut counts.props,
+            };
+            kind.add(1, triangles * (draw.instances.end - draw.instances.start));
         }
 
         // the sky where nothing opaque is: after the meshes and the terrain (it tests their
         // depth), before the lines, which write no depth and would be painted over
-        counts.triangles += self.sky.draw(&mut pass, globals);
-        counts.draw_calls += 1;
+        let sky_triangles = self.sky.draw(&mut pass, globals);
+        counts.other.add(1, sky_triangles);
 
         // lines read the same globals (group 0), still bound; their pipeline layout
         // has only group 0, and their shader does not use the sampler
-        counts.draw_calls += self.lines.draw(&mut pass);
+        counts.other.add(self.lines.draw(&mut pass), 0);
 
         // last and not depth-tested: always on top
         let (text_draws, text_triangles) = self.text.draw(&mut pass);
-        counts.draw_calls += text_draws;
-        counts.triangles += text_triangles;
+        counts.other.add(text_draws, text_triangles);
 
         drop(pass);
         if let Some(timer) = &self.timer {
@@ -768,6 +818,18 @@ impl Renderer {
             log::warn!("polling the device failed: {error}");
         }
         timer.collect()
+    }
+
+    /// Waits until the GPU has run everything submitted, then gives the GPU time of the last
+    /// frame recorded, if it was measured (the stress scene, milestone 10: it waits after
+    /// every frame, so each frame's time is its own).
+    pub fn wait_for_last_frame(&mut self, device: &wgpu::Device) -> Option<Duration> {
+        if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("waiting for the device failed: {error}");
+        }
+        let timer = self.timer.as_mut()?;
+        timer.collect();
+        timer.last_frame()
     }
 }
 

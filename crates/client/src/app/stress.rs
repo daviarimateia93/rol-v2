@@ -1,0 +1,746 @@
+//! The world stress scene (milestone 10, D11): a fixed set of views of the cooked region,
+//! rendered without a window, each warmed up then measured, with a report of what a frame
+//! costs. `cargo xtask stress` builds the client in the release profile and runs this mode
+//! (`--stress <report.md>`); the report is judged by people against the 16.6 ms budget, never
+//! by a failing threshold (the numbers depend on the machine).
+//!
+//! **The views** ([`stress_views`]), found from the cooked data, so the same region always
+//! gives the same views:
+//! - **the densest spot**: the cell center with the most props within the streaming ring's
+//!   load radius ([`densest_spot`]), seen by the chase camera at its nearest and its farthest
+//!   zoom;
+//! - **a summit**: the highest sample of the horizon map ([`highest_point`]), the chase camera
+//!   at its farthest zoom looking a little below level towards the region's center, the
+//!   horizon in view;
+//! - **the overview** of the area around the origin, the character at the spawn point.
+//!
+//! **What is measured**, frame by frame after the warm-up: the **CPU time** of the frame's own
+//! work (update, extract, prepare, record and submit), then the GPU is waited for, so the CPU
+//! time never includes a wait for the GPU and each frame's **GPU time** (the main pass's
+//! timestamps) is its own; the median, the 95th percentile and the longest of each. The
+//! triangles and draws by kind and the GPU memory by kind are the last frame's.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use glam::{Vec2, Vec3};
+use rol_world::RegionManifest;
+
+use super::assets::cooked_root;
+use super::capture::FRAME_STEP;
+use super::cli::StressOptions;
+use super::cooked::{REGION, read_cell_props, read_horizon_map, read_manifest};
+use super::session::Session;
+use super::streaming::RING;
+use crate::render::{DrawCounts, GpuContext, KindCounts, MemoryUsage, OffscreenTarget};
+use crate::scene::camera::{CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_START_PITCH};
+use crate::scene::character::SPAWN;
+use crate::scene::{Cameras, ViewMode};
+
+/// The stress scene's image size (D11): a common desktop resolution, larger than the
+/// captures' 1280 x 720.
+pub const STRESS_WIDTH: u32 = 1920;
+pub const STRESS_HEIGHT: u32 = 1080;
+/// Frames rendered before measuring, so caches, pipelines and the clocks of the GPU settle.
+pub const WARMUP_FRAMES: u32 = 120;
+/// Frames measured per view.
+pub const MEASURED_FRAMES: u32 = 300;
+/// Debug text scale (the window's at scale factor 1).
+const TEXT_SCALE: u32 = 2;
+/// The chase camera's pitch on the summit: a little above level (looking slightly down), as
+/// milestone 8's horizon test looks.
+const SUMMIT_PITCH: f32 = 0.05;
+/// The chase camera's yaw at the densest spot: the window's starting yaw.
+const DENSE_YAW: f32 = crate::scene::camera::CHASE_START_YAW;
+
+/// One view of the stress scene: where the character stands, which camera looks and how.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StressView {
+    pub name: &'static str,
+    /// Where the character stands (x, z); its ring is loaded around it.
+    pub start: Vec2,
+    pub mode: ViewMode,
+    /// The chase camera's yaw, pitch and wanted distance (the character view only).
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+}
+
+impl StressView {
+    /// Points `cameras` the way this view looks.
+    pub fn configure(&self, cameras: &mut Cameras) {
+        cameras.view = self.mode;
+        if self.mode == ViewMode::Character {
+            let chase = &mut cameras.character;
+            chase.orbit.yaw = self.yaw;
+            chase.orbit.pitch = self.pitch;
+            chase.orbit.distance = self.distance;
+            chase.wanted_distance = self.distance;
+        }
+    }
+}
+
+/// The cell center (x, z) with the most props within `radius` of it, and their number:
+/// `cells` gives each cell's center and its props' world positions (x, z). Ties go to the
+/// first cell given, so the same cells in the same order give the same spot. `None` without
+/// cells.
+pub fn densest_spot(
+    cells: &[(Vec2, Vec<Vec2>)],
+    radius: f32,
+    cell_size: f32,
+) -> Option<(Vec2, u32)> {
+    // a cell whose center is farther than this has no prop within the radius
+    let reach = radius + cell_size * std::f32::consts::FRAC_1_SQRT_2;
+    let mut best: Option<(Vec2, u32)> = None;
+    for &(center, _) in cells {
+        let count = cells
+            .iter()
+            .filter(|(other, _)| other.distance(center) <= reach)
+            .flat_map(|(_, props)| props)
+            .filter(|prop| prop.distance(center) <= radius)
+            .count() as u32;
+        if best.is_none_or(|(_, most)| count > most) {
+            best = Some((center, count));
+        }
+    }
+    best
+}
+
+/// The (x, z) of the highest of `heights` (row by row, `samples_x` per row, the first at
+/// `origin`, `spacing` meters apart). Ties go to the first. `None` without heights.
+pub fn highest_point(
+    heights: &[f32],
+    samples_x: usize,
+    origin: Vec2,
+    spacing: f32,
+) -> Option<Vec2> {
+    let (index, _) =
+        heights
+            .iter()
+            .enumerate()
+            .fold(
+                None,
+                |best: Option<(usize, f32)>, (index, &height)| match best {
+                    Some((_, highest)) if highest >= height => best,
+                    _ => Some((index, height)),
+                },
+            )?;
+    let (i, j) = (index % samples_x, index / samples_x);
+    Some(origin + Vec2::new(i as f32, j as f32) * spacing)
+}
+
+/// The chase camera's yaw that looks from `from` towards `to` (horizontally): the camera sits
+/// on the side opposite to where it looks. Looks along -z when the two are the same point.
+pub fn yaw_towards(from: Vec2, to: Vec2) -> f32 {
+    let direction = to - from;
+    if direction.length() < 1.0 {
+        return 0.0;
+    }
+    // the orbit's offset from its target is (sin yaw, cos yaw) on (x, z); the view looks
+    // the other way
+    (-direction.x).atan2(-direction.y)
+}
+
+/// The stress scene's views over the cooked region under `root` (see the module's
+/// documentation).
+pub fn stress_views(root: &Path) -> Result<Vec<StressView>, String> {
+    let manifest = read_manifest(root, REGION).map_err(|error| error.to_string())?;
+    let cells = region_props(root, &manifest)?;
+    let grid = manifest.grid();
+    let (dense, props) =
+        densest_spot(&cells, RING.load_radius, grid.cell_size).ok_or("the region has no cells")?;
+    log::info!(
+        "the densest spot is {dense}, {props} props within {} m",
+        RING.load_radius
+    );
+    let horizon = read_horizon_map(root, REGION, &manifest).map_err(|error| error.to_string())?;
+    let layout = horizon.layout();
+    let (low, high) = grid.bounds();
+    let summit = highest_point(
+        &horizon.heights(),
+        layout.samples_x() as usize,
+        low,
+        layout.spacing(manifest.spacing),
+    )
+    .ok_or("the horizon map has no samples")?;
+    // a sample on the region's far edge belongs to no cell: step inside
+    let summit = summit.min(high - Vec2::splat(1.0));
+    let character = |name, start, distance| StressView {
+        name,
+        start,
+        mode: ViewMode::Character,
+        yaw: DENSE_YAW,
+        pitch: CHASE_START_PITCH,
+        distance,
+    };
+    Ok(vec![
+        character("densest spot, nearest zoom", dense, CHASE_MIN_DISTANCE),
+        character("densest spot, farthest zoom", dense, CHASE_MAX_DISTANCE),
+        StressView {
+            yaw: yaw_towards(summit, (low + high) / 2.0),
+            pitch: SUMMIT_PITCH,
+            ..character("summit, towards the horizon", summit, CHASE_MAX_DISTANCE)
+        },
+        StressView {
+            mode: ViewMode::Overview,
+            ..character("overview", SPAWN, CHASE_MAX_DISTANCE)
+        },
+    ])
+}
+
+/// Every cell's center and its props' world positions (x, z), in the manifest's cell order.
+fn region_props(root: &Path, manifest: &RegionManifest) -> Result<Vec<(Vec2, Vec<Vec2>)>, String> {
+    let grid = manifest.grid();
+    manifest
+        .extent
+        .cells()
+        .map(|cell| {
+            let corner = grid.corner(cell);
+            let props =
+                read_cell_props(root, REGION, manifest, cell).map_err(|error| error.to_string())?;
+            Ok((
+                corner + Vec2::splat(grid.cell_size / 2.0),
+                props
+                    .iter()
+                    .map(|prop| corner + Vec2::new(prop.position[0], prop.position[2]))
+                    .collect(),
+            ))
+        })
+        .collect()
+}
+
+/// The median, a high percentile and the longest of a series of times.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Timing {
+    pub median: Duration,
+    pub p95: Duration,
+    pub longest: Duration,
+}
+
+impl Timing {
+    /// Of `times` (in any order); `None` when empty. Percentiles by nearest rank: the
+    /// smallest time at least that share of the series reaches.
+    pub fn of(times: &[Duration]) -> Option<Self> {
+        let mut sorted = times.to_vec();
+        sorted.sort_unstable();
+        let rank = |share: f64| {
+            let index = (share * sorted.len() as f64).ceil() as usize;
+            sorted[index.clamp(1, sorted.len()) - 1]
+        };
+        let longest = *sorted.last()?;
+        Some(Self {
+            median: rank(0.5),
+            p95: rank(0.95),
+            longest,
+        })
+    }
+}
+
+/// What one view measured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewNumbers {
+    pub view: StressView,
+    /// Where the camera was at the last frame: its eye and the direction it looked.
+    pub eye: Vec3,
+    pub forward: Vec3,
+    pub cpu: Timing,
+    /// `None` when the GPU cannot time passes (no `TIMESTAMP_QUERY`).
+    pub gpu: Option<Timing>,
+    pub counts: DrawCounts,
+    pub memory: MemoryUsage,
+    /// The registered prop kinds' bytes (meshes and materials; part of the meshes' and
+    /// textures').
+    pub prop_kinds: u64,
+}
+
+/// The whole stress scene's report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StressReport {
+    pub commit: String,
+    pub profile: &'static str,
+    pub system: String,
+    pub adapter: String,
+    pub width: u32,
+    pub height: u32,
+    pub warmup_frames: u32,
+    pub measured_frames: u32,
+    pub views: Vec<ViewNumbers>,
+}
+
+fn ms(duration: Duration) -> String {
+    format!("{:.2}", duration.as_secs_f64() * 1000.0)
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / f64::from(1 << 20))
+}
+
+fn draws(counts: KindCounts) -> String {
+    format!("{} / {}", counts.draw_calls, counts.triangles)
+}
+
+impl StressReport {
+    /// The report as Markdown, to read in a terminal or paste into a pull request.
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::new();
+        // writing into a String cannot fail
+        let _ = writeln!(out, "# Stress scene\n");
+        let _ = writeln!(out, "- commit: {}", self.commit);
+        let _ = writeln!(out, "- profile: {}", self.profile);
+        let _ = writeln!(out, "- system: {}", self.system);
+        let _ = writeln!(out, "- adapter: {}", self.adapter);
+        let _ = writeln!(
+            out,
+            "- resolution: {} x {}, 4x MSAA",
+            self.width, self.height
+        );
+        let _ = writeln!(
+            out,
+            "- frames per view: {} warm-up, {} measured",
+            self.warmup_frames, self.measured_frames
+        );
+        let _ = writeln!(out, "\n## Frame times (ms)\n");
+        let _ = writeln!(
+            out,
+            "| view | cpu median | cpu p95 | cpu longest | gpu median | gpu p95 | gpu longest |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|");
+        for numbers in &self.views {
+            let gpu = numbers.gpu.map_or_else(
+                || ["n/a".to_owned(), "n/a".to_owned(), "n/a".to_owned()],
+                |gpu| [ms(gpu.median), ms(gpu.p95), ms(gpu.longest)],
+            );
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                numbers.view.name,
+                ms(numbers.cpu.median),
+                ms(numbers.cpu.p95),
+                ms(numbers.cpu.longest),
+                gpu[0],
+                gpu[1],
+                gpu[2]
+            );
+        }
+        let _ = writeln!(out, "\n## Draws / triangles\n");
+        let _ = writeln!(out, "| view | terrain | props | objects | other | total |");
+        let _ = writeln!(out, "|---|---|---|---|---|---|");
+        for numbers in &self.views {
+            let counts = numbers.counts;
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} |",
+                numbers.view.name,
+                draws(counts.terrain),
+                draws(counts.props),
+                draws(counts.objects),
+                draws(counts.other),
+                draws(counts.total())
+            );
+        }
+        let _ = writeln!(out, "\n## GPU memory (MiB)\n");
+        let _ = writeln!(
+            out,
+            "| view | textures | meshes | terrain layers | terrain cells | horizon map | of which prop kinds |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|");
+        for numbers in &self.views {
+            let memory = numbers.memory;
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                numbers.view.name,
+                mib(memory.textures),
+                mib(memory.meshes),
+                mib(memory.terrain_layers),
+                mib(memory.terrain_cells),
+                mib(memory.terrain_horizon),
+                mib(numbers.prop_kinds)
+            );
+        }
+        let _ = writeln!(out, "\n## Views\n");
+        let _ = writeln!(out, "| view | character at | eye | looking along |");
+        let _ = writeln!(out, "|---|---|---|---|");
+        for numbers in &self.views {
+            let (start, eye, forward) = (numbers.view.start, numbers.eye, numbers.forward);
+            let _ = writeln!(
+                out,
+                "| {} | {:.1}, {:.1} | {:.1}, {:.1}, {:.1} | {:.3}, {:.3}, {:.3} |",
+                numbers.view.name,
+                start.x,
+                start.y,
+                eye.x,
+                eye.y,
+                eye.z,
+                forward.x,
+                forward.y,
+                forward.z
+            );
+        }
+        out
+    }
+}
+
+/// Renders every view of `views` at `width` x `height`, `warmup` frames then `measured`
+/// frames each, and reports what they cost. `commit` names the code measured.
+pub fn measure(
+    views: &[StressView],
+    width: u32,
+    height: u32,
+    warmup: u32,
+    measured: u32,
+    commit: &str,
+) -> Result<StressReport, String> {
+    let context = GpuContext::headless()?;
+    let target = OffscreenTarget::new(&context, width, height);
+    let mut numbers = Vec::with_capacity(views.len());
+    for view in views {
+        log::info!("measuring the view \"{}\"", view.name);
+        numbers.push(measure_view(
+            &context, &target, view, width, height, warmup, measured,
+        )?);
+    }
+    let adapter = &context.adapter;
+    Ok(StressReport {
+        commit: commit.to_owned(),
+        profile: if cfg!(debug_assertions) {
+            "dev"
+        } else {
+            "release"
+        },
+        system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        adapter: format!(
+            "{} ({:?}, {:?}{})",
+            adapter.name,
+            adapter.backend,
+            adapter.device_type,
+            [adapter.driver.as_str(), adapter.driver_info.as_str()]
+                .iter()
+                .filter(|text| !text.is_empty())
+                .fold(String::new(), |out, text| out + ", " + text)
+        ),
+        width,
+        height,
+        warmup_frames: warmup,
+        measured_frames: measured,
+        views: numbers,
+    })
+}
+
+fn measure_view(
+    context: &GpuContext,
+    target: &OffscreenTarget,
+    view: &StressView,
+    width: u32,
+    height: u32,
+    warmup: u32,
+    measured: u32,
+) -> Result<ViewNumbers, String> {
+    let mut session = Session::new_at(
+        context,
+        OffscreenTarget::FORMAT,
+        width,
+        height,
+        TEXT_SCALE,
+        view.start,
+    )?;
+    view.configure(&mut session.cameras);
+    // every frame waits for the cells in flight, so a view is measured with its ring loaded
+    session.make_reproducible();
+    let frame = |session: &mut Session, step: Duration| {
+        let start = Instant::now();
+        session.record_frame_time(FRAME_STEP);
+        session.update(step);
+        let commands = session.render(context, target.view());
+        context.queue.submit(Some(commands));
+        let cpu = start.elapsed();
+        session.submitted(cpu);
+        (cpu, session.wait_for_last_frame(context))
+    };
+    for index in 0..warmup {
+        frame(
+            &mut session,
+            if index == 0 {
+                Duration::ZERO
+            } else {
+                FRAME_STEP
+            },
+        );
+    }
+    let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
+    for _ in 0..measured {
+        let (cpu_time, gpu_time) = frame(&mut session, FRAME_STEP);
+        cpu.push(cpu_time);
+        gpu.extend(gpu_time);
+    }
+    let viewpoint = session.cameras.active().viewpoint();
+    Ok(ViewNumbers {
+        view: *view,
+        eye: viewpoint.eye,
+        forward: viewpoint.forward,
+        cpu: Timing::of(&cpu).unwrap_or_default(),
+        gpu: Timing::of(&gpu),
+        counts: session.draw_counts(),
+        memory: session.memory(),
+        prop_kinds: session.streaming().props.bytes,
+    })
+}
+
+/// The stress mode: finds the views, measures them, writes the report and prints it.
+pub fn run_stress(options: &StressOptions) -> ExitCode {
+    let report = stress_views(&cooked_root()).and_then(|views| {
+        measure(
+            &views,
+            STRESS_WIDTH,
+            STRESS_HEIGHT,
+            WARMUP_FRAMES,
+            MEASURED_FRAMES,
+            &options.commit,
+        )
+    });
+    let report = match report {
+        Ok(report) => report.to_markdown(),
+        Err(error) => {
+            log::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(parent) = options.path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        log::error!("cannot create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
+    }
+    match std::fs::write(&options.path, &report) {
+        Ok(()) => {
+            log::info!("wrote {}\n{report}", options.path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            log::error!("cannot write {}: {error}", options.path.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// `[check: stress scene tests]`: the densest spot is the cell center with the most props
+    /// within the radius, counting the neighbors' props too, and ties go to the first cell.
+    #[test]
+    fn the_densest_spot_counts_the_props_around_each_cell_center() {
+        let cells = vec![
+            // a cell with 3 props near its center
+            (Vec2::new(128.0, 128.0), vec![Vec2::new(120.0, 128.0); 3]),
+            // a cell with 2 props, but its neighbor's 3 are within the radius too
+            (Vec2::new(384.0, 128.0), vec![Vec2::new(470.0, 130.0); 2]),
+            // far away, 4 props
+            (Vec2::new(5000.0, 128.0), vec![Vec2::new(5000.0, 120.0); 4]),
+        ];
+        assert_eq!(
+            densest_spot(&cells, 300.0, 256.0),
+            Some((Vec2::new(384.0, 128.0), 5))
+        );
+        // within 100 m each counts only its own: the far cell wins
+        assert_eq!(
+            densest_spot(&cells, 100.0, 256.0),
+            Some((Vec2::new(5000.0, 128.0), 4))
+        );
+        // ties go to the first cell
+        let tied = vec![
+            (Vec2::ZERO, vec![Vec2::ZERO]),
+            (Vec2::X * 900.0, vec![Vec2::X * 900.0]),
+        ];
+        assert_eq!(densest_spot(&tied, 100.0, 256.0), Some((Vec2::ZERO, 1)));
+        assert_eq!(densest_spot(&[], 100.0, 256.0), None);
+    }
+
+    /// `[check: stress scene tests]`: over the cooked test region the views are found the
+    /// same every time: the densest spot a cell center inside the region, the summit inside
+    /// it, the overview at the spawn.
+    #[test]
+    fn the_cooked_region_always_gives_the_same_views() {
+        use crate::app::cooked::tests::cooked_test_region;
+
+        let manifest = cooked_test_region();
+        let views = stress_views(&cooked_root()).expect("the views");
+        assert_eq!(views, stress_views(&cooked_root()).expect("the views"));
+        let grid = manifest.grid();
+        let names: Vec<&str> = views.iter().map(|view| view.name).collect();
+        assert_eq!(
+            names,
+            [
+                "densest spot, nearest zoom",
+                "densest spot, farthest zoom",
+                "summit, towards the horizon",
+                "overview"
+            ]
+        );
+        let dense = views[0].start;
+        let cell = grid.cell_of(dense.x, dense.y).expect("inside the region");
+        assert_eq!(dense, grid.corner(cell) + Vec2::splat(grid.cell_size / 2.0));
+        assert_eq!(views[1].start, dense);
+        assert_eq!(
+            (views[0].distance, views[1].distance),
+            (CHASE_MIN_DISTANCE, CHASE_MAX_DISTANCE)
+        );
+        assert!(grid.cell_of(views[2].start.x, views[2].start.y).is_some());
+        assert_eq!((views[3].start, views[3].mode), (SPAWN, ViewMode::Overview));
+    }
+
+    /// The summit is the highest sample (the first of equal ones), placed on the grid.
+    #[test]
+    fn the_summit_is_the_highest_sample() {
+        let heights = [1.0, 5.0, 2.0, 5.0, 0.0, 4.0];
+        assert_eq!(
+            highest_point(&heights, 3, Vec2::new(-10.0, -20.0), 8.0),
+            Some(Vec2::new(-2.0, -20.0))
+        );
+        let heights = [1.0, 2.0, 3.0, 9.0];
+        assert_eq!(
+            highest_point(&heights, 2, Vec2::ZERO, 8.0),
+            Some(Vec2::new(8.0, 8.0))
+        );
+        assert_eq!(highest_point(&[], 2, Vec2::ZERO, 8.0), None);
+    }
+
+    /// The summit's camera looks towards the region's center.
+    #[test]
+    fn the_yaw_looks_towards_the_target() {
+        for to in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y, Vec2::new(3.0, -4.0)] {
+            let mut cameras = Cameras::default();
+            StressView {
+                name: "test",
+                start: Vec2::ZERO,
+                mode: ViewMode::Character,
+                yaw: yaw_towards(Vec2::ZERO, to * 100.0),
+                pitch: 0.0,
+                distance: 10.0,
+            }
+            .configure(&mut cameras);
+            let forward = cameras.character.orbit.viewpoint().forward;
+            let along = Vec2::new(forward.x, forward.z);
+            assert!(along.distance(to.normalize()) < 1e-5, "{to}: {forward}");
+        }
+        assert_eq!(yaw_towards(Vec2::ONE, Vec2::ONE), 0.0);
+    }
+
+    /// Nearest-rank percentiles: the median of 1..=10 ms is 5, the 95th 10, the longest 10.
+    #[test]
+    fn timings_are_the_median_the_95th_percentile_and_the_longest() {
+        let times: Vec<Duration> = (1..=10).rev().map(|k| MS * k).collect();
+        assert_eq!(
+            Timing::of(&times),
+            Some(Timing {
+                median: MS * 5,
+                p95: MS * 10,
+                longest: MS * 10
+            })
+        );
+        let times: Vec<Duration> = (1..=100).map(|k| MS * k).collect();
+        let timing = Timing::of(&times).expect("times");
+        assert_eq!((timing.median, timing.p95), (MS * 50, MS * 95));
+        assert_eq!(Timing::of(&[MS]).map(|timing| timing.p95), Some(MS));
+        assert_eq!(Timing::of(&[]), None);
+    }
+
+    fn report() -> StressReport {
+        let view = StressView {
+            name: "densest spot, nearest zoom",
+            start: Vec2::new(-640.0, 384.0),
+            mode: ViewMode::Character,
+            yaw: 0.6,
+            pitch: 0.5,
+            distance: 2.0,
+        };
+        let counts = DrawCounts {
+            terrain: KindCounts {
+                draw_calls: 12,
+                triangles: 40_000,
+            },
+            props: KindCounts {
+                draw_calls: 7,
+                triangles: 6_000,
+            },
+            ..DrawCounts::default()
+        };
+        StressReport {
+            commit: "abc1234".into(),
+            profile: "release",
+            system: "macos aarch64".into(),
+            adapter: "Apple M1 Pro (Metal, IntegratedGpu)".into(),
+            width: 1920,
+            height: 1080,
+            warmup_frames: 120,
+            measured_frames: 300,
+            views: vec![
+                ViewNumbers {
+                    view,
+                    eye: Vec3::new(1.0, 2.0, 3.0),
+                    forward: Vec3::NEG_Z,
+                    cpu: Timing {
+                        median: MS,
+                        p95: MS * 2,
+                        longest: MS * 3,
+                    },
+                    gpu: Some(Timing {
+                        median: MS * 4,
+                        p95: MS * 5,
+                        longest: MS * 6,
+                    }),
+                    counts,
+                    memory: MemoryUsage {
+                        textures: 1 << 20,
+                        ..MemoryUsage::default()
+                    },
+                    prop_kinds: 1 << 19,
+                },
+                report_view_without_gpu(view),
+            ],
+        }
+    }
+
+    fn report_view_without_gpu(view: StressView) -> ViewNumbers {
+        ViewNumbers {
+            view: StressView {
+                name: "overview",
+                ..view
+            },
+            eye: Vec3::ZERO,
+            forward: Vec3::X,
+            cpu: Timing::default(),
+            gpu: None,
+            counts: DrawCounts::default(),
+            memory: MemoryUsage::default(),
+            prop_kinds: 0,
+        }
+    }
+
+    /// `[check: stress scene tests]`: the report names the machine and the code, and holds
+    /// every view's times, draws and triangles by kind, memory by kind and position.
+    #[test]
+    fn the_report_holds_every_field() {
+        let text = report().to_markdown();
+        for expected in [
+            "commit: abc1234",
+            "profile: release",
+            "system: macos aarch64",
+            "adapter: Apple M1 Pro (Metal, IntegratedGpu)",
+            "resolution: 1920 x 1080",
+            "120 warm-up, 300 measured",
+            "| densest spot, nearest zoom | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 | 6.00 |",
+            "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a |",
+            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 0 / 0 | 0 / 0 | 19 / 46000 |",
+            "| densest spot, nearest zoom | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.5 |",
+            "| densest spot, nearest zoom | -640.0, 384.0 | 1.0, 2.0, 3.0 | 0.000, 0.000, -1.000 |",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+        }
+    }
+}

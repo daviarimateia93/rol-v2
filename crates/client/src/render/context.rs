@@ -17,11 +17,14 @@ use winit::{
 pub struct GpuContext {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Which GPU and backend: the stress scene's report names it (milestone 10).
+    pub adapter: wgpu::AdapterInfo,
 }
 
 impl GpuContext {
     async fn from_adapter(adapter: &wgpu::Adapter) -> Result<Self, String> {
-        log::info!("GPU adapter: {:?}", adapter.get_info());
+        let info = adapter.get_info();
+        log::info!("GPU adapter: {info:?}");
         // Optional features are only requested where the adapter has them
         // (docs/CONVENTIONS.md, section 7). Timestamps time the GPU work.
         let optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
@@ -40,7 +43,11 @@ impl GpuContext {
             })
             .await
             .map_err(|error| format!("failed to create the device: {error}"))?;
-        Ok(Self { device, queue })
+        Ok(Self {
+            device,
+            queue,
+            adapter: info,
+        })
     }
 
     /// A GPU connection without any window, for offscreen rendering.

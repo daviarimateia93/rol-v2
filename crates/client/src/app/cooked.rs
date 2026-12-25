@@ -110,6 +110,34 @@ pub fn read_cell(
     Ok(decoded)
 }
 
+/// Reads only a cooked cell's props (its heights are decoded, its splat map skipped), checked
+/// against the region's manifest: the stress scene looks for the densest spot of the region
+/// with them (milestone 10). The error names the file.
+pub fn read_cell_props(
+    root: &Path,
+    region: &str,
+    manifest: &RegionManifest,
+    cell: CellCoord,
+) -> Result<Vec<rol_world::Prop>, AssetLoadError> {
+    let key = cell_key(region, cell.x, cell.z);
+    let path: PathBuf =
+        resolve(root, &key).map_err(|error| cooked_error("cell", &key, None, error))?;
+    let bytes =
+        std::fs::read(&path).map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
+    let sections = rol_world::Sections {
+        splat: false,
+        props: true,
+    };
+    let decoded = Cell::decode(&bytes, cell, sections)
+        .and_then(|decoded| manifest.check(decoded.header()).map(|()| decoded))
+        .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
+    let props = decoded.props().unwrap_or_default().to_vec();
+    manifest
+        .check_props(&props)
+        .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
+    Ok(props)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::OnceLock;

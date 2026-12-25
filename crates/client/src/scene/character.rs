@@ -57,7 +57,13 @@ impl Character {
     /// The character standing at [`SPAWN`], tick 0, or `None` if there is no ground there
     /// (its cell is not loaded: a missing spawn cell fails the startup, milestone 7, D14).
     pub fn spawn(ground: &(impl Ground + ?Sized)) -> Option<Self> {
-        let movement = Movement::standing(ground, SPAWN, PLAYER_SPEED)?;
+        Self::spawn_at(ground, SPAWN)
+    }
+
+    /// The character standing at `start` (x, z), tick 0, or `None` if there is no ground
+    /// there: the stress scene's views start it where they look from (milestone 10).
+    pub fn spawn_at(ground: &(impl Ground + ?Sized), start: Vec2) -> Option<Self> {
+        let movement = Movement::standing(ground, start, PLAYER_SPEED)?;
         let simulation = Simulation::new(movement);
         Some(Self {
             previous: simulation,

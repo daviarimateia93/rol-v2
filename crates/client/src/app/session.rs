@@ -50,8 +50,8 @@ use super::streaming::{
 use crate::debug::stats::{CellStats, FrameReport, FrameTimes, PropOverlay, write_overlay};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::{
-    GpuContext, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame, TerrainHorizonId,
-    TextureFiltering,
+    DrawCounts, GpuContext, MemoryUsage, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame,
+    TerrainHorizonId, TextureFiltering,
 };
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
@@ -122,6 +122,8 @@ pub struct Session {
     text_scale: u32,
     frame_times: FrameTimes,
     report: FrameReport,
+    /// What the last frame drew, by kind.
+    counts: DrawCounts,
     /// The overlay text, rebuilt every frame in the same memory.
     overlay: String,
 }
@@ -136,6 +138,19 @@ impl Session {
         width: u32,
         height: u32,
         text_scale: u32,
+    ) -> Result<Self, String> {
+        Self::new_at(context, color_format, width, height, text_scale, SPAWN)
+    }
+
+    /// [`Self::new`] with the character standing at `start` (x, z) instead of the spawn point,
+    /// its ring loaded there: the stress scene's views (milestone 10).
+    pub fn new_at(
+        context: &GpuContext,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        text_scale: u32,
+        start: Vec2,
     ) -> Result<Self, String> {
         let (device, queue) = (&context.device, &context.queue);
         let mut renderer = Renderer::new(
@@ -225,12 +240,12 @@ impl Session {
         )
         .with_prop_kinds(prop_kinds);
         scene.ground = LoadedCells::new(grid);
-        streamer.load_ring_now(SPAWN, &mut scene.ground, &mut registrar);
-        scene.character = Character::spawn(&scene.ground).ok_or_else(|| {
+        streamer.load_ring_now(start, &mut scene.ground, &mut registrar);
+        scene.character = Character::spawn_at(&scene.ground, start).ok_or_else(|| {
             format!(
-                "there is no ground at the spawn point {SPAWN}: its cell {:?} did not load \
+                "there is no ground at the start point {start}: its cell {:?} did not load \
                  (cook the region with `{COOK_COMMAND}`)",
-                grid.cell_of(SPAWN.x, SPAWN.y)
+                grid.cell_of(start.x, start.y)
             )
         })?;
         Ok(Self {
@@ -259,6 +274,7 @@ impl Session {
             text_scale,
             frame_times: FrameTimes::default(),
             report: FrameReport::default(),
+            counts: DrawCounts::default(),
             overlay: String::with_capacity(512),
         })
     }
@@ -538,9 +554,26 @@ impl Session {
             label: Some("frame"),
         });
         let counts = self.renderer.render(&mut encoder, output);
-        self.report.draw_calls = counts.draw_calls;
-        self.report.triangles = counts.triangles;
+        self.counts = counts;
+        self.report.draw_calls = counts.total().draw_calls;
+        self.report.triangles = counts.total().triangles;
         encoder.finish()
+    }
+
+    /// What the last frame recorded drew, by kind.
+    pub fn draw_counts(&self) -> DrawCounts {
+        self.counts
+    }
+
+    /// The GPU memory uploaded, by kind of asset.
+    pub fn memory(&self) -> MemoryUsage {
+        self.renderer.memory()
+    }
+
+    /// Waits for the GPU to run everything submitted and gives the last frame's GPU time, if
+    /// measured (the stress scene, milestone 10; never the window).
+    pub fn wait_for_last_frame(&mut self, context: &GpuContext) -> Option<Duration> {
+        self.renderer.wait_for_last_frame(&context.device)
     }
 
     /// Call after submitting the frame; `cpu_time` is how long the frame's CPU

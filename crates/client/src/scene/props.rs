@@ -22,7 +22,7 @@ use rol_world::Prop;
 
 use super::batch::MeshBatchBuilder;
 use crate::render::terrain::{LOD_TINT_AMOUNT, lod_tint};
-use crate::render::{Bounds, MaterialId, MeshId, transformed_bounds};
+use crate::render::{Bounds, DrawKind, MaterialId, MeshId, transformed_bounds};
 
 /// The largest error a drawn level may show, in pixels of a 720-line image (milestone 9,
 /// D11 (a)): a level switch moves the surface by under a pixel. Independent of the window's
@@ -76,6 +76,7 @@ impl PropKindDrawn {
         let level = level.min(self.level_errors.len() as u32 - 1);
         for (submesh, &material) in self.materials.iter().enumerate() {
             batch.push(
+                DrawKind::Prop,
                 self.mesh,
                 self.part(level, submesh as u32),
                 material,

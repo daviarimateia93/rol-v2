@@ -27,12 +27,28 @@ usage: rol-client                                  open the window
                                                    --no-mipmaps turns mipmaps off,
                                                    --lod-tint tints the terrain and the props
                                                    by level of detail (L in the window),
-                                                   --no-props leaves the props out";
+                                                   --no-props leaves the props out
+       rol-client --stress <report.md> [--commit <text>]
+                                                   the world stress scene: renders its views
+                                                   offscreen, measures each frame and writes
+                                                   the report (run by `cargo xtask stress`,
+                                                   in the release profile); --commit names
+                                                   the code measured";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     Window,
     Capture(CaptureOptions),
+    /// The world stress scene (milestone 10, D11).
+    Stress(StressOptions),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StressOptions {
+    /// Where the report is written (Markdown).
+    pub path: PathBuf,
+    /// The code measured, named in the report (`cargo xtask stress` passes the commit).
+    pub commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +79,8 @@ pub enum CliError {
     Conflicting(&'static str, &'static str),
     /// `--frames` and `--capture` only make sense together.
     Incomplete,
+    /// `--stress` takes no option but `--commit`, which needs it.
+    StressOptions,
 }
 
 impl fmt::Display for CliError {
@@ -91,6 +109,10 @@ impl fmt::Display for CliError {
                 "--character, --far, --overview, --walk-to, --no-mipmaps, --lod-tint and \
                  --no-props need --frames and --capture, which go together"
             ),
+            Self::StressOptions => write!(
+                f,
+                "--stress takes no other option than --commit, which only goes with --stress"
+            ),
         }
     }
 }
@@ -114,6 +136,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut no_mipmaps = false;
     let mut lod_tint = false;
     let mut no_props = false;
+    let mut stress = None;
+    let mut commit = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str().unwrap_or_default() {
@@ -179,8 +203,41 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                 }
                 no_props = true;
             }
+            "--stress" => {
+                let value = PathBuf::from(args.next().ok_or(CliError::MissingValue("--stress"))?);
+                if stress.replace(value).is_some() {
+                    return Err(CliError::Repeated("--stress"));
+                }
+            }
+            "--commit" => {
+                let value = args.next().ok_or(CliError::MissingValue("--commit"))?;
+                if commit
+                    .replace(value.to_string_lossy().into_owned())
+                    .is_some()
+                {
+                    return Err(CliError::Repeated("--commit"));
+                }
+            }
             _ => return Err(CliError::UnknownOption(arg.to_string_lossy().into_owned())),
         }
+    }
+    let capture_options = frames.is_some()
+        || path.is_some()
+        || !views.is_empty()
+        || walk_to.is_some()
+        || no_mipmaps
+        || lod_tint
+        || no_props;
+    match (stress, capture_options) {
+        (Some(path), false) => {
+            return Ok(Mode::Stress(StressOptions {
+                path,
+                commit: commit.unwrap_or_else(|| "unknown".to_owned()),
+            }));
+        }
+        (Some(_), true) => return Err(CliError::StressOptions),
+        (None, _) if commit.is_some() => return Err(CliError::StressOptions),
+        (None, _) => {}
     }
     if let [(first, _), (second, _), ..] = views[..] {
         return Err(CliError::Conflicting(first, second));
@@ -396,6 +453,37 @@ mod tests {
         assert_eq!(
             parse_str("--frames 1 --no-props --no-props --capture a.bmp"),
             Err(CliError::Repeated("--no-props"))
+        );
+    }
+
+    /// Milestone 10: `--stress` runs the world stress scene, alone or with `--commit`.
+    #[test]
+    fn stress_runs_the_stress_scene() {
+        assert_eq!(
+            parse_str("--stress target/stress/a.md --commit abc1234"),
+            Ok(Mode::Stress(StressOptions {
+                path: PathBuf::from("target/stress/a.md"),
+                commit: "abc1234".into()
+            }))
+        );
+        let Ok(Mode::Stress(options)) = parse_str("--stress s.md") else {
+            panic!("expected the stress scene");
+        };
+        assert_eq!(options.commit, "unknown");
+        for args in [
+            "--stress s.md --frames 1 --capture a.bmp",
+            "--stress s.md --overview",
+            "--commit abc",
+        ] {
+            assert_eq!(parse_str(args), Err(CliError::StressOptions), "{args}");
+        }
+        assert_eq!(
+            parse_str("--stress a.md --stress b.md"),
+            Err(CliError::Repeated("--stress"))
+        );
+        assert_eq!(
+            parse_str("--stress"),
+            Err(CliError::MissingValue("--stress"))
         );
     }
 

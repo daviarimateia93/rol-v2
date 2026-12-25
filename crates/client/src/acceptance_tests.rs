@@ -1,7 +1,8 @@
-//! GPU acceptance tests of milestones 3 to 8 (docs/milestones/03-groundwork-tools.md,
+//! GPU acceptance tests of milestones 3 to 10 (docs/milestones/03-groundwork-tools.md,
 //! docs/milestones/04-textures-materials.md, docs/milestones/05-terrain-one-cell.md,
 //! docs/milestones/06-walking-terrain.md, docs/milestones/07-streaming-cells-rings.md,
-//! docs/milestones/08-terrain-lod-sky-fog.md).
+//! docs/milestones/08-terrain-lod-sky-fog.md, docs/milestones/09-asset-cooker-props.md,
+//! docs/milestones/10-cooked-textures-hlod.md).
 //!
 //! Each test renders the scene offscreen at a fixed frame and size (the same
 //! function as the verification mode), then checks pixels at positions found by
@@ -2325,4 +2326,76 @@ fn acceptance_props_are_tinted_by_level() {
         );
     }
     assert!(levels_seen >= 2, "only {levels_seen} levels seen");
+}
+
+/// `[accept: acceptance_stress_scene_reports_its_numbers]` (milestone 10, D11): the stress
+/// mode renders each of its views (a few frames here, at the stress scene's resolution) and
+/// reports, for every view, the CPU frame time, the GPU frame time where the GPU can time
+/// passes, the triangles and draws by kind (terrain everywhere, props at the densest spot)
+/// and the memory by kind; the report names the machine and the code.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_stress_scene_reports_its_numbers() {
+    use crate::app::stress::{STRESS_HEIGHT, STRESS_WIDTH, measure, stress_views};
+
+    cooked_test_region();
+    crate::app::props::tests::cooked_props();
+    let views = stress_views(&cooked_root()).expect("the views are found");
+    assert_eq!(views.len(), 4);
+    let report = measure(&views, STRESS_WIDTH, STRESS_HEIGHT, 5, 10, "test")
+        .expect("the acceptance tests need a GPU");
+    let timestamps = crate::render::GpuContext::headless()
+        .expect("a GPU")
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY);
+    assert_eq!(report.views.len(), views.len());
+    for numbers in &report.views {
+        let name = numbers.view.name;
+        assert!(
+            numbers.cpu.median > std::time::Duration::ZERO,
+            "{name}: no cpu time"
+        );
+        assert!(
+            numbers.cpu.median <= numbers.cpu.p95 && numbers.cpu.p95 <= numbers.cpu.longest,
+            "{name}: {:?}",
+            numbers.cpu
+        );
+        assert_eq!(numbers.gpu.is_some(), timestamps, "{name}: gpu time");
+        assert!(numbers.counts.terrain.triangles > 0, "{name}: no terrain");
+        assert!(numbers.counts.other.draw_calls > 0, "{name}: no sky");
+        assert!(
+            numbers.memory.terrain_cells > 0 && numbers.memory.terrain_horizon > 0,
+            "{name}: {:?}",
+            numbers.memory
+        );
+        assert!(
+            numbers.eye.is_finite() && numbers.forward.is_normalized(),
+            "{name}"
+        );
+    }
+    for dense in &report.views[..2] {
+        assert!(
+            dense.counts.props.triangles > 0,
+            "{}: no props",
+            dense.view.name
+        );
+        assert!(dense.prop_kinds > 0, "{}: no prop kinds", dense.view.name);
+    }
+    let text = report.to_markdown();
+    for heading in [
+        "commit: test",
+        "profile: dev",
+        "adapter: ",
+        "resolution: 1920 x 1080",
+        "## Frame times (ms)",
+        "## Draws / triangles",
+        "## GPU memory (MiB)",
+        "## Views",
+    ] {
+        assert!(text.contains(heading), "missing {heading:?} in\n{text}");
+    }
+    for numbers in &report.views {
+        assert_eq!(text.matches(numbers.view.name).count(), 4, "{text}");
+    }
 }
