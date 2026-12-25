@@ -110,6 +110,34 @@ pub fn read_cell(
     Ok(decoded)
 }
 
+/// Reads only a cooked cell's props (its heights are decoded, its splat map skipped), checked
+/// against the region's manifest: the stress scene looks for the densest spot of the region
+/// with them (milestone 10). The error names the file.
+pub fn read_cell_props(
+    root: &Path,
+    region: &str,
+    manifest: &RegionManifest,
+    cell: CellCoord,
+) -> Result<Vec<rol_world::Prop>, AssetLoadError> {
+    let key = cell_key(region, cell.x, cell.z);
+    let path: PathBuf =
+        resolve(root, &key).map_err(|error| cooked_error("cell", &key, None, error))?;
+    let bytes =
+        std::fs::read(&path).map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
+    let sections = rol_world::Sections {
+        splat: false,
+        props: true,
+    };
+    let decoded = Cell::decode(&bytes, cell, sections)
+        .and_then(|decoded| manifest.check(decoded.header()).map(|()| decoded))
+        .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
+    let props = decoded.props().unwrap_or_default().to_vec();
+    manifest
+        .check_props(&props)
+        .map_err(|error| cooked_error("cell", &key, Some(&path), error))?;
+    Ok(props)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::OnceLock;
@@ -130,6 +158,29 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temporary directory");
         dir
+    }
+
+    /// The textures, cooked by the cooker once per test process (milestone 10): their source
+    /// keys.
+    pub fn cooked_textures() -> &'static [String] {
+        static KEYS: OnceLock<Vec<String>> = OnceLock::new();
+        KEYS.get_or_init(|| {
+            rol_assets::texture_cook::cook_textures(
+                &rol_assets::asset_root(),
+                &cooked_root(),
+                false,
+            )
+            .expect("the textures cook")
+            .0
+        })
+    }
+
+    /// Everything a session reads, cooked once per test process: the textures, the props and
+    /// the region (the captures and the acceptance tests start from it).
+    pub fn cooked_everything() {
+        cooked_textures();
+        crate::app::props::tests::cooked_props();
+        cooked_test_region();
     }
 
     /// The cooked test region's manifest, the region cooked under the cooked root by the

@@ -30,6 +30,13 @@
 //! *repeat* addressing tiles the texture outside 0..1. The mipmaps-off debug
 //! sampler reads level 0 only, to show the shimmering mipmaps prevent.
 //!
+//! **Far props** (milestone 10, `super::far_props`): the region's props beyond their cells'
+//! reach, compact records copied into the frame's ranges before the pass and placed by the
+//! shader. **Fading** copies (a prop at the end of its distance) are drawn after every opaque
+//! surface, writing only the samples their fade covers (`@builtin(sample_mask)`): on a
+//! tile-based GPU (Apple's) a draw that may leave samples unwritten keeps the hardware from
+//! skipping hidden surfaces, so they come last.
+//!
 //! Anti-aliasing (MSAA): the pass draws into a color texture with [`SAMPLE_COUNT`]
 //! samples per pixel. Coverage and depth are tested at every sample, but the
 //! fragment shader still runs once per pixel. At the end of the pass the samples
@@ -46,6 +53,7 @@ use glam::{Mat4, Vec3, Vec4};
 
 use wgpu::util::DeviceExt;
 
+use super::far_props::{FarFrame, FarPropInstance, FarPropsGpu, FarRecordsId};
 use super::gpu_sky::SkyRenderer;
 use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
@@ -142,17 +150,35 @@ pub struct MeshInstance {
 }
 
 /// Where one copy of a mesh is drawn, in world space (made relative to the render origin on
-/// upload), and a debug color mixed into its surface by `tint.w` (0: none).
+/// upload), a debug color mixed into its surface by `tint.w` (0: none), and how much of each
+/// pixel it covers (milestone 10: 1, or less at the end of its distance, fading out).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshPlacement {
     pub model: Mat4,
     pub tint: Vec4,
+    pub fade: f32,
+}
+
+/// What a mesh draw shows, for the frame's statistics only (milestone 10, the stress scene
+/// counts triangles and draws by kind): the renderer draws every kind the same way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DrawKind {
+    /// The scene's objects and the character.
+    #[default]
+    Object,
+    /// The region's props.
+    Prop,
 }
 
 /// One instanced draw (milestone 9, D12 (a)): part `part` of mesh `mesh` with `material`,
 /// once for each placement in `instances` (a range of the batch's placements).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshDraw {
+    /// What it shows, for the statistics.
+    pub kind: DrawKind,
+    /// Whether its copies fade (milestone 10): drawn after every opaque surface, writing
+    /// only the samples their fade covers.
+    pub faded: bool,
     pub mesh: MeshId,
     pub part: u32,
     pub material: MaterialId,
@@ -193,6 +219,8 @@ pub struct RenderFrame<'a> {
     pub fog: &'a Fog,
     pub terrain: TerrainFrame<'a>,
     pub meshes: MeshBatch<'a>,
+    /// The region's far props (milestone 10).
+    pub far: FarFrame<'a>,
     /// In world space; made camera-relative on upload.
     pub lines: &'a [LineVertex],
     /// In pixels from the top-left corner of the image.
@@ -210,18 +238,56 @@ pub struct TextureFiltering {
     pub anisotropy: u16,
 }
 
-/// How much work a frame sent to the GPU.
+/// How much work some of a frame's draws sent to the GPU.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DrawCounts {
+pub struct KindCounts {
     pub draw_calls: u32,
     pub triangles: u32,
 }
 
+impl KindCounts {
+    fn add(&mut self, draw_calls: u32, triangles: u32) {
+        self.draw_calls += draw_calls;
+        self.triangles += triangles;
+    }
+}
+
+impl std::ops::Add for KindCounts {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            draw_calls: self.draw_calls + other.draw_calls,
+            triangles: self.triangles + other.triangles,
+        }
+    }
+}
+
+/// How much work a frame sent to the GPU, by kind (milestone 10: the stress scene reports
+/// them apart).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawCounts {
+    pub terrain: KindCounts,
+    /// The scene's objects and the character.
+    pub objects: KindCounts,
+    pub props: KindCounts,
+    /// The region's far props (milestone 10).
+    pub far_props: KindCounts,
+    /// The sky, the debug lines and the text.
+    pub other: KindCounts,
+}
+
+impl DrawCounts {
+    pub fn total(&self) -> KindCounts {
+        self.terrain + self.objects + self.props + self.far_props + self.other
+    }
+}
+
 /// A material on the GPU: its uniform (written once) and its bind group.
-struct GpuMaterial {
+pub(super) struct GpuMaterial {
     // kept alive by the bind group too; held here so its lifetime is explicit
     _uniform_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    pub bind_group: wgpu::BindGroup,
 }
 
 /// The multisampled color and depth textures of the main pass, sized like the
@@ -275,6 +341,10 @@ pub struct Renderer {
     color_format: wgpu::TextureFormat,
     targets: RenderTargets,
     mesh_pipeline: wgpu::RenderPipeline,
+    /// The same, for copies fading out (milestone 10): writes only their samples.
+    mesh_faded_pipeline: wgpu::RenderPipeline,
+    /// The region's far props (milestone 10).
+    far: FarPropsGpu,
     globals_buffer: wgpu::Buffer,
     /// The globals with the normal sampler, and with the mipmaps-off debug sampler.
     globals_bind_group: wgpu::BindGroup,
@@ -282,7 +352,8 @@ pub struct Renderer {
     material_layout: wgpu::BindGroupLayout,
     /// Which id is what; `textures`, `materials` and `meshes` are indexed by those ids.
     registry: Registry,
-    textures: Vec<GpuTexture>,
+    /// By id; `None` once removed (ids are never reused).
+    textures: Vec<Option<GpuTexture>>,
     /// By id; `None` once removed (ids are never reused).
     materials: Vec<Option<GpuMaterial>>,
     meshes: Vec<Option<GpuMesh>>,
@@ -342,47 +413,52 @@ impl Renderer {
             immediate_size: 0,
         });
 
-        let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                // slot 0 steps per vertex (the mesh), slot 1 per instance (each copy)
-                buffers: &[Some(Vertex::LAYOUT), Some(MeshInstanceGpu::LAYOUT)],
-                compilation_options: Default::default(),
+        let pipeline = |layout: &wgpu::PipelineLayout,
+                        label: &str,
+                        vertex: &str,
+                        instances: wgpu::VertexBufferLayout<'static>,
+                        fragment: &str| {
+            mesh_like_pipeline(
+                device,
+                MeshPipeline {
+                    label,
+                    layout,
+                    shader: &shader,
+                    vertex,
+                    instances,
+                    fragment,
+                    color_format,
+                },
+            )
+        };
+        let mesh_pipeline = pipeline(
+            &pipeline_layout,
+            "mesh pipeline",
+            "vs_main",
+            MeshInstanceGpu::LAYOUT,
+            "fs_main",
+        );
+        let mesh_faded_pipeline = pipeline(
+            &pipeline_layout,
+            "faded mesh pipeline",
+            "vs_main",
+            MeshInstanceGpu::LAYOUT,
+            "fs_faded",
+        );
+        let far = FarPropsGpu::new(
+            device,
+            |layout, fragment| {
+                pipeline(
+                    layout,
+                    "far prop pipeline",
+                    "vs_far",
+                    FarPropInstance::LAYOUT,
+                    fragment,
+                )
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(color_format.into())],
-            }),
-            primitive: wgpu::PrimitiveState {
-                front_face: wgpu::FrontFace::Ccw,
-                // skip triangles facing away from the camera: on a closed mesh
-                // they are always hidden, so this halves the pixel work for free
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            // Depth test: each sample remembers the depth of the closest thing drawn
-            // so far; a new fragment is kept only if it is closer. Reversed-Z: closer
-            // means a *bigger* depth, hence `Greater`.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            // every pipeline used in a pass must match its sample count
-            multisample: wgpu::MultisampleState {
-                count: SAMPLE_COUNT,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+            &globals_layout,
+            &material_layout,
+        );
 
         let terrain =
             TerrainRenderer::new(device, color_format, &globals_layout, filtering.anisotropy);
@@ -395,12 +471,14 @@ impl Renderer {
             color_format,
             targets: RenderTargets::new(device, color_format, width, height),
             mesh_pipeline,
+            mesh_faded_pipeline,
+            far,
             globals_buffer,
             globals_bind_group,
             globals_bind_group_without_mipmaps,
             material_layout,
             registry,
-            textures: vec![white],
+            textures: vec![Some(white)],
             materials: Vec::new(),
             meshes: Vec::new(),
             instances: Vec::new(),
@@ -430,9 +508,19 @@ impl Renderer {
         let id = self.registry.push_texture(texture);
         let label = format!("texture {}", id.index());
         self.textures
-            .push(GpuTexture::upload(device, queue, &label, texture));
+            .push(Some(GpuTexture::upload(device, queue, &label, texture)));
         debug_assert_eq!(self.textures.len() - 1, id.index());
         id
+    }
+
+    /// Frees a texture (wgpu keeps it until the GPU and every bind group using it are done
+    /// with it); `false` if the id names no registered texture.
+    pub fn remove_texture(&mut self, id: TextureId) -> bool {
+        let removed = self.registry.remove_texture(id);
+        if removed {
+            self.textures[id.index()] = None;
+        }
+        removed
     }
 
     /// Creates a material's uniform and bind group and gives its id.
@@ -444,7 +532,9 @@ impl Renderer {
             contents: bytemuck::bytes_of(&MaterialUniform::new(&material)),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let texture = &self.textures[self.registry.bound_texture(&material).index()];
+        let texture = self.textures[self.registry.bound_texture(&material).index()]
+            .as_ref()
+            .expect("the registry checked the material's texture");
         let bind_group = material_bind_group(
             device,
             &label,
@@ -495,6 +585,17 @@ impl Renderer {
     ) -> TerrainCellId {
         let id = self.registry.push_terrain_cell(cell, layers);
         self.terrain.add_cell(device, queue, id, cell, layers);
+        id
+    }
+
+    /// Uploads far props' records once (milestone 10) and gives their id.
+    pub fn add_far_records(
+        &mut self,
+        device: &wgpu::Device,
+        records: &[FarPropInstance],
+    ) -> FarRecordsId {
+        let id = self.registry.push_far_records(records);
+        self.far.add_records(device, records);
         id
     }
 
@@ -603,7 +704,11 @@ impl Renderer {
         self.instances.clear();
         self.instances
             .extend(frame.meshes.placements.iter().map(|placement| {
-                MeshInstanceGpu::new(relative_to(placement.model, origin), placement.tint)
+                MeshInstanceGpu::new(
+                    relative_to(placement.model, origin),
+                    placement.tint,
+                    placement.fade,
+                )
             }));
         self.instance_buffer
             .write(device, queue, bytemuck::cast_slice(&self.instances));
@@ -640,6 +745,17 @@ impl Renderer {
         self.mipmaps = frame.mipmaps;
 
         self.terrain.prepare(device, queue, &frame.terrain, origin);
+        for draw in frame.far.draws {
+            assert!(
+                self.registry.material(draw.material).is_some()
+                    && self
+                        .meshes
+                        .get(draw.mesh.index())
+                        .is_some_and(Option::is_some),
+                "far prop draw with an unregistered mesh or material: {draw:?}"
+            );
+        }
+        self.far.prepare(device, queue, &frame.far, origin);
         self.lines.prepare(device, queue, frame.lines, origin);
         self.text.prepare(
             device,
@@ -658,6 +774,8 @@ impl Renderer {
         output: &wgpu::TextureView,
     ) -> DrawCounts {
         profiling::scope!("record main pass");
+        // the far props' visible slices into the frame's ranges, before the pass reads them
+        self.far.copy(encoder);
         let timestamp_writes = self.timer.as_mut().and_then(GpuTimer::pass_timestamps);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("main pass"),
@@ -696,61 +814,110 @@ impl Renderer {
         // the terrain first: it covers most of the image, and whatever it hides fails
         // the depth test before its fragment shader runs
         let (terrain_draws, terrain_triangles) = self.terrain.draw(&mut pass, globals);
-        counts.draw_calls += terrain_draws;
-        counts.triangles += terrain_triangles;
+        counts.terrain.add(terrain_draws, terrain_triangles);
 
-        pass.set_pipeline(&self.mesh_pipeline);
-        pass.set_bind_group(0, globals, &[]);
-        pass.set_vertex_buffer(1, self.instance_buffer.buffer().slice(..));
-        let (mut bound_mesh, mut bound_material) = (None, None);
-        for draw in &self.draws {
-            if draw.instances.is_empty() {
-                continue;
-            }
-            let mesh = self.meshes[draw.mesh.index()]
-                .as_ref()
-                .expect("checked in prepare");
-            // switching buffers and bind groups has a cost: only when they change
-            if bound_mesh != Some(draw.mesh) {
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
-                bound_mesh = Some(draw.mesh);
-            }
-            if bound_material != Some(draw.material) {
-                let material = self.materials[draw.material.index()]
+        // the opaque copies first, then the fading ones (after every opaque surface)
+        for faded in [false, true] {
+            pass.set_pipeline(if faded {
+                &self.mesh_faded_pipeline
+            } else {
+                &self.mesh_pipeline
+            });
+            pass.set_bind_group(0, globals, &[]);
+            pass.set_vertex_buffer(1, self.instance_buffer.buffer().slice(..));
+            let (mut bound_mesh, mut bound_material) = (None, None);
+            for draw in self.draws.iter().filter(|draw| draw.faded == faded) {
+                if draw.instances.is_empty() {
+                    continue;
+                }
+                let mesh = self.meshes[draw.mesh.index()]
                     .as_ref()
                     .expect("checked in prepare");
-                pass.set_bind_group(1, &material.bind_group, &[]);
-                bound_material = Some(draw.material);
+                // switching buffers and bind groups has a cost: only when they change
+                if bound_mesh != Some(draw.mesh) {
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
+                    bound_mesh = Some(draw.mesh);
+                }
+                if bound_material != Some(draw.material) {
+                    let material = self.materials[draw.material.index()]
+                        .as_ref()
+                        .expect("checked in prepare");
+                    pass.set_bind_group(1, &material.bind_group, &[]);
+                    bound_material = Some(draw.material);
+                }
+                // the part's indices, once for each instance of the range: the instance
+                // index starts at the range's first, so the shader reads those copies
+                let part = mesh.parts[draw.part as usize].clone();
+                let triangles = (part.end - part.start) / 3;
+                pass.draw_indexed(part, 0, draw.instances.clone());
+                let kind = match draw.kind {
+                    DrawKind::Object => &mut counts.objects,
+                    DrawKind::Prop => &mut counts.props,
+                };
+                kind.add(1, triangles * (draw.instances.end - draw.instances.start));
             }
-            // the part's indices, once for each instance of the range: the instance index
-            // starts at the range's first, so the shader reads those copies
-            let part = mesh.parts[draw.part as usize].clone();
-            let triangles = (part.end - part.start) / 3;
-            pass.draw_indexed(part, 0, draw.instances.clone());
-            counts.draw_calls += 1;
-            counts.triangles += triangles * (draw.instances.end - draw.instances.start);
+            self.draw_far_props(&mut pass, globals, faded, &mut counts.far_props);
         }
 
         // the sky where nothing opaque is: after the meshes and the terrain (it tests their
         // depth), before the lines, which write no depth and would be painted over
-        counts.triangles += self.sky.draw(&mut pass, globals);
-        counts.draw_calls += 1;
+        let sky_triangles = self.sky.draw(&mut pass, globals);
+        counts.other.add(1, sky_triangles);
 
         // lines read the same globals (group 0), still bound; their pipeline layout
         // has only group 0, and their shader does not use the sampler
-        counts.draw_calls += self.lines.draw(&mut pass);
+        counts.other.add(self.lines.draw(&mut pass), 0);
 
         // last and not depth-tested: always on top
         let (text_draws, text_triangles) = self.text.draw(&mut pass);
-        counts.draw_calls += text_draws;
-        counts.triangles += text_triangles;
+        counts.other.add(text_draws, text_triangles);
 
         drop(pass);
         if let Some(timer) = &self.timer {
             timer.resolve(encoder);
         }
         counts
+    }
+
+    /// Records the far props' draws that fade (`faded`) or do not.
+    fn draw_far_props(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        globals: &wgpu::BindGroup,
+        faded: bool,
+        counts: &mut KindCounts,
+    ) {
+        let far = &self.far;
+        if !far.draws.iter().any(|draw| draw.faded == faded) {
+            return;
+        }
+        pass.set_pipeline(if faded { &far.faded } else { &far.opaque });
+        pass.set_bind_group(0, globals, &[]);
+        pass.set_vertex_buffer(1, far.instances().slice(..));
+        let mut bound_mesh = None;
+        for (index, draw) in far.draws.iter().enumerate() {
+            if draw.faded != faded || draw.instances.is_empty() {
+                continue;
+            }
+            let mesh = self.meshes[draw.mesh.index()]
+                .as_ref()
+                .expect("checked in prepare");
+            if bound_mesh != Some(draw.mesh) {
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
+                bound_mesh = Some(draw.mesh);
+            }
+            let material = self.materials[draw.material.index()]
+                .as_ref()
+                .expect("checked in prepare");
+            pass.set_bind_group(1, &material.bind_group, &[]);
+            pass.set_bind_group(2, &far.uniform_bind_group, &[index as u32 * far.stride]);
+            let part = mesh.parts[draw.part as usize].clone();
+            let triangles = (part.end - part.start) / 3;
+            pass.draw_indexed(part, 0, draw.instances.clone());
+            counts.add(1, triangles * (draw.instances.end - draw.instances.start));
+        }
     }
 
     /// Call right after the frame's commands were submitted.
@@ -769,6 +936,76 @@ impl Renderer {
         }
         timer.collect()
     }
+
+    /// Waits until the GPU has run everything submitted, then gives the GPU time of the last
+    /// frame recorded, if it was measured (the stress scene, milestone 10: it waits after
+    /// every frame, so each frame's time is its own).
+    pub fn wait_for_last_frame(&mut self, device: &wgpu::Device) -> Option<Duration> {
+        if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("waiting for the device failed: {error}");
+        }
+        let timer = self.timer.as_mut()?;
+        timer.collect();
+        timer.last_frame()
+    }
+}
+
+/// What a mesh-like pipeline is made of: the mesh shader's entries, the instances' layout,
+/// the bind groups' layout.
+struct MeshPipeline<'a> {
+    label: &'a str,
+    layout: &'a wgpu::PipelineLayout,
+    shader: &'a wgpu::ShaderModule,
+    vertex: &'a str,
+    instances: wgpu::VertexBufferLayout<'static>,
+    fragment: &'a str,
+    color_format: wgpu::TextureFormat,
+}
+
+/// A pipeline drawing lit meshes, instanced: the mesh's vertices in slot 0, `instances` in
+/// slot 1 (milestone 9's copies, milestone 10's far props).
+fn mesh_like_pipeline(device: &wgpu::Device, pipeline: MeshPipeline) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(pipeline.label),
+        layout: Some(pipeline.layout),
+        vertex: wgpu::VertexState {
+            module: pipeline.shader,
+            entry_point: Some(pipeline.vertex),
+            // slot 0 steps per vertex (the mesh), slot 1 per instance (each copy)
+            buffers: &[Some(Vertex::LAYOUT), Some(pipeline.instances)],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: pipeline.shader,
+            entry_point: Some(pipeline.fragment),
+            compilation_options: Default::default(),
+            targets: &[Some(pipeline.color_format.into())],
+        }),
+        primitive: wgpu::PrimitiveState {
+            front_face: wgpu::FrontFace::Ccw,
+            // skip triangles facing away from the camera: on a closed mesh they are always
+            // hidden, so this halves the pixel work for free
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        // Depth test: each sample remembers the depth of the closest thing drawn so far; a
+        // new fragment is kept only if it is closer. Reversed-Z: closer means a *bigger*
+        // depth, hence `Greater`.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        // every pipeline used in a pass must match its sample count
+        multisample: wgpu::MultisampleState {
+            count: SAMPLE_COUNT,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// A uniform buffer holding one `T`, seen by both shader stages.
@@ -962,6 +1199,14 @@ impl Registrar for RendererRegistrar<'_> {
 
     fn remove_material(&mut self, id: MaterialId) -> bool {
         self.renderer.remove_material(id)
+    }
+
+    fn remove_texture(&mut self, id: TextureId) -> bool {
+        self.renderer.remove_texture(id)
+    }
+
+    fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId {
+        self.renderer.add_far_records(self.device, records)
     }
 }
 

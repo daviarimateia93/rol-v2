@@ -1,5 +1,5 @@
 //! A ray against the ground: where the mouse points (milestone 5), the chase camera
-//! (milestone 6), line of sight on the server (milestone 14).
+//! (milestone 6), line of sight on the server (milestone 15).
 //!
 //! The answer is exact, not a fixed-step march (milestone 5, D11), and **watertight**: no
 //! ray can slip through the surface, not even exactly along a triangle edge or the

@@ -237,6 +237,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block_compression"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5ca8c67a97492f3c8263ce18d307053f8aa657e8ecbf191484676bb25ae5f4a"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1794,10 +1803,12 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "rol-assets"
 version = "0.1.0"
 dependencies = [
+ "block_compression",
  "env_logger",
  "glam",
  "gltf",
  "log",
+ "png",
  "rol-cooked",
  "rol-world",
 ]
@@ -1812,7 +1823,6 @@ dependencies = [
  "glam",
  "log",
  "naga",
- "png",
  "pollster",
  "profiling",
  "puffin_http",

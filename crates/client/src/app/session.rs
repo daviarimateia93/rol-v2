@@ -38,27 +38,26 @@ use std::time::Duration;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
-use super::assets::{
-    asset_root, cooked_root, load_layers, load_texture, or_fallback, register_materials,
-};
+use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
 use super::props::CookedFiles;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
 };
-use crate::debug::stats::{CellStats, FrameReport, FrameTimes, PropOverlay, write_overlay};
+use crate::debug::stats::{
+    CellStats, FarOverlay, FrameReport, FrameTimes, PropOverlay, write_overlay,
+};
 use crate::debug::{DebugLines, DebugText};
 use crate::render::{
-    GpuContext, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame, TerrainHorizonId,
-    TextureFiltering,
+    DrawCounts, GpuContext, MemoryUsage, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame,
+    TerrainHorizonId, TextureFiltering,
 };
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
+use crate::scene::far_props::{FarKind, FarStats};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
-use crate::scene::props::{
-    PropCell, PropKindDrawn, PropStats, PropView, pixels_per_meter, select_props,
-};
+use crate::scene::props::{PropKindDrawn, PropStats, PropView, pixels_per_meter};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
 use crate::scene::{Cameras, Character, Scene, TerrainDescription};
 
@@ -108,9 +107,15 @@ pub struct Session {
     /// What the props' selection did last frame, shown in the overlay (the statistics shown
     /// are the latest known).
     prop_stats: PropStats,
+    /// The region's far props, registered (milestone 10), and the frame's selection of them:
+    /// the props the near path handed over, what was drawn.
+    far_kinds: Vec<FarKind>,
+    /// The frame's selection of props, near and far (milestone 10).
+    pub props: super::far_props::PropSelection,
+    far_stats: FarStats,
     /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
     /// milestone 9, scope item 11): the kind, where, at which level.
-    fixed_props: Vec<(PropKindDrawn, Mat4, u32)>,
+    fixed_props: Vec<(PropKindDrawn, Mat4, u32, f32)>,
     /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
     /// outside the window and in captures.
     pub cursor: Option<Vec2>,
@@ -122,6 +127,8 @@ pub struct Session {
     text_scale: u32,
     frame_times: FrameTimes,
     report: FrameReport,
+    /// What the last frame drew, by kind.
+    counts: DrawCounts,
     /// The overlay text, rebuilt every frame in the same memory.
     overlay: String,
 }
@@ -137,6 +144,19 @@ impl Session {
         height: u32,
         text_scale: u32,
     ) -> Result<Self, String> {
+        Self::new_at(context, color_format, width, height, text_scale, SPAWN)
+    }
+
+    /// [`Self::new`] with the character standing at `start` (x, z) instead of the spawn point,
+    /// its ring loaded there: the stress scene's views (milestone 10).
+    pub fn new_at(
+        context: &GpuContext,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        text_scale: u32,
+        start: Vec2,
+    ) -> Result<Self, String> {
         let (device, queue) = (&context.device, &context.queue);
         let mut renderer = Renderer::new(
             device,
@@ -147,7 +167,8 @@ impl Session {
             TEXTURE_FILTERING,
         );
         let mut scene = Scene::default();
-        let root = asset_root();
+        // the textures are read cooked (milestone 10)
+        let root = cooked_root();
         let mut registrar = renderer.registrar(device, queue);
         register_materials(
             &scene.materials,
@@ -168,7 +189,7 @@ impl Session {
 
         // the region, as the cooker wrote it: its shared parts registered, the spawn's ring
         // loaded
-        let cooked = cooked_root();
+        let cooked = root.clone();
         let manifest = read_manifest(&cooked, REGION).map_err(|error| error.to_string())?;
         let terrain = TerrainDescription::from_manifest(&manifest)?;
         let horizon =
@@ -211,9 +232,9 @@ impl Session {
             root: cooked.clone(),
         });
         let source = Arc::new(CookedCells {
-            root: cooked,
+            root: cooked.clone(),
             region: REGION.to_owned(),
-            manifest,
+            manifest: manifest.clone(),
             repeat_lengths: terrain.repeat_lengths,
         });
         let names = prop_kinds.iter().map(|kind| kind.name.clone()).collect();
@@ -224,13 +245,20 @@ impl Session {
             layers_id,
         )
         .with_prop_kinds(prop_kinds);
+        // the far props (milestone 10): read, registered once, and their kinds held for good
+        let far = super::far_props::read_far_props(&cooked, REGION, &manifest)
+            .map_err(|error| error.to_string())?;
+        let far_kinds = super::far_props::register_far_props(&far, &manifest, &mut registrar);
+        for kind in &far_kinds {
+            streamer.hold_prop_kind(kind.kind);
+        }
         scene.ground = LoadedCells::new(grid);
-        streamer.load_ring_now(SPAWN, &mut scene.ground, &mut registrar);
-        scene.character = Character::spawn(&scene.ground).ok_or_else(|| {
+        streamer.load_ring_now(start, &mut scene.ground, &mut registrar);
+        scene.character = Character::spawn_at(&scene.ground, start).ok_or_else(|| {
             format!(
-                "there is no ground at the spawn point {SPAWN}: its cell {:?} did not load \
+                "there is no ground at the start point {start}: its cell {:?} did not load \
                  (cook the region with `{COOK_COMMAND}`)",
-                grid.cell_of(SPAWN.x, SPAWN.y)
+                grid.cell_of(start.x, start.y)
             )
         })?;
         Ok(Self {
@@ -251,6 +279,9 @@ impl Session {
             meshes: MeshBatchBuilder::default(),
             fixed_props: Vec::new(),
             prop_stats: PropStats::default(),
+            far_kinds,
+            props: super::far_props::PropSelection::default(),
+            far_stats: FarStats::default(),
             cursor: None,
             pointed: None,
             image_size: Vec2::new(width as f32, height as f32),
@@ -259,6 +290,7 @@ impl Session {
             text_scale,
             frame_times: FrameTimes::default(),
             report: FrameReport::default(),
+            counts: DrawCounts::default(),
             overlay: String::with_capacity(512),
         })
     }
@@ -297,14 +329,16 @@ impl Session {
         self.text.glyph_bounds()
     }
 
-    /// Draws prop kind `kind` alone at `model`, at `level`, from the next frame: its cooked
-    /// files read and registered now (blocking: only before the first frame, in captures).
+    /// Draws prop kind `kind` alone at `model`, at `level`, covering `fade` of each pixel,
+    /// from the next frame: its cooked files read and registered now (blocking: only before
+    /// the first frame, in captures).
     pub fn show_prop(
         &mut self,
         context: &GpuContext,
         kind: &str,
         model: Mat4,
         level: u32,
+        fade: f32,
     ) -> Result<(), String> {
         let source = super::props::CookedFiles {
             root: cooked_root(),
@@ -312,8 +346,20 @@ impl Session {
         let products =
             super::props::load_prop_kind(&source, kind).map_err(|error| error.to_string())?;
         let mut registrar = self.renderer.registrar(&context.device, &context.queue);
-        let drawn = products.register(&mut registrar);
-        self.fixed_props.push((drawn, model, level));
+        // its textures loaded now, each its own (no sharing for one prop drawn alone)
+        let drawn = products.register_alone(&mut registrar, |key| {
+            or_fallback(
+                super::props::load_prop_texture(&source, key).map_err(|error| {
+                    super::assets::AssetLoadError {
+                        kind: "texture",
+                        key: error.key,
+                        path: None,
+                        reason: format!("{} ({})", error.reason, error.file),
+                    }
+                }),
+            )
+        });
+        self.fixed_props.push((drawn, model, level, fade));
         Ok(())
     }
 
@@ -422,6 +468,7 @@ impl Session {
             },
             textures: memory.textures,
             layers: memory.terrain_layers,
+            compressed: memory.compressed,
             meshes: memory.meshes,
             horizon: memory.terrain_horizon,
             outlined: self.show_cells,
@@ -432,6 +479,12 @@ impl Session {
             },
             lod_levels: LEVELS,
             lod_tinted: self.show_lod,
+        });
+        self.report.far = Some(FarOverlay {
+            drawn: self.far_stats.drawn,
+            cells: self.far_stats.cells,
+            culled: self.far_stats.culled,
+            bytes: memory.far_props,
         });
         self.report.props = Some(PropOverlay {
             per_level: self.prop_stats.per_level,
@@ -487,31 +540,28 @@ impl Session {
             self.meshes.push_instance(object);
         }
         self.meshes.push_instance(&self.scene.character.instance());
-        for (kind, model, level) in &self.fixed_props {
-            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO);
+        for (kind, model, level, fade) in &self.fixed_props {
+            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO, *fade);
         }
-        // the props of the loaded cells: culled, each at its level of detail (milestone 9)
-        let props = if self.show_props {
-            let streamer = &self.streamer;
-            select_props(
-                streamer.cell_props().map(|cell| PropCell {
-                    corner: cell.corner,
-                    props: &cell.placements,
-                    bounds: cell.bounds,
-                }),
-                |kind| streamer.prop_kind(kind),
-                &PropView {
-                    frustum: &frustum,
-                    eye: viewpoint.eye,
-                    pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
-                },
+        // the props of the loaded cells: culled, each at its level of detail (milestone 9),
+        // those beyond their near distance handed over to the far props (milestone 10)
+        let prop_view = PropView {
+            frustum: &frustum,
+            eye: viewpoint.eye,
+            pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
+        };
+        (self.prop_stats, self.far_stats) = if self.show_props {
+            self.props.select(
+                &self.streamer,
+                &self.far_kinds,
+                &prop_view,
                 self.show_lod,
                 &mut self.meshes,
             )
         } else {
-            PropStats::default()
+            self.props.clear(&prop_view);
+            (PropStats::default(), FarStats::default())
         };
-        self.prop_stats = props;
         self.meshes.finish();
         self.renderer.prepare(
             device,
@@ -528,6 +578,7 @@ impl Session {
                     tint_lod: self.show_lod,
                 },
                 meshes: self.meshes.batch(),
+                far: self.props.far_frame(),
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,
@@ -538,9 +589,26 @@ impl Session {
             label: Some("frame"),
         });
         let counts = self.renderer.render(&mut encoder, output);
-        self.report.draw_calls = counts.draw_calls;
-        self.report.triangles = counts.triangles;
+        self.counts = counts;
+        self.report.draw_calls = counts.total().draw_calls;
+        self.report.triangles = counts.total().triangles;
         encoder.finish()
+    }
+
+    /// What the last frame recorded drew, by kind.
+    pub fn draw_counts(&self) -> DrawCounts {
+        self.counts
+    }
+
+    /// The GPU memory uploaded, by kind of asset.
+    pub fn memory(&self) -> MemoryUsage {
+        self.renderer.memory()
+    }
+
+    /// Waits for the GPU to run everything submitted and gives the last frame's GPU time, if
+    /// measured (the stress scene, milestone 10; never the window).
+    pub fn wait_for_last_frame(&mut self, context: &GpuContext) -> Option<Duration> {
+        self.renderer.wait_for_last_frame(&context.device)
     }
 
     /// Call after submitting the frame; `cpu_time` is how long the frame's CPU

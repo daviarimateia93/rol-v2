@@ -9,6 +9,7 @@
 //! loop.
 
 mod context;
+pub mod far_props;
 mod gpu_sky;
 mod gpu_terrain;
 mod gpu_texture;
@@ -27,17 +28,18 @@ pub mod texture;
 mod viewpoint;
 
 pub use context::{GpuContext, WindowSurface};
+pub use far_props::{FarCopy, FarDraw, FarFrame, FarPropInstance, FarRecordsId, FarWrite};
 pub use image::Image;
 pub use lines::LineVertex;
-pub use material::{Material, MaterialId, Registrar, TextureId};
+pub use material::{Material, MaterialId, MemoryUsage, Registrar, TextureId};
 pub use mesh::{Bounds, MeshData, MeshId, Vertex, bounds_of, transformed_bounds};
 // the plain-data id bookkeeping, a `Registrar` for tests without a GPU
 #[cfg(test)]
 pub use material::Registry;
 pub use readback::OffscreenTarget;
 pub use renderer::{
-    Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement, RenderFrame, Renderer,
-    TerrainFrame, TextureFiltering,
+    DrawCounts, DrawKind, KindCounts, Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement,
+    RenderFrame, Renderer, TerrainFrame, TextureFiltering,
 };
 pub use sky::{Fog, Sky};
 pub use terrain::{

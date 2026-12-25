@@ -1,6 +1,6 @@
 //! Grouping the frame's copies of meshes into instanced draws (milestone 9, D12 (a)): every
 //! copy is pushed with its mesh, part, material and placement; [`MeshBatchBuilder::finish`]
-//! sorts them by (mesh, part, material) and gives the renderer one draw per group, each
+//! sorts them by (kind, fading, mesh, part, material) and gives the renderer one draw per group, each
 //! over a contiguous range of placements. Plain data, rebuilt every frame in the same
 //! memory (no allocation once warmed up, docs/CONVENTIONS.md, section 9).
 //!
@@ -9,14 +9,16 @@
 //! scratch memory, gives the same order as a stable one), so the same frame always gives the
 //! same draws.
 
-use glam::{Mat4, Vec4};
+use glam::Vec4;
 
-use crate::render::{MaterialId, MeshBatch, MeshDraw, MeshId, MeshInstance, MeshPlacement};
+use crate::render::{
+    DrawKind, MaterialId, MeshBatch, MeshDraw, MeshId, MeshInstance, MeshPlacement,
+};
 
 /// One copy waiting to be grouped: its group, the order it was pushed in and its placement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct BatchEntry {
-    key: (MeshId, u32, MaterialId),
+    key: (DrawKind, bool, MeshId, u32, MaterialId),
     index: u32,
     placement: MeshPlacement,
 }
@@ -37,25 +39,37 @@ impl MeshBatchBuilder {
         self.draws.clear();
     }
 
-    /// One copy of part `part` of `mesh`, with `material`, placed by `model` (world space),
-    /// with a debug tint (`tint.w` 0 for none).
-    pub fn push(&mut self, mesh: MeshId, part: u32, material: MaterialId, model: Mat4, tint: Vec4) {
+    /// One copy of part `part` of `mesh`, with `material`, placed and tinted as `placement`
+    /// says; `kind` says what it shows, for the statistics. A copy fading out (milestone 10)
+    /// goes to a draw of its own, drawn after the opaque ones.
+    pub fn push(
+        &mut self,
+        kind: DrawKind,
+        mesh: MeshId,
+        part: u32,
+        material: MaterialId,
+        placement: MeshPlacement,
+    ) {
         let index = self.copies.len() as u32;
         self.copies.push(BatchEntry {
-            key: (mesh, part, material),
+            key: (kind, placement.fade < 1.0, mesh, part, material),
             index,
-            placement: MeshPlacement { model, tint },
+            placement,
         });
     }
 
     /// One of the scene's objects (the cubes, the character): its mesh's only part.
     pub fn push_instance(&mut self, instance: &MeshInstance) {
         self.push(
+            DrawKind::Object,
             instance.mesh,
             0,
             instance.material,
-            instance.model,
-            Vec4::ZERO,
+            MeshPlacement {
+                model: instance.model,
+                tint: Vec4::ZERO,
+                fade: 1.0,
+            },
         );
     }
 
@@ -70,15 +84,17 @@ impl MeshBatchBuilder {
         for copy in &self.copies {
             let index = self.placements.len() as u32;
             self.placements.push(copy.placement);
-            let (mesh, part, material) = copy.key;
+            let (kind, faded, mesh, part, material) = copy.key;
             match self.draws.last_mut() {
                 Some(draw)
-                    if (draw.mesh, draw.part, draw.material) == copy.key
+                    if (draw.kind, draw.faded, draw.mesh, draw.part, draw.material) == copy.key
                         && draw.instances.end == index =>
                 {
                     draw.instances.end += 1;
                 }
                 _ => self.draws.push(MeshDraw {
+                    kind,
+                    faded,
                     mesh,
                     part,
                     material,
@@ -99,7 +115,7 @@ impl MeshBatchBuilder {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
+    use glam::{Mat4, Vec3};
 
     use super::*;
 
@@ -107,10 +123,18 @@ mod tests {
         Mat4::from_translation(Vec3::new(x, 0.0, 0.0))
     }
 
+    fn placed(model: Mat4, tint: Vec4) -> MeshPlacement {
+        MeshPlacement {
+            model,
+            tint,
+            fade: 1.0,
+        }
+    }
+
     /// Copies of the same (mesh, part, material) become one draw over contiguous
     /// placements, in a deterministic order, whatever order they were pushed in.
     #[test]
-    fn copies_are_grouped_into_one_draw_per_mesh_part_and_material() {
+    fn copies_are_grouped_into_one_draw_per_kind_mesh_part_and_material() {
         let (cube, tree) = (MeshId::from_index(0), MeshId::from_index(3));
         let (white, bark, leaves) = (
             MaterialId::from_index(0),
@@ -118,24 +142,39 @@ mod tests {
             MaterialId::from_index(6),
         );
         let mut builder = MeshBatchBuilder::default();
-        builder.push(tree, 1, leaves, at(1.0), Vec4::ZERO);
-        builder.push(cube, 0, white, at(2.0), Vec4::ZERO);
-        builder.push(tree, 0, bark, at(3.0), Vec4::ZERO);
-        builder.push(tree, 1, leaves, at(4.0), Vec4::ONE);
-        builder.push(tree, 0, bark, at(5.0), Vec4::ZERO);
+        builder.push(DrawKind::Prop, tree, 1, leaves, placed(at(1.0), Vec4::ZERO));
+        builder.push(
+            DrawKind::Object,
+            cube,
+            0,
+            white,
+            placed(at(2.0), Vec4::ZERO),
+        );
+        builder.push(DrawKind::Prop, tree, 0, bark, placed(at(3.0), Vec4::ZERO));
+        builder.push(DrawKind::Prop, tree, 1, leaves, placed(at(4.0), Vec4::ONE));
+        builder.push(DrawKind::Prop, tree, 0, bark, placed(at(5.0), Vec4::ZERO));
         builder.finish();
         let batch = builder.batch();
         let summary: Vec<_> = batch
             .draws
             .iter()
-            .map(|draw| (draw.mesh, draw.part, draw.material, draw.instances.clone()))
+            .map(|draw| {
+                (
+                    draw.kind,
+                    draw.mesh,
+                    draw.part,
+                    draw.material,
+                    draw.instances.clone(),
+                )
+            })
             .collect();
+        // objects before props, then by mesh, part and material
         assert_eq!(
             summary,
             [
-                (cube, 0, white, 0..1),
-                (tree, 0, bark, 1..3),
-                (tree, 1, leaves, 3..5),
+                (DrawKind::Object, cube, 0, white, 0..1),
+                (DrawKind::Prop, tree, 0, bark, 1..3),
+                (DrawKind::Prop, tree, 1, leaves, 3..5),
             ]
         );
         // each range holds its copies, in the order they were pushed
@@ -157,11 +196,11 @@ mod tests {
             for k in 0..100 {
                 let mesh = MeshId::from_index(k % 3);
                 builder.push(
+                    DrawKind::Object,
                     mesh,
                     0,
                     MaterialId::from_index(k % 2),
-                    at(k as f32),
-                    Vec4::ZERO,
+                    placed(at(k as f32), Vec4::ZERO),
                 );
             }
             builder.finish();

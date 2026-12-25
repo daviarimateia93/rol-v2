@@ -1,10 +1,11 @@
 //! Asset files: finding them, and loading the scene's textures and the terrain's layers at
-//! startup.
+//! startup, cooked (milestone 10: the cooker turns every PNG under `assets/textures/` into a
+//! BC7 texture under `target/cooked/textures/`; the client reads only those).
 //!
 //! The scene names assets by **logical keys** such as `"textures/ground.png"`:
 //! relative, with `/` separators on every platform, and not file system paths. One
 //! function, [`resolve`], turns a key into a file under the asset root; when assets
-//! come from versioned packages (milestone 24), only it changes. A key is split into
+//! come from versioned packages (milestone 25), only it changes. A key is split into
 //! its components and joined with `Path::join`, so no path is built by hand and a key
 //! can never leave the root.
 //!
@@ -17,20 +18,25 @@
 //! both the window and the capture mode go through [`register_materials`] and
 //! [`load_layers`], so captures stay deterministic. Bad data stays visible and never
 //! crashes: a texture that cannot be loaded is replaced by the fallback checkerboard, with
-//! an error in the log naming the file and the reason. (A cell of terrain that cannot be
+//! an error in the log naming the file and the reason; in the terrain's BC7 layer array, by
+//! the same checkerboard made of solid BC7 blocks (milestone 10, D3 (i)), since every layer
+//! of an array shares one format. (A cell of terrain that cannot be
 //! loaded is no ground, milestone 7, D14: `super::streaming`.)
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use rol_cooked::CookedTexture;
+use rol_cooked::keys::cooked_texture_key;
+
 use crate::render::terrain::{DEFAULT_LAYER_SIDE, LAYER_COUNT, LayerArray, check_layer};
-use crate::render::texture::load_color_texture;
+use crate::render::texture::TextureFormat;
 use crate::render::{Material, MaterialId, Registrar, TextureData, TextureId};
 use crate::scene::MaterialDescription;
 
 /// The workspace root, found from where this crate was built. Works with `cargo run` and
-/// `cargo test` from any directory; a moved binary will need other roots (milestone 24,
+/// `cargo test` from any directory; a moved binary will need other roots (milestone 25,
 /// distribution).
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -39,7 +45,9 @@ fn workspace_root() -> &'static Path {
         .expect("crates/client is two levels below the workspace root")
 }
 
-/// `assets/` at the workspace root: the committed source assets.
+/// `assets/` at the workspace root: the committed source assets. Since milestone 10 the game
+/// reads only cooked data (its textures too), so only the tests look at the sources.
+#[cfg(test)]
 pub fn asset_root() -> PathBuf {
     workspace_root().join("assets")
 }
@@ -109,10 +117,22 @@ fn bad_asset(
     }
 }
 
-/// Reads and decodes the color texture `key` names.
+/// Reads the cooked texture of the source texture `key` names (`textures/ground.png` is read
+/// from `textures/ground.texture` under the cooked `root`): a 2D texture, every level.
 pub fn load_texture(root: &Path, key: &str) -> Result<TextureData, AssetLoadError> {
-    let (path, bytes) = read_asset(root, key, "texture")?;
-    load_color_texture(&bytes).map_err(|reason| bad_asset("texture", key, path, reason))
+    let cooked_key = cooked_texture_key(key);
+    let (path, bytes) = read_asset(root, &cooked_key, "cooked texture")?;
+    let cooked = CookedTexture::decode(&bytes)
+        .map_err(|reason| bad_asset("cooked texture", &cooked_key, path.clone(), reason))?;
+    if cooked.layers != 1 {
+        return Err(bad_asset(
+            "cooked texture",
+            &cooked_key,
+            path,
+            format!("{} layers, a 2D texture has one", cooked.layers),
+        ));
+    }
+    Ok(cooked.layer(0))
 }
 
 /// The loaded texture, or the fallback checkerboard with the error in the log.
@@ -170,7 +190,8 @@ pub fn register_materials(
 /// The terrain's layers as one texture array: each loaded by `load`. Every layer must
 /// have the size and format of the first one that loaded; a layer that fails, or does
 /// not match, becomes the fallback checkerboard at the layers' size (256 x 256 if none
-/// loaded), with the error in the log.
+/// loaded) and in their format (solid BC7 blocks for BC7 layers, or when none loaded: the
+/// cooked layers' format), with the error in the log.
 pub fn load_layers(
     keys: &[&str; LAYER_COUNT],
     mut load: impl FnMut(&str) -> Result<TextureData, AssetLoadError>,
@@ -182,9 +203,17 @@ pub fn load_layers(
         .map_or((DEFAULT_LAYER_SIDE, DEFAULT_LAYER_SIDE), |layer| {
             (layer.width, layer.height)
         });
+    let bc7 = reference
+        .as_ref()
+        .is_none_or(|layer| layer.format == TextureFormat::Bc7Srgb);
     let fallback = || {
-        TextureData::fallback_sized(width, height)
-            .expect("the layers' size comes from a valid texture")
+        let checkerboard = TextureData::fallback_sized(width, height)
+            .expect("the layers' size comes from a valid texture");
+        if bc7 {
+            checkerboard.to_solid_bc7()
+        } else {
+            checkerboard
+        }
     };
     let layers = loaded
         .into_iter()
@@ -216,7 +245,6 @@ mod tests {
 
     use super::*;
     use crate::render::Registry;
-    use crate::render::texture::{TextureFormat, encode_png};
     use crate::scene::Scene;
 
     /// A directory of its own for one test, emptied first.
@@ -229,35 +257,50 @@ mod tests {
         dir
     }
 
+    fn color_texture(side: u32) -> TextureData {
+        TextureData::from_rgba8(
+            side,
+            side,
+            TextureFormat::Rgba8Srgb,
+            vec![99; (side * side * 4) as usize],
+        )
+        .expect("valid")
+    }
+
+    /// Milestone 10: a texture's key names its source; the client reads its cooked file.
     #[test]
-    fn texture_loads_from_its_key() {
+    fn texture_loads_from_its_cooked_file() {
         let root = scratch_dir("loads");
-        let png = encode_png(
-            2,
-            2,
-            png::ColorType::Rgb,
-            png::BitDepth::Eight,
-            &[9; 12],
-            None,
-        );
-        std::fs::write(root.join("textures").join("a.png"), png).expect("write");
-        let texture = load_texture(&root, "textures/a.png").expect("loads");
-        assert_eq!((texture.width, texture.height), (2, 2));
-        assert_eq!(texture.levels[0], [9, 9, 9, 255].repeat(4));
+        let texture = color_texture(4).to_solid_bc7();
+        let cooked = CookedTexture::from_texture(&texture, 7);
+        std::fs::write(root.join("textures").join("a.texture"), cooked.encode()).expect("write");
+        assert_eq!(load_texture(&root, "textures/a.png"), Ok(texture));
+        // an array is not a 2D texture
+        let array = CookedTexture {
+            layers: 2,
+            levels: cooked.levels.iter().map(|level| level.repeat(2)).collect(),
+            ..cooked
+        };
+        std::fs::write(root.join("textures").join("b.texture"), array.encode()).expect("write");
+        let error = load_texture(&root, "textures/b.png").expect_err("an array");
+        assert!(error.to_string().contains("2 layers"), "{error}");
     }
 
     #[test]
     fn missing_or_bad_file_gives_the_fallback_and_an_error_naming_the_file() {
         let root = scratch_dir("fallback");
-        std::fs::write(root.join("textures").join("bad.png"), b"not an image").expect("write");
+        std::fs::write(root.join("textures").join("bad.texture"), b"not an image").expect("write");
 
         // the OS words a missing file in its own way: only our own reason is checked
-        for (file, reason) in [("missing.png", None), ("bad.png", Some("not a PNG"))] {
-            let key = format!("textures/{file}");
+        for (file, reason) in [("missing", None), ("bad", Some("not a cooked texture"))] {
+            let key = format!("textures/{file}.png");
             let error = load_texture(&root, &key).expect_err("cannot load");
             let message = error.to_string();
-            assert!(message.contains(&key), "{message}");
-            let path = root.join("textures").join(file);
+            assert!(
+                message.contains(&format!("textures/{file}.texture")),
+                "{message}"
+            );
+            let path = root.join("textures").join(format!("{file}.texture"));
             assert!(message.contains(&path.display().to_string()), "{message}");
             if let Some(reason) = reason {
                 assert!(message.contains(reason), "{message}");
@@ -266,7 +309,7 @@ mod tests {
         }
 
         let error = load_texture(&root, "../x.png").expect_err("bad key");
-        assert!(error.to_string().contains("\"../x.png\""), "{error}");
+        assert!(error.to_string().contains("\"../x.texture\""), "{error}");
         assert_eq!(error.path, None);
     }
 
@@ -347,16 +390,6 @@ mod tests {
         }
     }
 
-    fn color_texture(side: u32) -> TextureData {
-        TextureData::from_rgba8(
-            side,
-            side,
-            TextureFormat::Rgba8Srgb,
-            vec![99; (side * side * 4) as usize],
-        )
-        .expect("valid")
-    }
-
     #[test]
     fn a_layer_that_fails_or_does_not_match_becomes_the_fallback_at_the_layers_size() {
         let keys = ["a", "b", "c", "d"];
@@ -385,21 +418,77 @@ mod tests {
                 reason: "missing".into(),
             })
         });
+        // changed by design (milestone 10): in the cooked layers' format, solid BC7 blocks
         assert_eq!(layers.first().width, DEFAULT_LAYER_SIDE);
         assert_eq!(
             layers.first(),
-            &TextureData::fallback_sized(256, 256).expect("valid")
+            &TextureData::fallback_sized(256, 256)
+                .expect("valid")
+                .to_solid_bc7()
         );
     }
 
-    /// The terrain's layers load from the committed files without falling back to anything.
+    /// `[check: layer fallback test]` (milestone 10, D3 (i)): among BC7 layers, a layer that
+    /// fails becomes the checkerboard of solid BC7 blocks at the layers' size, and the array
+    /// keeps one format; its blocks decode to the checkerboard's magenta and black.
     #[test]
-    fn the_terrain_layers_load_from_the_committed_files() {
-        let root = asset_root();
+    fn a_failed_bc7_layer_becomes_solid_bc7_blocks_and_the_array_keeps_one_format() {
+        let keys = ["a", "b", "c", "d"];
+        let good = color_texture(128).to_solid_bc7();
+        let layers = load_layers(&keys, |key| match key {
+            "c" => Err(AssetLoadError {
+                kind: "cooked texture",
+                key: key.to_owned(),
+                path: None,
+                reason: "missing".into(),
+            }),
+            _ => Ok(good.clone()),
+        });
+        assert!(
+            layers
+                .layers()
+                .iter()
+                .all(|layer| layer.format == TextureFormat::Bc7Srgb)
+        );
+        let fallback = &layers.layers()[2];
+        assert_eq!((fallback.width, fallback.height), (128, 128));
+        assert_eq!(fallback.levels.len(), good.levels.len());
+        let decoded = rol_assets::texture_cook::decompress_bc7(&fallback.levels[0], 128, 128);
+        let texel = |x: usize, y: usize| decoded[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4].to_vec();
+        assert_eq!(texel(0, 0), [255, 0, 255, 255]);
+        assert_eq!(texel(16, 0), [0, 0, 0, 255]);
+        assert_eq!(texel(16, 16), [255, 0, 255, 255]);
+    }
+
+    /// The terrain's layers load cooked, as BC7, without falling back to anything.
+    #[test]
+    fn the_terrain_layers_load_cooked_as_bc7() {
+        crate::app::cooked::tests::cooked_textures();
+        let root = cooked_root();
         for layer in rol_assets::region::RegionDescription::test_region().layers {
             let key = layer.key.as_str();
             let layer = load_texture(&root, key).expect("the layer loads");
             assert_eq!((layer.width, layer.height), (256, 256), "{key}");
+            assert_eq!(layer.format, TextureFormat::Bc7Srgb, "{key}");
+            assert_eq!(layer.levels.len(), 9, "{key}");
+        }
+    }
+
+    /// `[check: texture cooking tests]` (milestone 10, D17 (α)): every texture key the scene and
+    /// the terrain name is among the textures the cooker cooks, so a renamed file or key is
+    /// caught without the two sharing constants.
+    #[test]
+    fn every_texture_the_scene_names_is_cooked() {
+        let cooked = crate::app::cooked::tests::cooked_textures();
+        let scene = Scene::default();
+        let materials = scene.materials.iter().filter_map(|m| m.texture);
+        let manifest = rol_assets::region::RegionDescription::test_region().manifest();
+        let layers = manifest.layers.iter().map(|layer| layer.key.as_str());
+        for key in materials.chain(layers) {
+            assert!(
+                cooked.iter().any(|cooked| cooked == key),
+                "{key} is not cooked: {cooked:?}"
+            );
         }
     }
 

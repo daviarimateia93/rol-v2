@@ -1,5 +1,8 @@
 // Lit, textured meshes, drawn instanced (milestone 9): one draw places a mesh's part as
-// many times as it has instances.
+// many times as it has instances. Since milestone 10 the same fragment stage draws the
+// region's **far props** (`vs_far`: each instance a compact record of a prop, expanded
+// here), and a prop at the end of its distance **fades**: `fs_faded` covers only a share of
+// each pixel's samples (`fade_mask`), so it dissolves instead of popping.
 //
 // Bind groups go from what changes least to what changes most when draws are
 // sorted by material:
@@ -38,12 +41,14 @@ struct VertexInput {
 
 // One copy of the mesh (Rust twin: `MeshInstanceGpu`): the rows of its model matrix, object
 // space to space relative to the render origin (scale, rotate, then move; `w` is the
-// translation), and a debug tint mixed in by its `w`.
+// translation), a debug tint mixed in by its `w`, and how much of each pixel it covers
+// (`fade.x`, 1 when not fading; milestone 10).
 struct InstanceInput {
     @location(3) model_x: vec4<f32>,
     @location(4) model_y: vec4<f32>,
     @location(5) model_z: vec4<f32>,
     @location(6) tint: vec4<f32>,
+    @location(7) fade: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -53,6 +58,8 @@ struct VertexOutput {
     // relative to the render origin: for the fog
     @location(2) relative_position: vec3<f32>,
     @location(3) tint: vec4<f32>,
+    // the same for every vertex of a copy: not interpolated
+    @location(4) @interpolate(flat) fade: f32,
 };
 
 @vertex
@@ -83,11 +90,111 @@ fn vs_main(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     // scaling is linear, so it can be done per vertex and interpolated
     output.uv = input.uv * material.uv_scale;
     output.tint = instance.tint;
+    output.fade = instance.fade.x;
+    return output;
+}
+
+// One far prop (milestone 10, Rust twin: `FarPropInstance`): one of a cell's props as the
+// region's far props hold it, uploaded once: its cell's corner (x, z: whole meters), its
+// position relative to the corner, its rotation about +y (radians) and its scale.
+struct FarInstanceInput {
+    @location(3) corner: vec2<f32>,
+    @location(4) position: vec3<f32>,
+    @location(5) yaw: f32,
+    @location(6) scale: f32,
+};
+
+// What one draw of far props shares (Rust twin: `FarDrawUniform`), at a dynamic offset: the
+// kind's bounding sphere in object space (center, radius), the render origin (the far props
+// are placed here, not on the CPU), where the fade begins and ends (meters from the eye) and
+// a debug tint (`L`).
+struct FarDraw {
+    sphere: vec4<f32>,
+    origin: vec4<f32>,
+    fade: vec4<f32>,
+    tint: vec4<f32>,
+};
+@group(2) @binding(0) var<uniform> far_draw: FarDraw;
+
+// A turn of `yaw` radians about +y (glam's `Quat::from_rotation_y`'s): +x towards -z.
+fn turned(v: vec3<f32>, cosine: f32, sine: f32) -> vec3<f32> {
+    return vec3<f32>(cosine * v.x + sine * v.z, v.y, -sine * v.x + cosine * v.z);
+}
+
+// The share of a pixel a copy covers at `distance` meters from the eye: 1 before the fade
+// begins, 0 from where it ends, falling linearly between (CPU twin: `fade_amount`).
+fn fade_amount(distance: f32, start: f32, end: f32) -> f32 {
+    if (end <= start) {
+        return select(0.0, 1.0, distance < end);
+    }
+    return clamp((end - distance) / (end - start), 0.0, 1.0);
+}
+
+@vertex
+fn vs_far(input: VertexInput, instance: FarInstanceInput) -> VertexOutput {
+    let cosine = cos(instance.yaw);
+    let sine = sin(instance.yaw);
+    // the corner relative to the render origin is exact: both are whole meters (milestone 8)
+    let place = vec3<f32>(
+        instance.corner.x - far_draw.origin.x + instance.position.x,
+        instance.position.y - far_draw.origin.y,
+        instance.corner.y - far_draw.origin.z + instance.position.z,
+    );
+    let world_position = turned(input.position * instance.scale, cosine, sine) + place;
+    // how far the prop is: from the eye to its bounding sphere, as the CPU measures it
+    let center = turned(far_draw.sphere.xyz * instance.scale, cosine, sine) + place;
+    let distance = max(length(center - globals.eye.xyz) - far_draw.sphere.w * instance.scale, 0.0);
+
+    var output: VertexOutput;
+    output.clip_position = globals.view_proj * vec4<f32>(world_position, 1.0);
+    output.relative_position = world_position;
+    // a turn and a uniform scale keep normals perpendicular: no inverse transpose needed
+    output.world_normal = turned(input.normal, cosine, sine);
+    output.uv = input.uv * material.uv_scale;
+    output.tint = far_draw.tint;
+    output.fade = fade_amount(distance, far_draw.fade.x, far_draw.fade.y);
+    return output;
+}
+
+// Which of a pixel's 4 samples a surface covering `amount` of it writes (milestone 10, D16):
+// 16 levels over a 2 x 2 block of pixels (4 samples each, ordered so the covered samples
+// spread over the block), a function of the amount and the pixel alone, so a fade needs no
+// state between frames. CPU twin: `fade_mask`.
+fn fade_mask(amount: f32, pixel: vec2<f32>) -> u32 {
+    let level = u32(round(clamp(amount, 0.0, 1.0) * 16.0));
+    let cell = (u32(pixel.x) & 1u) + 2u * (u32(pixel.y) & 1u);
+    // the block's order: 0 2 / 3 1, a nibble per pixel
+    let order = (0x1320u >> (4u * cell)) & 15u;
+    var mask = 0u;
+    for (var sample = 0u; sample < 4u; sample += 1u) {
+        if (sample * 4u + order < level) {
+            mask |= 1u << sample;
+        }
+    }
+    return mask;
+}
+
+// What a fading surface writes: its color, and the samples it covers.
+struct FadedOutput {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+};
+
+@fragment
+fn fs_faded(input: VertexOutput) -> FadedOutput {
+    var output: FadedOutput;
+    output.color = shade(input);
+    output.mask = fade_mask(input.fade, input.clip_position.xy);
     return output;
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    return shade(input);
+}
+
+// The lit, fogged color of a mesh's surface.
+fn shade(input: VertexOutput) -> vec4<f32> {
     // interpolating between vertices shortens the vector, so normalize again
     let normal = normalize(input.world_normal);
 

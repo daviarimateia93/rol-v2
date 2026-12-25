@@ -57,11 +57,11 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 | `rol-protocol` | network messages, versioned | plain data, only primitives and ids | `serde` | renderer, rules, server |
 | `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
 | `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
-| `rol-cooked` | the cooked data's formats (meshes, materials) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | nothing (at most `glam`, `bytemuck`) | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`) |
+| `rol-cooked` | the cooked data's formats (meshes, materials, textures, the region's far props) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | nothing (at most `glam`, `bytemuck`) | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`), the texture encoder (`block_compression`) |
 | `rol-assets` | cooker: sources (glTF, the region's generator) in, the game format with LODs and HLOD out; a program, `cargo xtask cook` | pure offline functions | `rol-world`, `rol-cooked` | renderer, server |
 | `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world` | renderer, protocol, infrastructure, network, database |
 | `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim` | renderer |
-| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets` |
+| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets`, `png` (it reads cooked textures, milestone 10), `block_compression` |
 | `xtask` | project automation | tool | only the standard library | — |
 
 The "never depends on" column is encoded in `crates/xtask/src/architecture.rs`; the rules for crates that do
@@ -76,7 +76,7 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
 
 1. **Contexts are modules of `rol-server`** (`combat`, `stat`, `skill`, `item`, `player`, `monster`,
    `space`...). The layer graph between them will be documented here and checked by `cargo xtask arch` when
-   the crate is created (milestone 12), in the role of the reference's `ServerArchitectureTest`.
+   the crate is created (milestone 13), in the role of the reference's `ServerArchitectureTest`.
 2. **Rich model, "Tell, don't ask".** The aggregate performs the operation and decides; the caller does not
    read its state to decide for it. Handlers in `rol-infrastructure` are thin.
 3. **Real encapsulation.** Aggregate fields are private. No generic setters: the aggregate exposes operations
@@ -144,7 +144,7 @@ refuses a top-level module that belongs to no layer.
 | Layer | Modules | Role | May not name |
 |---|---|---|---|
 | 4. application | `app` | the program: command line, modes (window, capture), the frame loop, input handling, wiring, profiler | — |
-| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, later the visual mirrors and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 14) | `wgpu`, `winit` |
+| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, later the visual mirrors and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
 | 2. tools | `debug` | developer tools on top of the renderer: debug lines, debug text, frame statistics | `wgpu`, `winit` |
 | 1. platform | `render`; later `input`, `net`, `audio` | the GPU (contexts, pipelines, shaders, readback); later raw input to actions, the network adapter (knows `rol-protocol`), sound | — |
 
@@ -180,7 +180,7 @@ Rules that go with the layers:
    they cost nothing when nothing is drawn.
 6. **Names by role**, so a type's job is clear from its name: `Renderer` (draws data that is already decided),
    `Viewpoint`, `RenderFrame` and `*Instance`/`*Vertex` (render data), `Scene` (what is shown), `Mirror` (the
-   client's visual copy of a server entity, from milestone 12), `View` and `ViewModel` (UI, MVVM: views draw,
+   client's visual copy of a server entity, from milestone 13), `View` and `ViewModel` (UI, MVVM: views draw,
    view models hold presentation state and never import wgpu or winit; game rules never live in the UI),
    `Session` (one run of the frame loop).
 
@@ -229,7 +229,7 @@ Rules that go with the layers:
 - A test involving time advances the simulation's tick; it never sleeps waiting for the clock.
 - Protocol messages: a round-trip test (serialize and deserialize) and fuzzing of the decoder.
 - **End-to-end**: a real windowless server and bot clients that connect, walk and attack, with assertions on the
-  state (from milestone 12). Recorded replays become regression tests.
+  state (from milestone 13). Recorded replays become regression tests.
 - **Every acceptance criterion of a milestone spec is either an automated test or an explicit owner check**
   (tags `[check: ...]`, `[accept: acceptance_...]`, `[owner]`; see `docs/milestones/README.md`). A feature is
   delivered when a machine says so: a criterion with no test and no `[owner]` tag is incomplete.

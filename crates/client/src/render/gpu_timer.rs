@@ -127,6 +127,14 @@ impl GpuTimer {
         self.latest.map(|(_, duration)| duration)
     }
 
+    /// The GPU time of the last frame armed, once collected; `None` if that frame was not
+    /// measured or its result has not arrived.
+    pub fn last_frame(&self) -> Option<Duration> {
+        self.latest
+            .filter(|&(frame, _)| frame == self.frames_armed)
+            .map(|(_, duration)| duration)
+    }
+
     /// Picks a free slot for the frame being recorded and returns the timestamp
     /// writes for its main pass, or `None` if every slot is still busy.
     pub fn pass_timestamps(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {

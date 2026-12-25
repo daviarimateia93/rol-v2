@@ -1,21 +1,39 @@
 //! The generator of the first textures (milestone 4, D4): small stylized test
 //! patterns drawn by code, so they are original, ours and reproducible. They are
-//! not the game's art (the art style is decided before milestone 15). Milestone 5 adds
+//! not the game's art (the art style is decided before milestone 16). Milestone 5 adds
 //! the terrain's other layers (dirt, rock, moss), drawn the same way as the ground.
 //!
 //! The PNG files are committed in `assets/textures/`. When this generator changes,
 //! rewrite them by hand with
-//! `cargo test -p rol-client regenerate_textures -- --ignored`; a normal test
+//! `cargo test -p rol-assets regenerate_textures -- --ignored`; a normal test
 //! checks that the committed files decode to the generator's pixels (not the same
 //! bytes: another version of the compressor may write different bytes for the
 //! same pixels).
+//!
+//! Moved from the client by milestone 10, with the PNG code: the cooker turns these files
+//! into cooked textures, and the client never reads PNG. It names the files by its own keys;
+//! a test of the client checks that every key the scene names is among the textures the
+//! cooker writes (milestone 10, D17 (α)).
 
-use crate::render::texture::{decode_png, encode_png};
-use rol_assets::noise::{hash, lattice_noise, unit};
-use rol_assets::region::{DIRT_LAYER, MOSS_LAYER, ROCK_LAYER, RegionDescription};
+use super::noise::{hash, lattice_noise, unit};
+use super::region::{DIRT_LAYER, MOSS_LAYER, ROCK_LAYER, RegionDescription};
 
-use super::assets::{asset_root, resolve};
-use crate::scene::{GROUND_TEXTURE, TEST_TEXTURE, TILES_TEXTURE};
+/// The keys of the generated textures the scene uses, under the asset root.
+pub const GROUND_TEXTURE: &str = "textures/ground.png";
+pub const TEST_TEXTURE: &str = "textures/test-quadrants.png";
+pub const TILES_TEXTURE: &str = "textures/tiles.png";
+/// The keys of the test props' textures (milestone 10, D4 (ii)): the props' `.glb` files name
+/// them by URI, and every kind naming one shares it.
+pub const PROP_BARK_TEXTURE: &str = "textures/prop-bark.png";
+pub const PROP_ROCK_TEXTURE: &str = "textures/prop-rock.png";
+pub const PROP_FOLIAGE_TEXTURE: &str = "textures/prop-foliage.png";
+
+/// The bark's bands around the trunk (milestone 10): `BARK_BANDS` vertical bands across u,
+/// alternating `BARK_DARK` and `BARK_LIGHT` (sRGB), so a test knows which color a point of the
+/// trunk shows. The trunk's u goes once around it, over 16 faces: a band covers two faces.
+pub const BARK_BANDS: u32 = 8;
+pub const BARK_DARK: [u8; 3] = [70, 45, 25];
+pub const BARK_LIGHT: [u8; 3] = [170, 120, 80];
 
 /// Every generated texture is this many texels per side: a power of two, and a
 /// multiple of the 4 x 4 blocks of GPU-compressed formats.
@@ -128,6 +146,34 @@ pub fn tiles() -> Vec<u8> {
     })
 }
 
+/// The bark (milestone 10): [`BARK_BANDS`] vertical bands, dark and light, with a fine
+/// vertical grain, so it reads as bark on a trunk; tiles across both edges.
+pub fn prop_bark() -> Vec<u8> {
+    let band = SIDE / BARK_BANDS;
+    image(|x, y| {
+        let (dark, light) = if (x / band).is_multiple_of(2) {
+            (BARK_DARK, [86, 56, 32])
+        } else {
+            ([150, 104, 68], BARK_LIGHT)
+        };
+        // the grain varies along u (columns) more than along v: streaks up the trunk
+        let grain = 0.7 * unit(hash(x, y / 16, 40)) + 0.3 * unit(hash(x, y, 41));
+        mix(dark, light, grain)
+    })
+}
+
+/// The test rock's stone (milestone 10): warm grays, large blotches.
+pub fn prop_rock() -> Vec<u8> {
+    speckled([150, 140, 130], [195, 185, 172], 64, 50)
+}
+
+/// The foliage of the tree's crown and of the bush (milestone 10, shared by both kinds):
+/// greens, small blotches like clusters of leaves. Opaque: milestone 11's leaf cards
+/// replace it.
+pub fn prop_foliage() -> Vec<u8> {
+    speckled([45, 100, 40], [85, 150, 80], 16, 60)
+}
+
 /// The asset key of the test region's terrain layer `layer`, as the cooker writes it in
 /// the region's manifest (milestone 9, D17 (a)).
 fn layer_key(layer: usize) -> String {
@@ -135,7 +181,7 @@ fn layer_key(layer: usize) -> String {
 }
 
 /// Every generated texture: its asset key and RGBA pixels (sRGB, top row first).
-pub fn generated() -> [(String, Vec<u8>); 6] {
+pub fn generated() -> [(String, Vec<u8>); 9] {
     [
         (GROUND_TEXTURE.to_owned(), ground()),
         (TEST_TEXTURE.to_owned(), test_quadrants()),
@@ -143,72 +189,73 @@ pub fn generated() -> [(String, Vec<u8>); 6] {
         (layer_key(DIRT_LAYER), dirt()),
         (layer_key(ROCK_LAYER), rock()),
         (layer_key(MOSS_LAYER), moss()),
+        (PROP_BARK_TEXTURE.to_owned(), prop_bark()),
+        (PROP_ROCK_TEXTURE.to_owned(), prop_rock()),
+        (PROP_FOLIAGE_TEXTURE.to_owned(), prop_foliage()),
     ]
 }
 
-fn encode(rgba: &[u8]) -> Vec<u8> {
-    encode_png(
-        SIDE,
-        SIDE,
-        png::ColorType::Rgba,
-        png::BitDepth::Eight,
-        rgba,
-        None,
-    )
-}
+#[cfg(test)]
+mod tests {
+    use rol_cooked::keys::resolve;
 
-/// Rewrites the committed texture files from the generator. Run by hand when the
-/// generator changes (see the module's documentation).
-#[test]
-#[ignore = "rewrites assets/textures: run by hand when the generator changes"]
-fn regenerate_textures() {
-    let root = asset_root();
-    for (key, rgba) in generated() {
-        let path = resolve(&root, &key).expect("a valid key");
-        std::fs::create_dir_all(path.parent().expect("a file in a directory"))
-            .expect("the textures directory");
-        std::fs::write(&path, encode(&rgba)).expect("the texture file");
-        log::info!("wrote {}", path.display());
+    use super::*;
+    use crate::asset_root;
+    use crate::png_image::{decode_png, encode_rgba_png};
+
+    /// Rewrites the committed texture files from the generator. Run by hand when the
+    /// generator changes (see the module's documentation).
+    #[test]
+    #[ignore = "rewrites assets/textures: run by hand when the generator changes"]
+    fn regenerate_textures() {
+        let root = asset_root();
+        for (key, rgba) in generated() {
+            let path = resolve(&root, &key).expect("a valid key");
+            std::fs::create_dir_all(path.parent().expect("a file in a directory"))
+                .expect("the textures directory");
+            std::fs::write(&path, encode_rgba_png(SIDE, SIDE, &rgba)).expect("the texture file");
+            log::info!("wrote {}", path.display());
+        }
     }
-}
 
-#[test]
-fn committed_textures_decode_to_the_generator_pixels() {
-    let root = asset_root();
-    for (key, rgba) in generated() {
-        let path = resolve(&root, &key).expect("a valid key");
-        let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+    #[test]
+    fn committed_textures_decode_to_the_generator_pixels() {
+        let root = asset_root();
+        for (key, rgba) in generated() {
+            let path = resolve(&root, &key).expect("a valid key");
+            let bytes = std::fs::read(&path).unwrap_or_else(|error| {
             panic!(
-                "{key}: {error}; run `cargo test -p rol-client regenerate_textures -- --ignored`"
+                "{key}: {error}; run `cargo test -p rol-assets regenerate_textures -- --ignored`"
             )
         });
-        let image = decode_png(&bytes).expect("a valid PNG");
-        assert_eq!((image.width, image.height), (SIDE, SIDE), "{key}");
-        assert!(
-            image.to_rgba8() == rgba,
-            "{key} differs from its generator; run \
-             `cargo test -p rol-client regenerate_textures -- --ignored`"
-        );
+            let image = decode_png(&bytes).expect("a valid PNG");
+            assert_eq!((image.width, image.height), (SIDE, SIDE), "{key}");
+            assert!(
+                image.to_rgba8() == rgba,
+                "{key} differs from its generator; run \
+             `cargo test -p rol-assets regenerate_textures -- --ignored`"
+            );
+        }
     }
-}
 
-#[test]
-fn generated_textures_tile_and_are_deterministic() {
-    assert_eq!(ground(), ground());
-    assert_eq!(rock(), rock());
-    // the blotches wrap around: the lattice value at the right edge is the left one's
-    for y in [0, 17, 200] {
-        let left = value_noise(0, y, 32, 1);
-        let wrapped = value_noise(SIDE, y, 32, 1);
-        assert!((left - wrapped).abs() < 1e-6);
+    #[test]
+    fn generated_textures_tile_and_are_deterministic() {
+        assert_eq!(ground(), ground());
+        assert_eq!(rock(), rock());
+        // the blotches wrap around: the lattice value at the right edge is the left one's
+        for y in [0, 17, 200] {
+            let left = value_noise(0, y, 32, 1);
+            let wrapped = value_noise(SIDE, y, 32, 1);
+            assert!((left - wrapped).abs() < 1e-6);
+        }
+        let quadrants = test_quadrants();
+        let texel = |x: u32, y: u32| {
+            let at = ((y * SIDE + x) * 4) as usize;
+            [quadrants[at], quadrants[at + 1], quadrants[at + 2]]
+        };
+        assert_eq!(texel(10, 10), QUADRANT_COLORS[0]);
+        assert_eq!(texel(250, 10), QUADRANT_COLORS[1]);
+        assert_eq!(texel(10, 250), QUADRANT_COLORS[2]);
+        assert_eq!(texel(250, 250), QUADRANT_COLORS[3]);
     }
-    let quadrants = test_quadrants();
-    let texel = |x: u32, y: u32| {
-        let at = ((y * SIDE + x) * 4) as usize;
-        [quadrants[at], quadrants[at + 1], quadrants[at + 2]]
-    };
-    assert_eq!(texel(10, 10), QUADRANT_COLORS[0]);
-    assert_eq!(texel(250, 10), QUADRANT_COLORS[1]);
-    assert_eq!(texel(10, 250), QUADRANT_COLORS[2]);
-    assert_eq!(texel(250, 250), QUADRANT_COLORS[3]);
 }

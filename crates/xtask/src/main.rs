@@ -12,6 +12,10 @@
 //! `target/cooked/`, and `cargo xtask run` cooks, then starts the client (milestone 9,
 //! D2 (c)): the daily command, since the client only reads cooked data.
 //!
+//! `cargo xtask stress` cooks, then runs the world stress scene (milestone 10, D11): the client
+//! built in the release profile renders fixed views without a window and writes a report of
+//! what a frame costs under `target/stress/`.
+//!
 //! `cargo xtask worktree <branch>` prepares a working copy for one more agent, and
 //! `cargo xtask worktree --prune` removes the copies of merged pull requests (docs/CONVENTIONS.md,
 //! section 13).
@@ -42,6 +46,8 @@ commands:
   cook [--force] the cooker: cooks what is stale under target/cooked (the region's cells,
                  its manifest and horizon map); --force cooks everything again
   run [args]     cooks, then runs the client with its arguments (cargo run -p rol-client)
+  stress         cooks, then runs the world stress scene in the release profile: fixed views
+                 without a window, measured; the report goes to target/stress/<commit>.md
   worktree <branch>
                  git worktree in .claude/worktrees/<branch> of the main copy: resumes the
                  branch if it already exists (locally or on origin), otherwise creates it from
@@ -104,6 +110,9 @@ fn main() -> ExitCode {
         Some("specs") => finish(&[("specs".to_string(), run_specs())]),
         Some("cook") => exit_with(run_cargo(&cook_args(&args[1..]))),
         Some("run") => exit_with(run_cargo(&cook_args(&[])) && run_cargo(&client_args(&args[1..]))),
+        Some("stress") => {
+            exit_with(run_cargo(&cook_args(&[])) && run_cargo(&stress_args(&commit())))
+        }
         Some("worktree") => match args.get(1).map(String::as_str) {
             Some("--prune") => prune::prune(),
             Some(branch) => create_worktree(branch),
@@ -396,6 +405,50 @@ fn client_args(arguments: &[String]) -> Vec<String> {
     args
 }
 
+/// `cargo` arguments that run the world stress scene (milestone 10, D11 (i)): the client in the
+/// **release** profile (what a player runs: the dev profile builds our own code at
+/// `opt-level = 1`, which overstates its CPU cost), writing its report to
+/// `target/stress/<commit>.md` (relative to the workspace root, where cargo runs it).
+fn stress_args(commit: &str) -> Vec<String> {
+    let report = Path::new("target")
+        .join("stress")
+        .join(format!("{commit}.md"));
+    [
+        "run",
+        "--release",
+        "--package",
+        "rol-client",
+        "--",
+        "--stress",
+        &report.to_string_lossy(),
+        "--commit",
+        commit,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// The commit measured: git's short hash of `HEAD`, with `-dirty` when the working copy has
+/// changes, or `unknown` without git.
+fn commit() -> String {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(workspace_root())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    match git(&["rev-parse", "--short", "HEAD"]) {
+        Some(hash) => match git(&["status", "--porcelain"]) {
+            Some(changes) if changes.is_empty() => hash,
+            _ => format!("{hash}-dirty"),
+        },
+        None => "unknown".to_owned(),
+    }
+}
+
 /// Runs `cargo <args>` (owned) from the workspace root.
 fn run_cargo(args: &[String]) -> bool {
     cargo(&args.iter().map(String::as_str).collect::<Vec<_>>())
@@ -480,6 +533,33 @@ mod tests {
             client_args(&strings(&["--", "--far"])),
             strings(&["run", "--package", "rol-client", "--", "--far"])
         );
+    }
+
+    /// `[check: stress scene tests]`: `stress` runs the client in the release profile with
+    /// `--stress`, its report under `target/stress/` named by the commit.
+    #[test]
+    fn stress_runs_the_client_in_release_with_its_report_path() {
+        let args = stress_args("abc1234-dirty");
+        let report = Path::new("target")
+            .join("stress")
+            .join("abc1234-dirty.md")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--release",
+                "--package",
+                "rol-client",
+                "--",
+                "--stress",
+                &report,
+                "--commit",
+                "abc1234-dirty"
+            ]
+        );
+        assert!(!commit().is_empty());
     }
 
     #[test]

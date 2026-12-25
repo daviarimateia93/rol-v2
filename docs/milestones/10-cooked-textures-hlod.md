@@ -1,6 +1,6 @@
 # Milestone 10: Cooked textures and per-cell HLOD; the world stress scene
 
-Status: Approved (2026-12-25)
+Status: Done (2026-12-25, PR #22)
 
 ## Goal
 

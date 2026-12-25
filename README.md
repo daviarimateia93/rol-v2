@@ -69,11 +69,11 @@ each layer of modules uses only the layers below it: `render` < `debug` < `scene
 ## Roadmap
 
 1. Renderer foundations (milestones 1 to 6, current: 3), ending with a character walking on the terrain
-2. Large world: streaming, terrain LOD, sky and fog, cooker, HLOD, shadows (milestones 7 to 11)
-3. Minimal MMO: networking, authoritative movement, combat (milestones 12 to 14)
-4. Looking like a game: animated character, effects, skills and items, audio (milestones 15 to 18)
+2. Large world: streaming, terrain LOD, sky and fog, cooker, HLOD, shadows (milestones 7 to 12)
+3. Minimal MMO: networking, authoritative movement, combat (milestones 13 to 15)
+4. Looking like a game: animated character, effects, skills and items, audio (milestones 16 to 19)
 5. Content and an MMO world: editor with procedural generation, dungeons, accounts and persistence, ROSE
-   systems, second region and operations (milestones 19 to 24)
+   systems, second region and operations (milestones 20 to 25)
 
 ## Pinned versions
 

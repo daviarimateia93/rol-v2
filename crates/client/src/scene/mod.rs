@@ -23,6 +23,7 @@
 pub mod batch;
 pub mod camera;
 pub mod character;
+pub mod far_props;
 pub mod lod;
 pub mod props;
 pub mod terrain;

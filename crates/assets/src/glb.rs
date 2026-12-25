@@ -7,7 +7,10 @@
 //! (`POSITION`, `NORMAL`, `TEXCOORD_0`) and indices are **accessors**: typed views
 //! (`VEC3` of `f32`...) into **buffer views**, byte ranges of **buffers**. A `.glb` packs
 //! the JSON and one binary buffer into a single file: a 12-byte header, a JSON chunk and a
-//! binary chunk, each padded to 4 bytes.
+//! binary chunk, each padded to 4 bytes. A material's **base color texture** (milestone 10)
+//! names a **texture**, which names an **image**: a file referenced by a URI (relative to the
+//! `.glb`), or bytes inside the binary chunk (a buffer view with a MIME type), as a Blender
+//! export writes them.
 //!
 //! The output is deterministic: the same scene gives the same bytes on every platform
 //! (`serde_json` prints numbers by an exact algorithm; maps are ordered).
@@ -59,11 +62,22 @@ impl GlbNode {
     }
 }
 
-/// A material to write: a name and its base color factor (linear RGBA).
+/// A material to write: a name, its base color factor (linear RGBA) and its base color
+/// texture, if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlbMaterial {
     pub name: String,
     pub base_color: [f32; 4],
+    pub base_color_texture: Option<GlbImage>,
+}
+
+/// A texture's image to write (milestone 10).
+#[derive(Debug, Clone, PartialEq)]
+pub enum GlbImage {
+    /// A file, by a URI relative to the `.glb` (`../textures/prop-bark.png`).
+    Uri(String),
+    /// A PNG's bytes inside the `.glb`, with the image's name.
+    Embedded { name: String, png: Vec<u8> },
 }
 
 /// A whole scene to write as one `.glb`: its root nodes are `roots`.
@@ -83,17 +97,13 @@ struct Buffers {
 }
 
 impl Buffers {
-    /// Appends `bytes` as a buffer view (4-byte aligned) and an accessor of `count` elements
-    /// of `type_` made of `component`; returns the accessor's index.
-    fn push(
+    /// Appends `bytes` as a buffer view (4-byte aligned) for `target` (none for an image);
+    /// returns the view's index.
+    fn push_view(
         &mut self,
         bytes: &[u8],
-        count: usize,
-        component: json::accessor::ComponentType,
-        type_: json::accessor::Type,
-        target: json::buffer::Target,
-        bounds: Option<(Vec<f32>, Vec<f32>)>,
-    ) -> json::Index<json::Accessor> {
+        target: Option<json::buffer::Target>,
+    ) -> json::Index<json::buffer::View> {
         while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
@@ -104,11 +114,26 @@ impl Buffers {
             byte_offset: Some(USize64::from(self.bin.len())),
             byte_stride: None,
             name: None,
-            target: Some(Checked::Valid(target)),
+            target: target.map(Checked::Valid),
             extensions: None,
             extras: Default::default(),
         });
         self.bin.extend_from_slice(bytes);
+        view
+    }
+
+    /// Appends `bytes` as a buffer view and an accessor of `count` elements of `type_` made
+    /// of `component`; returns the accessor's index.
+    fn push(
+        &mut self,
+        bytes: &[u8],
+        count: usize,
+        component: json::accessor::ComponentType,
+        type_: json::accessor::Type,
+        target: json::buffer::Target,
+        bounds: Option<(Vec<f32>, Vec<f32>)>,
+    ) -> json::Index<json::Accessor> {
+        let view = self.push_view(bytes, Some(target));
         let (min, max) = bounds.map_or((None, None), |(min, max)| {
             (Some(json::Value::from(min)), Some(json::Value::from(max)))
         });
@@ -235,17 +260,56 @@ pub fn write_glb(scene: &GlbScene) -> Vec<u8> {
             weights: None,
         })
         .collect();
+    // each material's texture: an image and a texture of its own, in the materials' order
+    let (mut images, mut textures) = (Vec::new(), Vec::new());
     let materials = scene
         .materials
         .iter()
-        .map(|material| json::Material {
-            name: Some(material.name.clone()),
-            pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-                base_color_factor: json::material::PbrBaseColorFactor(material.base_color),
-                metallic_factor: json::material::StrengthFactor(0.0),
+        .map(|material| {
+            let base_color_texture = material.base_color_texture.as_ref().map(|image| {
+                let image = match image {
+                    GlbImage::Uri(uri) => json::Image {
+                        buffer_view: None,
+                        mime_type: None,
+                        name: None,
+                        uri: Some(uri.clone()),
+                        extensions: None,
+                        extras: Default::default(),
+                    },
+                    GlbImage::Embedded { name, png } => json::Image {
+                        buffer_view: Some(buffers.push_view(png, None)),
+                        mime_type: Some(json::image::MimeType("image/png".to_owned())),
+                        name: Some(name.clone()),
+                        uri: None,
+                        extensions: None,
+                        extras: Default::default(),
+                    },
+                };
+                images.push(image);
+                textures.push(json::Texture {
+                    name: None,
+                    sampler: None,
+                    source: json::Index::new(images.len() as u32 - 1),
+                    extensions: None,
+                    extras: Default::default(),
+                });
+                json::texture::Info {
+                    index: json::Index::new(textures.len() as u32 - 1),
+                    tex_coord: 0,
+                    extensions: None,
+                    extras: Default::default(),
+                }
+            });
+            json::Material {
+                name: Some(material.name.clone()),
+                pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+                    base_color_factor: json::material::PbrBaseColorFactor(material.base_color),
+                    base_color_texture,
+                    metallic_factor: json::material::StrengthFactor(0.0),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
+            }
         })
         .collect();
     let nodes = scene
@@ -290,6 +354,8 @@ pub fn write_glb(scene: &GlbScene) -> Vec<u8> {
             extras: Default::default(),
         }],
         buffer_views: buffers.views,
+        images,
+        textures,
         materials,
         meshes,
         nodes,

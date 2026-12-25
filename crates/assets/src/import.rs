@@ -4,17 +4,20 @@
 //!
 //! What is read: the default scene's nodes, their transforms applied down the tree, every
 //! triangle primitive's positions, normals, first texture coordinates and indices, and its
-//! material's base color factor and `KHR_texture_transform` scale. Primitives sharing a
-//! material become one **submesh** (D18 (a)), in the order their materials first appear.
+//! material's base color factor, `KHR_texture_transform` scale and (milestone 10) **base
+//! color texture**: an image file named by a URI relative to the `.glb` (resolved to an asset
+//! key: the test props' way, D4 (ii)), or a PNG inside the `.glb` (a Blender export's way).
+//! Primitives sharing a material become one **submesh** (D18 (a)), in the order their
+//! materials first appear.
 //!
 //! What the game does not use yet is **skipped with a line in the log** (naming the
-//! animation, material or mesh) (textures and images
-//! until milestone 10's cooked textures, other UV sets, vertex colors, skins, animations,
-//! cameras, metallic-roughness, normal, occlusion and emissive textures, `alphaMode` and
-//! `doubleSided`); what it cannot read is **refused** with an error naming the file: a
-//! primitive that is not triangles, a primitive without normals (glTF asks a reader to
-//! compute flat ones: refusing is this cooker's deliberate subset, D3 (i)), a buffer
-//! outside the `.glb`.
+//! animation, material or mesh) (other UV sets, vertex colors, skins, animations, cameras,
+//! metallic-roughness, normal, occlusion and emissive textures, a base color texture on
+//! another UV set, `alphaMode` and `doubleSided`); what it cannot read is **refused** with an
+//! error naming the file: a primitive that is not triangles, a primitive without normals
+//! (glTF asks a reader to compute flat ones: refusing is this cooker's deliberate subset,
+//! D3 (i)), a buffer outside the `.glb`, an image URI that is not a relative path inside the
+//! asset root, an embedded image that is not PNG.
 //!
 //! **A mirroring transform** (a negative determinant: an odd number of negative scales)
 //! turns triangles inside out: glTF says their winding is then reversed, so the importer
@@ -49,6 +52,48 @@ pub struct ImportedMaterial {
     /// glTF's base color factor's RGB: linear, like ours.
     pub tint: [f32; 3],
     pub uv_scale: [f32; 2],
+    /// Its base color texture's image (milestone 10).
+    pub base_color_texture: Option<ImportedImage>,
+}
+
+/// A base color texture's image as imported (milestone 10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportedImage {
+    /// A file under the asset root, by its key: the image's URI resolved from the `.glb`'s
+    /// folder (`../textures/prop-bark.png` from `props/tree.glb` is `textures/prop-bark.png`).
+    File(String),
+    /// A PNG inside the `.glb`: its name (a key part) and its bytes.
+    Embedded { name: String, png: Vec<u8> },
+}
+
+/// The asset key an image's `uri` names, relative to the file `file` (a key itself): its
+/// folder's components, then the URI's, `.` dropped and `..` going up. Refused: a URI with a
+/// scheme (`data:`, `http:`), absolute, percent-encoded or going above the root.
+pub fn resolve_uri(file: &str, uri: &str) -> Result<String, String> {
+    let refused = |why: &str| Err(format!("image URI {uri:?} {why}"));
+    if uri.is_empty() || uri.starts_with(['/', '\\']) {
+        return refused("is not a relative path");
+    }
+    if uri.contains(':') {
+        return refused("has a scheme or a drive: only files next to the .glb are read");
+    }
+    if uri.contains(['%', '\\']) {
+        return refused("is percent-encoded or has a '\\': not supported");
+    }
+    let mut parts: Vec<&str> = file.split('/').collect();
+    parts.pop(); // the file's own name
+    for part in uri.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return refused("goes above the asset root");
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    Ok(parts.join("/"))
 }
 
 /// The submeshes' triangles over one vertex list: one per material.
@@ -208,7 +253,7 @@ pub fn import_glb(bytes: &[u8], file: &str) -> Result<ImportedMesh, ImportError>
                     submesh_of.push((material.index(), submesh));
                     imported
                         .submeshes
-                        .push((read_material(&material), Vec::new()));
+                        .push((read_material(&material, blob, file)?, Vec::new()));
                     submesh
                 }
             };
@@ -223,7 +268,11 @@ pub fn import_glb(bytes: &[u8], file: &str) -> Result<ImportedMesh, ImportError>
     Ok(imported)
 }
 
-fn read_material(material: &gltf::Material) -> ImportedMaterial {
+fn read_material(
+    material: &gltf::Material,
+    blob: Option<&[u8]>,
+    file: &str,
+) -> Result<ImportedMaterial, ImportError> {
     let pbr = material.pbr_metallic_roughness();
     let [r, g, b, _] = pbr.base_color_factor();
     let uv_scale = pbr
@@ -235,10 +284,58 @@ fn read_material(material: &gltf::Material) -> ImportedMaterial {
         (None, Some(index)) => format!("material-{index}"),
         (None, None) => "default".to_owned(),
     };
-    ImportedMaterial {
+    let base_color_texture = match pbr.base_color_texture() {
+        // on another UV set: skipped (the log says so)
+        Some(info) if info.tex_coord() == 0 => {
+            Some(read_image(&info.texture().source(), blob, file)?)
+        }
+        _ => None,
+    };
+    Ok(ImportedMaterial {
         name,
         tint: [r, g, b],
         uv_scale,
+        base_color_texture,
+    })
+}
+
+/// A texture's image: a file by its URI, or a PNG inside the `.glb`.
+fn read_image(
+    image: &gltf::Image,
+    blob: Option<&[u8]>,
+    file: &str,
+) -> Result<ImportedImage, ImportError> {
+    let refuse = |reason: String| ImportError {
+        file: file.to_owned(),
+        reason,
+    };
+    match image.source() {
+        gltf::image::Source::Uri { uri, .. } => resolve_uri(file, uri)
+            .map(ImportedImage::File)
+            .map_err(refuse),
+        gltf::image::Source::View { view, mime_type } => {
+            if mime_type != "image/png" {
+                return Err(refuse(format!(
+                    "image {} is {mime_type:?}: only PNG images are read",
+                    image.index()
+                )));
+            }
+            let bytes = blob
+                .and_then(|blob| blob.get(view.offset()..view.offset() + view.length()))
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "image {}'s bytes are not in the .glb",
+                        image.index()
+                    ))
+                })?;
+            let name = image
+                .name()
+                .map_or_else(|| format!("image-{}", image.index()), key_part);
+            Ok(ImportedImage::Embedded {
+                name,
+                png: bytes.to_vec(),
+            })
+        }
     }
 }
 
@@ -252,7 +349,6 @@ pub fn skipped(document: &gltf::Document) -> Vec<String> {
     for (what, count) in [
         ("skins", document.skins().count()),
         ("cameras", document.cameras().count()),
-        ("images", document.images().count()),
     ] {
         if count > 0 {
             skipped.push(format!("{count} {what}"));
@@ -262,7 +358,11 @@ pub fn skipped(document: &gltf::Document) -> Vec<String> {
         let name = material.name().unwrap_or("unnamed");
         let pbr = material.pbr_metallic_roughness();
         for (what, present) in [
-            ("base color texture", pbr.base_color_texture().is_some()),
+            (
+                "base color texture on another UV set",
+                pbr.base_color_texture()
+                    .is_some_and(|info| info.tex_coord() != 0),
+            ),
             (
                 "metallic-roughness texture",
                 pbr.metallic_roughness_texture().is_some(),
@@ -326,6 +426,7 @@ mod tests {
             .map(|&name| GlbMaterial {
                 name: name.to_owned(),
                 base_color: [0.5, 0.25, 0.125, 1.0],
+                base_color_texture: None,
             })
             .collect()
     }
@@ -489,7 +590,8 @@ mod tests {
                 );
             },
         );
-        // a base color texture (its image outside the file: never read)
+        // changed by design (milestone 10): a base color texture is read now, its image by its
+        // URI; one on another UV set is skipped
         let bytes = with_json(&bytes, |root| {
             root.images.push(json::Image {
                 buffer_view: None,
@@ -509,7 +611,7 @@ mod tests {
             root.materials[1].pbr_metallic_roughness.base_color_texture =
                 Some(json::texture::Info {
                     index: json::Index::new(0),
-                    tex_coord: 0,
+                    tex_coord: 1,
                     extensions: None,
                     extras: Default::default(),
                 });
@@ -519,14 +621,103 @@ mod tests {
         assert_eq!(
             skipped,
             [
-                "1 images",
                 "material \"Bark Brown\"'s alpha mode (drawn opaque)",
                 "material \"Bark Brown\"'s double-sidedness (drawn single-sided)",
-                "material \"leaves\"'s base color texture",
+                "material \"leaves\"'s base color texture on another UV set",
                 "mesh \"thing\"'s UV set 1",
             ]
         );
-        assert!(import_glb(&bytes, "n.glb").is_ok());
+        let mesh = import_glb(&bytes, "n.glb").expect("imports");
+        assert!(
+            mesh.submeshes
+                .iter()
+                .all(|(material, _)| material.base_color_texture.is_none())
+        );
+    }
+
+    /// `[check: gltf texture import tests]`: an image's URI is resolved from the `.glb`'s
+    /// folder to an asset key; one that could leave the root, or is not a plain relative path,
+    /// is refused.
+    #[test]
+    fn image_uris_resolve_to_keys_inside_the_root() {
+        assert_eq!(
+            resolve_uri("props/tree.glb", "../textures/prop-bark.png"),
+            Ok("textures/prop-bark.png".to_owned())
+        );
+        assert_eq!(
+            resolve_uri("props/tree.glb", "bark.png"),
+            Ok("props/bark.png".to_owned())
+        );
+        assert_eq!(
+            resolve_uri("a.glb", "./images/./b.png"),
+            Ok("images/b.png".to_owned())
+        );
+        for (uri, why) in [
+            ("../../x.png", "above the asset root"),
+            ("data:image/png;base64,AAAA", "scheme"),
+            ("C:/x.png", "scheme"),
+            ("/etc/x.png", "relative"),
+            ("bark%20a.png", "percent"),
+            ("", "relative"),
+        ] {
+            let error = resolve_uri("props/tree.glb", uri).expect_err(uri);
+            assert!(error.contains(why), "{uri}: {error}");
+        }
+    }
+
+    /// `[check: gltf texture import tests]`: a base color texture by URI and one embedded as
+    /// PNG are read into the material; an embedded image that is not PNG is refused naming
+    /// the file.
+    #[test]
+    fn base_color_textures_are_read_by_uri_and_embedded() {
+        let png = crate::png_image::encode_rgba_png(4, 4, &[9; 64]);
+        let mut materials = materials();
+        materials[0].base_color_texture =
+            Some(crate::glb::GlbImage::Uri("../textures/b.png".into()));
+        materials[1].base_color_texture = Some(crate::glb::GlbImage::Embedded {
+            name: "Leaf Cluster".into(),
+            png: png.clone(),
+        });
+        let bytes = write_glb(&GlbScene {
+            materials,
+            meshes: vec![GlbMesh {
+                name: "thing".into(),
+                primitives: vec![triangle(0), triangle(1)],
+            }],
+            nodes: vec![GlbNode::of_mesh("n", 0)],
+            roots: vec![0],
+        });
+        let mesh = import_glb(&bytes, "props/thing.glb").expect("imports");
+        assert_eq!(
+            mesh.submeshes[0].0.base_color_texture,
+            Some(ImportedImage::File("textures/b.png".into()))
+        );
+        assert_eq!(
+            mesh.submeshes[1].0.base_color_texture,
+            Some(ImportedImage::Embedded {
+                name: "leaf-cluster".into(),
+                png
+            })
+        );
+        let gltf = gltf::Gltf::from_slice(&bytes).expect("valid");
+        assert!(
+            skipped(&gltf.document).is_empty(),
+            "{:?}",
+            skipped(&gltf.document)
+        );
+        let jpeg = with_json(&bytes, |root| {
+            root.images[1].mime_type = Some(json::image::MimeType("image/jpeg".into()));
+        });
+        let error = import_glb(&jpeg, "props/thing.glb").expect_err("not PNG");
+        assert!(
+            error.to_string().contains("props/thing.glb") && error.reason.contains("only PNG"),
+            "{error}"
+        );
+        let outside = with_json(&bytes, |root| {
+            root.images[0].uri = Some("../../../x.png".into());
+        });
+        let error = import_glb(&outside, "props/thing.glb").expect_err("outside");
+        assert!(error.reason.contains("above the asset root"), "{error}");
     }
 
     #[test]

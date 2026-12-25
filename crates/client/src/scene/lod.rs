@@ -28,7 +28,7 @@
 //!   it.
 //! - **Frustum culling**: a node whose box lies entirely outside the view is not drawn, and
 //!   not split. The view's frustum and the LOD center are separate inputs, so a shadow pass
-//!   (milestone 11) can select with its own frustum and the same center.
+//!   (milestone 12) can select with its own frustum and the same center.
 //! - **Morphing**: within the last third of each level's range the vertices slide to the
 //!   next coarser grid (`render::terrain::patch_vertex`). Where a level `k` node meets a
 //!   level `k + 1` node, the shared edge lies outside the range of level `k` (that is why

@@ -2,7 +2,7 @@
 //!
 //! A command carries the tick it applies to: input queues it, and it is applied at the
 //! start of that tick. A recorded list of commands replays the same match (docs/PLAN.md,
-//! section 3: "record a match's inputs and replay them"), and milestone 13's prediction
+//! section 3: "record a match's inputs and replay them"), and milestone 14's prediction
 //! replays the commands the server has not acknowledged yet from the server's state.
 
 use glam::Vec2;
@@ -28,7 +28,7 @@ pub struct Command {
 /// The state of the simulated world: for now one character on one cell of ground, alone and
 /// without a network (the client runs it as the authority of a single player). A harness
 /// for the client's single character, **not** the server's `Space` (the glossary's
-/// authoritative simulation of a map, milestone 12), whose aggregates will call the same
+/// authoritative simulation of a map, milestone 13), whose aggregates will call the same
 /// rules ([`Movement`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Simulation {
