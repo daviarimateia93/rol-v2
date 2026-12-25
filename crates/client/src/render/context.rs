@@ -25,16 +25,14 @@ impl GpuContext {
     async fn from_adapter(adapter: &wgpu::Adapter) -> Result<Self, String> {
         let info = adapter.get_info();
         log::info!("GPU adapter: {info:?}");
-        // Optional features are only requested where the adapter has them
-        // (docs/CONVENTIONS.md, section 7). Timestamps time the GPU work.
-        let optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-        if !optional_features.contains(wgpu::Features::TIMESTAMP_QUERY) {
+        let features = device_features(adapter.features())?;
+        if !features.contains(wgpu::Features::TIMESTAMP_QUERY) {
             log::info!("no TIMESTAMP_QUERY: the GPU time will show n/a");
         }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("rol device"),
-                required_features: optional_features,
+                required_features: features,
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
                 default_queue: wgpu::QueueDescriptor { label: None },
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -67,6 +65,28 @@ impl GpuContext {
             Self::from_adapter(&adapter).await
         })
     }
+}
+
+/// The features the client requires of every GPU: **block-compressed textures** (milestone
+/// 10, D3: every cooked color texture is BC7; reported by Metal on every Apple Silicon Mac,
+/// always by DX12, and by Vulkan wherever `textureCompressionBC` is, which every desktop GPU
+/// has, so there is no uncompressed path).
+pub const REQUIRED_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_COMPRESSION_BC;
+/// The features used when the adapter has them (docs/CONVENTIONS.md, section 7): timestamps
+/// time the GPU's work.
+pub const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
+
+/// The features to request of an adapter that has `available`: the required ones, or an
+/// error naming those it lacks, and the optional ones it has.
+pub fn device_features(available: wgpu::Features) -> Result<wgpu::Features, String> {
+    let missing = REQUIRED_FEATURES - available;
+    if !missing.is_empty() {
+        return Err(format!(
+            "this GPU lacks the feature(s) {missing:?} the game requires: its textures are \
+             block-compressed (BC7), which every desktop GPU reads"
+        ));
+    }
+    Ok(REQUIRED_FEATURES | (available & OPTIONAL_FEATURES))
 }
 
 /// Owns the window surface. Knows nothing about what is drawn.
@@ -190,5 +210,30 @@ impl WindowSurface {
     pub fn present(&self, queue: &wgpu::Queue, frame: wgpu::SurfaceTexture) {
         self.window.pre_present_notify();
         queue.present(frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `[check: device feature test]`: an adapter without `TEXTURE_COMPRESSION_BC` is refused
+    /// with an error naming the feature; one with it gets it, and timestamps where it has
+    /// them.
+    #[test]
+    fn an_adapter_without_bc_textures_is_refused_naming_the_feature() {
+        let error = device_features(wgpu::Features::TIMESTAMP_QUERY).expect_err("no BC");
+        assert!(error.contains("TEXTURE_COMPRESSION_BC"), "{error}");
+        assert_eq!(
+            device_features(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            Ok(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        );
+        let everything = wgpu::Features::TEXTURE_COMPRESSION_BC
+            | wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::POLYGON_MODE_LINE;
+        assert_eq!(
+            device_features(everything),
+            Ok(wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TIMESTAMP_QUERY)
+        );
     }
 }

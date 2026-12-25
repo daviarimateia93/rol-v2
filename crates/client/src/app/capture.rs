@@ -113,6 +113,9 @@ pub fn render_frames(
 /// Renders frames `0..frames` of what `setup` describes at `width` x `height` and returns
 /// the last.
 pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capture, String> {
+    // the tests' captures cook what they read first, once per process (milestone 10)
+    #[cfg(test)]
+    super::cooked::tests::cooked_everything();
     let context = GpuContext::headless()?;
     let target = OffscreenTarget::new(&context, width, height);
     let mut session = Session::new(

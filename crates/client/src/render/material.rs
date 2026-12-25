@@ -99,6 +99,9 @@ pub struct MemoryUsage {
     pub terrain_cells: u64,
     /// The horizon maps' (milestone 8): always loaded, outside the cells' budget.
     pub terrain_horizon: u64,
+    /// Of the textures' and the layer arrays' bytes, those in a block-compressed format
+    /// (BC7, milestone 10: a byte per texel, a quarter of RGBA8).
+    pub compressed: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
@@ -162,6 +165,9 @@ impl Registry {
         let id = TextureId(self.texture_count);
         self.texture_count += 1;
         self.memory.textures += texture_bytes(texture);
+        if texture.format.is_compressed() {
+            self.memory.compressed += texture_bytes(texture);
+        }
         id
     }
 
@@ -221,6 +227,9 @@ impl Registry {
         let id = TerrainLayersId(self.layer_sets);
         self.layer_sets += 1;
         self.memory.terrain_layers += layers.gpu_bytes();
+        if layers.first().format.is_compressed() {
+            self.memory.compressed += layers.gpu_bytes();
+        }
         id
     }
 
@@ -506,6 +515,30 @@ mod tests {
             repeat_lengths: [1.0; LAYER_COUNT],
             sample_spacing: 1.0,
         }
+    }
+
+    /// `[check: texture memory test]` (milestone 10): the memory counted is what is uploaded:
+    /// a BC7 texture a byte per texel (its levels under a block a whole block each), a quarter
+    /// of RGBA8, counted as compressed too, and so is a BC7 layer array.
+    #[test]
+    fn bc7_textures_count_a_byte_per_texel_as_compressed() {
+        use crate::render::terrain::LAYER_COUNT;
+        let mut registry = Registry::default();
+        let rgba = TextureData::fallback_sized(256, 256).expect("valid");
+        let bc7 = rgba.to_solid_bc7();
+        // 256² + 128² + ... + 4² texels, then the 2 x 2 and 1 x 1 levels a block each
+        assert_eq!(texture_bytes(&bc7), 87_408);
+        assert_eq!(texture_bytes(&rgba), 4 * 87_381);
+        let before = registry.memory();
+        registry.add_texture(&rgba);
+        registry.add_texture(&bc7);
+        let after = registry.memory();
+        assert_eq!(after.textures - before.textures, 4 * 87_381 + 87_408);
+        assert_eq!(after.compressed - before.compressed, 87_408);
+        let layers = LayerArray::new(vec![bc7; LAYER_COUNT]).expect("valid");
+        registry.add_terrain_layers(&layers);
+        assert_eq!(registry.memory().terrain_layers, 4 * 87_408);
+        assert_eq!(registry.memory().compressed, 5 * 87_408);
     }
 
     /// Milestone 7, D8 (b): a removed cell's id is detected, and no later registration gets

@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use glam::Vec3;
 use wgpu::util::DeviceExt;
 
-use super::gpu_texture::{GpuTexture, wgpu_format};
+use super::gpu_texture::{GpuTexture, level_copy, wgpu_format};
 use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT, TerrainFrame, uniform_buffer, uniform_entry};
 use super::stream_buffer::StreamBuffer;
 use super::terrain::{
@@ -429,6 +429,8 @@ fn upload_layers(
     for (layer, data) in layers.layers().iter().enumerate() {
         for (level, bytes) in data.levels.iter().enumerate() {
             let (width, height) = data.level_size(level);
+            // the physical extent, in whole blocks (BC7 layers, milestone 10)
+            let (layout, extent) = level_copy(data.format, width, height);
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,
@@ -442,16 +444,8 @@ fn upload_layers(
                     aspect: wgpu::TextureAspect::All,
                 },
                 bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(data.format.bytes_per_row(width)),
-                    rows_per_image: Some(data.format.rows(height)),
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
+                layout,
+                extent,
             );
         }
     }

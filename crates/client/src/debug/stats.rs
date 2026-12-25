@@ -78,6 +78,8 @@ pub struct CellStats {
     /// GPU bytes of textures, terrain layers, meshes and the horizon map.
     pub textures: u64,
     pub layers: u64,
+    /// Of the textures' and layers' bytes, those block-compressed (BC7, milestone 10).
+    pub compressed: u64,
     pub meshes: u64,
     pub horizon: u64,
     /// Whether the cells are outlined (`C`).
@@ -238,15 +240,16 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
         };
         let _ = writeln!(
             out,
-            "MiB: textures {:.1}, layers {:.1}, meshes {:.1}, horizon {:.1}; {}",
+            "MiB: tex {:.1}, layers {:.1} (BC7 {:.1}), mesh {:.1}, horizon {:.1}; {}",
             mib(cells.textures),
             mib(cells.layers),
+            mib(cells.compressed),
             mib(cells.meshes),
             mib(cells.horizon),
             if cells.outlined {
-                "C: hide cells"
+                "C: no cells"
             } else {
-                "C: show cells"
+                "C: cells"
             }
         );
     }
@@ -431,7 +434,9 @@ mod tests {
     /// Milestone 7: the cells loaded and loading, their memory against the budget, the
     /// character's cell and the other assets' memory. Changed by design (milestone 8): the
     /// horizon map's memory joins the other assets' (the line shortened to fit), and the
-    /// terrain's nodes by level of detail join the draws' line.
+    /// terrain's nodes by level of detail join the draws' line. Changed by design (milestone
+    /// 10): the textures' and layers' memory names its BC7 part, the line shortened to keep
+    /// the overlay's width.
     #[test]
     fn overlay_shows_the_cells_their_memory_and_the_characters_cell() {
         let mut out = String::new();
@@ -444,6 +449,7 @@ mod tests {
                 character_cell: Some((-1, 3)),
                 textures: 1 << 20,
                 layers: (13 << 20) / 10,
+                compressed: (19 << 20) / 10,
                 meshes: 1 << 19,
                 horizon: 12 << 20,
                 outlined: false,
@@ -459,15 +465,22 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("MiB: textures 1.0, layers 1.3, meshes 0.5, horizon 12.0; C: show cells"),
+            out.contains("MiB: tex 1.0, layers 1.3 (BC7 1.9), mesh 0.5, horizon 12.0; C: cells"),
             "{out}"
         );
         assert!(
             out.contains("0 draw calls, 0 triangles; LOD 24 36 42 30 20 12 4 (L: tint)"),
             "{out}"
         );
-        // no line longer than the 1280-pixel capture holds at text scale 2 (16 px a glyph)
+        // no line longer than the 1280-pixel capture holds at text scale 2 (16 px a glyph);
+        // milestone 10: the memory line no wider than milestone 9's widest line (71
+        // characters), or the overlay's backdrop would cover pixels the tests read
         assert!(out.lines().all(|line| line.chars().count() <= 80), "{out}");
+        let memory = out
+            .lines()
+            .find(|line| line.starts_with("MiB:"))
+            .expect("a line");
+        assert!(memory.chars().count() <= 71, "{memory}");
         // frame, cpu, draws, mipmaps and ground, the two of the cells, the view and the
         // accents: two lines saved for the two new ones, so the overlay keeps its height
         assert_eq!(out.lines().count(), 7, "{out}");

@@ -39,7 +39,6 @@ use crate::app::assets::cooked_root;
 use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Setup, render, render_frames};
 use crate::app::cooked::tests::{cooked_cell, cooked_test_region};
 use crate::app::cooked::{REGION, read_horizon_map};
-use crate::app::generated_textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 use crate::app::session::TEXT_COLOR;
 use crate::debug::lines::{AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR};
 use crate::render::sky::{fog_color, fog_factor, fogged, sky_color};
@@ -53,6 +52,7 @@ use crate::scene::{
     FAR_CUBE_COLOR, PILLAR, Scene, ViewMode, cube_bounds, cube_corners,
 };
 use rol_assets::region::{GRASS_LAYER, ROCK_LAYER};
+use rol_assets::textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 
 /// One second in, at the fixed step of 1/60 s.
 const FRAMES: u32 = 61;

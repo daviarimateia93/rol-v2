@@ -79,6 +79,8 @@ pub const RULES: &[Rule] = &[
             "png",
             "gltf",
             "serde_json",
+            // the texture encoder is the cooker's (milestone 10, D3 (a))
+            "block_compression",
         ],
         reason: "cooked holds only the cooked data's formats, which the client links: no cooker, decoder or renderer",
     },
@@ -118,8 +120,15 @@ pub const RULES: &[Rule] = &[
         krate: "rol-client",
         // its tests cook through rol-assets as a dev-dependency, which this check (normal
         // and build dependencies only) does not see (milestone 9, D2)
-        forbidden: &["rol-server", "rol-infrastructure", "rol-assets"],
-        reason: "the client predicts with rol-sim but never contains server authority, and reads cooked data without linking the cooker",
+        forbidden: &[
+            "rol-server",
+            "rol-infrastructure",
+            "rol-assets",
+            // it reads cooked textures, never PNG, and never encodes them (milestone 10)
+            "png",
+            "block_compression",
+        ],
+        reason: "the client predicts with rol-sim but never contains server authority, and reads cooked data without linking the cooker or a decoder",
     },
 ];
 
@@ -233,6 +242,33 @@ naga v31.0.1 (*)
                 .iter()
                 .all(|message| message.contains(rule.reason))
         );
+    }
+
+    /// Milestone 10: the client reads cooked textures, so a PNG decoder or the BC7 encoder in
+    /// its tree is a violation; the encoder is the cooker's, never in the cooked formats.
+    #[test]
+    fn the_client_and_the_formats_never_link_png_or_the_encoder() {
+        let rule = |krate| {
+            RULES
+                .iter()
+                .find(|rule| rule.krate == krate)
+                .expect("a rule")
+        };
+        let tree = parse_tree("png v0.18.1\nblock_compression v0.11.0\nglam v0.34.3\n");
+        let client = violations_of(rule("rol-client"), &tree);
+        assert_eq!(client.len(), 2, "{client:?}");
+        assert!(
+            client
+                .iter()
+                .any(|message| message.contains("must not depend on png"))
+        );
+        let cooked = violations_of(rule("rol-cooked"), &tree);
+        assert!(
+            cooked
+                .iter()
+                .any(|message| message.contains("must not depend on block_compression"))
+        );
+        assert!(violations_of(rule("rol-assets"), &tree).is_empty());
     }
 
     #[test]

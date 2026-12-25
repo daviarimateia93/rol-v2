@@ -5,17 +5,23 @@
 //!
 //! The PNG files are committed in `assets/textures/`. When this generator changes,
 //! rewrite them by hand with
-//! `cargo test -p rol-client regenerate_textures -- --ignored`; a normal test
+//! `cargo test -p rol-assets regenerate_textures -- --ignored`; a normal test
 //! checks that the committed files decode to the generator's pixels (not the same
 //! bytes: another version of the compressor may write different bytes for the
 //! same pixels).
+//!
+//! Moved from the client by milestone 10, with the PNG code: the cooker turns these files
+//! into cooked textures, and the client never reads PNG. It names the files by its own keys;
+//! a test of the client checks that every key the scene names is among the textures the
+//! cooker writes (milestone 10, D17 (α)).
 
-use crate::render::texture::{decode_png, encode_png};
-use rol_assets::noise::{hash, lattice_noise, unit};
-use rol_assets::region::{DIRT_LAYER, MOSS_LAYER, ROCK_LAYER, RegionDescription};
+use super::noise::{hash, lattice_noise, unit};
+use super::region::{DIRT_LAYER, MOSS_LAYER, ROCK_LAYER, RegionDescription};
 
-use super::assets::{asset_root, resolve};
-use crate::scene::{GROUND_TEXTURE, TEST_TEXTURE, TILES_TEXTURE};
+/// The keys of the generated textures the scene uses, under the asset root.
+pub const GROUND_TEXTURE: &str = "textures/ground.png";
+pub const TEST_TEXTURE: &str = "textures/test-quadrants.png";
+pub const TILES_TEXTURE: &str = "textures/tiles.png";
 
 /// Every generated texture is this many texels per side: a power of two, and a
 /// multiple of the 4 x 4 blocks of GPU-compressed formats.
@@ -146,69 +152,67 @@ pub fn generated() -> [(String, Vec<u8>); 6] {
     ]
 }
 
-fn encode(rgba: &[u8]) -> Vec<u8> {
-    encode_png(
-        SIDE,
-        SIDE,
-        png::ColorType::Rgba,
-        png::BitDepth::Eight,
-        rgba,
-        None,
-    )
-}
+#[cfg(test)]
+mod tests {
+    use rol_cooked::keys::resolve;
 
-/// Rewrites the committed texture files from the generator. Run by hand when the
-/// generator changes (see the module's documentation).
-#[test]
-#[ignore = "rewrites assets/textures: run by hand when the generator changes"]
-fn regenerate_textures() {
-    let root = asset_root();
-    for (key, rgba) in generated() {
-        let path = resolve(&root, &key).expect("a valid key");
-        std::fs::create_dir_all(path.parent().expect("a file in a directory"))
-            .expect("the textures directory");
-        std::fs::write(&path, encode(&rgba)).expect("the texture file");
-        log::info!("wrote {}", path.display());
+    use super::*;
+    use crate::asset_root;
+    use crate::png_image::{decode_png, encode_rgba_png};
+
+    /// Rewrites the committed texture files from the generator. Run by hand when the
+    /// generator changes (see the module's documentation).
+    #[test]
+    #[ignore = "rewrites assets/textures: run by hand when the generator changes"]
+    fn regenerate_textures() {
+        let root = asset_root();
+        for (key, rgba) in generated() {
+            let path = resolve(&root, &key).expect("a valid key");
+            std::fs::create_dir_all(path.parent().expect("a file in a directory"))
+                .expect("the textures directory");
+            std::fs::write(&path, encode_rgba_png(SIDE, SIDE, &rgba)).expect("the texture file");
+            log::info!("wrote {}", path.display());
+        }
     }
-}
 
-#[test]
-fn committed_textures_decode_to_the_generator_pixels() {
-    let root = asset_root();
-    for (key, rgba) in generated() {
-        let path = resolve(&root, &key).expect("a valid key");
-        let bytes = std::fs::read(&path).unwrap_or_else(|error| {
+    #[test]
+    fn committed_textures_decode_to_the_generator_pixels() {
+        let root = asset_root();
+        for (key, rgba) in generated() {
+            let path = resolve(&root, &key).expect("a valid key");
+            let bytes = std::fs::read(&path).unwrap_or_else(|error| {
             panic!(
-                "{key}: {error}; run `cargo test -p rol-client regenerate_textures -- --ignored`"
+                "{key}: {error}; run `cargo test -p rol-assets regenerate_textures -- --ignored`"
             )
         });
-        let image = decode_png(&bytes).expect("a valid PNG");
-        assert_eq!((image.width, image.height), (SIDE, SIDE), "{key}");
-        assert!(
-            image.to_rgba8() == rgba,
-            "{key} differs from its generator; run \
-             `cargo test -p rol-client regenerate_textures -- --ignored`"
-        );
+            let image = decode_png(&bytes).expect("a valid PNG");
+            assert_eq!((image.width, image.height), (SIDE, SIDE), "{key}");
+            assert!(
+                image.to_rgba8() == rgba,
+                "{key} differs from its generator; run \
+             `cargo test -p rol-assets regenerate_textures -- --ignored`"
+            );
+        }
     }
-}
 
-#[test]
-fn generated_textures_tile_and_are_deterministic() {
-    assert_eq!(ground(), ground());
-    assert_eq!(rock(), rock());
-    // the blotches wrap around: the lattice value at the right edge is the left one's
-    for y in [0, 17, 200] {
-        let left = value_noise(0, y, 32, 1);
-        let wrapped = value_noise(SIDE, y, 32, 1);
-        assert!((left - wrapped).abs() < 1e-6);
+    #[test]
+    fn generated_textures_tile_and_are_deterministic() {
+        assert_eq!(ground(), ground());
+        assert_eq!(rock(), rock());
+        // the blotches wrap around: the lattice value at the right edge is the left one's
+        for y in [0, 17, 200] {
+            let left = value_noise(0, y, 32, 1);
+            let wrapped = value_noise(SIDE, y, 32, 1);
+            assert!((left - wrapped).abs() < 1e-6);
+        }
+        let quadrants = test_quadrants();
+        let texel = |x: u32, y: u32| {
+            let at = ((y * SIDE + x) * 4) as usize;
+            [quadrants[at], quadrants[at + 1], quadrants[at + 2]]
+        };
+        assert_eq!(texel(10, 10), QUADRANT_COLORS[0]);
+        assert_eq!(texel(250, 10), QUADRANT_COLORS[1]);
+        assert_eq!(texel(10, 250), QUADRANT_COLORS[2]);
+        assert_eq!(texel(250, 250), QUADRANT_COLORS[3]);
     }
-    let quadrants = test_quadrants();
-    let texel = |x: u32, y: u32| {
-        let at = ((y * SIDE + x) * 4) as usize;
-        [quadrants[at], quadrants[at + 1], quadrants[at + 2]]
-    };
-    assert_eq!(texel(10, 10), QUADRANT_COLORS[0]);
-    assert_eq!(texel(250, 10), QUADRANT_COLORS[1]);
-    assert_eq!(texel(10, 250), QUADRANT_COLORS[2]);
-    assert_eq!(texel(250, 250), QUADRANT_COLORS[3]);
 }

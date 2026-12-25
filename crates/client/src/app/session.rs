@@ -38,9 +38,7 @@ use std::time::Duration;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
-use super::assets::{
-    asset_root, cooked_root, load_layers, load_texture, or_fallback, register_materials,
-};
+use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
 use super::props::CookedFiles;
@@ -162,7 +160,8 @@ impl Session {
             TEXTURE_FILTERING,
         );
         let mut scene = Scene::default();
-        let root = asset_root();
+        // the textures are read cooked (milestone 10)
+        let root = cooked_root();
         let mut registrar = renderer.registrar(device, queue);
         register_materials(
             &scene.materials,
@@ -183,7 +182,7 @@ impl Session {
 
         // the region, as the cooker wrote it: its shared parts registered, the spawn's ring
         // loaded
-        let cooked = cooked_root();
+        let cooked = root.clone();
         let manifest = read_manifest(&cooked, REGION).map_err(|error| error.to_string())?;
         let terrain = TerrainDescription::from_manifest(&manifest)?;
         let horizon =
@@ -438,6 +437,7 @@ impl Session {
             },
             textures: memory.textures,
             layers: memory.terrain_layers,
+            compressed: memory.compressed,
             meshes: memory.meshes,
             horizon: memory.terrain_horizon,
             outlined: self.show_cells,

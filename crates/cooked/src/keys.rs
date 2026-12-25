@@ -42,6 +42,23 @@ pub fn prop_material_key(kind: &str, material: &str) -> String {
     format!("{PROPS}/{kind}/{material}.material")
 }
 
+/// The directory of the source textures under the asset root, and of their cooked files
+/// under the cooked root (milestone 10).
+pub const TEXTURES: &str = "textures";
+
+/// The key of a texture's cooked file under the cooked root, from its source's key (what the
+/// scene and the materials name, milestone 4's keys): the same path with `.texture` in place
+/// of the source's extension (`textures/ground.png` is cooked to `textures/ground.texture`).
+pub fn cooked_texture_key(source_key: &str) -> String {
+    let (folder, file) = source_key.rsplit_once('/').unwrap_or(("", source_key));
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    if folder.is_empty() {
+        format!("{stem}.texture")
+    } else {
+        format!("{folder}/{stem}.texture")
+    }
+}
+
 /// Why a key cannot name a file under the asset root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetKeyError {
@@ -143,7 +160,21 @@ mod tests {
             prop_material_key("tree", "bark"),
             "props/tree/bark.material"
         );
+        assert_eq!(
+            cooked_texture_key("textures/ground.png"),
+            "textures/ground.texture"
+        );
+        assert_eq!(
+            cooked_texture_key("props/tree/bark.v2.png"),
+            "props/tree/bark.v2.texture"
+        );
+        assert_eq!(cooked_texture_key("a.png"), "a.texture");
+        assert_eq!(
+            cooked_texture_key("textures/plain"),
+            "textures/plain.texture"
+        );
         for key in [
+            cooked_texture_key("textures/ground.png"),
             manifest_key(REGION),
             horizon_key(REGION),
             cell,

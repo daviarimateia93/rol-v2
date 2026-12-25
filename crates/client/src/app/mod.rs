@@ -17,11 +17,6 @@ pub mod cli;
 mod click;
 pub mod cooked;
 mod fixed_step;
-// in the binary until milestone 9's cooker writes the cells (milestone 7, D2 (b))
-
-#[cfg(test)]
-pub mod generated_textures;
-
 #[cfg(feature = "profile-with-puffin")]
 mod profiler;
 pub mod props;

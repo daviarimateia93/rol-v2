@@ -343,18 +343,19 @@ impl StressReport {
         let _ = writeln!(out, "\n## GPU memory (MiB)\n");
         let _ = writeln!(
             out,
-            "| view | textures | meshes | terrain layers | terrain cells | horizon map | of which prop kinds |"
+            "| view | textures | terrain layers | of which BC7 | meshes | terrain cells | horizon map | of which prop kinds |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
         for numbers in &self.views {
             let memory = numbers.memory;
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
                 mib(memory.textures),
-                mib(memory.meshes),
                 mib(memory.terrain_layers),
+                mib(memory.compressed),
+                mib(memory.meshes),
                 mib(memory.terrain_cells),
                 mib(memory.terrain_horizon),
                 mib(numbers.prop_kinds)
@@ -737,7 +738,7 @@ mod tests {
             "| densest spot, nearest zoom | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 | 6.00 |",
             "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a |",
             "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 0 / 0 | 0 / 0 | 19 / 46000 |",
-            "| densest spot, nearest zoom | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.5 |",
+            "| densest spot, nearest zoom | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.5 |",
             "| densest spot, nearest zoom | -640.0, 384.0 | 1.0, 2.0, 3.0 | 0.000, 0.000, -1.000 |",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in\n{text}");
