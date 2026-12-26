@@ -2414,7 +2414,8 @@ fn acceptance_stress_scene_reports_its_numbers() {
     cooked_test_region();
     crate::app::props::tests::cooked_props();
     let views = stress_views(&cooked_root()).expect("the views are found");
-    assert_eq!(views.len(), 4);
+    // changed by design (milestone 11, D8 (a)): a fifth view, under a tree's crown
+    assert_eq!(views.len(), 5);
     let report = measure(&views, STRESS_WIDTH, STRESS_HEIGHT, 5, 10, "test")
         .expect("the acceptance tests need a GPU");
     let timestamps = crate::render::GpuContext::headless()

@@ -12,7 +12,11 @@
 //! - **a summit**: the highest sample of the horizon map ([`highest_point`]), the chase camera
 //!   at its farthest zoom looking a little below level towards the region's center, the
 //!   horizon in view;
-//! - **the overview** of the area around the origin, the character at the spawn point.
+//! - **the overview** of the area around the origin, the character at the spawn point;
+//! - **under a tree's crown** (milestone 11, D8 (a)): the character at the densest spot's
+//!   nearest tree, the chase camera at its nearest zoom looking up as far as it can: the leaf
+//!   cards' worst case, their masked fragments drawn over each other (with today's opaque
+//!   crown, the baseline the cards are measured against).
 //!
 //! **What is measured**, frame by frame after the warm-up: the **CPU time** of the frame's own
 //! work (update, extract, prepare, record and submit), then the GPU is waited for, so the CPU
@@ -36,7 +40,9 @@ use super::cooked::{REGION, read_cell_props, read_horizon_map, read_manifest};
 use super::session::Session;
 use super::streaming::RING;
 use crate::render::{DrawCounts, GpuContext, KindCounts, MemoryUsage, OffscreenTarget};
-use crate::scene::camera::{CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_START_PITCH};
+use crate::scene::camera::{
+    CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, CHASE_START_PITCH,
+};
 use crate::scene::character::SPAWN;
 use crate::scene::{Cameras, ViewMode};
 
@@ -148,10 +154,27 @@ pub fn yaw_towards(from: Vec2, to: Vec2) -> f32 {
 /// documentation).
 pub fn stress_views(root: &Path) -> Result<Vec<StressView>, String> {
     let manifest = read_manifest(root, REGION).map_err(|error| error.to_string())?;
-    let cells = region_props(root, &manifest)?;
+    let tree = manifest
+        .prop_kinds
+        .iter()
+        .position(|kind| kind.name == "tree")
+        .map(|index| index as u16);
+    let cells_with_kinds = region_props(root, &manifest)?;
+    let cells: Vec<(Vec2, Vec<Vec2>)> = cells_with_kinds
+        .iter()
+        .map(|(center, props)| (*center, props.iter().map(|&(at, _)| at).collect()))
+        .collect();
     let grid = manifest.grid();
     let (dense, props) =
         densest_spot(&cells, RING.load_radius, grid.cell_size).ok_or("the region has no cells")?;
+    // the densest spot's nearest tree (milestone 11, D8 (a)): the camera under its crown
+    let under = cells_with_kinds
+        .iter()
+        .flat_map(|(_, props)| props)
+        .filter(|&&(_, kind)| Some(kind) == tree)
+        .map(|&(at, _)| at)
+        .min_by(|a, b| a.distance(dense).total_cmp(&b.distance(dense)))
+        .ok_or("the region has no tree")?;
     log::info!(
         "the densest spot is {dense}, {props} props within {} m",
         RING.load_radius
@@ -188,11 +211,20 @@ pub fn stress_views(root: &Path) -> Result<Vec<StressView>, String> {
             mode: ViewMode::Overview,
             ..character("overview", SPAWN, CHASE_MAX_DISTANCE)
         },
+        // milestone 11 (D8 (a)): the foliage's worst case, its fragments drawn over each other
+        StressView {
+            pitch: CHASE_MIN_PITCH,
+            ..character("under a tree's crown", under, CHASE_MIN_DISTANCE)
+        },
     ])
 }
 
-/// Every cell's center and its props' world positions (x, z), in the manifest's cell order.
-fn region_props(root: &Path, manifest: &RegionManifest) -> Result<Vec<(Vec2, Vec<Vec2>)>, String> {
+/// A cell's center and its props' world positions (x, z) and kinds.
+type CellProps = (Vec2, Vec<(Vec2, u16)>);
+
+/// Every cell's center and its props' world positions (x, z) and kinds, in the manifest's cell
+/// order.
+fn region_props(root: &Path, manifest: &RegionManifest) -> Result<Vec<CellProps>, String> {
     let grid = manifest.grid();
     manifest
         .extent
@@ -205,7 +237,12 @@ fn region_props(root: &Path, manifest: &RegionManifest) -> Result<Vec<(Vec2, Vec
                 corner + Vec2::splat(grid.cell_size / 2.0),
                 props
                     .iter()
-                    .map(|prop| corner + Vec2::new(prop.position[0], prop.position[2]))
+                    .map(|prop| {
+                        (
+                            corner + Vec2::new(prop.position[0], prop.position[2]),
+                            prop.kind,
+                        )
+                    })
                     .collect(),
             ))
         })
@@ -589,7 +626,8 @@ mod tests {
                 "densest spot, nearest zoom",
                 "densest spot, farthest zoom",
                 "summit, towards the horizon",
-                "overview"
+                "overview",
+                "under a tree's crown"
             ]
         );
         let dense = views[0].start;
@@ -602,6 +640,28 @@ mod tests {
         );
         assert!(grid.cell_of(views[2].start.x, views[2].start.y).is_some());
         assert_eq!((views[3].start, views[3].mode), (SPAWN, ViewMode::Overview));
+        // changed by design (milestone 11, D8 (a)): a fifth view, under the crown of a tree of
+        // the cooked region, the nearest to the densest spot (within a ring's radius of it)
+        let under = &views[4];
+        assert_eq!(
+            (under.distance, under.pitch, under.mode),
+            (CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, ViewMode::Character)
+        );
+        assert!(under.start.distance(dense) < RING.load_radius);
+        let cell = grid
+            .cell_of(under.start.x, under.start.y)
+            .expect("inside the region");
+        let tree = manifest
+            .prop_kinds
+            .iter()
+            .position(|kind| kind.name == "tree")
+            .expect("trees") as u16;
+        let props = read_cell_props(&cooked_root(), REGION, manifest, cell).expect("its props");
+        let corner = grid.corner(cell);
+        assert!(props.iter().any(|prop| {
+            prop.kind == tree
+                && corner + Vec2::new(prop.position[0], prop.position[2]) == under.start
+        }));
     }
 
     /// The summit is the highest sample (the first of equal ones), placed on the grid.
