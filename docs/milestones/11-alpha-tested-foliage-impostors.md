@@ -1,6 +1,6 @@
 # Milestone 11: Alpha-tested foliage and impostors
 
-Status: Draft
+Status: Approved (2026-12-25)
 
 ## Goal
 
