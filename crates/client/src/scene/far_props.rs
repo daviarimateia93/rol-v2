@@ -24,6 +24,12 @@
 //!   distance each prop covers a falling share of each pixel's samples (computed by the
 //!   shader from its own distance); a cell entirely nearer than the fade draws without it.
 //!
+//! - **Impostors** (milestone 11, D7): a kind with an impostor is drawn as it wherever the
+//!   cell's nearest point is beyond its impostor distance (every far cell, the impostor
+//!   distance being under the near distance), and so are the props the near path hands over
+//!   with their cross-fade's amount: one group per kind, every slice and record of it drawn as
+//!   one instanced draw of quads ([`ImpostorDraw`]). The far fade at the end works on them too.
+//!
 //! No state between frames: the same view and data give the same draws.
 
 use std::ops::Range;
@@ -32,10 +38,26 @@ use glam::{Vec2, Vec3, Vec4};
 
 use super::props::{HandedOver, PropKindDrawn, PropReach, PropView};
 use crate::render::terrain::LOD_TINT_AMOUNT;
-use crate::render::{FarCopy, FarDraw, FarFrame, FarPropInstance, FarRecordsId, FarWrite};
+use crate::render::{
+    FarCopy, FarDraw, FarFrame, FarPropInstance, FarRecordsId, FarWrite, ImpostorDraw,
+};
 
 /// The far props' own color with `L` (linear RGB): a pink none of the levels' tints is.
 pub const FAR_TINT: Vec3 = Vec3::new(1.0, 0.35, 0.7);
+/// The impostors' own color with `L` (milestone 11): black, the one color none of the levels'
+/// rainbow and white nor the far props' pink is near (with `L` impostors look darkened).
+pub const IMPOSTOR_TINT: Vec3 = Vec3::ZERO;
+
+/// The level key of a kind's impostor group: past every mesh level.
+const IMPOSTOR: u32 = u32::MAX;
+
+/// A copy of a kind drawn alone as its impostor (a capture's fixed prop, milestone 11): the
+/// kind as registered alone, and the copy as a far record (its cross-fade's amount written).
+#[derive(Debug, Clone, Copy)]
+pub struct FixedImpostor<'a> {
+    pub kind: &'a PropKindDrawn,
+    pub instance: FarPropInstance,
+}
 
 /// A kind's far props as registered: its records (cell by cell) and each cell's slice.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +128,9 @@ pub struct FarStats {
     pub cells: u32,
     /// Far props of cells left out: outside the view or beyond their far distance.
     pub culled: u32,
+    /// Of the far props drawn, those drawn as their impostor, with the impostor copies handed
+    /// over by the near path (milestone 11).
+    pub impostors: u32,
 }
 
 /// What a kind's group of a (level, fading) draws: a cell's slice, or a handed-over prop.
@@ -134,6 +159,7 @@ pub struct FarSelection {
     writes: Vec<FarWrite>,
     written: Vec<FarPropInstance>,
     draws: Vec<FarDraw>,
+    impostors: Vec<ImpostorDraw>,
     instance_count: u32,
 }
 
@@ -141,13 +167,16 @@ impl FarSelection {
     /// Selects the far props to draw (see the module's documentation). `drawn` gives a kind
     /// ready to draw and how far it reaches; `near_drawn` says whether the region's cell of
     /// an index is drawn from its own props (whose far part `handed_over` brings). `tint`
-    /// colors them with [`FAR_TINT`] (`L`).
+    /// colors them with [`FAR_TINT`] and the impostors with [`IMPOSTOR_TINT`] (`L`). `fixed`
+    /// are copies drawn alone as their impostor (a capture's).
+    #[allow(clippy::too_many_arguments)] // the selection's inputs, each a different source
     pub fn select<'a>(
         &mut self,
         kinds: &[FarKind],
         drawn: impl Fn(u16) -> Option<(&'a PropKindDrawn, PropReach)>,
         near_drawn: impl Fn(usize) -> bool,
         handed_over: &[HandedOver],
+        fixed: &[FixedImpostor],
         view: &PropView,
         tint: bool,
     ) -> FarStats {
@@ -155,12 +184,16 @@ impl FarSelection {
         self.writes.clear();
         self.written.clear();
         self.draws.clear();
+        self.impostors.clear();
         self.instance_count = 0;
         let mut stats = FarStats::default();
-        let tint = if tint {
-            FAR_TINT.extend(LOD_TINT_AMOUNT)
+        let (impostor_tint, tint) = if tint {
+            (
+                IMPOSTOR_TINT.extend(LOD_TINT_AMOUNT),
+                FAR_TINT.extend(LOD_TINT_AMOUNT),
+            )
         } else {
-            Vec4::ZERO
+            (Vec4::ZERO, Vec4::ZERO)
         };
         for far_kind in kinds {
             let Some((kind, reach)) = drawn(far_kind.kind) else {
@@ -171,18 +204,23 @@ impl FarSelection {
             };
             let (fade_start, _) = reach.fade();
             let (center, radius) = kind.sphere();
-            // a cell's level and whether it may fade; `None` if it shows nothing
+            // its impostor and from how far it is drawn as it
+            let impostor = kind.impostor.zip(reach.impostor);
+            // a cell's level (or the impostor) and whether it may fade; `None` if it shows
+            // nothing
             let place = |cell: &FarKindCell| {
                 let bounds = cell.bounds(center, radius);
                 if !view.frustum.intersects(bounds.0, bounds.1) {
                     return None;
                 }
                 let (nearest, farthest) = box_distances(view.eye, bounds);
-                (nearest <= far).then(|| {
-                    (
+                (nearest <= far).then(|| match impostor {
+                    // the impostor writes its own mask: one group whether it fades or not
+                    Some((_, from)) if nearest >= from => (IMPOSTOR, false),
+                    _ => (
                         kind.level_at(nearest, view.pixels_per_meter),
                         farthest > fade_start,
-                    )
+                    ),
                 })
             };
             self.entries.clear();
@@ -206,12 +244,17 @@ impl FarSelection {
                 }
             }
             for handed in handed_over.iter().filter(|h| h.kind == far_kind.kind) {
-                // its cell's level: the same as when the cell is not loaded
-                let key = far_kind
-                    .cells
-                    .get(handed.cell)
-                    .and_then(&place)
-                    .unwrap_or((kind.level_at(0.0, view.pixels_per_meter), true));
+                // an impostor copy of the near path (its cross-fade's amount written); else its
+                // cell's level: the same as when the cell is not loaded
+                let key = if handed.instance.has_fade() && impostor.is_some() {
+                    (IMPOSTOR, false)
+                } else {
+                    far_kind
+                        .cells
+                        .get(handed.cell)
+                        .and_then(&place)
+                        .unwrap_or((kind.level_at(0.0, view.pixels_per_meter), true))
+                };
                 stats.drawn += 1;
                 push(&mut self.entries, key, Item::Handed(handed.instance));
             }
@@ -260,6 +303,18 @@ impl FarSelection {
                     });
                     self.instance_count += written;
                 }
+                if let (IMPOSTOR, Some((id, _))) = (level, impostor) {
+                    stats.impostors += self.instance_count - first;
+                    self.impostors.push(ImpostorDraw {
+                        impostor: id,
+                        instances: first..self.instance_count,
+                        sphere: center.extend(radius),
+                        fade: Vec2::new(fade_start, far),
+                        tint: impostor_tint,
+                    });
+                    start = end;
+                    continue;
+                }
                 let level = level.min(kind.level_errors.len() as u32 - 1);
                 for (submesh, &material) in kind.materials.iter().enumerate() {
                     self.draws.push(FarDraw {
@@ -276,7 +331,31 @@ impl FarSelection {
                 start = end;
             }
         }
+        self.select_fixed(fixed, impostor_tint);
         stats
+    }
+
+    /// Adds the copies drawn alone as their impostor, one draw each, after the rest.
+    fn select_fixed(&mut self, fixed: &[FixedImpostor], tint: Vec4) {
+        for copy in fixed {
+            let Some(id) = copy.kind.impostor else {
+                continue;
+            };
+            let (center, radius) = copy.kind.sphere();
+            self.writes.push(FarWrite {
+                destination: self.instance_count,
+                instances: self.written.len() as u32..self.written.len() as u32 + 1,
+            });
+            self.written.push(copy.instance);
+            self.impostors.push(ImpostorDraw {
+                impostor: id,
+                instances: self.instance_count..self.instance_count + 1,
+                sphere: center.extend(radius),
+                fade: Vec2::new(f32::INFINITY, f32::INFINITY),
+                tint,
+            });
+            self.instance_count += 1;
+        }
     }
 
     /// The frame's far props, as the renderer takes them.
@@ -287,6 +366,7 @@ impl FarSelection {
             written: &self.written,
             instance_count: self.instance_count,
             draws: &self.draws,
+            impostors: &self.impostors,
         }
     }
 }
@@ -307,12 +387,14 @@ mod tests {
             materials: vec![MaterialId::from_index(1), MaterialId::from_index(2)],
             level_errors: vec![0.0, 0.05, 0.2, 1.0],
             bounds: (Vec3::NEG_ONE, Vec3::ONE),
+            impostor: None,
         }
     }
 
     const REACH: PropReach = PropReach {
         near: 600.0,
         far: Some(3000.0),
+        impostor: None,
     };
 
     /// A row of cells of 256 m along -z from the origin, `per_cell` props in each, at its
@@ -364,6 +446,7 @@ mod tests {
             |k| (k == 0).then_some((&drawn, REACH)),
             near_drawn,
             handed,
+            &[],
             &PropView {
                 frustum: &frustum,
                 eye,
@@ -587,6 +670,7 @@ mod tests {
                 |k| (k == 0).then_some((&drawn, REACH)),
                 |_| false,
                 &[],
+                &[],
                 &view,
                 tint,
             );
@@ -605,7 +689,7 @@ mod tests {
                 .iter()
                 .all(|draw| draw.tint == Vec4::ZERO)
         );
-        let stats = selection.select(&[], |_| None, |_| false, &[], &view, false);
+        let stats = selection.select(&[], |_| None, |_| false, &[], &[], &view, false);
         assert_eq!(stats, FarStats::default());
         assert!(selection.frame().draws.is_empty() && selection.frame().instance_count == 0);
     }
@@ -629,5 +713,70 @@ mod tests {
             let r = Vec3::splat(radius * record.scale);
             assert!((sphere - r).cmpge(low).all() && (sphere + r).cmple(high).all());
         }
+    }
+
+    /// `[check: prop selection tests]` (milestone 11, scope item 7): a kind with an impostor is
+    /// drawn as it in every far cell beyond its impostor distance, from the same records, in
+    /// one draw however many cells and levels; the near path's impostor copies join that draw;
+    /// a kind without one keeps its mesh levels; with `L` the impostors carry their own tint,
+    /// none of the levels' nor the far props'.
+    #[test]
+    fn far_cells_beyond_the_impostor_distance_draw_impostors() {
+        use crate::render::ImpostorId;
+        use crate::render::terrain::{LOD_TINTS, lod_tint};
+
+        let (far, records) = far_kind(8, 2);
+        let mut with_impostor = kind();
+        with_impostor.impostor = Some(ImpostorId::from_index(3));
+        let reach = PropReach {
+            impostor: Some(200.0),
+            ..REACH
+        };
+        let (frustum, eye) = view(&eye());
+        let view = PropView {
+            frustum: &frustum,
+            eye,
+            pixels_per_meter: pixels_per_meter(FRAC_PI_4),
+        };
+        let near_copy = HandedOver {
+            kind: 0,
+            cell: 0,
+            instance: records[0].with_fade(0.25),
+        };
+        let mut selection = FarSelection::default();
+        let stats = selection.select(
+            std::slice::from_ref(&far),
+            |k| (k == 0).then_some((&with_impostor, reach)),
+            |cell| cell == 0,
+            std::slice::from_ref(&near_copy),
+            &[],
+            &view,
+            true,
+        );
+        let frame = selection.frame();
+        // cell 0 is drawn near: the other 7 cells' 14 props, and the near path's copy
+        assert!(frame.draws.is_empty(), "{:?}", frame.draws);
+        assert_eq!(frame.impostors.len(), 1);
+        let draw = &frame.impostors[0];
+        assert_eq!(draw.impostor, ImpostorId::from_index(3));
+        assert_eq!(draw.instances.end - draw.instances.start, 15);
+        assert_eq!(stats.impostors, 15);
+        assert_eq!(frame.written, &[near_copy.instance]);
+        assert_eq!(draw.tint, IMPOSTOR_TINT.extend(LOD_TINT_AMOUNT));
+        assert_ne!(IMPOSTOR_TINT, FAR_TINT);
+        assert!((0..LOD_TINTS.len()).all(|level| lod_tint(level as f32) != IMPOSTOR_TINT));
+        // without an impostor: the mesh levels, as in milestone 10
+        let plain = kind();
+        selection.select(
+            std::slice::from_ref(&far),
+            |k| (k == 0).then_some((&plain, REACH)),
+            |_| false,
+            &[],
+            &[],
+            &view,
+            false,
+        );
+        assert!(selection.frame().impostors.is_empty());
+        assert!(!selection.frame().draws.is_empty());
     }
 }

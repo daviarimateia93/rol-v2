@@ -15,6 +15,7 @@
 pub mod cook;
 pub mod glb;
 pub mod import;
+pub mod impostor;
 pub mod masked_texture;
 pub mod noise;
 pub mod png_image;

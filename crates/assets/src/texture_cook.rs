@@ -41,13 +41,13 @@ pub const TEXTURE_COOKER_VERSION: u32 = 1;
 
 /// The BC7 preset for opaque textures (D3 (a): fixed by measuring the cooking time; see
 /// `docs/PLAN.md`).
-fn opaque_settings() -> BC7Settings {
+pub fn opaque_settings() -> BC7Settings {
     BC7Settings::opaque_basic()
 }
 
 /// The BC7 preset for masked textures (milestone 11): the alpha channel encoded with the
 /// color, at the same effort as the opaque preset.
-fn masked_settings() -> BC7Settings {
+pub fn masked_settings() -> BC7Settings {
     BC7Settings::alpha_basic()
 }
 
@@ -165,13 +165,14 @@ impl std::fmt::Display for TextureCookError {
     }
 }
 
-/// The level-by-level BC7 compression of a color texture (RGBA8 sRGB, its mipmaps built).
+/// The level-by-level BC7 compression of a texture (RGBA8, its mipmaps built): a color
+/// (sRGB) becomes BC7 sRGB, values used as they are (milestone 11's normal atlases) linear BC7.
 pub fn to_bc7(texture: &TextureData, settings: BC7Settings) -> TextureData {
-    assert_eq!(
-        texture.format,
-        TextureFormat::Rgba8Srgb,
-        "an sRGB RGBA8 texture"
-    );
+    let format = match texture.format {
+        TextureFormat::Rgba8Srgb => TextureFormat::Bc7Srgb,
+        TextureFormat::Rgba8Linear => TextureFormat::Bc7Linear,
+        other => panic!("an RGBA8 texture, not {}", other.name()),
+    };
     let levels = texture
         .levels
         .iter()
@@ -184,7 +185,7 @@ pub fn to_bc7(texture: &TextureData, settings: BC7Settings) -> TextureData {
     TextureData {
         width: texture.width,
         height: texture.height,
-        format: TextureFormat::Bc7Srgb,
+        format,
         levels,
     }
 }

@@ -88,6 +88,7 @@ fn plain(view: ViewMode) -> Setup {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        impostor_distance: None,
     }
 }
 
@@ -1200,6 +1201,7 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        impostor_distance: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -2132,6 +2134,7 @@ fn acceptance_prop_levels_switch_unnoticed() {
                 model: Mat4::from_translation(at),
                 level: forced,
                 fade: 1.0,
+                impostor: None,
             })))
         };
         let (fine, coarse) = (capture(level as u32), capture(level as u32 + 1));
@@ -2197,12 +2200,16 @@ fn acceptance_prop_levels_switch_unnoticed() {
 /// pixel of a point inside each prop's main material (away from its silhouette, in front of
 /// everything else) has the color of the level the selection gives it at its distance (its
 /// material mixed with that level's tint, lit and fogged), nearer it than any other level's;
-/// at least two levels show, and the finer ones are nearer the eye.
+/// at least two levels show, and the finer ones are nearer the eye. Changed by design
+/// (milestone 11): a tree beyond its impostor distance is its impostor, tinted with the
+/// impostors' own color (its last level, checked as one more); one in the cross-fade's band
+/// shows both and is left out.
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_props_are_tinted_by_level() {
     use crate::render::terrain::{LOD_TINT_AMOUNT, lod_tint};
-    use crate::scene::props::pixels_per_meter;
+    use crate::scene::far_props::IMPOSTOR_TINT;
+    use crate::scene::props::{FADE_SHARE, pixels_per_meter};
 
     let tinted = capture_setup(Setup {
         lod_tint: true,
@@ -2249,11 +2256,23 @@ fn acceptance_props_are_tinted_by_level() {
         if distance > manifest.prop_kinds[prop.kind].draw_distance - 20.0 {
             continue;
         }
-        let expected = products
-            .level_errors
-            .iter()
-            .rposition(|&error| error * scale <= distance)
-            .unwrap_or(0);
+        // past its mesh levels: its impostor (milestone 11)
+        let impostor_level = products.level_errors.len();
+        let impostor_from = manifest.prop_kinds[prop.kind].impostor_distance;
+        if impostor_from.is_some_and(|from| {
+            distance >= from * (1.0 - FADE_SHARE) - 2.0 && distance < from + 2.0
+        }) {
+            continue;
+        }
+        let expected = if impostor_from.is_some_and(|from| distance >= from) {
+            impostor_level
+        } else {
+            products
+                .level_errors
+                .iter()
+                .rposition(|&error| error * scale <= distance)
+                .unwrap_or(0)
+        };
         let Some(pixel) = tinted.project(point) else {
             continue;
         };
@@ -2284,7 +2303,12 @@ fn acceptance_props_are_tinted_by_level() {
         let (base, _, _) = material_colors(&products.materials[material].1);
         let color = tinted.color_at(pixel);
         let gap = |level: usize| {
-            let surface = base.lerp(lod_tint(level as f32), LOD_TINT_AMOUNT);
+            let tint = if level == impostor_level {
+                IMPOSTOR_TINT
+            } else {
+                lod_tint(level as f32)
+            };
+            let surface = base.lerp(tint, LOD_TINT_AMOUNT);
             let fog = |light: Vec3| {
                 fogged(
                     surface * light,
@@ -2304,7 +2328,8 @@ fn acceptance_props_are_tinted_by_level() {
             let t = ((color - dark).dot(along) / along.length_squared()).clamp(0.0, 1.0);
             color.distance(dark + along * t)
         };
-        let nearest = (0..products.level_errors.len())
+        let candidates = products.level_errors.len() + usize::from(impostor_from.is_some());
+        let nearest = (0..candidates)
             .min_by(|&a, &b| gap(a).total_cmp(&gap(b)))
             .expect("levels");
         if nearest != expected {
@@ -2484,6 +2509,7 @@ fn acceptance_props_show_their_textures() {
         model: Mat4::from_translation(axis - Vec3::Y * HEIGHT),
         level: 0,
         fade: 1.0,
+        impostor: None,
     })));
     // face k lies between the trunk's directions k and k + 1, from +z towards +x
     let normal = |k: u32| {
@@ -2897,6 +2923,7 @@ fn acceptance_far_props_fade_at_their_end() {
             model: Mat4::from_translation(at),
             level: 0,
             fade,
+            impostor: None,
         })))
     };
     let (whole, half, none) = (bush(1.0), bush(0.5), bush(0.0));
@@ -3293,3 +3320,169 @@ fn acceptance_foliage_keeps_its_coverage_far_away() {
         "far: {far} covered, near {near}: the leaves thin out"
     );
 }
+
+/// Where the impostor tests' tree stands: on the flat area around the origin, away from the
+/// test objects (the camera looks at it from the far side, the objects behind it).
+const IMPOSTOR_TREE_AT: Vec3 = Vec3::new(12.0, 0.0, -10.0);
+
+/// A capture of the tree alone at [`IMPOSTOR_TREE_AT`], seen from `distance` meters at `pitch`
+/// (radians), the region's props left out: as its mesh (`impostor: None`), or a cross-fade at
+/// an amount (`Some(0.0)`: the impostor alone); `tree: false` for the background alone.
+fn impostor_capture(distance: f32, pitch: f32, tree: bool, impostor: Option<f32>) -> Capture {
+    use crate::app::capture::FixedProp;
+    use crate::scene::OrbitCamera;
+    // the tree's sphere center is about 2.3 m up
+    let target = IMPOSTOR_TREE_AT + Vec3::Y * 2.3;
+    let away = Vec2::new(IMPOSTOR_TREE_AT.x, IMPOSTOR_TREE_AT.z).normalize();
+    capture_setup(Setup {
+        props: false,
+        camera: Some(OrbitCamera {
+            target,
+            yaw: away.x.atan2(away.y),
+            pitch,
+            distance,
+            max_distance: 1000.0,
+        }),
+        prop: tree.then_some(FixedProp {
+            kind: "tree",
+            model: crate::scene::props::prop_model(IMPOSTOR_TREE_AT, 0.4, 1.0),
+            level: 0,
+            fade: 1.0,
+            impostor,
+        }),
+        ..plain(ViewMode::Main)
+    })
+}
+
+/// The pixels where `capture` differs from `bare` (the tree's), not under the text.
+fn silhouette(capture: &Capture, bare: &Capture) -> Vec<(u32, u32)> {
+    let mut pixels = Vec::new();
+    for y in 0..capture.image.height {
+        for x in 0..capture.image.width {
+            if !capture.under_text(center_of(x, y))
+                && capture.color(x, y).distance(bare.color(x, y)) > 0.03
+            {
+                pixels.push((x, y));
+            }
+        }
+    }
+    pixels
+}
+
+/// `[accept: acceptance_impostor_matches_its_tree]` (milestone 11, D5, D6, D7): the tree drawn
+/// as its mesh and as its impostor, at 50 m (about 87 pixels tall, the impostor forced by the
+/// cross-fade's amount) and at the impostor distance (200 m), level and from a summit's
+/// elevation: their silhouettes differ in under a stated share of their pixels, and their
+/// mean colors by under a stated amount.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_impostor_matches_its_tree() {
+    let mut wrong = Vec::new();
+    for (distance, pitch) in [(50.0, 0.05), (50.0, 0.6), (200.0, 0.05), (200.0, 0.6)] {
+        let bare = impostor_capture(distance, pitch, false, None);
+        let mesh = impostor_capture(distance, pitch, true, None);
+        let impostor = impostor_capture(distance, pitch, true, Some(0.0));
+        let (mesh_pixels, impostor_pixels) =
+            (silhouette(&mesh, &bare), silhouette(&impostor, &bare));
+        let mesh_set: std::collections::BTreeSet<_> = mesh_pixels.iter().copied().collect();
+        let impostor_set: std::collections::BTreeSet<_> = impostor_pixels.iter().copied().collect();
+        let differ = mesh_set.symmetric_difference(&impostor_set).count();
+        let union = mesh_set.union(&impostor_set).count();
+        let mean = |capture: &Capture, pixels: &[(u32, u32)]| {
+            pixels
+                .iter()
+                .map(|&(x, y)| capture.color(x, y))
+                .sum::<Vec3>()
+                / pixels.len() as f32
+        };
+        let (mesh_mean, impostor_mean) =
+            (mean(&mesh, &mesh_pixels), mean(&impostor, &impostor_pixels));
+        let shares = (
+            differ as f32 / union as f32,
+            mesh_mean.distance(impostor_mean),
+        );
+        if mesh_pixels.len() < 150
+            || shares.0 > SILHOUETTE_DIFFERENCE
+            || shares.1 > MEAN_COLOR_DIFFERENCE
+        {
+            wrong.push(format!(
+                "{distance} m at a pitch of {pitch}: {} mesh pixels, {} impostor pixels, \
+                 {differ} of {union} differ, mean colors {mesh_mean} and {impostor_mean}",
+                mesh_pixels.len(),
+                impostor_pixels.len(),
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// How much the tree's silhouettes as its mesh and as its impostor may differ, a share of
+/// their union: 10%, measured (5.0% and 4.9% at 50 m level and from above, 8.3% and 4.3% at
+/// 200 m, where the tree is about 22 pixels tall and a pixel along its edge is a larger share).
+const SILHOUETTE_DIFFERENCE: f32 = 0.10;
+/// How far their mean colors may be (linear RGB): 0.04, measured (0.018, 0.005, 0.025, 0.004).
+const MEAN_COLOR_DIFFERENCE: f32 = 0.04;
+
+/// `[accept: acceptance_cross_fade_leaves_no_holes]` (milestone 11, D7 (ii)): the tree 50 m
+/// away drawn with the cross-fade's amount forced to 0, 0.5 and 1: over the pixels that both
+/// its mesh alone and its impostor alone fully cover (them and their neighbors, with even
+/// colors), the cross-faded tree shows a mix of the two and no background: every sample is
+/// offered to the mesh or to the impostor (complementary masks of one number).
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_cross_fade_leaves_no_holes() {
+    const DISTANCE: f32 = 50.0;
+    const PITCH: f32 = 0.05;
+    let bare = impostor_capture(DISTANCE, PITCH, false, None);
+    let mesh = impostor_capture(DISTANCE, PITCH, true, None);
+    let impostor = impostor_capture(DISTANCE, PITCH, true, Some(0.0));
+    let full = |capture: &Capture, x: u32, y: u32| {
+        let color = capture.color(x, y);
+        [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]
+            .iter()
+            .all(|&(dx, dy)| {
+                let (nx, ny) = ((x as i32 + dx) as u32, (y as i32 + dy) as u32);
+                capture.color(nx, ny).distance(bare.color(nx, ny)) > 0.05
+                    && capture.color(nx, ny).distance(color) < 0.05
+            })
+    };
+    let covered: Vec<(u32, u32)> = silhouette(&mesh, &bare)
+        .into_iter()
+        .filter(|&(x, y)| full(&mesh, x, y) && full(&impostor, x, y))
+        .collect();
+    assert!(
+        covered.len() >= 300,
+        "only {} pixels fully covered by both",
+        covered.len()
+    );
+    let mut wrong = Vec::new();
+    for amount in [0.0, 0.5, 1.0] {
+        let faded = impostor_capture(DISTANCE, PITCH, true, Some(amount));
+        for &(x, y) in &covered {
+            // the distance from the found color to the segment between the mesh's and the
+            // impostor's: a sample left to the background would pull it towards the background
+            let (a, b, found) = (mesh.color(x, y), impostor.color(x, y), faded.color(x, y));
+            let along = (found - a).dot(b - a) / (b - a).length_squared().max(1e-9);
+            let nearest = a + (b - a) * along.clamp(0.0, 1.0);
+            let off = found.distance(nearest);
+            if off > CROSS_FADE_OFF {
+                wrong.push(format!(
+                    "{amount}: {x}, {y}: {found}, not between {a} and {b} (background {})",
+                    bare.color(x, y)
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// How far a cross-faded pixel's color may be from the segment between the mesh's and the
+/// impostor's (linear RGB): 0.03, measured (0.009 at most over about 2 200 pixels; a quarter
+/// of a pixel's samples left to the background would move it by about a quarter of the
+/// background's distance, many times more).
+const CROSS_FADE_OFF: f32 = 0.03;

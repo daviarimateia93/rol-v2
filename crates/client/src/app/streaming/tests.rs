@@ -77,6 +77,8 @@ struct ManualLoader {
     misplaced: BTreeSet<CellCoord>,
     /// Each prop kind's materials (key, texture key) (milestone 10); a flat cube's if absent.
     kind_materials: std::collections::BTreeMap<u16, Vec<(String, Option<String>)>>,
+    /// The prop kinds that come with an impostor (milestone 11).
+    kind_impostors: BTreeSet<u16>,
     /// Textures submitted, in order; loading; arrived; failing (milestone 10).
     textures_submitted: Vec<String>,
     textures_pending: Vec<String>,
@@ -136,6 +138,18 @@ impl ManualLoader {
             })
         } else {
             let mut products = prop_products();
+            if self.kind_impostors.contains(&kind) {
+                products.impostor = Some(crate::render::ImpostorData {
+                    color: TextureData::white(),
+                    normal: TextureData::white(),
+                    frames: 1,
+                    frame_size: 4,
+                    margin: 1,
+                    mip_limit: 0,
+                    center: Vec3::ZERO,
+                    radius: 1.0,
+                });
+            }
             if let Some(materials) = self.kind_materials.get(&kind) {
                 products.materials = materials
                     .iter()
@@ -286,6 +300,7 @@ fn prop_products() -> crate::app::props::PropKindProducts {
         mesh,
         materials: vec![("props/cube/flat.material".to_owned(), cooked_material(None))],
         level_errors: vec![0.0],
+        impostor: None,
     }
 }
 
@@ -788,6 +803,7 @@ fn prop_kinds() -> Vec<PropKind> {
             name: name.to_owned(),
             draw_distance: 100.0,
             far_distance: None,
+            impostor_distance: None,
         })
         .collect()
 }
@@ -1288,14 +1304,16 @@ fn trees_and_rocks(cell: CellCoord) -> Vec<u16> {
 }
 
 /// Every tree a frame draws, near or far, by its place (in sixteenths of a meter), with
-/// how many times: from the near path's copies of `mesh`, and from the far props' records
-/// (`records`, the copies) and the instances written (the props handed over).
+/// how much of it: from the near path's copies of `mesh` (each covering its fade's share of a
+/// pixel), and from the far props' records (`records`, the copies) and the instances written
+/// (the props handed over), as meshes (whole) or impostors (milestone 11: the complement of
+/// the cross-fade's share written in the record, whole without one).
 fn trees_drawn(
     meshes: &crate::scene::batch::MeshBatchBuilder,
     far: &crate::render::FarFrame<'_>,
     records: &[crate::render::FarPropInstance],
     mesh: crate::render::MeshId,
-) -> std::collections::BTreeMap<[i32; 2], u32> {
+) -> std::collections::BTreeMap<[i32; 2], f32> {
     let key = |x: f32, z: f32| [(x * 16.0).round() as i32, (z * 16.0).round() as i32];
     let mut drawn = std::collections::BTreeMap::new();
     let batch = meshes.batch();
@@ -1304,7 +1322,7 @@ fn trees_drawn(
             &batch.placements[draw.instances.start as usize..draw.instances.end as usize]
         {
             let at = placement.model.w_axis;
-            *drawn.entry(key(at.x, at.z)).or_insert(0) += 1;
+            *drawn.entry(key(at.x, at.z)).or_insert(0.0) += placement.fade;
         }
     }
     // the frame's instance buffer, as the GPU fills it
@@ -1326,12 +1344,22 @@ fn trees_drawn(
             instances[write.destination as usize + offset] = Some(*instance);
         }
     }
-    for draw in far.draws.iter().filter(|draw| draw.mesh == mesh) {
-        for instance in &instances[draw.instances.start as usize..draw.instances.end as usize] {
+    let meshes = far.draws.iter().filter(|draw| draw.mesh == mesh);
+    for (draw, impostor) in meshes.map(|draw| (draw.instances.clone(), false)).chain(
+        far.impostors
+            .iter()
+            .map(|draw| (draw.instances.clone(), true)),
+    ) {
+        for instance in &instances[draw.start as usize..draw.end as usize] {
             let instance = instance.expect("every instance filled");
             let x = instance.corner[0] + instance.position[0];
             let z = instance.corner[1] + instance.position[2];
-            *drawn.entry(key(x, z)).or_insert(0) += 1;
+            let share = if impostor && instance.has_fade() {
+                1.0 - instance.fade
+            } else {
+                1.0
+            };
+            *drawn.entry(key(x, z)).or_insert(0.0) += share;
         }
     }
     drawn
@@ -1343,7 +1371,10 @@ fn trees_drawn(
 /// far props every frame: once the tree's kind is ready, every tree of the region (all within
 /// its far distance) is drawn exactly once, by its cell's copies (near enough) or by the far
 /// props (its cell not loaded, its box unknown, or the tree handed over beyond 6 m); before,
-/// none is.
+/// none is. Changed by design (milestone 11, `[check: prop selection tests]`): the tree has an
+/// impostor from 4 m, so a tree in the cross-fade's band (3.6 to 4 m) is drawn twice, its mesh
+/// covering a share `f` of each pixel and its impostor (a record the near path hands over
+/// with `f`) the complement: "once" is the shares adding up to 1.
 #[test]
 fn near_and_far_props_draw_every_tree_exactly_once() {
     use crate::app::far_props::{PropSelection, region_index};
@@ -1364,13 +1395,16 @@ fn near_and_far_props_draw_every_tree_exactly_once() {
             name: "rock".to_owned(),
             draw_distance: 100.0,
             far_distance: None,
+            impostor_distance: None,
         },
         PropKind {
             name: "tree".to_owned(),
             draw_distance: 6.0,
             far_distance: Some(1000.0),
+            impostor_distance: Some(4.0),
         },
     ]);
+    streamer.loader_mut().kind_impostors.insert(1);
     streamer.loader_mut().cell_kinds = cells
         .iter()
         .map(|&cell| (cell, trees_and_rocks(cell)))
@@ -1396,7 +1430,7 @@ fn near_and_far_props_draw_every_tree_exactly_once() {
             ];
             expected.insert(
                 [(at[0] * 16.0).round() as i32, (at[1] * 16.0).round() as i32],
-                1,
+                1.0_f32,
             );
         }
         far_cells[region_index(&GRID, cell).expect("in the region")] =
@@ -1413,8 +1447,10 @@ fn near_and_far_props_draw_every_tree_exactly_once() {
     let mut selection = PropSelection::default();
     let mut meshes = MeshBatchBuilder::default();
     let frustum = Frustum::everything();
-    // frames checked; and whether any drew trees near, handed over and from the far records
+    // frames checked; and whether any drew trees near, handed over, from the far records and
+    // cross-fading
     let (mut checked, mut near, mut handed, mut far) = (0, false, false, false);
+    let mut crossed = false;
     let mut check = |streamer: &Streamer<ManualLoader>, center: Vec2, when: &str| {
         let view = PropView {
             frustum: &frustum,
@@ -1422,12 +1458,12 @@ fn near_and_far_props_draw_every_tree_exactly_once() {
             pixels_per_meter: 600.0,
         };
         meshes.clear();
-        selection.select(streamer, &far_kinds, &view, false, &mut meshes);
+        selection.select(streamer, &far_kinds, &view, false, &mut meshes, &[]);
         meshes.finish();
         let Some((drawn, _)) = streamer.prop_kind(1) else {
             let far = selection.far_frame();
             assert!(
-                far.draws.is_empty(),
+                far.draws.is_empty() && far.impostors.is_empty(),
                 "{when}: far trees before the kind is ready"
             );
             return;
@@ -1441,11 +1477,19 @@ fn near_and_far_props_draw_every_tree_exactly_once() {
             .any(|draw| draw.mesh == drawn.mesh);
         handed |= !frame.written.is_empty();
         far |= !frame.copies.is_empty();
+        crossed |= frame
+            .written
+            .iter()
+            .any(|record| record.fade > 0.0 && record.fade < 1.0);
         let wrong: Vec<_> = expected
             .keys()
             .chain(found.keys())
-            .filter(|&at| found.get(at) != expected.get(at))
-            .map(|at| (at, found.get(at).copied().unwrap_or(0)))
+            .filter(|&at| {
+                (found.get(at).copied().unwrap_or(0.0) - expected.get(at).copied().unwrap_or(0.0))
+                    .abs()
+                    > 1e-5
+            })
+            .map(|at| (at, found.get(at).copied().unwrap_or(0.0)))
             .collect();
         assert!(wrong.is_empty(), "{when}: trees drawn not once: {wrong:?}");
         checked += 1;
@@ -1530,8 +1574,8 @@ fn near_and_far_props_draw_every_tree_exactly_once() {
     drop(step);
     assert!(checked >= 10, "only {checked} frames checked");
     assert!(
-        near && handed && far,
-        "near {near}, handed over {handed}, far {far}"
+        near && handed && far && crossed,
+        "near {near}, handed over {handed}, far {far}, cross-fading {crossed}"
     );
 }
 

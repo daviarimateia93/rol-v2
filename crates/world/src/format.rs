@@ -52,8 +52,10 @@
 //! - `HRZN`, the horizon map's stride (`u32`): it takes every n-th sample of the cells;
 //! - `PRPS`, the prop table (milestone 9, D9 (a)): a count (`u32`), then each prop kind's
 //!   name (a length `u16` and UTF-8 bytes: its cooked files are `props/<name>.mesh`...) and
-//!   its draw distance in meters (`f32`, D11 (2)). A cell's props name kinds by their index
-//!   here. Absent: no props.
+//!   its draw distance in meters (`f32`, D11 (2)); since version 3 (milestone 10) its far
+//!   distance (`f32`, 0 for none); since version 4 (milestone 11) its **impostor distance**
+//!   (`f32`, 0 for none): from there its props are drawn as the kind's impostor. A cell's
+//!   props name kinds by their index here. Absent: no props.
 //!
 //! The cooker owns the region's description and writes it here; the client reads it instead
 //! of keeping constants of its own. Every cell's header is checked against the manifest.
@@ -68,7 +70,7 @@ use super::heightmap::{Heightmap, HeightmapError};
 /// The cell format's version this crate reads and writes.
 pub const CELL_FORMAT_VERSION: u32 = 1;
 /// The region manifest's version this crate reads and writes.
-pub const MANIFEST_FORMAT_VERSION: u32 = 3;
+pub const MANIFEST_FORMAT_VERSION: u32 = 4;
 
 const CELL_MAGIC: &[u8; 8] = b"ROLCELL\0";
 const MANIFEST_MAGIC: &[u8; 8] = b"ROLREGN\0";
@@ -964,12 +966,15 @@ pub struct RegionManifest {
 /// `props/<name>.mesh` and its materials) and how far from the eye its props are drawn from
 /// their cells (the near path); since milestone 10 (manifest version 3), whether it has a
 /// **far representation** and how far it reaches: its props are drawn from the region's far
-/// props beyond (`None`: they end at the draw distance).
+/// props beyond (`None`: they end at the draw distance); since milestone 11 (manifest version
+/// 4), whether it has an **impostor** and from how far its props are drawn as it (`None`:
+/// always as its mesh).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropKind {
     pub name: String,
     pub draw_distance: f32,
     pub far_distance: Option<f32>,
+    pub impostor_distance: Option<f32>,
 }
 
 /// One terrain layer as the manifest describes it: its color texture's asset key and how
@@ -1066,8 +1071,9 @@ impl RegionManifest {
                 kinds.extend_from_slice(&length.to_le_bytes());
                 kinds.extend_from_slice(kind.name.as_bytes());
                 kinds.extend_from_slice(&kind.draw_distance.to_le_bytes());
-                // 0: no far representation
+                // 0: no far representation, no impostor
                 kinds.extend_from_slice(&kind.far_distance.unwrap_or(0.0).to_le_bytes());
+                kinds.extend_from_slice(&kind.impostor_distance.unwrap_or(0.0).to_le_bytes());
             }
             write_section(&mut out, PROP_KINDS_TAG, &kinds);
         }
@@ -1195,10 +1201,25 @@ fn read_prop_kinds(reader: &mut Reader<'_>) -> Result<Vec<PropKind>, FormatError
                 ),
             });
         };
+        let impostor = reader.f32("a prop kind's impostor distance")?;
+        let end = far_distance.unwrap_or(draw_distance);
+        let impostor_distance = if impostor == 0.0 {
+            None
+        } else if impostor.is_finite() && impostor > 0.0 && impostor <= end {
+            Some(impostor)
+        } else {
+            return Err(FormatError::BadPropKind {
+                index,
+                reason: format!(
+                    "its impostor distance {impostor} m is not 0 (none) nor between 0 and where                      it ends, {end} m"
+                ),
+            });
+        };
         kinds.push(PropKind {
             name,
             draw_distance,
             far_distance,
+            impostor_distance,
         });
     }
     Ok(kinds)
@@ -1500,11 +1521,13 @@ mod tests {
                     name: "rock".into(),
                     draw_distance: 500.0,
                     far_distance: Some(1500.0),
+                    impostor_distance: Some(200.0),
                 },
                 PropKind {
                     name: "bush é".into(),
                     draw_distance: 150.0,
                     far_distance: None,
+                    impostor_distance: None,
                 },
             ],
         }
@@ -1573,16 +1596,23 @@ mod tests {
         // draw distance (milestone 10), a name cut short
         let with_props = manifest().encode();
         let mut distance = with_props.clone();
-        let draw = distance.len() - 8;
+        let draw = distance.len() - 12;
         distance[draw..draw + 4].copy_from_slice(&(-1.0f32).to_le_bytes());
         refused(&distance, "prop kind 1: its draw distance -1 m");
         let mut far = with_props.clone();
-        let last = far.len() - 4;
-        far[last..].copy_from_slice(&100.0f32.to_le_bytes());
+        let at = far.len() - 8;
+        far[at..at + 4].copy_from_slice(&100.0f32.to_le_bytes());
         refused(&far, "prop kind 1: its far distance 100 m");
+        // milestone 11: an impostor distance beyond where the kind ends, or negative
+        let mut impostor = with_props.clone();
+        let last = impostor.len() - 4;
+        impostor[last..].copy_from_slice(&151.0f32.to_le_bytes());
+        refused(&impostor, "prop kind 1: its impostor distance 151 m");
+        impostor[last..].copy_from_slice(&(-3.0f32).to_le_bytes());
+        refused(&impostor, "its impostor distance -3 m");
         let mut name = with_props.clone();
-        // the second kind's name length, 2 + its name + 8 bytes (two distances) from the end
-        let at = name.len() - (8 + "bush é".len() + 2);
+        // the second kind's name length, 2 + its name + 12 bytes (three distances) from the end
+        let at = name.len() - (12 + "bush é".len() + 2);
         name[at] = 200;
         refused(&name, "a prop kind's name");
     }

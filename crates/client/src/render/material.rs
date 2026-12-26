@@ -20,6 +20,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
 use super::far_props::{FarPropInstance, FarRecordsId};
+use super::impostor::{ImpostorData, ImpostorId};
 use super::mesh::{Bounds, MeshData, MeshId};
 use super::terrain::{
     LayerArray, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainSourceData,
@@ -132,6 +133,8 @@ pub struct MemoryUsage {
     pub compressed: u64,
     /// The region's far props' records (milestone 10), uploaded once.
     pub far_props: u64,
+    /// The impostors' atlases (milestone 11), every level, color and normal.
+    pub impostors: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
@@ -153,6 +156,8 @@ pub struct Registry {
     layer_sets: u32,
     horizons: u32,
     far_records: u32,
+    /// Each impostor's bytes, by id; `None` once removed (milestone 11).
+    impostors: Vec<Option<u64>>,
     /// The next terrain cell's id: only goes up.
     next_cell: u64,
     /// Each terrain cell registered and not removed: its bytes and layers.
@@ -172,6 +177,7 @@ impl Default for Registry {
             layer_sets: 0,
             horizons: 0,
             far_records: 0,
+            impostors: Vec::new(),
             next_cell: 0,
             cells: BTreeMap::new(),
             memory: MemoryUsage {
@@ -367,6 +373,31 @@ impl Registry {
         self.materials.len()
     }
 
+    /// Registers an impostor (milestone 11) and gives its id.
+    pub fn push_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId {
+        let id = ImpostorId(self.impostors.len() as u32);
+        let bytes = impostor.gpu_bytes();
+        self.impostors.push(Some(bytes));
+        self.memory.impostors += bytes;
+        id
+    }
+
+    /// Removes an impostor; `false` if the id names no registered impostor.
+    pub fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        match self.impostors.get_mut(id.index()).and_then(Option::take) {
+            Some(bytes) => {
+                self.memory.impostors -= bytes;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `id` names a registered impostor.
+    pub fn has_impostor(&self, id: ImpostorId) -> bool {
+        self.impostors.get(id.index()).is_some_and(Option::is_some)
+    }
+
     /// The texture a material's bind group samples: its own, or the white one.
     pub fn bound_texture(&self, material: &Material) -> TextureId {
         material.base_color.unwrap_or(self.white)
@@ -405,6 +436,10 @@ pub trait Registrar {
     fn remove_texture(&mut self, id: TextureId) -> bool;
     /// Far props' records, uploaded once (milestone 10).
     fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId;
+    /// A prop kind's impostor (milestone 11).
+    fn add_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId;
+    /// Frees an impostor; `false` if the id names no registered impostor.
+    fn remove_impostor(&mut self, id: ImpostorId) -> bool;
 }
 
 impl Registrar for Registry {
@@ -458,6 +493,14 @@ impl Registrar for Registry {
 
     fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId {
         self.push_far_records(records)
+    }
+
+    fn add_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId {
+        self.push_impostor(impostor)
+    }
+
+    fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        Registry::remove_impostor(self, id)
     }
 }
 

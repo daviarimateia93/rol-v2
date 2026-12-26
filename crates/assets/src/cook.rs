@@ -251,6 +251,54 @@ pub struct Cooked {
 /// writes its manifest if missing or different, every cell that is missing or out of date,
 /// and the horizon map if missing or out of date (from every cell, generated again in
 /// memory). `force` cooks everything again. Blocks until done.
+/// The pixels a meter covers one meter from the eye on a 720-line image with the cameras'
+/// vertical field of view of 45 degrees (the client's `pixels_per_meter`, milestone 9's
+/// rule): 720 / (2 tan 22.5 degrees).
+const PIXELS_PER_METER: f32 = 869.1;
+
+/// The impostor distances of `manifest`'s prop table, checked (milestone 11, D7's conditions):
+/// a kind with an impostor distance must have an impostor to bake (an error naming it), and a
+/// distance short of where a frame's texel is under a pixel of a 720-line image is a warning
+/// (returned), measured on the cooked impostor under `root` when it is there.
+pub fn check_impostor_distances(
+    manifest: &RegionManifest,
+    root: &Path,
+) -> Result<Vec<String>, CookError> {
+    let mut warnings = Vec::new();
+    for kind in &manifest.prop_kinds {
+        let Some(distance) = kind.impostor_distance else {
+            continue;
+        };
+        if super::impostor::impostor_settings(&kind.name).is_none() {
+            return Err(cook_error(
+                "prop table",
+                &kind.name,
+                None,
+                format!(
+                    "prop kind {:?} has an impostor distance of {distance} m but no impostor                      to bake (rol_assets::impostor::IMPOSTOR_SETTINGS)",
+                    kind.name
+                ),
+            ));
+        }
+        let key = rol_cooked::keys::prop_impostor_key(&kind.name);
+        let impostor = resolve(root, &key)
+            .ok()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| rol_cooked::CookedImpostor::decode(&bytes).ok());
+        if let Some(impostor) = impostor {
+            let texel = 2.0 * impostor.radius / impostor.content() as f32;
+            let sharp = texel * PIXELS_PER_METER;
+            if distance < sharp {
+                warnings.push(format!(
+                    "prop kind {:?} turns into its impostor at {distance} m, where a frame's                      texel ({texel:.3} m) is still over a pixel of a 720-line image (from                      {sharp:.0} m): the impostor looks blurred there",
+                    kind.name
+                ));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
 pub fn cook_region(
     root: &Path,
     region: &str,
@@ -258,6 +306,9 @@ pub fn cook_region(
     force: bool,
 ) -> Result<Cooked, CookError> {
     let manifest = description.manifest();
+    for warning in check_impostor_distances(&manifest, root)? {
+        log::warn!("{warning}");
+    }
     let key = manifest_key(region);
     let path =
         resolve(root, &key).map_err(|error| cook_error("region manifest", &key, None, error))?;

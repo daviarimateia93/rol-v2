@@ -50,12 +50,12 @@ use crate::debug::stats::{
 };
 use crate::debug::{DebugLines, DebugText};
 use crate::render::{
-    DrawCounts, GpuContext, MemoryUsage, MeshId, Registrar, RenderFrame, Renderer, TerrainFrame,
-    TerrainHorizonId, TextureFiltering,
+    DrawCounts, FarPropInstance, GpuContext, MemoryUsage, MeshId, Registrar, RenderFrame, Renderer,
+    TerrainFrame, TerrainHorizonId, TextureFiltering,
 };
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
-use crate::scene::far_props::{FarKind, FarStats};
+use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{PropKindDrawn, PropStats, PropView, pixels_per_meter};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
@@ -73,6 +73,17 @@ pub const TEXT_MARGIN: u32 = 4;
 /// Texture filtering (milestone 4, D6): 16x anisotropic filtering, the usual choice
 /// on desktop GPUs. The seed of a graphics quality setting.
 pub const TEXTURE_FILTERING: TextureFiltering = TextureFiltering { anisotropy: 16 };
+
+/// A prop drawn alone at a fixed place (acceptance tests' setup): the kind as registered alone,
+/// where, its level forced, the share of each pixel it covers and, with an impostor, the
+/// cross-fade's amount (milestone 11).
+struct FixedShown {
+    drawn: PropKindDrawn,
+    model: Mat4,
+    level: u32,
+    fade: f32,
+    impostor: Option<f32>,
+}
 
 pub struct Session {
     renderer: Renderer,
@@ -114,8 +125,8 @@ pub struct Session {
     pub props: super::far_props::PropSelection,
     far_stats: FarStats,
     /// Props drawn alone at a fixed place with their level forced (acceptance tests' setup,
-    /// milestone 9, scope item 11): the kind, where, at which level.
-    fixed_props: Vec<(PropKindDrawn, Mat4, u32, f32)>,
+    /// milestone 9, scope item 11).
+    fixed_props: Vec<FixedShown>,
     /// Where the mouse cursor is, in pixels from the image's top-left corner; `None`
     /// outside the window and in captures.
     pub cursor: Option<Vec2>,
@@ -331,7 +342,9 @@ impl Session {
 
     /// Draws prop kind `kind` alone at `model`, at `level`, covering `fade` of each pixel,
     /// from the next frame: its cooked files read and registered now (blocking: only before
-    /// the first frame, in captures).
+    /// the first frame, in captures). With `impostor` (milestone 11), a cross-fade at that
+    /// amount instead: the mesh covering that share of each pixel, the kind's impostor the
+    /// rest (0: the impostor alone).
     pub fn show_prop(
         &mut self,
         context: &GpuContext,
@@ -339,6 +352,7 @@ impl Session {
         model: Mat4,
         level: u32,
         fade: f32,
+        impostor: Option<f32>,
     ) -> Result<(), String> {
         let source = super::props::CookedFiles {
             root: cooked_root(),
@@ -359,7 +373,16 @@ impl Session {
                 }),
             )
         });
-        self.fixed_props.push((drawn, model, level, fade));
+        if impostor.is_some() && drawn.impostor.is_none() {
+            return Err(format!("prop kind {kind:?} has no impostor"));
+        }
+        self.fixed_props.push(FixedShown {
+            drawn,
+            model,
+            level,
+            fade,
+            impostor,
+        });
         Ok(())
     }
 
@@ -485,6 +508,8 @@ impl Session {
             cells: self.far_stats.cells,
             culled: self.far_stats.culled,
             bytes: memory.far_props,
+            impostors: self.far_stats.impostors,
+            impostor_bytes: memory.impostors,
         });
         self.report.props = Some(PropOverlay {
             per_level: self.prop_stats.per_level,
@@ -541,9 +566,28 @@ impl Session {
         }
         self.meshes.push_instance(&self.scene.leaf_card);
         self.meshes.push_instance(&self.scene.character.instance());
-        for (kind, model, level, fade) in &self.fixed_props {
-            kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO, *fade);
+        for fixed in &self.fixed_props {
+            let fade = fixed.impostor.unwrap_or(fixed.fade);
+            if fade > 0.0 {
+                fixed
+                    .drawn
+                    .push_copy(&mut self.meshes, fixed.level, fixed.model, Vec4::ZERO, fade);
+            }
         }
+        let fixed_impostors: Vec<FixedImpostor> = self
+            .fixed_props
+            .iter()
+            .filter_map(|fixed| {
+                let amount = fixed.impostor?;
+                let (scale, rotation, position) = fixed.model.to_scale_rotation_translation();
+                let (yaw, _, _) = rotation.to_euler(glam::EulerRot::YXZ);
+                Some(FixedImpostor {
+                    kind: &fixed.drawn,
+                    instance: FarPropInstance::new(Vec2::ZERO, position.to_array(), yaw, scale.x)
+                        .with_fade(amount),
+                })
+            })
+            .collect();
         // the props of the loaded cells: culled, each at its level of detail (milestone 9),
         // those beyond their near distance handed over to the far props (milestone 10)
         let prop_view = PropView {
@@ -558,9 +602,10 @@ impl Session {
                 &prop_view,
                 self.show_lod,
                 &mut self.meshes,
+                &fixed_impostors,
             )
         } else {
-            self.props.clear(&prop_view);
+            self.props.clear(&prop_view, &fixed_impostors);
             (PropStats::default(), FarStats::default())
         };
         self.meshes.finish();

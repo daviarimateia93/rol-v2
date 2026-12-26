@@ -60,6 +60,7 @@ use super::gpu_sky::SkyRenderer;
 use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
+use super::impostor::{GpuImpostor, ImpostorData, ImpostorId, impostor_layout, impostor_sampler};
 use super::lines::{LineRenderer, LineVertex};
 use super::material::{
     AlphaMode, Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
@@ -303,13 +304,15 @@ pub struct DrawCounts {
     pub props: KindCounts,
     /// The region's far props (milestone 10).
     pub far_props: KindCounts,
+    /// The impostors (milestone 11): two triangles a copy.
+    pub impostors: KindCounts,
     /// The sky, the debug lines and the text.
     pub other: KindCounts,
 }
 
 impl DrawCounts {
     pub fn total(&self) -> KindCounts {
-        self.terrain + self.objects + self.props + self.far_props + self.other
+        self.terrain + self.objects + self.props + self.far_props + self.impostors + self.other
     }
 }
 
@@ -378,6 +381,12 @@ pub struct Renderer {
     mesh_masked_pipeline: wgpu::RenderPipeline,
     /// The region's far props (milestone 10).
     far: FarPropsGpu,
+    /// The impostors (milestone 11): their pipeline, bind group layout and sampler, and each
+    /// one's bind group by id (`None` once removed).
+    impostor_pipeline: wgpu::RenderPipeline,
+    impostor_layout: wgpu::BindGroupLayout,
+    impostor_sampler: wgpu::Sampler,
+    impostors: Vec<Option<GpuImpostor>>,
     globals_buffer: wgpu::Buffer,
     /// The globals with the normal sampler, and with the mipmaps-off debug sampler.
     globals_bind_group: wgpu::BindGroup,
@@ -500,6 +509,14 @@ impl Renderer {
             &material_layout,
         );
 
+        let impostor_layout = impostor_layout(device);
+        let impostor_pipeline = impostor_pipeline(
+            device,
+            &shader,
+            color_format,
+            &[&globals_layout, &impostor_layout, &far.draw_layout],
+        );
+
         let terrain =
             TerrainRenderer::new(device, color_format, &globals_layout, filtering.anisotropy);
         let registry = Registry::default();
@@ -514,6 +531,10 @@ impl Renderer {
             mesh_faded_pipeline,
             mesh_masked_pipeline,
             far,
+            impostor_pipeline,
+            impostor_layout,
+            impostor_sampler: impostor_sampler(device),
+            impostors: Vec::new(),
             globals_buffer,
             globals_bind_group,
             globals_bind_group_without_mipmaps,
@@ -560,6 +581,36 @@ impl Renderer {
         let removed = self.registry.remove_texture(id);
         if removed {
             self.textures[id.index()] = None;
+        }
+        removed
+    }
+
+    /// Uploads an impostor's atlases and creates its bind group (milestone 11), and gives its id.
+    pub fn add_impostor(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        impostor: &ImpostorData,
+    ) -> ImpostorId {
+        let id = self.registry.push_impostor(impostor);
+        let label = format!("impostor {}", id.index());
+        self.impostors.push(Some(GpuImpostor::upload(
+            device,
+            queue,
+            &label,
+            impostor,
+            &self.impostor_layout,
+            &self.impostor_sampler,
+        )));
+        debug_assert_eq!(self.impostors.len() - 1, id.index());
+        id
+    }
+
+    /// Frees an impostor; `false` if the id names no registered impostor.
+    pub fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        let removed = self.registry.remove_impostor(id);
+        if removed {
+            self.impostors[id.index()] = None;
         }
         removed
     }
@@ -796,6 +847,12 @@ impl Renderer {
                 "far prop draw with an unregistered mesh or material: {draw:?}"
             );
         }
+        for draw in frame.far.impostors {
+            assert!(
+                self.registry.has_impostor(draw.impostor),
+                "impostor draw of an unregistered impostor: {draw:?}"
+            );
+        }
         self.far.prepare(device, queue, &frame.far, origin);
         self.lines.prepare(device, queue, frame.lines, origin);
         self.text.prepare(
@@ -905,6 +962,8 @@ impl Renderer {
             }
             self.draw_far_props(&mut pass, globals, pipeline, &mut counts.far_props);
         }
+        // the impostors last: they are masked (milestone 11)
+        self.draw_impostors(&mut pass, globals, &mut counts.impostors);
 
         // the sky where nothing opaque is: after the meshes and the terrain (it tests their
         // depth), before the lines, which write no depth and would be painted over
@@ -981,6 +1040,40 @@ impl Renderer {
         }
     }
 
+    /// Records the impostors' draws: one quad (6 vertices) per copy, from the far instances.
+    fn draw_impostors(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        globals: &wgpu::BindGroup,
+        counts: &mut KindCounts,
+    ) {
+        let far = &self.far;
+        if far.impostors.iter().all(|draw| draw.instances.is_empty()) {
+            return;
+        }
+        pass.set_pipeline(&self.impostor_pipeline);
+        pass.set_bind_group(0, globals, &[]);
+        pass.set_vertex_buffer(0, far.instances().slice(..));
+        // their uniforms follow the far props' draws'
+        let first = far.draws.len();
+        for (index, draw) in far.impostors.iter().enumerate() {
+            if draw.instances.is_empty() {
+                continue;
+            }
+            let impostor = self.impostors[draw.impostor.index()]
+                .as_ref()
+                .expect("checked in prepare");
+            pass.set_bind_group(1, &impostor.bind_group, &[]);
+            pass.set_bind_group(
+                2,
+                &far.uniform_bind_group,
+                &[(first + index) as u32 * far.stride],
+            );
+            pass.draw(0..6, draw.instances.clone());
+            counts.add(1, 2 * (draw.instances.end - draw.instances.start));
+        }
+    }
+
     /// Call right after the frame's commands were submitted.
     pub fn submitted(&mut self) {
         if let Some(timer) = &mut self.timer {
@@ -1009,6 +1102,52 @@ impl Renderer {
         timer.collect();
         timer.last_frame()
     }
+}
+
+/// The impostors' pipeline (milestone 11): `vs_impostor` over far records alone (no mesh: the
+/// quad's corners come from the vertex index), `fs_impostor` writing its sample mask; no
+/// culling (the quad always faces the camera), depth tested and written like a mesh.
+fn impostor_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    layouts: &[&wgpu::BindGroupLayout; 3],
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("impostor pipeline layout"),
+        bind_group_layouts: &layouts.map(Some),
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("impostor pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_impostor"),
+            buffers: &[Some(FarPropInstance::LAYOUT)],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_impostor"),
+            compilation_options: Default::default(),
+            targets: &[Some(color_format.into())],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: SAMPLE_COUNT,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// What a mesh-like pipeline is made of: the mesh shader's entries, the instances' layout,
@@ -1268,6 +1407,15 @@ impl Registrar for RendererRegistrar<'_> {
 
     fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId {
         self.renderer.add_far_records(self.device, records)
+    }
+
+    fn add_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId {
+        self.renderer
+            .add_impostor(self.device, self.queue, impostor)
+    }
+
+    fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        self.renderer.remove_impostor(id)
     }
 }
 

@@ -18,7 +18,7 @@
 //! work (update, extract, prepare, record and submit), then the GPU is waited for, so the CPU
 //! time never includes a wait for the GPU and each frame's **GPU time** (the main pass's
 //! timestamps) is its own; the median, the 95th percentile and the longest of each. The
-//! triangles and draws by kind (terrain, props, far props, objects, other) and the GPU memory
+//! triangles and draws by kind (terrain, props, far props, impostors, objects, other) and the GPU memory
 //! by kind are the last frame's.
 
 use std::fmt::Write as _;
@@ -328,18 +328,19 @@ impl StressReport {
         let _ = writeln!(out, "\n## Draws / triangles\n");
         let _ = writeln!(
             out,
-            "| view | terrain | props | far props | objects | other | total |"
+            "| view | terrain | props | far props | impostors | objects | other | total |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
         for numbers in &self.views {
             let counts = numbers.counts;
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
                 draws(counts.terrain),
                 draws(counts.props),
                 draws(counts.far_props),
+                draws(counts.impostors),
                 draws(counts.objects),
                 draws(counts.other),
                 draws(counts.total())
@@ -348,16 +349,18 @@ impl StressReport {
         let _ = writeln!(out, "\n## GPU memory (MiB)\n");
         let _ = writeln!(
             out,
-            "| view | textures | terrain layers | of which BC7 | meshes | terrain cells | horizon map | far props | of which prop kinds |"
+            "| view | textures | of which impostor atlases | terrain layers | of which BC7 | meshes | terrain cells | horizon map | far props | of which prop kinds |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|");
         for numbers in &self.views {
             let memory = numbers.memory;
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
-                mib(memory.textures),
+                // the impostors' atlases are textures too (milestone 11)
+                mib(memory.textures + memory.impostors),
+                mib(memory.impostors),
                 mib(memory.terrain_layers),
                 mib(memory.compressed),
                 mib(memory.meshes),
@@ -679,6 +682,10 @@ mod tests {
                 draw_calls: 3,
                 triangles: 900,
             },
+            impostors: KindCounts {
+                draw_calls: 1,
+                triangles: 400,
+            },
             ..DrawCounts::default()
         };
         StressReport {
@@ -709,6 +716,7 @@ mod tests {
                     memory: MemoryUsage {
                         textures: 1 << 20,
                         far_props: 2 << 20,
+                        impostors: 1 << 20,
                         ..MemoryUsage::default()
                     },
                     prop_kinds: 1 << 19,
@@ -735,7 +743,9 @@ mod tests {
     }
 
     /// `[check: stress scene tests]`: the report names the machine and the code, and holds
-    /// every view's times, draws and triangles by kind, memory by kind and position.
+    /// every view's times, draws and triangles by kind, memory by kind and position. Changed
+    /// by design (milestone 11): the impostors are a kind of draw of their own, and their
+    /// atlases are counted in the textures' memory.
     #[test]
     fn the_report_holds_every_field() {
         let text = report().to_markdown();
@@ -748,8 +758,8 @@ mod tests {
             "120 warm-up, 300 measured",
             "| densest spot, nearest zoom | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 | 6.00 |",
             "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a |",
-            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 3 / 900 | 0 / 0 | 0 / 0 | 22 / 46900 |",
-            "| densest spot, nearest zoom | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 | 0.5 |",
+            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 3 / 900 | 1 / 400 | 0 / 0 | 0 / 0 | 23 / 47300 |",
+            "| densest spot, nearest zoom | 2.0 | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 | 0.5 |",
             "| densest spot, nearest zoom | -640.0, 384.0 | 1.0, 2.0, 3.0 | 0.000, 0.000, -1.000 |",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in\n{text}");

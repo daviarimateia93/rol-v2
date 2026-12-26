@@ -25,6 +25,8 @@
 //!   middle of an update. The table is shaped so "zero = evictable" can become an LRU under a
 //!   budget (milestone 20, D13 (a)), keeping a kind a little longer against thrashing at the
 //!   ring's edge.
+//! - **A kind's impostor** (milestone 11) is part of the kind: read with its files, registered
+//!   with its mesh, freed with it.
 //! - **Deduplicated by key, released by id** (D10 (b)): a kind's entry is keyed by its asset
 //!   key (the kind's cooked mesh, `props/<name>.mesh`); `acquire` gives an opaque
 //!   [`PropAssetId`], which the cell keeps and gives back to `release`. Ids are never reused
@@ -39,7 +41,7 @@ use rol_world::PropKind;
 use super::pool::Finished;
 use super::{Loader, PropResult, TextureResult};
 use crate::app::props::{PropKindProducts, PropLoadError, TextureLoadError, material_of};
-use crate::render::{MaterialId, MeshId, Registrar, TextureData, TextureId};
+use crate::render::{ImpostorId, MaterialId, MeshId, Registrar, TextureData, TextureId};
 use crate::scene::props::{PropKindDrawn, PropReach};
 
 /// Prop kinds registered with the renderer per frame at most: a kind is a few hundred KiB.
@@ -107,6 +109,7 @@ struct TextureEntry {
 #[derive(Debug)]
 enum Removal {
     Mesh(MeshId),
+    Impostor(ImpostorId),
     Material(MaterialId),
     Texture(TextureId),
 }
@@ -233,6 +236,9 @@ impl PropAssets {
         }) = self.forget(&key)
         {
             self.removals.push(Removal::Mesh(drawn.mesh));
+            if let Some(impostor) = drawn.impostor {
+                self.removals.push(Removal::Impostor(impostor));
+            }
         }
     }
 
@@ -448,6 +454,7 @@ impl PropAssets {
         for removal in self.removals.drain(..) {
             let removed = match removal {
                 Removal::Mesh(id) => registrar.remove_mesh(id),
+                Removal::Impostor(id) => registrar.remove_impostor(id),
                 Removal::Material(id) => registrar.remove_material(id),
                 Removal::Texture(id) => registrar.remove_texture(id),
             };
@@ -488,11 +495,23 @@ impl PropAssets {
                 .iter()
                 .map(|material| self.register_material(material, registrar))
                 .collect();
+            let kind = &self.kinds[usize::from(self.entries[&key].kind)];
+            if kind.impostor_distance.is_some() && products.impostor.is_none() {
+                log::warn!(
+                    "prop kind {:?} has an impostor distance but no impostor (cook it with \
+                     `cargo xtask cook`): drawn as its mesh at every distance",
+                    kind.name
+                );
+            }
             let drawn = PropKindDrawn {
                 mesh: registrar.add_mesh(&products.mesh),
                 materials: ids,
                 level_errors: products.level_errors.clone(),
                 bounds: products.bounds,
+                impostor: products
+                    .impostor
+                    .as_ref()
+                    .map(|impostor| registrar.add_impostor(impostor)),
             };
             self.entries.get_mut(&key).expect("listed above").state = State::Registered {
                 drawn,
@@ -531,6 +550,7 @@ impl PropAssets {
                     PropReach {
                         near: kind.draw_distance,
                         far: kind.far_distance,
+                        impostor: kind.impostor_distance,
                     },
                 ))
             }

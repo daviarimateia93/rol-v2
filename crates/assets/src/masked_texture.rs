@@ -22,6 +22,30 @@
 
 use rol_cooked::texture::{linear_to_srgb_byte, srgb_byte_to_linear};
 
+/// How an image's color bytes encode their values: sRGB colors, or values used as they are
+/// (milestone 11: an impostor's normal atlas, filled and averaged like a color).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorSpace {
+    Srgb,
+    Linear,
+}
+
+impl ColorSpace {
+    fn to_linear(self, byte: u8) -> f32 {
+        match self {
+            Self::Srgb => srgb_byte_to_linear(byte),
+            Self::Linear => f32::from(byte) / 255.0,
+        }
+    }
+
+    fn to_byte(self, value: f32) -> u8 {
+        match self {
+            Self::Srgb => linear_to_srgb_byte(value),
+            Self::Linear => (value.clamp(0.0, 1.0) * 255.0).round() as u8,
+        }
+    }
+}
+
 /// The texture's alpha as bytes, one per texel.
 fn alphas(rgba: &[u8]) -> impl Iterator<Item = u8> + '_ {
     rgba.as_chunks::<4>().0.iter().map(|texel| texel[3])
@@ -71,6 +95,11 @@ fn neighbors(at: usize, width: usize, height: usize) -> impl Iterator<Item = usi
 /// Each ring is computed from the rings before it only, so the result does not depend on the
 /// order texels are visited: a breadth-first growth, every texel visited once.
 pub fn fill_transparent(rgba: &mut [u8], width: u32, height: u32) {
+    fill_transparent_in(rgba, width, height, ColorSpace::Srgb);
+}
+
+/// [`fill_transparent`] of an image whose color bytes are in `space`.
+pub fn fill_transparent_in(rgba: &mut [u8], width: u32, height: u32, space: ColorSpace) {
     let (width, height) = (width as usize, height as usize);
     let texels = width * height;
     assert_eq!(rgba.len(), texels * 4, "a {width} x {height} RGBA image");
@@ -78,7 +107,7 @@ pub fn fill_transparent(rgba: &mut [u8], width: u32, height: u32) {
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|texel| [0, 1, 2].map(|channel| srgb_byte_to_linear(texel[channel])))
+        .map(|texel| [0, 1, 2].map(|channel| space.to_linear(texel[channel])))
         .collect();
     let mut known: Vec<bool> = alphas(rgba).map(|alpha| alpha > 0).collect();
     let mut ring: Vec<usize> = (0..texels).filter(|&at| known[at]).collect();
@@ -118,7 +147,7 @@ pub fn fill_transparent(rgba: &mut [u8], width: u32, height: u32) {
             linear[at] = color;
             known[at] = true;
             for channel in 0..3 {
-                rgba[at * 4 + channel] = linear_to_srgb_byte(color[channel]);
+                rgba[at * 4 + channel] = space.to_byte(color[channel]);
             }
         }
         ring = next;
@@ -130,19 +159,20 @@ struct LinearLevel {
     width: u32,
     height: u32,
     texels: Vec<[f32; 4]>,
+    space: ColorSpace,
 }
 
 impl LinearLevel {
-    fn from_rgba8(width: u32, height: u32, rgba: &[u8]) -> Self {
+    fn from_rgba8(width: u32, height: u32, rgba: &[u8], space: ColorSpace) -> Self {
         let texels = rgba
             .as_chunks::<4>()
             .0
             .iter()
             .map(|texel| {
                 [
-                    srgb_byte_to_linear(texel[0]),
-                    srgb_byte_to_linear(texel[1]),
-                    srgb_byte_to_linear(texel[2]),
+                    space.to_linear(texel[0]),
+                    space.to_linear(texel[1]),
+                    space.to_linear(texel[2]),
                     f32::from(texel[3]) / 255.0,
                 ]
             })
@@ -151,6 +181,7 @@ impl LinearLevel {
             width,
             height,
             texels,
+            space,
         }
     }
 
@@ -188,6 +219,7 @@ impl LinearLevel {
             width,
             height,
             texels,
+            space: self.space,
         }
     }
 
@@ -200,15 +232,15 @@ impl LinearLevel {
             .sum()
     }
 
-    /// The level as sRGB RGBA8 bytes, its alpha scaled by `scale`.
+    /// The level as RGBA8 bytes in its color space, its alpha scaled by `scale`.
     fn to_rgba8(&self, scale: f32) -> Vec<u8> {
         self.texels
             .iter()
             .flat_map(|texel| {
                 [
-                    linear_to_srgb_byte(texel[0]),
-                    linear_to_srgb_byte(texel[1]),
-                    linear_to_srgb_byte(texel[2]),
+                    self.space.to_byte(texel[0]),
+                    self.space.to_byte(texel[1]),
+                    self.space.to_byte(texel[2]),
                     alpha_byte(texel[3] * scale),
                 ]
             })
@@ -287,12 +319,23 @@ fn coverage_scale(level: &LinearLevel, threshold: u32, target: f32) -> f32 {
 /// averaged from the **unscaled** one above it (colors weighted by alpha), then its alpha
 /// scaled so that its coverage at `cutoff` stays level 0's.
 pub fn masked_levels(width: u32, height: u32, rgba: &[u8], cutoff: f32) -> Vec<Vec<u8>> {
+    masked_levels_in(width, height, rgba, cutoff, ColorSpace::Srgb)
+}
+
+/// [`masked_levels`] of an image whose color bytes are in `space`.
+pub fn masked_levels_in(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    cutoff: f32,
+    space: ColorSpace,
+) -> Vec<Vec<u8>> {
     let mut level0 = rgba.to_vec();
-    fill_transparent(&mut level0, width, height);
+    fill_transparent_in(&mut level0, width, height, space);
     let threshold = threshold_byte(cutoff);
     let target = coverage(&level0, cutoff);
     let mut levels = vec![level0.clone()];
-    let mut level = LinearLevel::from_rgba8(width, height, &level0);
+    let mut level = LinearLevel::from_rgba8(width, height, &level0, space);
     while level.width > 1 || level.height > 1 {
         level = level.half();
         let scale = coverage_scale(&level, threshold, target);

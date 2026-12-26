@@ -1,6 +1,7 @@
 //! The region's far props on the GPU (milestone 10, D10 (a), D15 (b), D16 (b)): every prop of
-//! the kinds drawn far away, as **compact records uploaded once** ([`FarPropInstance`], 28
-//! bytes: the cell's corner, the prop's position in it, its rotation and scale), placed by the
+//! the kinds drawn far away, as **compact records uploaded once** ([`FarPropInstance`], 32
+//! bytes since milestone 11: the cell's corner, the prop's position in it, its rotation and
+//! scale, and its fade), placed by the
 //! vertex shader (`vs_far` in mesh.wgsl) instead of a 64-byte matrix built on the CPU every
 //! frame. Each frame the layers above say which slices of the records to draw ([`FarFrame`]):
 //! the visible cells' slices are **copied on the GPU** (`copy_buffer_to_buffer`) into ranges
@@ -10,6 +11,14 @@
 //! Each draw has a small uniform at a dynamic offset: the kind's bounding sphere, the render
 //! origin, where the fade begins and ends, and the debug tint.
 //!
+//! Since milestone 11 the same records draw **impostors** (`super::impostor`, D7 (1)): a kind
+//! with an impostor is drawn from its records as one quad per copy, near and far alike. The
+//! record's **fade** is then either the cross-fade's amount the CPU wrote (a tree between the
+//! mesh and the impostor: the impostor takes the complement of the mesh's samples), or
+//! [`FADE_ON_GPU`] (every record uploaded once: the shader computes the far fade from its own
+//! distance, as milestone 10's far props do; such a record is never in a cross-fade's band,
+//! which lies inside the loaded cells).
+//!
 //! Nothing here knows about cells or props: plain records, ranges and draws.
 
 use std::ops::Range;
@@ -18,11 +27,17 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
+use super::impostor::ImpostorDraw;
 use super::{MaterialId, MeshId};
+
+/// A record's fade meaning "computed on the GPU from its own distance" (milestone 11): what
+/// every record uploaded once carries.
+pub const FADE_ON_GPU: f32 = -1.0;
 
 /// One far prop as the GPU reads it (Rust twin of `FarInstanceInput` in mesh.wgsl): its cell's
 /// corner (x, z, whole meters, so the vertex shader subtracts the render origin exactly), its
-/// position relative to the corner, its rotation about +y (radians) and its scale.
+/// position relative to the corner, its rotation about +y (radians), its scale, and its fade
+/// (milestone 11: a cross-fade's amount written by the CPU, or [`FADE_ON_GPU`]).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct FarPropInstance {
@@ -30,29 +45,42 @@ pub struct FarPropInstance {
     pub position: [f32; 3],
     pub yaw: f32,
     pub scale: f32,
+    pub fade: f32,
 }
 
 impl FarPropInstance {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        3 => Float32x2, 4 => Float32x3, 5 => Float32, 6 => Float32
+    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        3 => Float32x2, 4 => Float32x3, 5 => Float32, 6 => Float32, 7 => Float32
     ];
 
-    /// The record buffer's layout: a new instance every 28 bytes (a multiple of 4, as a
-    /// vertex buffer's stride must be). Locations 3 to 6, after the vertex's 0 to 2.
+    /// The record buffer's layout: a new instance every 32 bytes (a multiple of 4, as a
+    /// vertex buffer's stride must be). Locations 3 to 7, after the vertex's 0 to 2.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: size_of::<FarPropInstance>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &Self::ATTRIBUTES,
     };
 
-    /// A prop at `position` relative to the cell whose corner is `corner`.
+    /// A prop at `position` relative to the cell whose corner is `corner`, its fade computed
+    /// on the GPU.
     pub fn new(corner: Vec2, position: [f32; 3], yaw: f32, scale: f32) -> Self {
         Self {
             corner: corner.to_array(),
             position,
             yaw,
             scale,
+            fade: FADE_ON_GPU,
         }
+    }
+
+    /// The same prop with the fade the CPU computed (a cross-fade's amount, 0 to 1).
+    pub fn with_fade(self, fade: f32) -> Self {
+        Self { fade, ..self }
+    }
+
+    /// Whether the CPU wrote its fade (a copy in or past a cross-fade, drawn as an impostor).
+    pub fn has_fade(&self) -> bool {
+        self.fade >= 0.0
     }
 }
 
@@ -130,6 +158,8 @@ pub struct FarFrame<'a> {
     /// How many instances the frame's ranges hold in all.
     pub instance_count: u32,
     pub draws: &'a [FarDraw],
+    /// The impostors drawn from the same instances (milestone 11).
+    pub impostors: &'a [ImpostorDraw],
 }
 
 /// The share of each pixel a copy covers at `distance` meters from the eye (CPU twin of
@@ -148,7 +178,8 @@ pub(super) struct FarPropsGpu {
     pub faded: wgpu::RenderPipeline,
     /// For masked materials (milestone 11).
     pub masked: wgpu::RenderPipeline,
-    draw_layout: wgpu::BindGroupLayout,
+    /// Group 2 of the far props' and the impostors' pipelines: a draw's uniform.
+    pub draw_layout: wgpu::BindGroupLayout,
     /// By id.
     records: Vec<wgpu::Buffer>,
     /// The frame's instances: the copied slices and the written records, by range.
@@ -159,6 +190,8 @@ pub(super) struct FarPropsGpu {
     pub stride: u32,
     copies: Vec<FarCopy>,
     pub draws: Vec<FarDraw>,
+    /// The impostors' draws (milestone 11): their uniforms follow the draws'.
+    pub impostors: Vec<ImpostorDraw>,
     /// The draws' uniforms as bytes, rebuilt every frame in the same memory.
     uniform_bytes: Vec<u8>,
 }
@@ -249,6 +282,7 @@ impl FarPropsGpu {
             stride,
             copies: Vec::new(),
             draws: Vec::new(),
+            impostors: Vec::new(),
             uniform_bytes: Vec::new(),
         }
     }
@@ -294,21 +328,32 @@ impl FarPropsGpu {
                 );
             }
         }
-        let draws = frame.draws.len() as u64;
+        let draws = (frame.draws.len() + frame.impostors.len()) as u64;
         if draws * u64::from(self.stride) > self.uniforms.size() {
             self.uniforms = uniform_buffer(device, draws, self.stride);
             self.uniform_bind_group = uniform_bind_group(device, &self.draw_layout, &self.uniforms);
         }
-        if !frame.draws.is_empty() {
+        if draws > 0 {
             let bytes = &mut self.uniform_bytes;
             bytes.clear();
-            bytes.resize(frame.draws.len() * self.stride as usize, 0);
-            for (index, draw) in frame.draws.iter().enumerate() {
+            bytes.resize(draws as usize * self.stride as usize, 0);
+            // the far props' draws, then the impostors'
+            let shared = frame
+                .draws
+                .iter()
+                .map(|draw| (draw.sphere, draw.fade, draw.tint))
+                .chain(
+                    frame
+                        .impostors
+                        .iter()
+                        .map(|draw| (draw.sphere, draw.fade, draw.tint)),
+                );
+            for (index, (sphere, fade, tint)) in shared.enumerate() {
                 let uniform = FarDrawUniform {
-                    sphere: draw.sphere.to_array(),
+                    sphere: sphere.to_array(),
                     origin: origin.extend(0.0).to_array(),
-                    fade: [draw.fade.x, draw.fade.y, 0.0, 0.0],
-                    tint: draw.tint.to_array(),
+                    fade: [fade.x, fade.y, 0.0, 0.0],
+                    tint: tint.to_array(),
                 };
                 let at = index * self.stride as usize;
                 bytes[at..at + size_of::<FarDrawUniform>()]
@@ -320,6 +365,8 @@ impl FarPropsGpu {
         self.copies.extend_from_slice(frame.copies);
         self.draws.clear();
         self.draws.extend_from_slice(frame.draws);
+        self.impostors.clear();
+        self.impostors.extend_from_slice(frame.impostors);
     }
 
     /// Records the frame's copies of the visible slices (before the main pass).
@@ -367,7 +414,15 @@ mod tests {
             .copied()
             .collect();
         assert_vertex_inputs_match("mesh.wgsl", MESH_SHADER, "vs_far", &far);
-        assert_eq!(size_of::<FarPropInstance>(), 28);
+        // changed by design (milestone 11): the record carries its fade, 28 to 32 bytes
+        assert_eq!(size_of::<FarPropInstance>(), 32);
+        // the impostors read the same records, without a mesh's vertex
+        assert_vertex_inputs_match(
+            "mesh.wgsl",
+            MESH_SHADER,
+            "vs_impostor",
+            FarPropInstance::LAYOUT.attributes,
+        );
         assert_layout_matches(
             "mesh.wgsl",
             MESH_SHADER,

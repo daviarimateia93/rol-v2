@@ -48,6 +48,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    match rol_assets::impostor::cook_impostors(&root, force) {
+        Ok((kinds, baked)) => log::info!(
+            "impostors up to date in {}: {} kind(s), {baked} baked",
+            root.display(),
+            kinds.len()
+        ),
+        Err(error) => {
+            log::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    }
     match rol_assets::cook::cook_region(
         &root,
         rol_cooked::keys::REGION,

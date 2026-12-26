@@ -20,6 +20,7 @@ pub fn wgpu_format(format: TextureFormat) -> wgpu::TextureFormat {
         TextureFormat::R32Float => wgpu::TextureFormat::R32Float,
         TextureFormat::Rg8Snorm => wgpu::TextureFormat::Rg8Snorm,
         TextureFormat::Bc7Srgb => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+        TextureFormat::Bc7Linear => wgpu::TextureFormat::Bc7RgbaUnorm,
     }
 }
 
@@ -60,6 +61,24 @@ impl GpuTexture {
         label: &str,
         data: &TextureData,
     ) -> Self {
+        let (texture, view) = upload_texture(device, queue, label, data, data.levels.len() as u32);
+        Self {
+            _texture: texture,
+            view,
+        }
+    }
+}
+
+/// Uploads every level of `data` and gives the texture and a view of its first `view_levels`
+/// levels (milestone 11: an impostor's atlas is sampled down to its mip limit only).
+pub fn upload_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    data: &TextureData,
+    view_levels: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -91,11 +110,11 @@ impl GpuTexture {
                 extent,
             );
         }
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self {
-            _texture: texture,
-            view,
-        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            mip_level_count: Some(view_levels.clamp(1, data.levels.len() as u32)),
+            ..Default::default()
+        });
+        (texture, view)
     }
 }
 

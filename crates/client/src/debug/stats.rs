@@ -105,13 +105,16 @@ pub struct PropOverlay {
 }
 
 /// The far props a frame drew (milestone 10): how many, from how many cells, how many the
-/// culling left out, and their records' memory.
+/// culling left out, and their records' memory; since milestone 11 the impostors drawn (the
+/// near path's ones too) and their atlases' memory.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FarOverlay {
     pub drawn: u32,
     pub cells: u32,
     pub culled: u32,
     pub bytes: u64,
+    pub impostors: u32,
+    pub impostor_bytes: u64,
 }
 
 /// Everything the overlay shows about one frame.
@@ -291,11 +294,13 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
     if let Some(far) = report.far {
         let _ = writeln!(
             out,
-            "far props: {} drawn from {} cells, {} culled; {:.1} MiB",
+            "far: {} from {} cells, {} culled; impostors {}; {:.1} + {:.1} MiB",
             far.drawn,
             far.cells,
             far.culled,
-            mib(far.bytes)
+            far.impostors,
+            mib(far.bytes),
+            mib(far.impostor_bytes)
         );
     }
     let _ = write!(out, "{context}; Café naïve: Latin-1 accents");
@@ -384,7 +389,9 @@ mod tests {
     }
 
     /// `[check: tint and overlay text tests]` (milestone 10): the far props drawn, the cells
-    /// they came from, those culled and their records' memory.
+    /// they came from, those culled and their records' memory. Changed by design (milestone
+    /// 11): the line is shorter to make room for the impostors drawn and their atlases'
+    /// memory (records + atlases).
     #[test]
     fn overlay_shows_the_far_props() {
         let mut out = String::new();
@@ -394,17 +401,19 @@ mod tests {
                 cells: 312,
                 culled: 4_100,
                 bytes: 5 << 19,
+                impostors: 21_000,
+                impostor_bytes: 7 << 17,
             }),
             ..FrameReport::default()
         };
         write_overlay(&mut out, &report, "character");
         assert!(
-            out.contains("far props: 23456 drawn from 312 cells, 4100 culled; 2.5 MiB"),
+            out.contains("far: 23456 from 312 cells, 4100 culled; impostors 21000; 2.5 + 0.9 MiB"),
             "{out}"
         );
         assert!(out.lines().all(|line| line.chars().count() <= 71), "{out}");
         write_overlay(&mut out, &FrameReport::default(), "character");
-        assert!(!out.contains("far props"), "{out}");
+        assert!(!out.contains("far:"), "{out}");
     }
 
     /// Milestone 5: the ground point under the cursor, or "none" when there is no hit.

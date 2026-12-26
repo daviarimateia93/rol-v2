@@ -189,6 +189,10 @@ struct Seen {
     far_props: u32,
     far_triangles: u32,
     far_draws: usize,
+    /// The impostors drawn (milestone 11), their triangles (two a copy) and draws.
+    impostors: u32,
+    impostor_triangles: u32,
+    impostor_draws: usize,
 }
 
 /// The props of the ring around `center` as the game streams them (the real loader threads,
@@ -245,7 +249,7 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
     };
     // as the session selects them
     let mut selection = PropSelection::default();
-    let (stats, far_stats) = selection.select(&streamer, &far_kinds, &view, false, &mut batch);
+    let (stats, far_stats) = selection.select(&streamer, &far_kinds, &view, false, &mut batch, &[]);
     batch.finish();
     // each mesh's parts, to count the triangles the draws draw
     let parts: BTreeMap<crate::render::MeshId, Vec<std::ops::Range<u32>>> = (0..names.len() as u16)
@@ -283,6 +287,13 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
             .map(|draw| triangles_of(draw.mesh, draw.part, &draw.instances))
             .sum(),
         far_draws: frame.draws.len(),
+        impostors: far_stats.impostors,
+        impostor_triangles: frame
+            .impostors
+            .iter()
+            .map(|draw| 2 * (draw.instances.end - draw.instances.start))
+            .sum(),
+        impostor_draws: frame.impostors.len(),
     }
 }
 
@@ -290,15 +301,22 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
 /// props of the loaded cells may draw in one view.
 const PROP_TRIANGLE_BUDGET: u32 = 300_000;
 const PROP_DRAW_BUDGET: usize = 50;
-/// The far props' budgets (milestone 10): the triangles and draw calls the far props may draw
-/// in one view. Measured: the summit draws the most, 7 787 far props in 482 532 triangles
-/// and 10 draws (one per kind, level and submesh, not one per cell); the overview 3 513 in
-/// 234 692 and 8. Milestone 11's impostors bring the trees' share down.
-const FAR_TRIANGLE_BUDGET: u32 = 600_000;
+/// The far props' budgets (milestone 10): the triangles and draw calls the far props drawn as
+/// meshes may draw in one view. Measured in milestone 10: the summit drew the most, 7 787 far
+/// props in 482 532 triangles and 10 draws. Changed by design (milestone 11): the far trees
+/// are impostors, so only rocks are far meshes: the summit draws 55 056 triangles in 2 draws,
+/// the overview 56 496 in 2.
+const FAR_TRIANGLE_BUDGET: u32 = 100_000;
 const FAR_DRAW_BUDGET: usize = 20;
+/// The impostors' budgets (milestone 11): two triangles a copy, one draw per kind with an
+/// impostor. Measured: the summit draws 6 792 impostors (the near path's trees beyond 200 m
+/// and the far trees) in 13 584 triangles and 1 draw.
+const IMPOSTOR_TRIANGLE_BUDGET: u32 = 40_000;
+const IMPOSTOR_DRAW_BUDGET: usize = 2;
 
 /// `[check: prop budget test]`: the props drawn from the spawn's character view stay under
-/// the budgets, with every kind loaded; so do the far props (milestone 10). So do they from the overview (515 584 triangles at
+/// the budgets, with every kind loaded; so do the far props (milestone 10) and the impostors
+/// (milestone 11). So do they from the overview (515 584 triangles at
 /// level 0 alone: the levels of detail bring them under) and from every view of the stress
 /// scene (milestone 10: the densest spot at both zooms, the summit), found from the cooked
 /// region as `cargo xtask stress` finds them.
@@ -338,10 +356,20 @@ fn the_props_draw_under_the_budget_in_the_test_and_stress_views() {
                 seen.triangles,
                 seen.draws
             );
-            if seen.far_triangles >= FAR_TRIANGLE_BUDGET || seen.far_draws >= FAR_DRAW_BUDGET {
+            if seen.far_triangles >= FAR_TRIANGLE_BUDGET
+                || seen.far_draws >= FAR_DRAW_BUDGET
+                || seen.impostor_triangles >= IMPOSTOR_TRIANGLE_BUDGET
+                || seen.impostor_draws > IMPOSTOR_DRAW_BUDGET
+            {
                 over.push(format!(
-                    "{name}{which}: {} far props draw {} triangles in {} draws",
-                    seen.far_props, seen.far_triangles, seen.far_draws
+                    "{name}{which}: {} far props draw {} triangles in {} draws; {} impostors \
+                     {} triangles in {} draws",
+                    seen.far_props,
+                    seen.far_triangles,
+                    seen.far_draws,
+                    seen.impostors,
+                    seen.impostor_triangles,
+                    seen.impostor_draws
                 ));
             }
         }

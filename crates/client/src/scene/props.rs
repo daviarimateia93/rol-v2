@@ -26,6 +26,15 @@
 //! for good (the bushes at 150 m, the trees and rocks at their far distance), its last
 //! [`FADE_SHARE`] of distance **fades**: each copy covers a falling share of each pixel's
 //! samples, so it dissolves instead of popping. A hand-over never fades.
+//!
+//! **Impostors** (milestone 11, D7 (a), (ii), (1)): a kind with an impostor is drawn as it from
+//! its **impostor distance** on, near and far alike: the impostor is the kind's last level.
+//! Over the last [`FADE_SHARE`] before that distance the switch **cross-fades**: the mesh is
+//! drawn covering a falling share `f` of each pixel's samples, and the impostor the rest (the
+//! complement of the very same `f`, written into its record: one number for both halves, so
+//! every sample is offered to exactly one). The impostor copies of the loaded cells are far
+//! records handed to the far props' selection with their amount (`FarPropInstance::with_fade`),
+//! one impostor path over records near and far. Still a pure function of the view.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use rol_world::Prop;
@@ -34,7 +43,8 @@ use super::batch::MeshBatchBuilder;
 use crate::render::far_props::fade_amount;
 use crate::render::terrain::{LOD_TINT_AMOUNT, lod_tint};
 use crate::render::{
-    Bounds, DrawKind, FarPropInstance, MaterialId, MeshId, MeshPlacement, transformed_bounds,
+    Bounds, DrawKind, FarPropInstance, ImpostorId, MaterialId, MeshId, MeshPlacement,
+    transformed_bounds,
 };
 
 /// The share of the distance where a kind ends over which its props fade out (milestone 10,
@@ -43,10 +53,13 @@ pub const FADE_SHARE: f32 = 0.1;
 
 /// How far a prop kind's props are drawn (milestone 10): from their cells up to `near`, then
 /// from the region's far props up to `far`; with no far representation they end at `near`.
+/// Since milestone 11, from `impostor` on they are drawn as the kind's impostor (if it has one,
+/// and a far representation, whose records the impostors are drawn from).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PropReach {
     pub near: f32,
     pub far: Option<f32>,
+    pub impostor: Option<f32>,
 }
 
 impl PropReach {
@@ -58,6 +71,13 @@ impl PropReach {
     /// Where its fade begins and ends.
     pub fn fade(&self) -> (f32, f32) {
         (self.end() * (1.0 - FADE_SHARE), self.end())
+    }
+
+    /// Where the cross-fade from the mesh to the impostor begins and ends (milestone 11): the
+    /// last [`FADE_SHARE`] before the impostor distance.
+    pub fn impostor_band(&self) -> Option<(f32, f32)> {
+        self.impostor
+            .map(|distance| (distance * (1.0 - FADE_SHARE), distance))
     }
 }
 
@@ -80,14 +100,15 @@ const THRESHOLD_LINES: f32 = 720.0;
 pub const MAX_PROP_LEVELS: usize = 8;
 
 /// A prop kind ready to draw: its registered mesh (one part per level and submesh, level by
-/// level), one material per submesh, each level's error in meters (level 0's is 0) and the
-/// mesh's bounding box in object space.
+/// level), one material per submesh, each level's error in meters (level 0's is 0), the
+/// mesh's bounding box in object space and its impostor, if it has one (milestone 11).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropKindDrawn {
     pub mesh: MeshId,
     pub materials: Vec<MaterialId>,
     pub level_errors: Vec<f32>,
     pub bounds: Bounds,
+    pub impostor: Option<ImpostorId>,
 }
 
 impl PropKindDrawn {
@@ -181,6 +202,9 @@ pub struct PropStats {
     pub culled: u32,
     /// Props handed over to the far props, beyond their kind's near distance (milestone 10).
     pub handed_over: u32,
+    /// Props drawn as their impostor from here (milestone 11), the cross-fade's band included:
+    /// handed to the far props' selection with their amount.
+    pub impostors: u32,
 }
 
 impl PropStats {
@@ -248,6 +272,38 @@ pub fn select_props<'a>(
                 }
                 continue;
             }
+            let level = drawn.level_at(distance, view.pixels_per_meter);
+            let tint = if tint {
+                lod_tint(level as f32).extend(LOD_TINT_AMOUNT)
+            } else {
+                Vec4::ZERO
+            };
+            // from the cross-fade's band on, the impostor (milestone 11): its record carries the
+            // mesh's share `f`, and takes the complement of it
+            if let Some((start, end)) = reach.impostor_band()
+                && drawn.impostor.is_some()
+                && reach.far.is_some()
+                && distance >= start
+            {
+                let amount = fade_amount(distance, start, end);
+                if amount > 0.0 {
+                    stats.per_level[(level as usize).min(MAX_PROP_LEVELS - 1)] += 1;
+                    drawn.push_copy(batch, level, model, tint, amount);
+                }
+                stats.impostors += 1;
+                handed_over.push(HandedOver {
+                    kind: prop.kind,
+                    cell: cell.index,
+                    instance: FarPropInstance::new(
+                        cell.corner,
+                        prop.position,
+                        prop.yaw,
+                        prop.scale,
+                    )
+                    .with_fade(amount),
+                });
+                continue;
+            }
             // where the kind ends for good, it fades; a hand-over to the far props never does
             let fade = if reach.far.is_none() {
                 let (start, end) = reach.fade();
@@ -259,13 +315,7 @@ pub fn select_props<'a>(
                 stats.culled += 1;
                 continue;
             }
-            let level = drawn.level_at(distance, view.pixels_per_meter);
             stats.per_level[(level as usize).min(MAX_PROP_LEVELS - 1)] += 1;
-            let tint = if tint {
-                lod_tint(level as f32).extend(LOD_TINT_AMOUNT)
-            } else {
-                Vec4::ZERO
-            };
             drawn.push_copy(batch, level, model, tint, fade);
         }
     }
@@ -302,6 +352,7 @@ mod tests {
             materials: vec![MaterialId::from_index(7), MaterialId::from_index(8)],
             level_errors: vec![0.0, 0.02, 0.1],
             bounds: (Vec3::NEG_ONE, Vec3::ONE),
+            impostor: None,
         }
     }
 
@@ -343,7 +394,11 @@ mod tests {
 
     /// A kind reaching `near` meters, from its cells only.
     fn near_only(near: f32) -> PropReach {
-        PropReach { near, far: None }
+        PropReach {
+            near,
+            far: None,
+            impostor: None,
+        }
     }
 
     fn select(cells: &[PropCell], draw_distance: f32) -> (PropStats, MeshBatchBuilder) {
@@ -506,6 +561,7 @@ mod tests {
         let reach = PropReach {
             near: 100.0,
             far: Some(300.0),
+            impostor: None,
         };
         let (stats, batch, handed) = select_reaching(&cells, reach);
         // the sphere's distance: its center 1 m below the eye's height, radius sqrt(3)
@@ -530,7 +586,8 @@ mod tests {
         assert_eq!(
             PropReach {
                 near: 150.0,
-                far: None
+                far: None,
+                impostor: None,
             }
             .fade(),
             (135.0, 150.0)
@@ -572,5 +629,78 @@ mod tests {
                 .iter()
                 .all(|p| p.tint == Vec4::ZERO)
         );
+    }
+
+    /// `[check: prop selection tests]` (milestone 11, D7 (a), (ii), (1)): a kind with an
+    /// impostor from 100 m: nearer than the band (90 m) a prop is its mesh alone; in the band
+    /// its mesh covers a share `f` of each pixel and its impostor record carries the same `f`
+    /// (one number for both halves, a function of the distance only); beyond, its impostor
+    /// alone (the record's share 0, no mesh); the far props' hand-over beyond the near distance
+    /// is unchanged.
+    #[test]
+    fn a_prop_turns_into_its_impostor_through_a_cross_fade() {
+        let mut kind = kind();
+        kind.impostor = Some(ImpostorId::from_index(0));
+        let props: Vec<Prop> = [50.0, 94.0, 120.0, 400.0]
+            .iter()
+            .map(|&z| prop(0.0, -z))
+            .collect();
+        let cells = [cell(Vec2::ZERO, &props)];
+        let reach = PropReach {
+            near: 300.0,
+            far: Some(1000.0),
+            impostor: Some(100.0),
+        };
+        let (frustum, eye) = view();
+        let select = |kind: &PropKindDrawn| {
+            let mut batch = MeshBatchBuilder::default();
+            let mut handed = Vec::new();
+            let stats = select_props(
+                cells.iter().copied(),
+                |_| Some((kind, reach)),
+                &PropView {
+                    frustum: &frustum,
+                    eye,
+                    pixels_per_meter: pixels_per_meter(FRAC_PI_4),
+                },
+                false,
+                &mut batch,
+                &mut handed,
+            );
+            batch.finish();
+            (stats, batch, handed)
+        };
+        let (stats, batch, handed) = select(&kind);
+        assert_eq!(reach.impostor_band(), Some((90.0, 100.0)));
+        // two copies a prop (two submeshes): the one at 50 m whole, the one at 94 m fading
+        let placements = batch.batch().placements;
+        let fades: Vec<f32> = placements.iter().map(|p| p.fade).collect();
+        assert_eq!(fades.len(), 4, "{fades:?}");
+        assert_eq!(&fades[..2], &[1.0, 1.0]);
+        let share = fades[2];
+        assert!(share > 0.0 && share < 1.0, "{share}");
+        // the band's prop and the one beyond as impostor records, the 400 m one handed over
+        assert_eq!(stats.impostors, 2);
+        assert_eq!(stats.handed_over, 1);
+        assert_eq!(handed.len(), 3);
+        let at = |z: f32| {
+            handed
+                .iter()
+                .find(|h| h.instance.position[2] == z)
+                .expect("handed")
+        };
+        assert_eq!(at(-94.0).instance.fade, share, "one number for both halves");
+        assert_eq!(at(-120.0).instance.fade, 0.0, "the impostor alone");
+        assert!(!at(-400.0).instance.has_fade(), "the far props' hand-over");
+        // a pure function of the view
+        let (again, batch_again, handed_again) = select(&kind);
+        assert_eq!(again, stats);
+        assert_eq!(batch_again.batch().placements, placements);
+        assert_eq!(handed_again, handed);
+        // a kind without an impostor ignores the distance
+        kind.impostor = None;
+        let (stats, _, handed) = select(&kind);
+        assert_eq!((stats.impostors, stats.drawn()), (0, 3));
+        assert!(handed.iter().all(|h| !h.instance.has_fade()));
     }
 }

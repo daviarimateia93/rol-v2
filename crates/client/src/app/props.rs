@@ -11,15 +11,20 @@
 //! the frame thread. The bytes come through an [`AssetSource`], the mirror of the cells'
 //! `CellSource`: loose cooked files today, packages later (milestone 25), without touching
 //! the streamer.
+//!
+//! Since milestone 11 a kind may have an **impostor** (`props/<kind>.impostor` and its two
+//! atlases): read with the kind on the loader thread, registered and freed with it. A kind
+//! without the file has none (and is drawn as its mesh at every distance).
 
 use std::fmt;
 use std::path::PathBuf;
 
-use rol_cooked::keys::{cooked_texture_key, prop_mesh_key, resolve};
-use rol_cooked::{CookedMaterial, CookedMesh, CookedTexture};
+use rol_cooked::keys::{cooked_texture_key, prop_impostor_key, prop_mesh_key, resolve};
+use rol_cooked::{CookedImpostor, CookedMaterial, CookedMesh, CookedTexture};
 
 use crate::render::{
-    AlphaMode, Bounds, Material, MeshData, Registrar, TextureData, TextureId, Vertex, bounds_of,
+    AlphaMode, Bounds, ImpostorData, Material, MeshData, Registrar, TextureData, TextureId, Vertex,
+    bounds_of,
 };
 use crate::scene::props::PropKindDrawn;
 
@@ -76,12 +81,14 @@ pub struct PropKindProducts {
     pub materials: Vec<(String, CookedMaterial)>,
     pub level_errors: Vec<f32>,
     pub bounds: Bounds,
+    /// Its impostor, if it has one (milestone 11).
+    pub impostor: Option<ImpostorData>,
 }
 
 impl PropKindProducts {
-    /// The GPU bytes its mesh takes.
+    /// The GPU bytes its mesh and impostor take.
     pub fn gpu_bytes(&self) -> u64 {
-        self.mesh.gpu_bytes()
+        self.mesh.gpu_bytes() + self.impostor.as_ref().map_or(0, ImpostorData::gpu_bytes)
     }
 
     /// Registers it alone, with its own textures, each loaded by `texture` (one per material
@@ -107,6 +114,10 @@ impl PropKindProducts {
                 .collect(),
             level_errors: self.level_errors.clone(),
             bounds: self.bounds,
+            impostor: self
+                .impostor
+                .as_ref()
+                .map(|impostor| registrar.add_impostor(impostor)),
         }
     }
 }
@@ -195,7 +206,57 @@ pub fn load_prop_kind(
         materials,
         level_errors: mesh.levels.iter().map(|level| level.error).collect(),
         bounds,
+        impostor: load_impostor(source, kind)?,
     })
+}
+
+/// Reads kind `kind`'s impostor and its atlases from `source` (milestone 11): `None` if it has
+/// no impostor file; an error naming the file if the file or an atlas is bad.
+fn load_impostor(
+    source: &dyn AssetSource,
+    kind: &str,
+) -> Result<Option<ImpostorData>, PropLoadError> {
+    let key = prop_impostor_key(kind);
+    let Ok(bytes) = source.read(&key) else {
+        return Ok(None);
+    };
+    let error = |key: &str, reason: String| PropLoadError {
+        kind: kind.to_owned(),
+        file: source.file(key),
+        reason,
+    };
+    let impostor =
+        CookedImpostor::decode(&bytes).map_err(|reason| error(&key, reason.to_string()))?;
+    let atlas = |key: &str| {
+        load_prop_texture(source, key).map_err(|failed| PropLoadError {
+            kind: kind.to_owned(),
+            file: failed.file,
+            reason: failed.reason,
+        })
+    };
+    let (color, normal) = (atlas(&impostor.color)?, atlas(&impostor.normal)?);
+    let side = impostor.atlas_side();
+    for (name, texture) in [("color", &color), ("normal", &normal)] {
+        if (texture.width, texture.height) != (side, side) {
+            return Err(error(
+                &key,
+                format!(
+                    "its {name} atlas is {} x {}, its layout needs {side} x {side}",
+                    texture.width, texture.height
+                ),
+            ));
+        }
+    }
+    Ok(Some(ImpostorData {
+        color,
+        normal,
+        frames: impostor.frames,
+        frame_size: impostor.frame_size,
+        margin: impostor.margin,
+        mip_limit: impostor.mip_limit,
+        center: impostor.center.into(),
+        radius: impostor.radius,
+    }))
 }
 
 /// A cooked mesh as the renderer's mesh: the same vertices and indices, and its parts level
@@ -226,13 +287,19 @@ pub(crate) mod tests {
     use crate::app::assets::cooked_root;
     use crate::render::Registry;
 
-    /// The cooked test props, cooked by the cooker once per test process.
+    /// The cooked test props and their impostors, cooked by the cooker once per test process.
     pub fn cooked_props() -> &'static [String] {
         static KINDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         KINDS.get_or_init(|| {
-            rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &cooked_root(), false)
-                .expect("the props cook")
-                .0
+            // the textures first: the impostors are baked from them (milestone 11)
+            crate::app::cooked::tests::cooked_textures();
+            let kinds =
+                rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &cooked_root(), false)
+                    .expect("the props cook")
+                    .0;
+            rol_assets::impostor::cook_impostors(&cooked_root(), false)
+                .expect("the impostors bake");
+            kinds
         })
     }
 
@@ -251,6 +318,20 @@ pub(crate) mod tests {
         crate::app::cooked::tests::cooked_textures();
         let products = load_prop_kind(&cooked_files(), "tree").expect("loads");
         assert_eq!(products.materials.len(), 2);
+        // milestone 11: the tree's impostor loads with it, its atlases of its layout; the rock
+        // has none
+        let impostor = products
+            .impostor
+            .as_ref()
+            .expect("the tree has an impostor");
+        assert_eq!((impostor.color.width, impostor.frames), (512, 8));
+        assert_eq!(
+            impostor.normal.format,
+            crate::render::texture::TextureFormat::Bc7Linear
+        );
+        assert_eq!(impostor.sampled_levels(), impostor.mip_limit + 1);
+        let rock = load_prop_kind(&cooked_files(), "rock").expect("loads");
+        assert!(rock.impostor.is_none());
         assert_eq!(products.mesh.check(), Ok(()));
         assert_eq!(products.mesh.parts.len(), products.level_errors.len() * 2);
         assert!(products.bounds.1.y > 4.5);
@@ -278,6 +359,15 @@ pub(crate) mod tests {
             ["textures/prop-bark.png", "textures/prop-foliage.png"]
         );
         assert_eq!(drawn.materials.len(), 2);
+        let impostor = drawn.impostor.expect("registered with the kind");
+        assert!(registry.has_impostor(impostor));
+        assert_eq!(
+            registry.memory().impostors,
+            products
+                .impostor
+                .as_ref()
+                .map_or(0, ImpostorData::gpu_bytes)
+        );
         let leaves = registry.material(drawn.materials[1]).expect("registered");
         assert_eq!(leaves.tint, glam::Vec3::ONE);
         assert!(leaves.base_color.is_some());
