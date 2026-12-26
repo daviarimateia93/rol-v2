@@ -22,7 +22,7 @@ use super::cook::{CookError, write_atomically};
 use super::import::{ImportedImage, ImportedMesh, import_glb};
 use super::simplify::{PROP_SETTINGS, lod_chain};
 use super::stable_hash::StableHasher;
-use super::texture_cook::{cook_color_texture, texture_stamp};
+use super::texture_cook::{TextureUse, cook_color_texture, texture_stamp};
 
 /// The props cooker's version: part of every cooked prop's stamp. Raise it whenever what it
 /// writes for the same source changes (2: the levels of detail, `super::simplify`; 3: the
@@ -242,7 +242,7 @@ pub fn cook_props(
             }
         }
         for (key, png) in &embedded {
-            let cooked = cook_color_texture(png, texture_stamp(png))
+            let cooked = cook_color_texture(png, texture_stamp(png, TextureUse::Opaque))
                 .map_err(|e| error("embedded texture", key, Some(&source_path), e.to_string()))?;
             let cooked_key = cooked_texture_key(key);
             let path = resolve(cooked_root, &cooked_key)

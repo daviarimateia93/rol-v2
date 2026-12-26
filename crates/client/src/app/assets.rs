@@ -175,6 +175,7 @@ pub fn register_materials(
                 base_color: description.texture.map(|key| textures[key]),
                 tint: description.tint,
                 uv_scale: description.uv_scale,
+                alpha: description.alpha,
             });
             // the scene names materials by table index before registering them
             assert_eq!(
@@ -244,7 +245,7 @@ mod tests {
     use glam::{Vec2, Vec3};
 
     use super::*;
-    use crate::render::Registry;
+    use crate::render::{AlphaMode, Registry};
     use crate::scene::Scene;
 
     /// A directory of its own for one test, emptied first.
@@ -318,6 +319,7 @@ mod tests {
             texture,
             tint: Vec3::ONE,
             uv_scale: Vec2::ONE,
+            alpha: AlphaMode::Opaque,
         }
     }
 
@@ -339,14 +341,16 @@ mod tests {
             .collect();
         assert_eq!(ids, expected);
         assert_eq!(registry.material_count(), scene.materials.len());
-        // changed by design (milestone 5): the slab's ground texture left the table
-        assert_eq!(loaded.len(), 2, "{loaded:?}");
+        // changed by design (milestone 5): the slab's ground texture left the table; changed
+        // by design (milestone 11): the leaf card's texture joined it
+        assert_eq!(loaded.len(), 3, "{loaded:?}");
 
         // and each material keeps its description
         for (index, material) in scene.materials.iter().enumerate() {
             let registered = registry.material(ids[index]).expect("registered");
             assert_eq!(registered.tint, material.tint);
             assert_eq!(registered.uv_scale, material.uv_scale);
+            assert_eq!(registered.alpha, material.alpha);
             assert_eq!(registered.base_color.is_some(), material.texture.is_some());
         }
     }

@@ -168,6 +168,7 @@ pub(crate) mod tests {
             rol_assets::texture_cook::cook_textures(
                 &rol_assets::asset_root(),
                 &cooked_root(),
+                &rol_assets::texture_cook::texture_uses(),
                 false,
             )
             .expect("the textures cook")

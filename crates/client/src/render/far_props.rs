@@ -142,22 +142,12 @@ pub fn fade_amount(distance: f32, start: f32, end: f32) -> f32 {
     ((end - distance) / (end - start)).clamp(0.0, 1.0)
 }
 
-/// The samples of a pixel a surface covering `amount` of it writes (CPU twin of `fade_mask`
-/// in mesh.wgsl): 16 levels over a 2 x 2 block of pixels with 4 samples each.
-#[cfg(test)]
-pub fn fade_mask(amount: f32, pixel: (u32, u32)) -> u32 {
-    let level = (amount.clamp(0.0, 1.0) * 16.0).round() as u32;
-    let cell = (pixel.0 & 1) + 2 * (pixel.1 & 1);
-    let order = (0x1320 >> (4 * cell)) & 15;
-    (0..4)
-        .filter(|sample| sample * 4 + order < level)
-        .fold(0, |mask, sample| mask | 1 << sample)
-}
-
 /// The far props' GPU side: the records registered, the frame's instances and draws.
 pub(super) struct FarPropsGpu {
     pub opaque: wgpu::RenderPipeline,
     pub faded: wgpu::RenderPipeline,
+    /// For masked materials (milestone 11).
+    pub masked: wgpu::RenderPipeline,
     draw_layout: wgpu::BindGroupLayout,
     /// By id.
     records: Vec<wgpu::Buffer>,
@@ -250,6 +240,7 @@ impl FarPropsGpu {
         Self {
             opaque: pipeline(&layout, "fs_main"),
             faded: pipeline(&layout, "fs_faded"),
+            masked: pipeline(&layout, "fs_masked"),
             uniform_bind_group: uniform_bind_group(device, &draw_layout, &uniforms),
             draw_layout,
             records: Vec::new(),
@@ -360,6 +351,7 @@ mod tests {
 
     use super::*;
     use crate::render::Vertex;
+    use crate::render::coverage::fade_mask;
     use crate::render::mesh::MeshInstanceGpu;
     use crate::render::renderer::{MESH_SHADER, assert_layout_matches, assert_vertex_inputs_match};
 

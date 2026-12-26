@@ -7,8 +7,13 @@
 //! server entities live. No GPU types here: the scene hands plain render data
 //! ([`MeshInstance`], and the terrain's nodes chosen by [`lod`]) to the renderer.
 //!
-//! Its shapes are a **mesh table**, like the material table: the cube (mesh 0) and the
-//! character's capsule (mesh 1), registered by the application layer in that order.
+//! Its shapes are a **mesh table**, like the material table: the cube (mesh 0), the
+//! character's capsule (mesh 1) and the leaf card (mesh 2, milestone 11), registered by the
+//! application layer in that order.
+//!
+//! The **leaf card** (milestone 11, build step 1) stands near the cubes, facing the main view:
+//! one quad textured with the leaf texture, its material **masked** (the texture's alpha cuts
+//! it at a cutoff), so it shows leaves with the ground behind them.
 //!
 //! What each object looks like is a row of the scene's **material table**: a
 //! texture named by its asset key, a tint and a UV scale. An object names its
@@ -37,7 +42,8 @@ pub use terrain::{CellShown, TerrainDescription};
 
 use crate::debug::DebugLines;
 use crate::render::{
-    Bounds, Fog, Lighting, MaterialId, MeshData, MeshId, MeshInstance, Sky, transformed_bounds,
+    AlphaMode, Bounds, Fog, Lighting, MaterialId, MeshData, MeshId, MeshInstance, Sky,
+    transformed_bounds,
 };
 
 // Indices into `Scene::objects`, and into `Scene::materials` (one material each). The
@@ -49,11 +55,15 @@ pub const FAR_CUBE: usize = 3;
 const OBJECT_COUNT: usize = 4;
 /// The character's material: the row after the objects'.
 pub const CHARACTER_MATERIAL: usize = OBJECT_COUNT;
+/// The leaf card's material (milestone 11): the row after the character's.
+pub const LEAF_CARD_MATERIAL: usize = CHARACTER_MATERIAL + 1;
 
 /// The mesh table's rows: the 2 m cube every test object is made of, and the character's
 /// capsule.
 pub const CUBE_MESH: MeshId = MeshId::from_index(0);
 pub const CAPSULE_MESH: MeshId = MeshId::from_index(1);
+/// The leaf card's quad (milestone 11).
+pub const CARD_MESH: MeshId = MeshId::from_index(2);
 
 // Texture asset keys: logical names, resolved to files by the application layer.
 /// Milestone 4's ground texture: the terrain's first layer, named by the region's manifest
@@ -62,6 +72,18 @@ pub const CAPSULE_MESH: MeshId = MeshId::from_index(1);
 pub const GROUND_TEXTURE: &str = "textures/ground.png";
 pub const TEST_TEXTURE: &str = "textures/test-quadrants.png";
 pub const TILES_TEXTURE: &str = "textures/tiles.png";
+/// The leaf texture (milestone 11): leaves on transparent texels.
+pub const LEAVES_TEXTURE: &str = "textures/leaves.png";
+
+/// Where the leaf card's material cuts the leaf texture (milestone 11): glTF's default. The
+/// cooker cooks the texture for this cutoff (`rol_assets::texture_cook::LEAF_CARD_CUTOFF`, a
+/// test checks they agree).
+pub const LEAF_CARD_CUTOFF: f32 = 0.5;
+/// The leaf card's size (meters, square) and where it stands: on the flat area, its face
+/// turned towards the main view's camera.
+pub const LEAF_CARD_SIZE: f32 = 1.6;
+pub const LEAF_CARD_POSITION: Vec3 = Vec3::new(-1.0, 0.0, 4.5);
+const LEAF_CARD_YAW: f32 = 1.0;
 
 /// The far-origin test object, 8 km from the origin. Neither coordinate is round,
 /// so both carry the rounding of large floats.
@@ -90,6 +112,8 @@ pub struct MaterialDescription {
     pub tint: Vec3,
     /// How many times the texture repeats across a face.
     pub uv_scale: Vec2,
+    /// Whether the texture's alpha cuts the surface (milestone 11).
+    pub alpha: AlphaMode,
 }
 
 impl MaterialDescription {
@@ -98,6 +122,7 @@ impl MaterialDescription {
             texture: None,
             tint,
             uv_scale: Vec2::ONE,
+            alpha: AlphaMode::Opaque,
         }
     }
 
@@ -106,6 +131,17 @@ impl MaterialDescription {
             texture: Some(texture),
             tint,
             uv_scale: Vec2::splat(uv_scale),
+            alpha: AlphaMode::Opaque,
+        }
+    }
+
+    /// A texture cut by its alpha at `cutoff` (milestone 11).
+    const fn masked(texture: &'static str, cutoff: f32) -> Self {
+        Self {
+            texture: Some(texture),
+            tint: Vec3::ONE,
+            uv_scale: Vec2::ONE,
+            alpha: AlphaMode::Mask { cutoff },
         }
     }
 }
@@ -123,6 +159,8 @@ pub struct Scene {
     /// test cubes: the character is not one of them (the debug boxes and the acceptance
     /// tests treat every object as a cube).
     pub objects: Vec<MeshInstance>,
+    /// The leaf card (milestone 11): a masked material on a quad.
+    pub leaf_card: MeshInstance,
     /// The material table: a `MaterialId` is an index into it.
     pub materials: Vec<MaterialDescription>,
     /// The mesh table: a `MeshId` is an index into it.
@@ -172,12 +210,23 @@ impl Default for Scene {
         let ground = placeholder_ground();
         let mut materials = materials.to_vec();
         materials.push(MaterialDescription::flat(CHARACTER_COLOR));
+        materials.push(MaterialDescription::masked(
+            LEAVES_TEXTURE,
+            LEAF_CARD_CUTOFF,
+        ));
         let mut scene = Self {
             objects: objects.to_vec(),
+            leaf_card: MeshInstance {
+                mesh: CARD_MESH,
+                model: Mat4::from_translation(LEAF_CARD_POSITION)
+                    * Mat4::from_rotation_y(LEAF_CARD_YAW),
+                material: material_id(LEAF_CARD_MATERIAL),
+            },
             materials,
             meshes: vec![
                 MeshData::cube(),
                 MeshData::capsule(character::CHARACTER_HEIGHT, character::CHARACTER_RADIUS),
+                MeshData::card(LEAF_CARD_SIZE, LEAF_CARD_SIZE),
             ],
             character: Character::spawn(&ground).expect("the placeholder is under the spawn"),
             ground,
@@ -335,12 +384,13 @@ mod tests {
     }
 
     /// Changed by design (milestone 5): the slab and its material left the table, so two
-    /// materials have textures; the terrain's layers are textures named the same way.
+    /// materials have textures; the terrain's layers are textures named the same way. Changed
+    /// by design (milestone 11): the leaf card's material is a third.
     #[test]
     fn textures_are_named_by_relative_keys_under_textures() {
         let scene = Scene::default();
         let keys: Vec<&str> = scene.materials.iter().filter_map(|m| m.texture).collect();
-        assert_eq!(keys.len(), 2);
+        assert_eq!(keys.len(), 3);
         for key in keys {
             assert!(
                 key.starts_with("textures/") && key.ends_with(".png"),
@@ -377,13 +427,14 @@ mod tests {
         }
     }
 
-    /// Changed by design (milestone 6): the character's flat material is the last row.
+    /// Changed by design (milestone 6): the character's flat material follows the objects'.
     /// The mesh table is the cube then the capsule, every object names a mesh of it, and a
-    /// mesh's bounds are the box of its vertices.
+    /// mesh's bounds are the box of its vertices. Changed by design (milestone 11): the leaf
+    /// card's quad is the third mesh and its masked material the last row.
     #[test]
     fn meshes_are_the_cube_then_the_capsule() {
         let scene = Scene::default();
-        assert_eq!(scene.meshes.len(), 2);
+        assert_eq!(scene.meshes.len(), 3);
         assert_eq!(scene.meshes[CUBE_MESH.index()], MeshData::cube());
         assert!(scene.objects.iter().all(|object| object.mesh == CUBE_MESH));
         for object in &scene.objects {
@@ -400,7 +451,36 @@ mod tests {
             scene.materials[CHARACTER_MATERIAL],
             MaterialDescription::flat(CHARACTER_COLOR)
         );
-        assert_eq!(scene.materials.len(), CHARACTER_MATERIAL + 1);
+        assert_eq!(scene.materials.len(), LEAF_CARD_MATERIAL + 1);
+    }
+
+    /// The leaf card (milestone 11, build step 1): the card mesh with the leaf texture's
+    /// masked material, at the cutoff the cooker cooks the texture for, standing on the flat
+    /// area and facing the main view's camera.
+    #[test]
+    fn the_leaf_card_is_a_masked_quad_facing_the_main_view() {
+        let scene = Scene::default();
+        let card = scene.leaf_card;
+        assert_eq!(card.mesh, CARD_MESH);
+        assert_eq!(scene.meshes[CARD_MESH.index()], MeshData::card(1.6, 1.6));
+        let material = scene.materials[card.material.index()];
+        assert_eq!(material.texture, Some(LEAVES_TEXTURE));
+        assert_eq!(
+            material.alpha,
+            AlphaMode::Mask {
+                cutoff: rol_assets::texture_cook::LEAF_CARD_CUTOFF
+            }
+        );
+        assert_eq!(LEAVES_TEXTURE, rol_assets::textures::LEAVES_TEXTURE);
+        assert!(
+            rol_assets::texture_cook::texture_uses().contains_key(LEAVES_TEXTURE),
+            "the cooker cooks the leaf texture masked"
+        );
+        // facing the main camera: its front (+z turned) points towards the eye
+        let eye = Cameras::default().main.eye();
+        let front = card.model.transform_vector3(Vec3::Z);
+        let to_eye = (eye - LEAF_CARD_POSITION).normalize();
+        assert!(front.dot(to_eye) > 0.6, "{front} {to_eye}");
     }
 
     #[test]

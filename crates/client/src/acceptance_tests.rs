@@ -1,8 +1,8 @@
-//! GPU acceptance tests of milestones 3 to 10 (docs/milestones/03-groundwork-tools.md,
+//! GPU acceptance tests of milestones 3 to 11 (docs/milestones/03-groundwork-tools.md,
 //! docs/milestones/04-textures-materials.md, docs/milestones/05-terrain-one-cell.md,
 //! docs/milestones/06-walking-terrain.md, docs/milestones/07-streaming-cells-rings.md,
 //! docs/milestones/08-terrain-lod-sky-fog.md, docs/milestones/09-asset-cooker-props.md,
-//! docs/milestones/10-cooked-textures-hlod.md).
+//! docs/milestones/10-cooked-textures-hlod.md, docs/milestones/11-alpha-tested-foliage-impostors.md).
 //!
 //! Each test renders the scene offscreen at a fixed frame and size (the same
 //! function as the verification mode), then checks pixels at positions found by
@@ -87,6 +87,7 @@ fn plain(view: ViewMode) -> Setup {
         start: None,
         camera: None,
         far_distance: None,
+        leaf_card: None,
     }
 }
 
@@ -1198,6 +1199,7 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         start: None,
         camera: None,
         far_distance: None,
+        leaf_card: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -3025,4 +3027,269 @@ fn far_tree_in_the_open() -> (FarTree, impl Fn(bool, Option<f32>) -> Setup) {
         ..plain(ViewMode::Main)
     };
     (FarTree { sphere, distance }, setup)
+}
+
+// Milestone 11 (docs/milestones/11-alpha-tested-foliage-impostors.md).
+
+/// Where the foliage tests' leaf card stands: high above the flat area (its center 30 m up),
+/// facing +z, so a camera below it looking up sees only the sky around it, a background that
+/// is blue where the leaves are green.
+const FOLIAGE_CARD_CENTER: Vec3 = Vec3::new(0.0, 30.0, 0.0);
+/// The foliage tests' camera looks up at the card from this pitch.
+const FOLIAGE_PITCH: f32 = -0.45;
+
+/// The leaf card standing with its center at [`FOLIAGE_CARD_CENTER`], facing +z.
+fn foliage_card_model() -> Mat4 {
+    use crate::scene::LEAF_CARD_SIZE;
+    Mat4::from_translation(FOLIAGE_CARD_CENTER - Vec3::Y * (LEAF_CARD_SIZE / 2.0))
+}
+
+/// A capture of the leaf card from `distance` meters in front of and below it, the region's
+/// props left out; with `present: false` the card is buried far under the ground, to give
+/// the background alone.
+fn foliage_capture(distance: f32, present: bool) -> Capture {
+    use crate::scene::OrbitCamera;
+    let model = if present {
+        foliage_card_model()
+    } else {
+        Mat4::from_translation(Vec3::new(0.0, -500.0, 0.0))
+    };
+    capture_setup(Setup {
+        props: false,
+        camera: Some(OrbitCamera {
+            target: FOLIAGE_CARD_CENTER,
+            yaw: 0.0,
+            pitch: FOLIAGE_PITCH,
+            distance,
+            max_distance: 1000.0,
+        }),
+        leaf_card: Some(model),
+        ..plain(ViewMode::Main)
+    })
+}
+
+/// The leaf texture as cooked (level 0 decoded back from BC7), linear RGB and alpha, with
+/// its side: what the card samples up close.
+fn cooked_leaves() -> (u32, Vec<[f32; 4]>) {
+    use crate::scene::LEAVES_TEXTURE;
+    use rol_cooked::keys::{cooked_texture_key, resolve};
+    let path = resolve(&cooked_root(), &cooked_texture_key(LEAVES_TEXTURE)).expect("a key");
+    let bytes = std::fs::read(&path).expect("the leaf texture is cooked");
+    let texture = rol_cooked::texture::CookedTexture::decode(&bytes)
+        .expect("a cooked texture")
+        .layer(0);
+    let side = texture.width;
+    let texels = rol_assets::texture_cook::decompress_bc7(&texture.levels[0], side, side)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| {
+            let color = srgb_color_to_linear([r, g, b]);
+            [color.x, color.y, color.z, f32::from(a) / 255.0]
+        })
+        .collect();
+    (side, texels)
+}
+
+/// The texture at `uv` with bilinear filtering and repeat addressing (the sampler's level 0).
+fn sample_bilinear(side: u32, texels: &[[f32; 4]], uv: Vec2) -> [f32; 4] {
+    let at = uv * side as f32 - 0.5;
+    let (x0, y0) = (at.x.floor(), at.y.floor());
+    let (fx, fy) = (at.x - x0, at.y - y0);
+    let texel = |x: f32, y: f32| {
+        let wrap = |value: f32| (value as i64).rem_euclid(i64::from(side)) as usize;
+        texels[wrap(y) * side as usize + wrap(x)]
+    };
+    let mut result = [0.0; 4];
+    for (channel, value) in result.iter_mut().enumerate() {
+        let top = texel(x0, y0)[channel] * (1.0 - fx) + texel(x0 + 1.0, y0)[channel] * fx;
+        let bottom =
+            texel(x0, y0 + 1.0)[channel] * (1.0 - fx) + texel(x0 + 1.0, y0 + 1.0)[channel] * fx;
+        *value = top * (1.0 - fy) + bottom * fy;
+    }
+    result
+}
+
+/// Where the ray through `pixel` meets the foliage card's plane, as the card's texture
+/// coordinates (inside the card for both in 0..1).
+fn foliage_card_uv(capture: &Capture, pixel: Vec2) -> Vec2 {
+    use crate::scene::LEAF_CARD_SIZE;
+    let viewpoint = capture.camera.viewpoint();
+    let direction = viewpoint.ray_through_pixel(pixel, capture.image_size());
+    let along = (FOLIAGE_CARD_CENTER.z - viewpoint.eye.z) / direction.z;
+    let point = viewpoint.eye + direction * along - FOLIAGE_CARD_CENTER;
+    Vec2::new(
+        point.x / LEAF_CARD_SIZE + 0.5,
+        0.5 - point.y / LEAF_CARD_SIZE,
+    )
+}
+
+/// The pixels whose centers lie on the foliage card, `inset` (in texture coordinates) away
+/// from its edges, not under the debug text.
+fn foliage_card_pixels(capture: &Capture, inset: f32) -> Vec<(u32, u32)> {
+    use crate::scene::LEAF_CARD_SIZE;
+    let half = LEAF_CARD_SIZE / 2.0;
+    let corners: Vec<Vec2> = [(-half, -half), (half, -half), (-half, half), (half, half)]
+        .iter()
+        .map(|&(x, y)| {
+            capture
+                .project(FOLIAGE_CARD_CENTER + Vec3::new(x, y, 0.0))
+                .expect("the card's corners in view")
+        })
+        .collect();
+    let low = corners.iter().fold(Vec2::INFINITY, |a, &b| a.min(b)).ceil();
+    let high = corners
+        .iter()
+        .fold(Vec2::NEG_INFINITY, |a, &b| a.max(b))
+        .floor();
+    let mut pixels = Vec::new();
+    for y in low.y as u32..high.y as u32 {
+        for x in low.x as u32..high.x as u32 {
+            let pixel = center_of(x, y);
+            let uv = foliage_card_uv(capture, pixel);
+            let inside =
+                uv.cmpge(Vec2::splat(inset)).all() && uv.cmple(Vec2::splat(1.0 - inset)).all();
+            if inside && !capture.under_text(pixel) {
+                pixels.push((x, y));
+            }
+        }
+    }
+    pixels
+}
+
+/// `[accept: acceptance_foliage_is_cut_by_its_alpha]` (milestone 11, D1 (a'1)): the leaf card
+/// drawn alone up close, against the sky. Where the texture's alpha is 0 all around a pixel,
+/// the pixel shows the background exactly (the capture without the card); where it is 1 all
+/// around, the leaf's lit color; and of the pixels the cut crosses (alpha at the cutoff
+/// somewhere inside the pixel), at least half show an in-between share of the leaf over the
+/// background, the soft edge MSAA gives a triangle's edge (a plain alpha
+/// test would show all or nothing of each pixel there).
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_foliage_is_cut_by_its_alpha() {
+    const DISTANCE: f32 = 2.6;
+    let (card, bare) = (
+        foliage_capture(DISTANCE, true),
+        foliage_capture(DISTANCE, false),
+    );
+    let (side, texels) = cooked_leaves();
+    let lighting = card.scene.lighting;
+    let (mut clear, mut leaf, mut edge, mut in_between) = (0, 0, 0, 0);
+    let mut wrong = Vec::new();
+    for (x, y) in foliage_card_pixels(&card, 0.01) {
+        let pixel = center_of(x, y);
+        // the texture's alpha at the pixel and its 8 neighbors
+        let alphas: Vec<f32> = (-1..=1)
+            .flat_map(|dy| (-1..=1).map(move |dx| Vec2::new(dx as f32, dy as f32)))
+            .map(|offset| sample_bilinear(side, &texels, foliage_card_uv(&card, pixel + offset))[3])
+            .collect();
+        let [r, g, b, _] = sample_bilinear(side, &texels, foliage_card_uv(&card, pixel));
+        let surface = lit(Vec3::new(r, g, b), Vec3::Z, &lighting);
+        let (found, background) = (card.color(x, y), bare.color(x, y));
+        if alphas.iter().all(|&alpha| alpha <= 0.02) {
+            clear += 1;
+            if found.distance(background) > 0.01 {
+                wrong.push(format!(
+                    "{x}, {y}: transparent, {found} not the background {background}"
+                ));
+            }
+        } else if alphas.iter().all(|&alpha| alpha >= 0.98) {
+            leaf += 1;
+            if found.distance(surface) > 0.05 {
+                wrong.push(format!("{x}, {y}: opaque, {found} not the leaf {surface}"));
+            }
+        } else if surface.distance(background) > 0.2 {
+            // the cut (alpha at the cutoff) crosses the pixel: its corners lie on both sides
+            let corners: Vec<f32> = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
+                .iter()
+                .map(|&(dx, dy)| {
+                    let uv = foliage_card_uv(&card, pixel + Vec2::new(dx, dy));
+                    sample_bilinear(side, &texels, uv)[3]
+                })
+                .collect();
+            let cutoff = crate::scene::LEAF_CARD_CUTOFF;
+            let crossed = corners.iter().any(|&alpha| alpha < cutoff)
+                && corners.iter().any(|&alpha| alpha > cutoff);
+            if !crossed {
+                continue;
+            }
+            edge += 1;
+            // the share of the leaf over the background the pixel shows
+            let share = (found - background).dot(surface - background)
+                / (surface - background).length_squared();
+            if !(-0.15..=1.15).contains(&share) {
+                wrong.push(format!(
+                    "{x}, {y}: on an edge, {found} is no mix of {surface} and {background}"
+                ));
+            }
+            if (0.1..0.9).contains(&share) {
+                in_between += 1;
+            }
+        }
+    }
+    assert!(
+        clear >= 5000 && leaf >= 5000 && edge >= 300,
+        "{clear} transparent, {leaf} opaque, {edge} edge pixels"
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+    assert!(
+        in_between * 2 >= edge,
+        "only {in_between} of {edge} pixels the cut crosses show an in-between share"
+    );
+}
+
+/// How much of the foliage card's projected rectangle shows a leaf: over its pixels, the
+/// share of the leaf over the sky each shows, measured on the blue channel (the sky's is
+/// many times the leaves'), summed and divided by the pixels.
+fn foliage_card_coverage(card: &Capture, bare: &Capture, leaf_blue: f32) -> f32 {
+    let pixels = foliage_card_pixels(card, 0.0);
+    let sum: f32 = pixels
+        .iter()
+        .map(|&(x, y)| {
+            let (found, background) = (card.color(x, y).z, bare.color(x, y).z);
+            (background - found) / (background - leaf_blue)
+        })
+        .sum();
+    sum / pixels.len() as f32
+}
+
+/// `[accept: acceptance_foliage_keeps_its_coverage_far_away]` (milestone 11, scope item 2): the
+/// leaf card against the sky at 2.6 m and at eight times that, where it samples a mip level
+/// 3 levels down: it covers the same share of its rectangle within 4 points, and about the
+/// texture's own coverage: its leaves do not thin out with distance.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_foliage_keeps_its_coverage_far_away() {
+    const NEAR: f32 = 2.6;
+    let (side, texels) = cooked_leaves();
+    let lighting = Scene::default().lighting;
+    // the leaves' lit blue, averaged over their drawn texels
+    let drawn: Vec<&[f32; 4]> = texels.iter().filter(|texel| texel[3] >= 0.5).collect();
+    let leaf_blue = drawn
+        .iter()
+        .map(|&&[r, g, b, _]| lit(Vec3::new(r, g, b), Vec3::Z, &lighting).z)
+        .sum::<f32>()
+        / drawn.len() as f32;
+    let texture_coverage = drawn.len() as f32 / (side * side) as f32;
+    let coverage = |distance: f32| {
+        foliage_card_coverage(
+            &foliage_capture(distance, true),
+            &foliage_capture(distance, false),
+            leaf_blue,
+        )
+    };
+    let (near, far) = (coverage(NEAR), coverage(NEAR * 8.0));
+    assert!(
+        (near - texture_coverage).abs() <= 0.04,
+        "near: {near} covered, the texture {texture_coverage}"
+    );
+    assert!(
+        (far - near).abs() <= 0.04,
+        "far: {far} covered, near {near}: the leaves thin out"
+    );
 }

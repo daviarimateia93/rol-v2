@@ -539,6 +539,7 @@ impl Session {
         for object in &self.scene.objects {
             self.meshes.push_instance(object);
         }
+        self.meshes.push_instance(&self.scene.leaf_card);
         self.meshes.push_instance(&self.scene.character.instance());
         for (kind, model, level, fade) in &self.fixed_props {
             kind.push_copy(&mut self.meshes, *level, *model, Vec4::ZERO, *fade);

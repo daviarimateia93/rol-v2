@@ -80,6 +80,9 @@ pub struct Setup {
     /// Every far kind's far distance instead of its own (milestone 10): the far props' fade
     /// test sees one fade near the camera.
     pub far_distance: Option<f32>,
+    /// Where the leaf card stands instead of its place in the scene (milestone 11): the
+    /// foliage tests look at it alone, near and far.
+    pub leaf_card: Option<Mat4>,
 }
 
 /// A prop of kind `kind` drawn at `model`, at level `level`, covering `fade` of each pixel
@@ -119,6 +122,7 @@ pub fn render_frames(
             start: None,
             camera: None,
             far_distance: None,
+            leaf_card: None,
         },
     )
 }
@@ -176,6 +180,9 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     if let Some(fog) = setup.fog {
         session.scene.fog = fog;
     }
+    if let Some(model) = setup.leaf_card {
+        session.scene.leaf_card.model = model;
+    }
     if let Some(prop) = &setup.prop {
         session.show_prop(&context, prop.kind, prop.model, prop.level, prop.fade)?;
     }
@@ -229,6 +236,7 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         start: None,
         camera: None,
         far_distance: None,
+        leaf_card: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

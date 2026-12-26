@@ -19,7 +19,7 @@ use rol_cooked::keys::{cooked_texture_key, prop_mesh_key, resolve};
 use rol_cooked::{CookedMaterial, CookedMesh, CookedTexture};
 
 use crate::render::{
-    Bounds, Material, MeshData, Registrar, TextureData, TextureId, Vertex, bounds_of,
+    AlphaMode, Bounds, Material, MeshData, Registrar, TextureData, TextureId, Vertex, bounds_of,
 };
 use crate::scene::props::PropKindDrawn;
 
@@ -117,6 +117,7 @@ pub fn material_of(material: &CookedMaterial, texture: Option<TextureId>) -> Mat
         base_color: texture,
         tint: material.tint.into(),
         uv_scale: material.uv_scale.into(),
+        alpha: AlphaMode::Opaque,
     }
 }
 

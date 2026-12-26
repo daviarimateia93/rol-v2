@@ -21,7 +21,12 @@ fn main() -> ExitCode {
         }
     }
     let root = rol_assets::cooked_root();
-    match rol_assets::texture_cook::cook_textures(&rol_assets::asset_root(), &root, force) {
+    match rol_assets::texture_cook::cook_textures(
+        &rol_assets::asset_root(),
+        &root,
+        &rol_assets::texture_cook::texture_uses(),
+        force,
+    ) {
         Ok((textures, cooked)) => log::info!(
             "textures up to date in {}: {} texture(s), {cooked} cooked",
             root.display(),

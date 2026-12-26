@@ -2,7 +2,11 @@
 // many times as it has instances. Since milestone 10 the same fragment stage draws the
 // region's **far props** (`vs_far`: each instance a compact record of a prop, expanded
 // here), and a prop at the end of its distance **fades**: `fs_faded` covers only a share of
-// each pixel's samples (`fade_mask`), so it dissolves instead of popping.
+// each pixel's samples (`fade_mask`), so it dissolves instead of popping. Since milestone 11 a
+// **masked** material (a leaf on a card) is cut by its texture's alpha: `fs_masked` turns
+// the alpha into a share of each pixel's samples too (`alpha_coverage`), combined with the
+// fade (`coverage_mask`). The CPU twins of these masks, and why they are built so, are in
+// src/render/coverage.rs.
 //
 // Bind groups go from what changes least to what changes most when draws are
 // sorted by material:
@@ -26,7 +30,9 @@ struct Material {
     tint: vec4<f32>,
     // how many times the texture repeats across a face, along u and v
     uv_scale: vec2<f32>,
-    unused: vec2<f32>,
+    // where a masked material's alpha cuts it (milestone 11); unread by opaque pipelines
+    alpha_cutoff: f32,
+    unused: f32,
 };
 
 // Color textures are in an sRGB format: sampling returns linear RGB.
@@ -174,6 +180,28 @@ fn fade_mask(amount: f32, pixel: vec2<f32>) -> u32 {
     return mask;
 }
 
+// How much of a pixel a masked surface covers (milestone 11, D1 (a'1)): its alpha at the
+// cutoff covers half, and the edge spreads over about one pixel whatever the distance, since
+// `width` (`fwidth(alpha)`) is how much alpha changes from one pixel to the next. CPU twin:
+// `alpha_coverage`.
+fn alpha_coverage(alpha: f32, cutoff: f32, width: f32) -> f32 {
+    return clamp((alpha - cutoff) / max(width, 1.0 / 4096.0) + 0.5, 0.0, 1.0);
+}
+
+// The samples a masked copy covering `coverage` of a pixel writes while it fades: both masks
+// take their samples in the same order, so their AND is the smaller amount's. CPU twin:
+// `coverage_mask`.
+fn coverage_mask(coverage: f32, fade: f32, pixel: vec2<f32>) -> u32 {
+    return fade_mask(min(coverage, fade), pixel);
+}
+
+// The impostor's half of a cross-fade at `amount` (D7 (ii)): the complement of the mesh's
+// `fade_mask(amount)`, so every sample is offered to exactly one of the two (`fade_mask(1 -
+// amount)` would take the same samples as the mesh's). CPU twin: `cross_fade_masks`.
+fn complement_mask(amount: f32, pixel: vec2<f32>) -> u32 {
+    return ~fade_mask(amount, pixel) & 15u;
+}
+
 // What a fading surface writes: its color, and the samples it covers.
 struct FadedOutput {
     @location(0) color: vec4<f32>,
@@ -183,25 +211,43 @@ struct FadedOutput {
 @fragment
 fn fs_faded(input: VertexOutput) -> FadedOutput {
     var output: FadedOutput;
-    output.color = shade(input);
+    output.color = shade(input, surface_texel(input));
     output.mask = fade_mask(input.fade, input.clip_position.xy);
+    return output;
+}
+
+// A masked material (milestone 11): writes only the samples its alpha covers, and of those
+// only the ones its fade keeps.
+@fragment
+fn fs_masked(input: VertexOutput) -> FadedOutput {
+    let texel = surface_texel(input);
+    // how fast alpha changes between neighboring pixels: the same derivative that picks the
+    // mip level, here making the cut edge about one pixel wide
+    let coverage = alpha_coverage(texel.a, material.alpha_cutoff, fwidth(texel.a));
+    var output: FadedOutput;
+    output.color = shade(input, texel);
+    output.mask = coverage_mask(coverage, input.fade, input.clip_position.xy);
     return output;
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return shade(input);
+    return shade(input, surface_texel(input));
 }
 
-// The lit, fogged color of a mesh's surface.
-fn shade(input: VertexOutput) -> vec4<f32> {
+// The material's texture at the fragment. The GPU picks the mip level from how fast `uv`
+// changes between neighboring pixels: far away (or at a grazing angle) it changes fast, so a
+// smaller level.
+fn surface_texel(input: VertexOutput) -> vec4<f32> {
+    return textureSample(base_color_texture, texture_sampler, input.uv);
+}
+
+// The lit, fogged color of a mesh's surface whose texture shows `texel` there.
+fn shade(input: VertexOutput, texel: vec4<f32>) -> vec4<f32> {
     // interpolating between vertices shortens the vector, so normalize again
     let normal = normalize(input.world_normal);
 
-    // The GPU picks the mip level from how fast `uv` changes between neighboring
-    // pixels: far away (or at a grazing angle) it changes fast, so a smaller level.
-    let surface = textureSample(base_color_texture, texture_sampler, input.uv).rgb
-        * material.tint.rgb;
+    let surface = texel.rgb * material.tint.rgb;
     // the debug tint (`L`: the level of detail), 0 for none
     let base_color = mix(surface, input.tint.rgb, input.tint.w);
 

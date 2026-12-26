@@ -11,11 +11,19 @@
 //!    texels, since the encoder takes whole blocks only;
 //! 4. written as a cooked texture (`rol_cooked::texture::CookedTexture`).
 //!
+//! Since milestone 11 a texture has a **use** ([`TextureUse`]): opaque, as above, or
+//! **masked** at a cutoff (glTF's `MASK`), cooked by `super::masked_texture` (its
+//! transparent texels' color filled, its mipmaps keeping its coverage at the cutoff) and
+//! compressed with BC7's alpha preset. Which textures are masked comes from
+//! [`texture_uses`]: today the main scene's leaf card (milestone 11, build step 1).
+//!
 //! Only what is stale is cooked again: every file is stamped with a stable hash of the
-//! texture cooker's version and the source's bytes. The encoder uses no threads and only
+//! texture cooker's version and the source's bytes, and of its cutoff when masked (an opaque
+//! texture's stamp is milestone 10's, so its cooked file does not change). The encoder uses no threads and only
 //! `+ - * /` and square roots, so the same source gives the same bytes on a machine (cooked
 //! data is a cache, milestone 7, D2 (b)).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use block_compression::{BC7Settings, CompressionVariant, decode, encode};
@@ -23,6 +31,7 @@ use rol_cooked::keys::{TEXTURES, cooked_texture_key, resolve};
 use rol_cooked::texture::{CookedTexture, TextureData, TextureFormat};
 
 use super::cook::{CookError, write_atomically};
+use super::masked_texture::masked_levels;
 use super::png_image::{ImageError, decode_png};
 use super::stable_hash::StableHasher;
 
@@ -36,16 +45,54 @@ fn opaque_settings() -> BC7Settings {
     BC7Settings::opaque_basic()
 }
 
+/// The BC7 preset for masked textures (milestone 11): the alpha channel encoded with the
+/// color, at the same effort as the opaque preset.
+fn masked_settings() -> BC7Settings {
+    BC7Settings::alpha_basic()
+}
+
+/// How a texture is used, which decides how it is cooked (milestone 11).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextureUse {
+    /// A color drawn whole (milestone 10's cooking).
+    Opaque,
+    /// A color whose alpha a material cuts at `cutoff` (0 to 1): its mipmaps keep the share
+    /// of texels at or above it.
+    Masked { cutoff: f32 },
+}
+
+/// Each source texture's use, by key; a texture not named is opaque.
+pub type TextureUses = BTreeMap<String, TextureUse>;
+
+/// The cutoff of the main scene's leaf card (milestone 11, build step 1): glTF's default.
+pub const LEAF_CARD_CUTOFF: f32 = 0.5;
+
+/// The uses of the textures the content draws masked: today the main scene's leaf card,
+/// whose material is set in the client's code (milestone 11, build step 1). The props'
+/// cooked materials add theirs when they carry an alpha mode (D2).
+pub fn texture_uses() -> TextureUses {
+    BTreeMap::from([(
+        super::textures::LEAVES_TEXTURE.to_owned(),
+        TextureUse::Masked {
+            cutoff: LEAF_CARD_CUTOFF,
+        },
+    )])
+}
+
 /// Where a cooked texture's stamp is: after the magic (8 bytes) and the version (4).
 const TEXTURE_STAMP_OFFSET: usize = 12;
 
-/// The stamp of a texture cooked from `source`.
-pub fn texture_stamp(source: &[u8]) -> u64 {
-    StableHasher::new()
+/// The stamp of a texture cooked from `source` for `texture_use`: an opaque texture's is
+/// milestone 10's, a masked one's adds its cutoff, so a changed cutoff cooks it again.
+pub fn texture_stamp(source: &[u8], texture_use: TextureUse) -> u64 {
+    let hasher = StableHasher::new()
         .text("rol-v2 texture")
         .u32(TEXTURE_COOKER_VERSION)
-        .bytes(source)
-        .finish()
+        .bytes(source);
+    match texture_use {
+        TextureUse::Opaque => hasher.finish(),
+        TextureUse::Masked { cutoff } => hasher.text("masked").u32(cutoff.to_bits()).finish(),
+    }
 }
 
 /// `rgba` (`width` x `height` texels, RGBA8) padded to its physical size in BC blocks: the
@@ -159,6 +206,31 @@ pub fn cook_color_texture(png: &[u8], stamp: u64) -> Result<CookedTexture, Textu
     ))
 }
 
+/// A masked texture cooked from a PNG's bytes (milestone 11): its transparent texels' color
+/// filled and its mipmaps keeping its coverage at `cutoff` (`masked_levels`), then
+/// compressed to BC7 with the alpha preset, stamped with `stamp`.
+pub fn cook_masked_texture(
+    png: &[u8],
+    cutoff: f32,
+    stamp: u64,
+) -> Result<CookedTexture, TextureCookError> {
+    let image = decode_png(png).map_err(TextureCookError::Image)?;
+    let (width, height) = (image.width, image.height);
+    if !width.is_multiple_of(4) || !height.is_multiple_of(4) {
+        return Err(TextureCookError::NotMultipleOfBlock { width, height });
+    }
+    // the sides' checks (powers of two, the largest side)
+    TextureData::from_rgba8(width, height, TextureFormat::Rgba8Srgb, image.to_rgba8())
+        .map_err(|error| TextureCookError::Image(error.into()))?;
+    let levels = masked_levels(width, height, &image.to_rgba8(), cutoff);
+    let texture = TextureData::from_levels(width, height, TextureFormat::Rgba8Srgb, levels)
+        .map_err(|error| TextureCookError::Image(error.into()))?;
+    Ok(CookedTexture::from_texture(
+        &to_bc7(&texture, masked_settings()),
+        stamp,
+    ))
+}
+
 /// The keys of the source textures under `assets_root`: every `.png` in `textures/`, sorted.
 pub fn source_textures(assets_root: &Path) -> Result<Vec<String>, CookError> {
     let directory = assets_root.join(TEXTURES);
@@ -188,12 +260,14 @@ fn stamp_of(path: &Path) -> Option<u64> {
     Some(u64::from_le_bytes(stamp.try_into().ok()?))
 }
 
-/// Cooks the texture `source_key` names under `assets_root` into `cooked_root`, if its
-/// cooked file is missing or stale (`force`: always). Returns whether it was cooked.
+/// Cooks the texture `source_key` names under `assets_root` into `cooked_root` for
+/// `texture_use`, if its cooked file is missing or stale (`force`: always). Returns whether
+/// it was cooked.
 pub fn cook_texture(
     assets_root: &Path,
     cooked_root: &Path,
     source_key: &str,
+    texture_use: TextureUse,
     force: bool,
 ) -> Result<bool, CookError> {
     let error = |what: &'static str, key: &str, path: Option<&Path>, reason: String| CookError {
@@ -206,15 +280,18 @@ pub fn cook_texture(
         .map_err(|e| error("texture", source_key, None, e.to_string()))?;
     let source = std::fs::read(&source_path)
         .map_err(|e| error("texture", source_key, Some(&source_path), e.to_string()))?;
-    let stamp = texture_stamp(&source);
+    let stamp = texture_stamp(&source, texture_use);
     let cooked_key = cooked_texture_key(source_key);
     let cooked_path = resolve(cooked_root, &cooked_key)
         .map_err(|e| error("cooked texture", &cooked_key, None, e.to_string()))?;
     if !force && stamp_of(&cooked_path) == Some(stamp) {
         return Ok(false);
     }
-    let cooked = cook_color_texture(&source, stamp)
-        .map_err(|e| error("texture", source_key, Some(&source_path), e.to_string()))?;
+    let cooked = match texture_use {
+        TextureUse::Opaque => cook_color_texture(&source, stamp),
+        TextureUse::Masked { cutoff } => cook_masked_texture(&source, cutoff, stamp),
+    }
+    .map_err(|e| error("texture", source_key, Some(&source_path), e.to_string()))?;
     write_atomically(&cooked_path, &cooked.encode()).map_err(|e| {
         error(
             "cooked texture",
@@ -223,8 +300,12 @@ pub fn cook_texture(
             e.to_string(),
         )
     })?;
+    let masked = match texture_use {
+        TextureUse::Opaque => String::new(),
+        TextureUse::Masked { cutoff } => format!(", masked at {cutoff}"),
+    };
     log::info!(
-        "cooked texture {source_key}: {} x {}, {} levels, {} ({} bytes)",
+        "cooked texture {source_key}: {} x {}, {} levels, {} ({} bytes){masked}",
         cooked.width,
         cooked.height,
         cooked.levels.len(),
@@ -234,18 +315,20 @@ pub fn cook_texture(
     Ok(true)
 }
 
-/// Cooks every source texture under `assets_root` into `cooked_root` whose cooked file is
-/// missing or stale (`force`: all of them). Returns their source keys and how many were
-/// cooked.
+/// Cooks every source texture under `assets_root` into `cooked_root`, each for its use in
+/// `uses` (opaque when not named), whose cooked file is missing or stale (`force`: all of
+/// them). Returns their source keys and how many were cooked.
 pub fn cook_textures(
     assets_root: &Path,
     cooked_root: &Path,
+    uses: &TextureUses,
     force: bool,
 ) -> Result<(Vec<String>, usize), CookError> {
     let keys = source_textures(assets_root)?;
     let mut cooked = 0;
     for key in &keys {
-        if cook_texture(assets_root, cooked_root, key, force)? {
+        let texture_use = uses.get(key).copied().unwrap_or(TextureUse::Opaque);
+        if cook_texture(assets_root, cooked_root, key, texture_use, force)? {
             cooked += 1;
         }
     }
@@ -390,7 +473,8 @@ pub(crate) mod tests {
             let path = resolve(&assets, key).expect("key");
             std::fs::write(path, encode_rgba_png(SIDE, SIDE, rgba)).expect("write");
         }
-        let (keys, count) = cook_textures(&assets, &cooked, false).expect("cooks");
+        let none = TextureUses::new();
+        let (keys, count) = cook_textures(&assets, &cooked, &none, false).expect("cooks");
         assert_eq!(keys.len(), 3);
         assert_eq!(count, 3);
         let read = |key: &str| {
@@ -401,8 +485,18 @@ pub(crate) mod tests {
         assert_eq!((texture.width, texture.height), (SIDE, SIDE));
         assert_eq!(texture.format, TextureFormat::Bc7Srgb);
         assert_eq!(texture.levels.len(), 9);
-        assert_eq!(cook_textures(&assets, &cooked, false).expect("cooks").1, 0);
-        assert_eq!(cook_textures(&assets, &cooked, true).expect("cooks").1, 3);
+        assert_eq!(
+            cook_textures(&assets, &cooked, &none, false)
+                .expect("cooks")
+                .1,
+            0
+        );
+        assert_eq!(
+            cook_textures(&assets, &cooked, &none, true)
+                .expect("cooks")
+                .1,
+            3
+        );
         assert!(
             read(&keys[0]) == first,
             "the same source gives the same bytes"
@@ -410,14 +504,173 @@ pub(crate) mod tests {
         // a changed source: only that texture
         let changed = resolve(&assets, &keys[1]).expect("key");
         std::fs::write(&changed, encode_rgba_png(4, 4, &[7; 64])).expect("write");
-        assert_eq!(cook_textures(&assets, &cooked, false).expect("cooks").1, 1);
+        assert_eq!(
+            cook_textures(&assets, &cooked, &none, false)
+                .expect("cooks")
+                .1,
+            1
+        );
         // a source of 2 x 2 texels: refused, naming the file
         std::fs::write(&changed, encode_rgba_png(2, 2, &[7; 16])).expect("write");
-        let error = cook_textures(&assets, &cooked, false).expect_err("2 x 2");
+        let error = cook_textures(&assets, &cooked, &none, false).expect_err("2 x 2");
         let message = error.to_string();
         assert!(
             message.contains(&keys[1]) && message.contains("multiples of 4"),
             "{message}"
+        );
+    }
+
+    /// The digests of milestone 10's cooked opaque textures (their levels' bytes), measured
+    /// before milestone 11 changed the cooker.
+    const MILESTONE_10_DIGESTS: [(&str, u64); 9] = [
+        ("textures/ground.png", 0x1389d0fa2be773e7),
+        ("textures/test-quadrants.png", 0xbab60568c941a603),
+        ("textures/tiles.png", 0xaa57b2e42e3dc20e),
+        ("textures/terrain-dirt.png", 0x417a5075607fbde0),
+        ("textures/terrain-rock.png", 0x62ac351815e5cc7e),
+        ("textures/terrain-moss.png", 0x0de7f48ec2c68007),
+        ("textures/prop-bark.png", 0xec5ffa968e18d781),
+        ("textures/prop-rock.png", 0xd6ea683105693b45),
+        ("textures/prop-foliage.png", 0x9a3a01e465f7a204),
+    ];
+
+    /// `[check: alpha coverage tests]` (D3): masked textures change, opaque ones do not:
+    /// milestone 10's textures cook to the very bytes they did, with the same stamps.
+    #[test]
+    fn the_opaque_textures_keep_their_cooked_bytes() {
+        let generated = generated();
+        for (key, digest) in MILESTONE_10_DIGESTS {
+            let (_, rgba) = generated
+                .iter()
+                .find(|(generated_key, _)| generated_key == key)
+                .expect("a generated texture");
+            let png = encode_rgba_png(SIDE, SIDE, rgba);
+            let cooked = cook_color_texture(&png, 0).expect("cooks");
+            let found = cooked
+                .levels
+                .iter()
+                .fold(StableHasher::new(), |hasher, level| hasher.bytes(level))
+                .finish();
+            assert_eq!(found, digest, "{key}");
+            assert!(!texture_uses().contains_key(key), "{key} stays opaque");
+            assert_eq!(
+                texture_stamp(&png, TextureUse::Opaque),
+                StableHasher::new()
+                    .text("rol-v2 texture")
+                    .u32(1)
+                    .bytes(&png)
+                    .finish(),
+                "{key}: milestone 10's stamp"
+            );
+        }
+    }
+
+    /// How far a masked level's coverage, decoded back from BC7, may stray from level 0's: 3
+    /// points, measured. Before compressing the levels stay within 2 (`masked_texture`'s
+    /// test); BC7's alpha error moves a few texels near the cutoff across it, the most on the
+    /// sparse random leaves at 16 x 16 (2.4 points, where a texel is 0.4).
+    const COVERAGE_TOLERANCE: f32 = 0.03;
+
+    /// The smallest level whose coverage is checked: 16 x 16, measured. At 8 x 8 a texel is 1.6
+    /// points and the level is four BC7 blocks, whose alpha moves the leaf texture's coverage
+    /// from 27% to 20%; a leaf card at that level is a few pixels on screen.
+    const SMALLEST_CHECKED: u32 = 16;
+
+    /// The share of each level drawn at `cutoff`, decoded back from BC7.
+    fn decoded_coverage(cooked: &CookedTexture, cutoff: f32) -> Vec<(u32, f32)> {
+        let texture = cooked.layer(0);
+        (0..texture.levels.len())
+            .map(|level| {
+                let (width, height) = texture.level_size(level);
+                let decoded = decompress_bc7(&texture.levels[level], width, height);
+                (width, crate::masked_texture::coverage(&decoded, cutoff))
+            })
+            .collect()
+    }
+
+    /// `[check: alpha coverage tests]` (scope item 2): a masked texture's every level down to
+    /// [`SMALLEST_CHECKED`], decoded back from BC7, keeps level 0's share of texels at or above the cutoff
+    /// within [`COVERAGE_TOLERANCE`], where plain mipmaps compressed the same way thin out; its transparent
+    /// texels are filled with the leaves' colors, not black.
+    #[test]
+    fn masked_textures_keep_their_coverage_through_bc7() {
+        let sparse = crate::masked_texture::tests::sparse_leaves(128);
+        let leaves = crate::textures::leaves();
+        for (name, side, rgba) in [("sparse leaves", 128, &sparse), ("leaves", SIDE, &leaves)] {
+            let png = encode_rgba_png(side, side, rgba);
+            let cooked = cook_masked_texture(&png, 0.5, 1).expect("cooks");
+            assert_eq!(cooked.format, TextureFormat::Bc7Srgb);
+            let levels = decoded_coverage(&cooked, 0.5);
+            let target = crate::masked_texture::coverage(rgba, 0.5);
+            for &(width, share) in levels
+                .iter()
+                .filter(|(width, _)| *width >= SMALLEST_CHECKED)
+            {
+                assert!(
+                    (share - target).abs() <= COVERAGE_TOLERANCE,
+                    "{name}, {width} x {width}: {share} drawn, level 0 {target}; every level: {levels:?}"
+                );
+            }
+            // the transparent texels of level 0 carry a leaf's color, not black
+            let decoded = decompress_bc7(&cooked.layer(0).levels[0], side, side);
+            let dark = decoded
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|texel| texel[3] == 0 && texel[..3].iter().all(|&c| c < 20))
+                .count();
+            assert_eq!(dark, 0, "{name}: {dark} transparent texels left dark");
+        }
+        // plain mipmaps, compressed the same way, thin the sparse leaves out
+        let plain = TextureData::from_rgba8(128, 128, TextureFormat::Rgba8Srgb, sparse.clone())
+            .expect("a texture");
+        let plain = CookedTexture::from_texture(&to_bc7(&plain, masked_settings()), 1);
+        let thinned = decoded_coverage(&plain, 0.5)[2].1;
+        assert!(thinned < 0.1, "plain mipmaps: {thinned} at 32 x 32");
+    }
+
+    /// `[check: alpha coverage tests]` (expert review): a texture's use enters its stamp, so
+    /// the leaf texture is cooked again when it turns masked, when its cutoff changes and when
+    /// it turns opaque again, its source unchanged; a masked cook decodes to texels with alpha.
+    #[test]
+    fn a_textures_use_and_cutoff_are_in_its_stamp() {
+        let (assets, cooked) = (scratch_dir("uses-assets"), scratch_dir("uses-cooked"));
+        std::fs::create_dir_all(assets.join(TEXTURES)).expect("directory");
+        let key = crate::textures::LEAVES_TEXTURE;
+        std::fs::write(
+            resolve(&assets, key).expect("key"),
+            encode_rgba_png(SIDE, SIDE, &crate::textures::leaves()),
+        )
+        .expect("write");
+        let cook = |uses: &TextureUses| {
+            cook_textures(&assets, &cooked, uses, false)
+                .expect("cooks")
+                .1
+        };
+        let masked = |cutoff| TextureUses::from([(key.to_owned(), TextureUse::Masked { cutoff })]);
+        assert_eq!(cook(&TextureUses::new()), 1);
+        assert_eq!(cook(&TextureUses::new()), 0);
+        assert_eq!(cook(&masked(0.5)), 1, "turned masked");
+        assert_eq!(cook(&masked(0.5)), 0);
+        assert_eq!(
+            cook(&texture_uses()),
+            0,
+            "the scene's use is a cutoff of 0.5"
+        );
+        assert_eq!(cook(&masked(0.3)), 1, "its cutoff changed");
+        assert_eq!(cook(&TextureUses::new()), 1, "opaque again");
+        cook(&masked(0.5));
+        let bytes = std::fs::read(resolve(&cooked, &cooked_texture_key(key)).expect("key"))
+            .expect("a file");
+        let texture = CookedTexture::decode(&bytes).expect("a cooked texture");
+        let decoded = decompress_bc7(&texture.layer(0).levels[0], SIDE, SIDE);
+        assert!(decoded.as_chunks::<4>().0.iter().any(|texel| texel[3] == 0));
+        assert!(
+            decoded
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|texel| texel[3] == 255)
         );
     }
 }

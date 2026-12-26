@@ -35,7 +35,9 @@
 //! shader. **Fading** copies (a prop at the end of its distance) are drawn after every opaque
 //! surface, writing only the samples their fade covers (`@builtin(sample_mask)`): on a
 //! tile-based GPU (Apple's) a draw that may leave samples unwritten keeps the hardware from
-//! skipping hidden surfaces, so they come last.
+//! skipping hidden surfaces, so they come last. **Masked** materials (milestone 11, a leaf on
+//! a card) leave samples unwritten too, where their alpha is cut: they come after the fading
+//! copies, with a pipeline of their own (`fs_masked`), whatever their fade ([`DrawPipeline`]).
 //!
 //! Anti-aliasing (MSAA): the pass draws into a color texture with [`SAMPLE_COUNT`]
 //! samples per pixel. Coverage and depth are tested at every sample, but the
@@ -53,14 +55,14 @@ use glam::{Mat4, Vec3, Vec4};
 
 use wgpu::util::DeviceExt;
 
-use super::far_props::{FarFrame, FarPropInstance, FarPropsGpu, FarRecordsId};
+use super::far_props::{FarDraw, FarFrame, FarPropInstance, FarPropsGpu, FarRecordsId};
 use super::gpu_sky::SkyRenderer;
 use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
 use super::lines::{LineRenderer, LineVertex};
 use super::material::{
-    Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
+    AlphaMode, Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, MeshInstanceGpu, Vertex};
 use super::sky::{Fog, Sky};
@@ -183,6 +185,34 @@ pub struct MeshDraw {
     pub part: u32,
     pub material: MaterialId,
     pub instances: Range<u32>,
+}
+
+/// Which pipeline draws a mesh draw, from its material and its fade, in the order they are
+/// drawn: opaque surfaces first, then those that may leave some of a pixel's samples
+/// unwritten (on a tile-based GPU such a draw keeps the hardware from skipping what it hides),
+/// the fading copies, then the masked ones (milestone 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawPipeline {
+    /// `fs_main`: every sample of the pixels it covers.
+    Opaque,
+    /// `fs_faded`: the share of each pixel its fade keeps (milestone 10).
+    Faded,
+    /// `fs_masked`: the samples its alpha covers, and of those the ones its fade keeps.
+    Masked,
+}
+
+impl DrawPipeline {
+    /// The pipelines in the order the pass draws them.
+    pub const ORDER: [Self; 3] = [Self::Opaque, Self::Faded, Self::Masked];
+
+    /// The pipeline of a draw with a material of `alpha`, fading (`faded`) or not.
+    pub fn of(faded: bool, alpha: AlphaMode) -> Self {
+        match (alpha.is_masked(), faded) {
+            (true, _) => Self::Masked,
+            (false, true) => Self::Faded,
+            (false, false) => Self::Opaque,
+        }
+    }
 }
 
 /// The meshes a frame draws: every copy's placement, and the draws grouped over them. The
@@ -343,6 +373,9 @@ pub struct Renderer {
     mesh_pipeline: wgpu::RenderPipeline,
     /// The same, for copies fading out (milestone 10): writes only their samples.
     mesh_faded_pipeline: wgpu::RenderPipeline,
+    /// The same, for masked materials (milestone 11): writes only the samples their alpha
+    /// covers.
+    mesh_masked_pipeline: wgpu::RenderPipeline,
     /// The region's far props (milestone 10).
     far: FarPropsGpu,
     globals_buffer: wgpu::Buffer,
@@ -445,6 +478,13 @@ impl Renderer {
             MeshInstanceGpu::LAYOUT,
             "fs_faded",
         );
+        let mesh_masked_pipeline = pipeline(
+            &pipeline_layout,
+            "masked mesh pipeline",
+            "vs_main",
+            MeshInstanceGpu::LAYOUT,
+            "fs_masked",
+        );
         let far = FarPropsGpu::new(
             device,
             |layout, fragment| {
@@ -472,6 +512,7 @@ impl Renderer {
             targets: RenderTargets::new(device, color_format, width, height),
             mesh_pipeline,
             mesh_faded_pipeline,
+            mesh_masked_pipeline,
             far,
             globals_buffer,
             globals_bind_group,
@@ -816,17 +857,22 @@ impl Renderer {
         let (terrain_draws, terrain_triangles) = self.terrain.draw(&mut pass, globals);
         counts.terrain.add(terrain_draws, terrain_triangles);
 
-        // the opaque copies first, then the fading ones (after every opaque surface)
-        for faded in [false, true] {
-            pass.set_pipeline(if faded {
-                &self.mesh_faded_pipeline
-            } else {
-                &self.mesh_pipeline
+        // the opaque copies first, then the fading ones, then the masked ones (after every
+        // opaque surface)
+        for pipeline in DrawPipeline::ORDER {
+            pass.set_pipeline(match pipeline {
+                DrawPipeline::Opaque => &self.mesh_pipeline,
+                DrawPipeline::Faded => &self.mesh_faded_pipeline,
+                DrawPipeline::Masked => &self.mesh_masked_pipeline,
             });
             pass.set_bind_group(0, globals, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.buffer().slice(..));
             let (mut bound_mesh, mut bound_material) = (None, None);
-            for draw in self.draws.iter().filter(|draw| draw.faded == faded) {
+            for draw in self
+                .draws
+                .iter()
+                .filter(|draw| self.pipeline_of(draw.faded, draw.material) == pipeline)
+            {
                 if draw.instances.is_empty() {
                     continue;
                 }
@@ -857,7 +903,7 @@ impl Renderer {
                 };
                 kind.add(1, triangles * (draw.instances.end - draw.instances.start));
             }
-            self.draw_far_props(&mut pass, globals, faded, &mut counts.far_props);
+            self.draw_far_props(&mut pass, globals, pipeline, &mut counts.far_props);
         }
 
         // the sky where nothing opaque is: after the meshes and the terrain (it tests their
@@ -880,24 +926,39 @@ impl Renderer {
         counts
     }
 
-    /// Records the far props' draws that fade (`faded`) or do not.
+    /// The pipeline of a draw of `material` (registered: checked in prepare), fading or not.
+    fn pipeline_of(&self, faded: bool, material: MaterialId) -> DrawPipeline {
+        let alpha = self
+            .registry
+            .material(material)
+            .expect("checked in prepare")
+            .alpha;
+        DrawPipeline::of(faded, alpha)
+    }
+
+    /// Records the far props' draws of `pipeline`.
     fn draw_far_props(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         globals: &wgpu::BindGroup,
-        faded: bool,
+        pipeline: DrawPipeline,
         counts: &mut KindCounts,
     ) {
         let far = &self.far;
-        if !far.draws.iter().any(|draw| draw.faded == faded) {
+        let drawn = |draw: &FarDraw| self.pipeline_of(draw.faded, draw.material) == pipeline;
+        if !far.draws.iter().any(drawn) {
             return;
         }
-        pass.set_pipeline(if faded { &far.faded } else { &far.opaque });
+        pass.set_pipeline(match pipeline {
+            DrawPipeline::Opaque => &far.opaque,
+            DrawPipeline::Faded => &far.faded,
+            DrawPipeline::Masked => &far.masked,
+        });
         pass.set_bind_group(0, globals, &[]);
         pass.set_vertex_buffer(1, far.instances().slice(..));
         let mut bound_mesh = None;
         for (index, draw) in far.draws.iter().enumerate() {
-            if draw.faded != faded || draw.instances.is_empty() {
+            if !drawn(draw) || draw.instances.is_empty() {
                 continue;
             }
             let mesh = self.meshes[draw.mesh.index()]
@@ -1386,6 +1447,32 @@ mod tests {
         }
     }
 
+    /// `[check: coverage mask tests]` (milestone 11, scope item 3): a draw's pipeline follows
+    /// its material: masked ones by the masked pipeline whatever their fade, after the fading
+    /// ones, after the opaque ones.
+    #[test]
+    fn a_draws_pipeline_follows_its_material_and_masked_draws_come_last() {
+        let masked = AlphaMode::Mask { cutoff: 0.5 };
+        assert_eq!(
+            DrawPipeline::of(false, AlphaMode::Opaque),
+            DrawPipeline::Opaque
+        );
+        assert_eq!(
+            DrawPipeline::of(true, AlphaMode::Opaque),
+            DrawPipeline::Faded
+        );
+        assert_eq!(DrawPipeline::of(false, masked), DrawPipeline::Masked);
+        assert_eq!(DrawPipeline::of(true, masked), DrawPipeline::Masked);
+        assert_eq!(
+            DrawPipeline::ORDER,
+            [
+                DrawPipeline::Opaque,
+                DrawPipeline::Faded,
+                DrawPipeline::Masked
+            ]
+        );
+    }
+
     #[test]
     fn material_layout_matches_wgsl() {
         assert_layout_matches(
@@ -1396,6 +1483,7 @@ mod tests {
             &[
                 ("tint", offset_of!(MaterialUniform, tint)),
                 ("uv_scale", offset_of!(MaterialUniform, uv_scale)),
+                ("alpha_cutoff", offset_of!(MaterialUniform, alpha_cutoff)),
                 ("unused", offset_of!(MaterialUniform, unused)),
             ],
         );

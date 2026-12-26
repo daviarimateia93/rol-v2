@@ -27,6 +27,9 @@ pub const TILES_TEXTURE: &str = "textures/tiles.png";
 pub const PROP_BARK_TEXTURE: &str = "textures/prop-bark.png";
 pub const PROP_ROCK_TEXTURE: &str = "textures/prop-rock.png";
 pub const PROP_FOLIAGE_TEXTURE: &str = "textures/prop-foliage.png";
+/// The leaf texture (milestone 11): leaves on transparent texels, drawn by masked materials
+/// (the main scene's leaf card).
+pub const LEAVES_TEXTURE: &str = "textures/leaves.png";
 
 /// The bark's bands around the trunk (milestone 10): `BARK_BANDS` vertical bands across u,
 /// alternating `BARK_DARK` and `BARK_LIGHT` (sRGB), so a test knows which color a point of the
@@ -174,6 +177,128 @@ pub fn prop_foliage() -> Vec<u8> {
     speckled([45, 100, 40], [85, 150, 80], 16, 60)
 }
 
+/// One leaf of [`leaves`]: its center (texels), the direction of its axis (any length), its
+/// half length and its half width (texels).
+struct Leaf {
+    center: (f32, f32),
+    axis: (f32, f32),
+    half_length: f32,
+    half_width: f32,
+}
+
+/// The leaves of [`leaves`], kept 8 texels or more from the edges, so neither bilinear
+/// filtering nor a mip level wraps one onto the far side.
+const LEAVES: [Leaf; 7] = [
+    Leaf {
+        center: (70.0, 64.0),
+        axis: (1.0, 2.0),
+        half_length: 52.0,
+        half_width: 20.0,
+    },
+    Leaf {
+        center: (180.0, 60.0),
+        axis: (-2.0, 3.0),
+        half_length: 50.0,
+        half_width: 19.0,
+    },
+    Leaf {
+        center: (128.0, 128.0),
+        axis: (0.0, 1.0),
+        half_length: 58.0,
+        half_width: 22.0,
+    },
+    Leaf {
+        center: (60.0, 180.0),
+        axis: (3.0, 1.0),
+        half_length: 50.0,
+        half_width: 18.0,
+    },
+    Leaf {
+        center: (190.0, 180.0),
+        axis: (-1.0, 1.0),
+        half_length: 54.0,
+        half_width: 21.0,
+    },
+    Leaf {
+        center: (128.0, 215.0),
+        axis: (1.0, 0.0),
+        half_length: 40.0,
+        half_width: 15.0,
+    },
+    Leaf {
+        center: (128.0, 40.0),
+        axis: (1.0, 0.0),
+        half_length: 40.0,
+        half_width: 14.0,
+    },
+];
+
+/// The leaves' colors (sRGB): the base of a leaf, its tip and its midrib.
+pub const LEAF_BASE: [u8; 3] = [40, 95, 35];
+pub const LEAF_TIP: [u8; 3] = [95, 160, 70];
+pub const LEAF_MIDRIB: [u8; 3] = [150, 190, 110];
+
+/// How many texels a leaf's edge takes to go from opaque to transparent: a soft edge, as a
+/// painted texture has, so the material's cutoff decides where the leaf ends.
+const LEAF_EDGE: f32 = 1.5;
+
+impl Leaf {
+    /// How opaque the leaf is at texel (x, y), 0 to 1, and its color there (sRGB).
+    ///
+    /// The leaf is a **lens**: the overlap of two discs whose circles cross at its two tips,
+    /// so it is pointed at both ends. Each circle passes through a tip (half length `L` along
+    /// the axis) and the far side of the leaf's middle (half width `W` across it), so its
+    /// center lies `c = (L² - W²) / 2W` across the axis on the other side, with radius
+    /// `W + c`. The signed distance to the lens is about the larger of the distances to the
+    /// two circles (negative inside).
+    fn at(&self, x: f32, y: f32, index: u32) -> (f32, [u8; 3]) {
+        let length = (self.axis.0 * self.axis.0 + self.axis.1 * self.axis.1).sqrt();
+        let (ax, ay) = (self.axis.0 / length, self.axis.1 / length);
+        let (dx, dy) = (x - self.center.0, y - self.center.1);
+        // along the axis and across it
+        let (u, v) = (dx * ax + dy * ay, dy * ax - dx * ay);
+        let (l, w) = (self.half_length, self.half_width);
+        let c = (l * l - w * w) / (2.0 * w);
+        let radius = w + c;
+        let to_circle = |center: f32| (u * u + (v - center) * (v - center)).sqrt() - radius;
+        let distance = to_circle(c).max(to_circle(-c));
+        let alpha = (0.5 - distance / LEAF_EDGE).clamp(0.0, 1.0);
+        // from the base (u = -L) to the tip (u = L), lighter along the midrib, a fine grain
+        let along = (0.5 + 0.5 * u / l).clamp(0.0, 1.0);
+        let grain = 0.15 * unit(hash(x as u32, y as u32, 70 + index)) - 0.075;
+        let [r, g, b, _] = mix(LEAF_BASE, LEAF_TIP, (along + grain).clamp(0.0, 1.0));
+        let color = if v.abs() < 1.2 && u.abs() < 0.85 * l {
+            LEAF_MIDRIB
+        } else {
+            [r, g, b]
+        };
+        (alpha, color)
+    }
+}
+
+/// The leaf texture (milestone 11): a few pointed leaves of greens with a lighter midrib, on
+/// **transparent** texels (alpha 0, black: the cooker fills their color, D3), each with a
+/// soft edge. What a masked material cuts out at its cutoff; the leaf cards' texture.
+pub fn leaves() -> Vec<u8> {
+    image(|x, y| {
+        // the texel's center
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let mut best = (0.0, [0, 0, 0]);
+        for (index, leaf) in LEAVES.iter().enumerate() {
+            let (alpha, color) = leaf.at(px, py, index as u32);
+            // the later leaf lies on top where both are as opaque
+            if alpha > 0.0 && alpha >= best.0 {
+                best = (alpha, color);
+            }
+        }
+        let (alpha, [r, g, b]) = best;
+        if alpha == 0.0 {
+            return [0, 0, 0, 0];
+        }
+        [r, g, b, (alpha * 255.0).round() as u8]
+    })
+}
+
 /// The asset key of the test region's terrain layer `layer`, as the cooker writes it in
 /// the region's manifest (milestone 9, D17 (a)).
 fn layer_key(layer: usize) -> String {
@@ -181,7 +306,7 @@ fn layer_key(layer: usize) -> String {
 }
 
 /// Every generated texture: its asset key and RGBA pixels (sRGB, top row first).
-pub fn generated() -> [(String, Vec<u8>); 9] {
+pub fn generated() -> [(String, Vec<u8>); 10] {
     [
         (GROUND_TEXTURE.to_owned(), ground()),
         (TEST_TEXTURE.to_owned(), test_quadrants()),
@@ -192,6 +317,7 @@ pub fn generated() -> [(String, Vec<u8>); 9] {
         (PROP_BARK_TEXTURE.to_owned(), prop_bark()),
         (PROP_ROCK_TEXTURE.to_owned(), prop_rock()),
         (PROP_FOLIAGE_TEXTURE.to_owned(), prop_foliage()),
+        (LEAVES_TEXTURE.to_owned(), leaves()),
     ]
 }
 
