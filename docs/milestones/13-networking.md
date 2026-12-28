@@ -75,9 +75,13 @@ Where the code goes (CONVENTIONS 4 and 7.1):
 - **`xtask`**: `cargo xtask server` (cooks what is stale, then starts the server, as `cargo xtask run` does for the
   client), the new crates' architecture rules, `rol-server`'s module layers, `cargo-deny` by D13.
 
-Changed together (CONVENTIONS 15): CONVENTIONS 4 (the rows of `rol-protocol` by D2, the bot's crate by D12), 5.1 (the
-graph by D11), 7.1 (`net` and the mirrors become real), 11 (the end-to-end test exists) and 14 (the glossary, below);
-the checks in `crates/xtask`; `CLAUDE.md` where it summarizes them.
+Changed together (CONVENTIONS 15): CONVENTIONS 3 (the check's row, if D13 puts `cargo-deny` in it), 4 (the rows of
+`rol-protocol` by D2, the bot's crate by D12 with `rol-world` if it reads the manifest, `tokio` in `rol-client`'s
+"never"
+column by D3 and in `rol-infrastructure`'s dependencies), 5.1 (the graph by D11), 7 and 7.1 (`net` and the mirrors
+become real; the offline mode by D6), 10 (the logs, if D10 chooses `tracing`), 11 (the end-to-end test exists), 12 (by
+D2's version requirement) and 14 (the glossary, below); the checks in `crates/xtask`; `.github/workflows/check.yml`
+(installing `cargo-deny`, if D13 puts it in the check); `CLAUDE.md` where it summarizes them (planner review).
 
 **Names** (glossary and CONVENTIONS 7.1, rule 6): the client's `Session` is one run of its frame loop, so a server's
 link with one client is a **`Connection`**, never a session; the client's copy of a remote player is a **`Mirror`**; the
@@ -87,7 +91,9 @@ code, for tests and load) and **data hash** (what the handshake compares besides
 
 1. **The protocol, version 2** (`rol-protocol`). Client to server: `Hello { protocol_version, data_hash, name }`;
    `WalkTo { x, z }`, the `move_goal` (movement as intent, PLAN 2), applied by the server at its next tick (no tick tag:
-   milestone 14's prediction adds the client's); `GameMaster(...)` by D9. Server to client: `Welcome { protocol_version,
+   milestone 14's prediction adds the client's); `GameMaster(...)` by D9; `KeepAlive`, sent when a client has sent
+   nothing for a while, for D8's idle limit (expert review: D8's keep-alive had no message). Server to client:
+   `Welcome { protocol_version,
    player id, tick, the players present }`; `Rejected { reason }` (`ProtocolMismatch`, `DataMismatch`, `ServerFull`,
    the name's reasons of D8); `PlayerEntered { id, name, position }`; `PlayerLeft { id }`; the state by D7 (`tick`,
    each player's id and position); `Disconnected { reason }` before the server closes a connection it refuses (a kick,
@@ -115,24 +121,31 @@ code, for tests and load) and **data hash** (what the handshake compares besides
    frame is validated** (its size, its decoding, whether the message is allowed in the connection's state, D8's rate);
    anything else disconnects with a log line naming the connection and the reason (CONVENTIONS 10). Translation, at the
    boundary only (PLAN 2): messages become domain commands queued for the next tick; after each tick the domain events
-   and the state become messages, `Welcome` to the newcomer, `PlayerEntered` and `PlayerLeft` to everyone else, the state
+   and the state become messages, `Welcome` to the newcomer, `PlayerEntered` and `PlayerLeft` to everyone else, the
+   state
    to everyone (no area of interest yet: milestone 14), the state encoded once per tick and its bytes shared by the
    connections. Player ids come from a counter that only goes up and are never reused (as milestone 7's ids), so a late
-   `PlayerLeft` never reaches another player (expert review). A closed connection makes its player leave at the next tick. The
+   `PlayerLeft` never reaches another player (expert review). A closed connection makes its player leave at the next
+   tick. The
    tick loop takes its time from a clock passed in, so tests drive it tick by tick (CONVENTIONS 11: a test never sleeps
    waiting for the clock).
 4. **The bot** (D12): connects, says `Hello` with a name, and walks to goals drawn by a seeded generator within a radius
    of the spawn, a new one when it arrives or stops; it keeps what it was told (the players, their last positions, the
    state's ticks) for the tests to assert on. A program for the owner: `--server <address>`, `--count <n>`, `--seed`.
-5. **The client online** (`net`, `scene`, `app`). With `--connect <address>` (D6) the client connects before the first
-   frame (startup may block, CONVENTIONS 9), waits for `Welcome` or a refusal (a refusal fails the startup naming its
-   reason), and the spawn and the first ring of cells come from the server's position. Then a network thread reads
+5. **The client online** (`net`, `scene`, `app`). With `--connect <address>` (D6) and `--name <name>` (required with
+   `--connect`, so two windows never collide on a name; expert review) the client connects before the first
+   frame (startup may block, CONVENTIONS 9), waits for `Welcome` or a refusal within a time limit (a refusal or a
+   silent server fails the startup naming the reason; planner review), and the spawn and the first ring of cells come
+   from the server's position. Then a network thread reads
    frames into a channel and writes what the frame thread queues; the frame thread drains the channel in the input
    phase and **never waits** for the network (a test, as `the_windows_frame_never_waits_for_a_load`). A click sends
    `WalkTo`. Each remote player is a **mirror** (`scene::mirror`): a capsule drawn between the server's states by D7's
    interpolation, at the ground's height where the client has the ground (as `Character::place` does), at the server's
    height elsewhere; it appears with `PlayerEntered` and goes with `PlayerLeft`. The own character by D6. A lost
    connection is logged and shown in the overlay; the world stays drawn, the characters stand still, no reconnection.
+   The network is reached through **a seam** in `net` (a connection the session reads messages from and writes to), so
+   tests and captures can feed it scripted messages: the client may not start a real server (CONVENTIONS 4), and the
+   acceptance test of a remote player needs one (planner review).
    The overlay's line: the server's address and the connection's state, the server's tick, the players, bytes in and out
    per second. The streaming center and the chase camera follow the own character, as today.
 6. **The end-to-end test** (`cargo xtask check`, no GPU): the server in the test's process on `127.0.0.1:0` with a
@@ -168,7 +181,8 @@ code, for tests and load) and **data hash** (what the handshake compares besides
 
 1. The protocol with its codec, and the domain with its tests: no network yet.
 2. The server: the region, the tick loop, the connections; the bot and the end-to-end test.
-3. **The client online**: `net`, the mirrors, the own character by D6; two windows and the bots. This is the stopping
+3. **The client online**: `net` and its seam for scripted messages, the mirrors, the own character by D6; two windows
+   and the bots. This is the stopping
    point of D14.
 4. The GM commands, the metrics and the configuration, `cargo-deny`, the stress run and the owner's walk.
 
@@ -187,8 +201,9 @@ code, for tests and load) and **data hash** (what the handshake compares besides
 - Monsters, combat, health: milestone 15, with the GM commands that act on them (spawn, heal) and the game interface
   (chat, name tags over heads).
 - Facing and turning (`yaw`): milestone 16, with the skinned character.
-- Reconnecting after a lost connection, a graceful shutdown of the server telling its clients, load tests with 300 to
-  500 bots (milestone 25; the bot program is their seed), deploying the server (milestone 25).
+- Reconnecting after a lost connection (milestone 22, with sessions and their tokens), a graceful shutdown of the server
+  telling its clients, the metrics of entities and memory and crash reports of PLAN 3's operations, load tests with 300
+  to 500 bots (the bot program is their seed), deploying the server: milestone 25 (planner review).
 - Milestones 7 to 12's pull request follow-ups stay follow-ups.
 
 ## Decisions needed before starting
@@ -216,13 +231,17 @@ rewritten after it.
     a round trip or more), so under loss positions stall and then arrive in a burst. No encryption. All pure Rust: the
     probe of `tokio` 1.55.1 and `postcard` 1.2.0 **passes the three-platform clippy**. Encryption later (accounts,
     milestone 22) would be TLS over the same stream: `rustls` 0.23.49 with a pure-Rust provider (`rustls-graviola`
-    0.4.6 on `graviola` 0.4.6: Rust and inline assembly for x86_64 and aarch64, no build script; **not probed**), or
+    0.4.6 on `graviola` 0.4.6: Rust and inline assembly for x86_64 and aarch64, no build script; **passes the
+    three-platform clippy**, probed by the expert review; its README requires the CPU extensions `aes`, `ssse3`, `avx`,
+    `avx2`, `adx`, `bmi2`, `pclmulqdq` on x86_64 (CPUs from about 2014) and `aes`, `sha2`, `pmull`, `neon` on
+    aarch64), or
     `ring` with the lint problem of (b).
   - **(b) QUIC with `quinn`** 0.11.12 (published 2026-09-14; `rustls` 0.23.49, `ring` 0.17.14 by default): independent
     reliable streams (no head-of-line blocking between them), unreliable datagrams, TLS 1.3 built in, congestion
     control. **It breaks the three-platform lint**, verified with the probe: `ring`'s build script compiles C, and from
     the Mac clippy fails for Linux (`failed to find tool "x86_64-linux-gnu-gcc"`) and for Windows (`'assert.h' file not
-    found`). `quinn`'s rustls integration exists only with `ring` or `aws-lc-rs` (`quinn-proto` 0.11.19: `cfg(any(feature
+    found`). `quinn`'s rustls integration exists only with `ring` or `aws-lc-rs` (`quinn-proto` 0.11.19:
+    `cfg(any(feature
     = "rustls-aws-lc-rs", feature = "rustls-ring"))`), and `aws-lc-rs` needs CMake and a C compiler too. The client
     would link it, so keeping the lint means a cross C toolchain on every machine that checks (for example `zig` as the
     C compiler for Linux, Microsoft's headers for Windows through `cargo-xwin`, which downloads them under Microsoft's
@@ -230,19 +249,26 @@ rewritten after it.
     milestone 9. It also needs certificates (self-signed in development, `rcgen` 0.14.12, again on `ring` or
     `aws-lc-rs`), the client trusting the server's.
   - **(c) TCP + UDP**: the reliable messages over TCP, the state over UDP with sequence numbers of our own (the newest
-    state wins, an older one is dropped), the UDP endpoint tied to the TCP connection by a token sent over TCP. Pure Rust
+    state wins, an older one is dropped), the UDP endpoint tied to the TCP connection by a token sent over TCP. Pure
+    Rust
     (the same probe), no head-of-line blocking for positions; our own small protocol on UDP, two sockets per client
     (firewalls and NAT see both), no encryption of the UDP part unless we add it (`chacha20poly1305` is pure Rust).
-  - **(d) UDP through a game networking library**: `renet` 2.0.1 (published 2026-10-30) with `renetcode` 2.0.0 (the
-    netcode protocol: connect tokens, packets encrypted with `chacha20poly1305`), reliable ordered, reliable unordered
-    and unreliable channels over one socket. Pure Rust by its dependency lists (`bytes`, `log`, `octets`;
-    `chacha20poly1305`), **not probed**; built with Bevy in mind but usable alone; its connect tokens assume a service
+  - **(d) UDP through a game networking library**: `renet` 2.0.1 (published 2026-10-30): reliable ordered, reliable
+    unordered and unreliable channels over one socket; `renet` itself depends only on `bytes`, `log` and `octets` and
+    has no transport: the netcode transport (connect tokens, packets encrypted with `chacha20poly1305`) is the separate
+    crate `renet_netcode` 2.0.1, which pulls `renetcode` 2.0.0 and through it RustCrypto's `chacha20poly1305` 0.10.1
+    chain (corrected by the expert review: three crates plus that chain). **Probed by the expert review**: `renet`,
+    `renet_netcode`, `rustls` 0.23.49 without default features with `rustls-graviola` 0.4.6, `tokio`, `postcard` and
+    `tracing-subscriber` pass the three-platform clippy (55 crates, no `ring` or `aws-lc` in the tree); `renet` works by
+    polling (`update`, `send_packets`), without `tokio`; built with Bevy in mind but usable alone; its connect tokens
+    assume a service
     issuing them (milestone 22's login fits).
   - **Recommendation: (a) for this milestone**, behind the seam: the smallest chain, the three-platform lint kept, and
     on a local network (this milestone's only use) head-of-line blocking does not show. Milestone 14 measures it under
     loss and adds an unreliable channel ((c) or (d)) if the numbers ask; encryption is decided with the accounts
     (milestone 22), where TLS over TCP with a pure-Rust provider is the first thing to try.
-  - **Expert view**: **keep (a) TCP, reframing the seam** (`game-architect`, 2026-12-28). For this milestone (a local network, up to about 20 players)
+  - **Expert view**: **keep (a) TCP, reframing the seam** (`game-architect`, 2026-12-28). For this milestone (a local
+    network, up to about 20 players)
     TCP with `set_nodelay` is right: the smallest chain, the three-platform lint kept, easy to debug, what ROSE and
     roseonline-like use; head-of-line blocking shows only under loss, which milestone 14 measures. The reframing: "a
     connection carrying frames" is not enough of a seam to swap in UDP later, since over UDP the state may be lost and
@@ -259,10 +285,16 @@ rewritten after it.
 - **D2. The codec, and how the decoder is fuzzed** [open] (PLAN 5: leaning `postcard`). How a message becomes bytes.
   CONVENTIONS 11 asks for a round-trip test of every message and fuzzing of the decoder; CONVENTIONS 4 lets
   `rol-protocol` depend on `serde` only, so any codec crate changes its row.
-  - **(a) `postcard` 1.2.0** (published 2026-12-13, `rust_version` 1.88), `default-features = false` with `alloc`:
+  - **(a) `postcard` 1.2.0** (published 2026-11-21, `rust_version` 1.88; corrected by the expert review),
+    `default-features = false` with `alloc`:
     `serde`'s derives already on the messages; integers as variable-length (a small id or tick takes one or two bytes),
     signed ones zigzagged; a wire format documented and declared stable since 1.0. New crates: `postcard` and `cobs`
-    (`serde` and `thiserror` 2 already in the lock). `rol-protocol` may then depend on `postcard`.
+    (`serde` and `thiserror` 2 already in the lock). `rol-protocol` may then depend on `postcard`. Facts added by the
+    expert review: **`postcard` 2.0 is in release candidates** (2.0.0-rc.0 on 2026-11-27 to rc.5 on 2026-12-13; format
+    specification 1.1, on `postcard-core` and `serde_core`, without `cobs`); `postcard::from_bytes` **ignores trailing
+    bytes** (read in its `src/de/mod.rs`), so a validated frame is decoded with `take_from_bytes` and refused if bytes
+    remain; a round-trip test is symmetric and would not see a format change, so a test of **fixed bytes** (a few
+    messages encoded and compared with bytes recorded in the test, as the cooker's digests) guards an update.
   - **(b) Our own encoder and decoder**, as the cooked formats are written: no dependency; every message's bytes written
     by hand, kept in step with the types by the round-trip tests; full control when milestone 14 quantizes positions
     and packs bits; `serde` could then leave `rol-protocol`.
@@ -270,13 +302,26 @@ rewritten after it.
     `compile_error!` (read from the crate on 2026-12-28): the project stopped.
   - **Fuzzing** (sub-choice): **(i)** a seeded generator in a normal test: random bytes, and valid messages mutated
     (bits flipped, bytes cut or added, lengths changed), thousands of cases, deterministic, in the gate, no dependency;
-    the decoder must return an error or a message, never panic, never allocate more than the frame's limit; **(ii)**
-    `cargo-fuzz` (libFuzzer): coverage-guided, far stronger, but it needs a nightly Rust while the toolchain is pinned to
+    the decoder must return an error or a message, never panic, and a declared length larger than the bytes left is
+    refused (corrected by the expert review: "never allocate more than the frame's limit" cannot be measured without
+    a counting allocator, which `unsafe_code = "forbid"` rules out; `postcard` takes strings and bytes from what is
+    left of the frame, its sequences' `size_hint` is `None` when the declared length exceeds it, and `serde` caps
+    preallocation at 1 MiB, `MAX_PREALLOC_BYTES` in `serde_core` 1.0.230); **(ii)**
+    `cargo-fuzz` (libFuzzer): coverage-guided, far stronger, but it needs a nightly Rust while the toolchain is pinned
+    to
     stable 1.100.1, so it runs by hand outside the gate; **(iii)** `proptest` 1.12.0 as a dev-dependency (`rust_version`
     1.88): generated messages and shrinking, a new chain.
+  - **The version requirement** (sub-choice raised by the planner review from the expert view): CONVENTIONS 12 asks for
+    "an exact `=` requirement where two pieces must match precisely (a wire protocol...)" and the pair recorded in the
+    plan. **(x)** `=1.2.0`, as the rule says; **(y)** a caret requirement, the client and the server built from one
+    `Cargo.lock` and the fixed-bytes test as the guard, recording in PLAN 2 why this protocol is not the rule's "two
+    pieces" (or changing CONVENTIONS 12, CONVENTIONS 15). Drafter's recommendation (written after the reviews raised
+    it):
+    **(x)**, the rule as written, an upgrade then a deliberate edit.
   - **Recommendation: (a) with (i)**: the plan's leaning, two small crates, the derives already written; (i) keeps the
     fuzzing in the gate without a new chain, and (ii) stays possible by hand.
-  - **Expert view**: **keep (a) `postcard` with (i), with four corrections** (`game-architect`, 2026-12-28). Pin 1.2.0 now and migrate when 2.0 is
+  - **Expert view**: **keep (a) `postcard` with (i), with four corrections** (`game-architect`, 2026-12-28). Pin 1.2.0
+    now and migrate when 2.0 is
     stable (the date and the release candidates corrected above). (1) Decode with `take_from_bytes` and refuse leftover
     bytes (applied above); (2) the "never allocate" criterion is not testable as written and becomes "a declared length
     larger than the bytes left is refused, and a frame over the limit is refused before its body is allocated"
@@ -292,20 +337,25 @@ rewritten after it.
   - **(a) `tokio` on the server and the bots, a plain thread in the client.** `tokio` 1.55.1 (`rust_version` 1.85), with
     `rt-multi-thread`, `net`, `time`, `sync`, `io-util` (and `macros` if wanted): new crates `tokio` (in the lock today
     for WebAssembly only), `mio` 1.2.6, `socket2` 0.6.7, `tokio-macros` 2.7.2; no build script compiling C; the probe
-    passes the three-platform lint. The space's tick on a dedicated `std::thread` (D5), the connections as tasks, channels
+    passes the three-platform lint. The space's tick on a dedicated `std::thread` (D5), the connections as tasks,
+    channels
     between them. The client keeps one connection on one `std::thread` with a blocking socket: no runtime in the game's
     binary.
   - **(b) `tokio` everywhere**, the client too: one way of writing network code, a runtime in the client for one socket.
-  - **(c) No runtime**: `std` threads with blocking sockets, one or two per connection (hundreds of threads at the plan's
+  - **(c) No runtime**: `std` threads with blocking sockets, one or two per connection (hundreds of threads at the
+    plan's
     300 to 500 players; fine on Linux, wasteful), or one non-blocking polling loop written by hand.
   - **(d) `mio` 1.2.6 directly** (the layer under `tokio`): one readiness loop and our own buffers; fewer crates, more
     code of the kind `tokio` already gets right.
   - **Recommendation: (a)**: the plan's leaning where many connections live (the server, 500 bots in one process for the
     load tests of milestone 25), the simplest thing where there is one (the client).
-  - **Expert view**: **keep (a), with adjustments** (`game-architect`, 2026-12-28). Facts confirmed (`tokio` 1.55.1, published 2026-12-27; `io-util`
+  - **Expert view**: **keep (a), with adjustments** (`game-architect`, 2026-12-28). Facts confirmed (`tokio` 1.55.1,
+    published 2026-12-27; `io-util`
     pulls `bytes`, already in the lock; the lock's `tokio` only for WebAssembly). Adjustments: **drop `macros`** and
-    build the runtime with `Builder` (one crate less, and the concept explicit for a learner); **a new architecture rule:
-    `rol-client` may not depend on `tokio`** (it passes today and locks "no runtime in the client"; applied in scope item
+    build the runtime with `Builder` (one crate less, and the concept explicit for a learner); **a new architecture
+    rule:
+    `rol-client` may not depend on `tokio`** (it passes today and locks "no runtime in the client"; applied in scope
+    item
     9); in the client, **one reading thread and one writing thread** (`TcpStream::try_clone`), simpler than one thread
     alternating a blocking read and writes; and the connection's parts without IO (the byte accumulator producing
     messages, the handshake's validation) **shared in `rol-protocol`** by the server, the bot and the client: since the
@@ -314,8 +364,12 @@ rewritten after it.
   - **Owner's choice**: pending.
 
 - **D4. What the server holds of the region** [open] (PLAN 5, raised by milestone 7: "whether the server loads a whole
-  region or only the cells near players"). Facts: a cell's ground as `f32` with its border is 259 x 259 x 4 bytes, about
-  262 KiB, so the 1 024 cells of the 8 km test region about 268 MiB (the plan's "about 270 MB"); decoding is a part of
+  region or only the cells near players"). Facts (corrected by the expert review): `Cell::heightmap` builds the
+  `Heightmap` with `Heightmap::with_border`, which keeps **two copies**, the 257 x 257 core and the 259 x 259 bordered
+  heights, about 520 KiB a cell, so the 1 024 cells of the 8 km test region about **520 MiB** as the client reads them;
+  the border serves only `sample_normal` (lighting), while `height`, `gradient` and the raycast read the core, so the
+  server can keep the core alone (a small function in `rol-world`, the walk identical bit for bit), about 258 MiB (the
+  plan's "about 270 MB"); decoding is a part of
   the client's measured 1.1 ms per cell on a loader thread (which also builds GPU data), so the whole region loads in
   about a second on one core, less in parallel; `LoadedCells` already answers over a partial set.
   - **(a) The whole region at startup**: no streaming on the server, every query and GM teleport answered at once, every
@@ -329,9 +383,12 @@ rewritten after it.
     `Heightmap`'s exact `f32` heights (milestone 5, D2) would need a second representation.
   - **Recommendation: (a)**, behind `rol_world::Ground`, so (b) can come when regions grow or one process holds several
     spaces (milestone 21's instances are small maps, loaded whole anyway).
-  - **Expert view**: **keep (a), correcting the memory** (`game-architect`, 2026-12-28): about 520 MiB as the client builds a cell (two copies), about
-    258 MiB keeping the core alone, with identical walks (applied above; the draft's own arithmetic also gave 262 MiB, not
-    268). Reasons for (a): cell errors become startup failures, never in play; teleporting is instant; `Ground` keeps (b)
+  - **Expert view**: **keep (a), correcting the memory** (`game-architect`, 2026-12-28): about 520 MiB as the client
+    builds a cell (two copies), about
+    258 MiB keeping the core alone, with identical walks (applied above; the draft's own arithmetic also gave 262 MiB,
+    not
+    268). Reasons for (a): cell errors become startup failures, never in play; teleporting is instant; `Ground` keeps
+    (b)
     cheap for when regions grow; (c)'s 16 bits would give the same bits but half the memory is not needed now. Note: the
     end-to-end test should generate a small region in the test itself, without depending on `target/cooked`.
   - **Owner's choice**: pending.
@@ -355,10 +412,15 @@ rewritten after it.
   - **Measuring** (for every option): each tick's duration; the average and the worst over a window (for example 10 s);
     overruns and dropped ticks counted; a warning when a tick goes over budget, at most once per window; all reported by
     D10.
+  - **The state during a catch-up** (sub-choice raised by the planner review from the expert view): **(1)** sent after
+    every tick run; **(2)** only after the last. Drafter's recommendation (written after the reviews): **(1)**, as the
+    expert suggests: simpler, every tick's state exists for the clients and the end-to-end test, and TCP delivers it
+    all anyway.
   - **Recommendation: (b) with a cap of 5 ticks**, as the client: bounded catch-up for short stalls, and the cost of a
     long one paid as a visible jump, logged, rather than a server that never recovers; (c) is the remedy for sustained
     overload if the load tests of milestone 25 show it.
-  - **Expert view**: **keep (b) with a cap of 5** (`game-architect`, 2026-12-28): right and cheap; tick numbers stay contiguous, so clients following
+  - **Expert view**: **keep (b) with a cap of 5** (`game-architect`, 2026-12-28): right and cheap; tick numbers stay
+    contiguous, so clients following
     the server's tick do not notice the drops; (c) is for sustained load, from milestone 25's tests. Suggested
     implementation: the scheduler as a **pure function**, in `FixedStep`'s spirit (given the current instant, how many
     ticks to run and how many to drop), tested without threads, the thread a thin wrapper over an injected monotonic
@@ -382,14 +444,22 @@ rewritten after it.
     `Simulation` standing in for the authority (the type renamed for that role, out of the mirror's way), so captures,
     the acceptance tests and the stress scene do not change; `--connect <address>` plays online; **(ii)** online by
     default and `--offline` for captures and tests; **(iii)** always online: captures and tests would need a server, but
-    the client may not depend on `rol-infrastructure` (CONVENTIONS 4), so they would start one as a process.
+    the client may not depend on `rol-infrastructure` (CONVENTIONS 4), so they would start one as a process. Fact
+    raised by the planner review: (i) keeps the client running a rule as its own authority offline, against PLAN 2 ("the
+    client is presentation ... never decides rules") and CONVENTIONS 7 ("the client does not decide rules"); with (i)
+    the
+    pull request records the offline mode as a deliberate exception in PLAN 2 (and CONVENTIONS 7), for captures, the
+    acceptance tests and the stress scene only, and when it ends (the expert view's path: captures fed by the seam of
+    scope item 5).
   - **Recommendation: (a) with (i)**: one truth, the server's, from the first day; the latency shows exactly what
     milestone 14 removes; offline keeps every existing test and the stress scene as they are.
-  - **Expert view**: **keep (a) with (i)** (`game-architect`, 2026-12-28): one truth, the server's, and the latency visible, exactly what milestone 14
+  - **Expert view**: **keep (a) with (i)** (`game-architect`, 2026-12-28): one truth, the server's, and the latency
+    visible, exactly what milestone 14
     removes; offline keeps the captures, the acceptance tests and the stress scene. Gaps: the spec did not say how a
     window chooses its `Hello` name (`--name`, or two windows collide on `NameTaken`; applied in scope item 5); the
     `move_goal`'s marker online comes from the local click. Long term: offline cannot run the real `Space` (the client
-    may not depend on `rol-server`), so from combat (milestone 15) it diverges from the game; the natural path is captures
+    may not depend on `rol-server`), so from combat (milestone 15) it diverges from the game; the natural path is
+    captures
     fed by the "fake connection" the new acceptance test already uses, the local `Simulation` dropped once it stops
     being cheap.
   - **Owner's choice**: pending.
@@ -406,12 +476,18 @@ rewritten after it.
   - **(c) Walk events** (`walks from P to G from tick T`), each client simulating remote players with `rol-sim` (ROSE's
     way, the plan's open question): answers milestone 14's question early, and a remote player walking beyond the
     client's loaded cells walks on no ground there (milestone 7's note).
-  - **Interpolation** (sub-choice): **(i)** remote players drawn a fixed **2 ticks (100 ms) behind** the newest state (the
+  - **Interpolation** (sub-choice): **(i)** remote players drawn a fixed **2 ticks (100 ms) behind** the newest state
+    (the
     plan's "~100 ms behind"), between the two states around that time, the delay held by the client's own fixed step;
     **(ii)** an adaptive delay following the measured jitter: milestone 14's clock work.
+  - **The playback clock** (sub-choice raised by the planner review from the expert view): with (i), when the buffer of
+    states runs dry or runs ahead, **(1)** snap to "newest minus 2 ticks" once the playback leaves a window around it
+    (for example one tick either way), or **(2)** let it drift (the client's and the server's clocks drifting apart).
+    Drafter's recommendation (written after the reviews): **(1)**, with the window a constant the tests pin.
   - **Recommendation: (a) with (i)**: the simplest to read and test (the end-to-end test compares exact positions), and
     no answer forced on milestone 14's question.
-  - **Expert view**: **keep (a) with (i), plus three small rules** (`game-architect`, 2026-12-28). (1) **The playback clock**: what (i) does when the
+  - **Expert view**: **keep (a) with (i), plus three small rules** (`game-architect`, 2026-12-28). (1) **The playback
+    clock**: what (i) does when the
     buffer of states runs dry or runs ahead: snap to "newest minus 2 ticks" when it leaves a window; without it the
     client's and the server's clocks drift apart and the `[owner]` "no stutter" is fragile. (2) **A teleport's
     discontinuity**: without it a 4 km teleport is interpolated as a 50 ms flight; the protocol has no message for it
@@ -428,13 +504,15 @@ rewritten after it.
     what decides the ground both sides walk on; **(b)** a hash of the whole manifest's bytes, which would also refuse a
     client whose visual-only values differ (layers, prop distances); **(c)** none until the data tables (milestone 15).
   - **Names**: **(i)** a name of 1 to 24 bytes of printable UTF-8 (no control characters), unique on the server
-    (`Rejected` with `NameTaken` or `InvalidName`); **(ii)** no names, ids only (the bots and windows are then told apart
+    (`Rejected` with `NameTaken` or `InvalidName`); **(ii)** no names, ids only (the bots and windows are then told
+    apart
     by numbers).
   - **The spawn** (design: DESIGN.md has no rule): **(α)** every player at the same point (today's (9, 13) on the flat
     area), capsules overlapping until they walk away (there is no collision between characters in the plan); **(β)**
     spread around it (for example on a circle of a few meters, by order of arrival), so two windows started together are
     told apart. The spawn point is a constant of the domain until regions describe it (milestone 20).
-  - **The limits** (technical values, configuration with defaults): **the space's capacity** (the plan's 500, `ServerFull`
+  - **The limits** (technical values, configuration with defaults): **the space's capacity** (the plan's 500,
+    `ServerFull`
     beyond); **a frame's maximum size** (for example 1 KiB from a client: its messages are a few bytes); **a rate**
     (for example 30 messages a second averaged over a second, a burst allowed: a click acts on release, so a person
     sends far fewer); **the handshake's time limit** (for example 5 s) and an idle time limit (for example 30 s without
@@ -443,7 +521,8 @@ rewritten after it.
   - **Recommendation: (a), (i), (α)**, and the limits as written: the stamp is exactly the data that must agree today;
     names make the logs, the GM commands and the owner's two windows readable; (α) is ROSE's behavior and the simplest,
     and the GM teleport (D9) separates players when needed.
-  - **Expert view**: **keep (a), (i) and (α), with additions** (`game-architect`, 2026-12-28). The stamp is right; it includes the scatter rules'
+  - **Expert view**: **keep (a), (i) and (α), with additions** (`game-architect`, 2026-12-28). The stamp is right; it
+    includes the scatter rules'
     version, so a change to the props alone also refuses a connection: acceptable, even desirable, since props become
     obstacles in milestone 15. Names: "printable UTF-8" through `char::is_control` lets format characters through
     (category Cf, such as U+202E, which reverses text), enough to forge log lines and confuse names in GM commands; for
@@ -458,7 +537,10 @@ rewritten after it.
 - **D9. The GM commands** [open] (PLAN 3: "GM commands from milestone 13 (teleport, spawn, heal, kick); ban and inspect
   later"; "GM permissions by role; every GM command goes to the audit log"; roles and the audit log need accounts,
   milestone 22; spawn and heal need monsters and health, milestone 15).
-  - **Which**: teleport (a player, oneself included, to a point: refused without walkable ground there), kick (a player
+  - **Which**: teleport (a player, oneself included, to a point: refused without ground there, and in this draft without
+    walkable ground too; DESIGN 3 expects a character on steep ground after "a spawn, a teleport, a knockback" and lets
+    it walk off but never up, so refusing steep ground is a choice for a GM tool, not a rule of the design: planner
+    review), kick (a player
     by name, told `Disconnected` with the reason), and a list of who is online with their positions; spawn and heal with
     monsters (milestone 15).
   - **Who and through what**: **(i)** the server's console (its standard input) only: whoever runs the server is the GM;
@@ -468,10 +550,13 @@ rewritten after it.
     mouse; the client has no text input before the game interface, milestone 15); **(iii)** both: the console for
     everything, the client's key for teleporting oneself.
   - **Recommendation: (iii)**: the console makes kick and list possible with no input field in the client, and `T` is
-    the debug tool the owner will use most (crossing the 8 km region without walking); the end-to-end test drives both
+    the debug tool the owner will use most (jumps within the loaded cells, about 500 m: there is no ground under the
+    mouse beyond them, so crossing the region is the console's `teleport <name> <x> <z>`; corrected by the expert
+    review); the end-to-end test drives both
     through the bot and the console's command parser. Teleporting needs no waiting on the server with D4 (a); the client
     streams the destination's ring as it does for any jump (the window never waits).
-  - **Expert view**: **keep (iii), on conditions** (`game-architect`, 2026-12-28): the list of GM names **empty by default**; the server **listening
+  - **Expert view**: **keep (iii), on conditions** (`game-architect`, 2026-12-28): the list of GM names **empty by
+    default**; the server **listening
     on `127.0.0.1` by default** (a GM by name without a password on a port open to the network is a back door; raised
     with D18); the teleport emits D7's discontinuity (D17); the console's answers go through the log, since the
     `print_stdout` lint forbids `println!`. Correction: `T` cannot cross 8 km, only jumps within the loaded cells (about
@@ -487,7 +572,8 @@ rewritten after it.
     inside them, the ecosystem's way for asynchronous servers, `log` records from `rol-world` and `rol-sim` taken in
     through `tracing-log`; new crates counted with a probe: `tracing-subscriber`, `tracing-log`, `tracing-attributes`,
     `sharded-slab`, `thread_local`, `nu-ansi-term` (`tracing` and `tracing-core` already in the lock). The domain logs
-    nothing either way: it records events. With (b), CONVENTIONS 10 ("Logs through the `log` crate") changes too (expert review).
+    nothing either way: it records events. With (b), CONVENTIONS 10 ("Logs through the `log` crate") changes too
+    (expert review).
   - **Metrics**: **(i)** computed in the server and logged as one line per window (for example every 10 s: the tick's
     average and worst, overruns and dropped ticks, players, connections, bytes in and out), also answered by a console
     command; no dependency; **(ii)** the `metrics` crate (0.25.1) with an exporter (Prometheus over HTTP: an HTTP stack
@@ -499,7 +585,8 @@ rewritten after it.
     of a connection names it); metrics as a log line are enough until there is somewhere to send them; the options are
     few, and a file comes when they grow (the database, milestone 22; deployment, milestone 25), which the plan's "in a
     file" then follows.
-  - **Expert view**: **change the logs to (a); keep (i) and (α)** (`game-architect`, 2026-12-28). A close call. Facts: `log` 0.4.35's `kv` has no
+  - **Expert view**: **change the logs to (a); keep (i) and (α)** (`game-architect`, 2026-12-28). A close call. Facts:
+    `log` 0.4.35's `kv` has no
     extra dependency and `env_logger` 0.11.13's `kv` only enables `log/kv`: **no new crate**; (b) brings about 6 to 8
     crates and a second logging stack into the project; the server's log points are few (the connection's task and the
     tick's thread), so writing `conn=` and `player=` by hand is trivial; moving from `log::info!` to `tracing::info!`
@@ -523,9 +610,11 @@ rewritten after it.
   - **(c) (a)'s shape written in CONVENTIONS 5 as a guide, (b)'s modules in the check.**
   - **Recommendation: (c)**: the direction is written down where agents read it, and the check enforces only modules
     whose shape is known; placing `skill` or `item` before their milestones would be design ahead of time.
-  - **Expert view**: **keep (c)** (`game-architect`, 2026-12-28), with the guide in CONVENTIONS 5 written as **roles of layers**, bottom up: ids and
+  - **Expert view**: **keep (c)** (`game-architect`, 2026-12-28), with the guide in CONVENTIONS 5 written as **roles
+    of layers**, bottom up: ids and
     value types, rule contexts, aggregates, the `Space` on top; written as a list of future modules (`skill`, `item`...)
-    it would be design ahead of time, what (c) means to avoid. Extending the module rule to a `lib.rs` root is needed and
+    it would be design ahead of time, what (c) means to avoid. Extending the module rule to a `lib.rs` root is needed
+    and
     small.
   - **Owner's choice**: pending.
 
@@ -542,7 +631,8 @@ rewritten after it.
   - **(c) A windowless mode of `rol-client`** (`--bot`): exactly the client's network code, but every bot a process
     linking wgpu, and the client gains a mode for tests.
   - **Recommendation: (a)**: the compiler keeps the bot honest, and one process holds hundreds of them.
-  - **Expert view**: **keep (a), filling two gaps** (`game-architect`, 2026-12-28). (1) **The bot needs the data hash** for its `Hello`, which
+  - **Expert view**: **keep (a), filling two gaps** (`game-architect`, 2026-12-28). (1) **The bot needs the data
+    hash** for its `Hello`, which
     `rol-protocol` and `tokio` alone do not give: it either reads the manifest (bringing `rol-world` as a dependency,
     acceptable) or takes `--data-hash`; the end-to-end test passes it directly. (2) Its goals "on the ground" would need
     ground in the bot: drop it, the server's rule decides and the spawn's flat area covers the radius (applied in the
@@ -555,7 +645,8 @@ rewritten after it.
   milestone 9, D15 (b): the cooker's licenses were checked by hand). `cargo-deny` 0.22.3 (`rust_version` 1.95, so it
   installs with the pinned toolchain), installed with `cargo install` like `puffin_viewer`, configured by a `deny.toml`:
   **licenses** (an allow list: MIT, Apache-2.0, Zlib, BSD, Unicode-3.0...), **bans** (duplicate versions, forbidden
-  crates), **sources** (crates.io only), all offline; **advisories** (the RustSec database, fetched from GitHub: needs the
+  crates), **sources** (crates.io only), all offline; **advisories** (the RustSec database, fetched from GitHub: needs
+  the
   network, and a new advisory can fail an unchanged tree overnight).
   - **(a) A required step of `cargo xtask check`**, advisories included: failing with the install command when missing;
     the gate then needs the network.
@@ -565,7 +656,8 @@ rewritten after it.
   - **(d) Keep checking by hand.**
   - **Recommendation: (c)**: what a commit can break is checked on every commit without the network; what the world can
     break overnight is checked when a milestone ends.
-  - **Expert view**: **keep (c)** (`game-architect`, 2026-12-28); the version checks (0.22.3, `rust_version` 1.95). The configuration needs care or it
+  - **Expert view**: **keep (c)** (`game-architect`, 2026-12-28); the version checks (0.22.3, `rust_version` 1.95).
+    The configuration needs care or it
     fails on the first day: **duplicate versions as `warn`, not `deny`** (the lock already has `windows-sys` in four
     versions, `thiserror` 1 and 2, `miniz_oxide` 0.8 and 0.9); **`allow-wildcard-paths = true`** (the workspace's path
     dependencies have no version); **`[graph] targets`** with the three triples, so crates that exist only for
@@ -584,18 +676,24 @@ rewritten after it.
   - **(c) Split now**: milestone 13 the protocol, the server, the bot and the client online; a new milestone after it
     the operations (GM commands, metrics, configuration, `cargo-deny`); the roadmap renumbered by this milestone's pull
     request.
+  - Fact added after the reviews: D15 to D18 add scope (a preamble, a teleport message, back-pressure) after this
+    decision was written, and the part up to the stopping point is still the largest (planner review).
   - **Recommendation: (b)**: the visible result comes first and the owner decides with the real size in front of them.
-  - **Expert view**: **keep (b), with one adjustment** (`game-architect`, 2026-12-28): **move `cargo-deny` to step 1 or 2**. The roadmap's note ties it
-    to the server's dependencies, and `tokio` and `postcard` enter in those steps; leaving it in step 4, which may become
+  - **Expert view**: **keep (b), with one adjustment** (`game-architect`, 2026-12-28): **move `cargo-deny` to step 1
+    or 2**. The roadmap's note ties it
+    to the server's dependencies, and `tokio` and `postcard` enter in those steps; leaving it in step 4, which may
+    become
     another milestone, goes against the note. It is small.
   - **Owner's choice**: pending.
 
 - **D15. A fixed preamble before the handshake** [open] (raised by the expert review, which called it the most
   important choice the draft missed). If version 3's `Hello` changes shape, a version 2 server cannot even decode it to
-  answer `ProtocolMismatch`: with `postcard`, a message's layout is its type's, so the version inside it is readable only
+  answer `ProtocolMismatch`: with `postcard`, a message's layout is its type's, so the version inside it is readable
+  only
   while the layout before it is unchanged.
   - **(a) Magic bytes and the version as a little-endian `u32`** sent before any encoded message, in a layout that never
-    changes, and the server's refusal of a version in a fixed layout too; anything else (a port scanner, an HTTP request)
+    changes, and the server's refusal of a version in a fixed layout too; anything else (a port scanner, an HTTP
+    request)
     is dropped at once.
   - **(b) The version as the first field of `Hello`**, relying on its position staying first in every future version.
   - **Recommendation: (a)**: a few bytes and a test of fixed bytes make version checks survive any change to the
@@ -699,21 +797,33 @@ rewritten after it.
   `[accept: acceptance_cascades_meet_without_seams]`, `[accept: acceptance_cascade_tint_matches_the_cpu_choice]`,
   `[accept: acceptance_shadows_fade_at_their_reach]`, `[accept: acceptance_sunlit_surfaces_show_no_acne]`
 - The architecture holds: `rol-server` depends on neither `rol-protocol`, the network nor the infrastructure; the bot on
-  neither the server's crates nor the renderer (D12); `rol-server`'s modules respect D11's layers. `[check: cargo xtask
-  arch]`
-- The dependencies pass `cargo-deny` as D13 decides. `[check: the step D13 chooses]`
+  neither the server's crates nor the renderer (D12); `rol-client` not on `tokio` (D3); `rol-server`'s modules respect
+  D11's layers. `[check: cargo xtask arch]`
+- The dependencies pass `cargo-deny`'s licenses, bans and sources in the gate, by D13 (rewritten once D13 is answered:
+  under (b) or (d) this is not a check, and advisories under (c) are a command `finish-milestone` runs).
+  `[check: cargo xtask check runs cargo-deny by D13]`
+- The handshake's edges (planner review): a wrong preamble (D15) is dropped, and a client whose `Hello` changed shape is
+  still answered `ProtocolMismatch`; a client silent past the handshake's or the idle time limit, and an invalid name,
+  are refused or disconnected (D8). `[check: rol-infrastructure handshake edge tests]`
+- Back-pressure (D18): a client that does not read is disconnected once its outgoing queue is full, and connections
+  beyond the cap, handshakes included, are refused. `[check: rol-infrastructure back-pressure tests]`
+- A teleport (D17) moves a mirror at once, without interpolating across the jump. `[check: rol-client
+  a_teleported_mirror_does_not_fly]`
+- A lost connection is logged and shown in the overlay's state. `[check: rol-client
+  a_lost_connection_is_logged_and_shown]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints, every new crate included. `[check]`
 - With the server running and two windows connected, a click in one walks its capsule in both, the other window's copy
   moving smoothly (no jumps, no stutter) after the expected delay. `[owner]`
 - Twenty bots from the bot program wander around the spawn in the window, and the server's log shows its tick time,
   players and bytes once per window. `[owner]`
-- Stopping the server: each window logs the lost connection, shows it in the overlay and keeps drawing. `[owner]`
+- Stopping the server: each window keeps drawing, its overlay saying the connection is lost. `[owner]`
 
 ## Tests
 
 `cargo xtask check` (no GPU):
 
-- **`rol-protocol`**: a round trip of every message at its limits; fixed messages against recorded bytes (expert review);
+- **`rol-protocol`**: a round trip of every message at its limits; fixed messages against recorded bytes (expert
+  review);
   leftover bytes after a message refused; the framing (a frame split across reads, two frames in
   one read, a length over the limit); the decoder's fuzzing by D2.
 - **`rol-server`**: every operation's accepted and denied paths with their exact events (CONVENTIONS 11); the tick
@@ -722,10 +832,16 @@ rewritten after it.
 - **`rol-infrastructure`**: startup failures (no region, a bad cell); the tick loop under a test clock (on time, after a
   stall, the counts); the handshake's refusals; the limits; the end-to-end test with two bots; the GM commands through
   the console's parser and, by D9, through the protocol; the metrics' arithmetic.
-- **The bot**: its goals from a seed stay within the radius and on the ground; what it records from scripted messages.
+- **The bot**: its goals from a seed stay within the radius (the server's rule decides the ground, and the spawn's flat
+  area covers the radius; expert review); what it records from scripted messages.
 - **`rol-client`**: the network thread against a fake stream (frames in, frames out, a lost connection); the frame never
   waiting for it; a mirror's interpolation (between states, exact on a state, a gap, a player appearing and leaving);
-  the own character by D6; the command line (`--connect`).
+  the own character by D6, a teleported mirror, a lost connection; the command line (`--connect`, `--name`).
+- **Changed by design** (CONVENTIONS 11; planner review): the tests of `scene/character.rs`, `app/session.rs`,
+  `app/capture.rs`, `app/stress.rs` and the acceptance tests' code where D6 renames the offline character (their names
+  and what they check unchanged); `rol-protocol`'s types `MoveInput` and `Snapshot` replaced (and the log of
+  `PROTOCOL_VERSION` in `app/mod.rs`); the module rule's tests in `crates/xtask/src/module_layers.rs` when it reads a
+  `lib.rs` root.
 - **`xtask`**: the new architecture rules and module layers (their violations reported), `cargo-deny`'s step by D13.
 
 `cargo xtask accept` (GPU): every existing acceptance test, offline and unchanged;
@@ -740,7 +856,8 @@ To explain to the owner in Portuguese in the pull request:
 - **Sockets**: TCP (a reliable, ordered byte stream), UDP (datagrams that may be lost or reordered), QUIC (streams and
   datagrams over UDP, encrypted); **head-of-line blocking**; Nagle's algorithm and why games turn it off.
 - **Framing**: a byte stream has no messages, so each message gets a length; a maximum size as the first defense.
-- **Serialization**: a codec, `serde`'s derives, variable-length integers, a stable wire format, versioning the protocol.
+- **Serialization**: a codec, `serde`'s derives, variable-length integers, a stable wire format, versioning the
+  protocol.
 - **The handshake**: the protocol version and the data hash, and why both sides must agree on the ground.
 - **An async runtime**: tasks, an event loop over sockets that are ready, why a server with hundreds of connections uses
   one and a client with one connection does not; channels between the network and the simulation's thread.
@@ -755,6 +872,9 @@ To explain to the owner in Portuguese in the pull request:
 - **Never trusting the client**: validating every frame, rate limits, disconnecting.
 - **Bots and end-to-end tests**: real sockets, a test clock, waiting on conditions instead of sleeping.
 - **Fuzzing** a decoder; **structured logs** and spans; **metrics**.
+- **A fixed preamble** and magic bytes (D15); **keep-alive** and idle limits (D8); **back-pressure** (D18); **an
+  injected
+  monotonic clock** (D5) (planner review).
 - **Supply-chain checks** (`cargo-deny`): licenses, advisories, duplicate versions, sources; and **why a C build script
   matters** to a project that lints three platforms from one machine.
 
@@ -780,6 +900,9 @@ To explain to the owner in Portuguese in the pull request:
   not verified); game durations count ticks while checkpoints count real time (simulated time lags when D5 drops
   ticks); the entity's id apart from the character's id; accounts replacing names, GM roles
   replacing D9's list of names, the audit log of GM commands, the configuration file (D10) if not already.
+- *For milestone 22*: reconnecting after a lost connection, with sessions and their tokens (planner review).
+- *For milestone 25*: a graceful shutdown telling the clients, the metrics of entities and memory, crash reports
+  (PLAN 3's operations; planner review).
 - *For milestones 21 and 25*: `tracing` when there are several services and tracing across them (D10's expert view);
   `cargo-deny`'s advisories in a scheduled job.
 - *`postcard` 2.0*: migrate when it is stable; the fixed-bytes test shows whether the format changed.
