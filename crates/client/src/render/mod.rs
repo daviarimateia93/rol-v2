@@ -34,6 +34,7 @@ mod viewpoint;
 
 pub use context::{GpuContext, WindowSurface};
 pub use far_props::{FarCopy, FarDraw, FarFrame, FarPropInstance, FarRecordsId, FarWrite};
+pub use gpu_timer::GpuTimes;
 pub use image::Image;
 pub use impostor::{ImpostorData, ImpostorDraw, ImpostorId};
 pub use lines::LineVertex;

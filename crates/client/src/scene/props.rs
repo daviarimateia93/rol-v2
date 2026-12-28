@@ -35,11 +35,21 @@
 //! every sample is offered to exactly one). The impostor copies of the loaded cells are far
 //! records handed to the far props' selection with their amount (`FarPropInstance::with_fade`),
 //! one impostor path over records near and far. Still a pure function of the view.
+//!
+//! **Shadow casters** (milestone 12, D5 (b) with (1)): the same walk over the cells has a second
+//! output, the copies casting into each shadow cascade. Every prop of the loaded cells within
+//! the shadows' reach whose mesh is drawn at its distance casts, on screen or not (a tree behind
+//! the camera still shadows the ground in view), **at the level the main view's rule gives it
+//! from the eye** (an on-screen prop casts with exactly the mesh it is drawn with: a coarser
+//! one would shadow it in stripes where the two differ), into every cascade whose box holds its
+//! sphere. A fading bush casts fully until its end; the mesh half of a cross-fade casts fully;
+//! impostors and far props never cast (D1 (b)).
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use rol_world::Prop;
 
 use super::batch::MeshBatchBuilder;
+use super::lod::Frustum;
 use crate::render::far_props::fade_amount;
 use crate::render::terrain::{LOD_TINT_AMOUNT, lod_tint};
 use crate::render::{
@@ -192,6 +202,41 @@ pub struct PropView<'a> {
     pub pixels_per_meter: f32,
 }
 
+/// Where props cast shadows (milestone 12, D5 (b)): each cascade's box, and the shadows' reach
+/// (meters from the eye).
+#[derive(Debug, Clone, Copy)]
+pub struct CasterView<'a> {
+    pub cascades: &'a [Frustum],
+    pub reach: f32,
+}
+
+/// The selection's second output (milestone 12): where props cast, and each cascade's copies.
+pub struct Casting<'a, 'b> {
+    pub view: CasterView<'a>,
+    /// One per cascade of `view`, at least.
+    pub batches: &'b mut [MeshBatchBuilder],
+}
+
+/// Whether a kind's mesh is drawn `distance` meters from the eye, wherever the view looks: not
+/// handed over or ended, not faded out where the kind ends, not yet all impostor.
+fn mesh_drawn_at(drawn: &PropKindDrawn, reach: PropReach, distance: f32) -> bool {
+    if distance > reach.near {
+        return false;
+    }
+    if let Some((start, end)) = reach.impostor_band()
+        && drawn.impostor.is_some()
+        && reach.far.is_some()
+        && distance >= start
+    {
+        return fade_amount(distance, start, end) > 0.0;
+    }
+    if reach.far.is_none() {
+        let (start, end) = reach.fade();
+        return fade_amount(distance, start, end) > 0.0;
+    }
+    true
+}
+
 /// What the selection did this frame, for the overlay and the tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PropStats {
@@ -219,6 +264,7 @@ impl PropStats {
 /// whose kind is not ready is skipped. `tint` colors the props by their level (`L`). The
 /// props beyond their kind's near distance that its far representation draws go to
 /// `handed_over` (cleared first).
+#[cfg(test)]
 pub fn select_props<'a>(
     cells: impl IntoIterator<Item = PropCell<'a>>,
     kind: impl Fn(u16) -> Option<(&'a PropKindDrawn, PropReach)>,
@@ -227,13 +273,35 @@ pub fn select_props<'a>(
     batch: &mut MeshBatchBuilder,
     handed_over: &mut Vec<HandedOver>,
 ) -> PropStats {
+    select_props_casting(cells, kind, view, tint, batch, handed_over, None)
+}
+
+/// [`select_props`], and with `casting` the shadow casters too (milestone 12, D5 (b)): one walk
+/// over the cells with two outputs.
+pub fn select_props_casting<'a>(
+    cells: impl IntoIterator<Item = PropCell<'a>>,
+    kind: impl Fn(u16) -> Option<(&'a PropKindDrawn, PropReach)>,
+    view: &PropView,
+    tint: bool,
+    batch: &mut MeshBatchBuilder,
+    handed_over: &mut Vec<HandedOver>,
+    mut casting: Option<Casting>,
+) -> PropStats {
     handed_over.clear();
     let mut stats = PropStats::default();
     for cell in cells {
         let Some((low, high)) = cell.bounds else {
             continue;
         };
-        if !view.frustum.intersects(low, high) {
+        let cell_in_view = view.frustum.intersects(low, high);
+        let cell_casts = casting.as_ref().is_some_and(|casting| {
+            casting
+                .view
+                .cascades
+                .iter()
+                .any(|cascade| cascade.intersects(low, high))
+        });
+        if !cell_in_view && !cell_casts {
             stats.culled += cell.props.len() as u32;
             continue;
         }
@@ -246,9 +314,24 @@ pub fn select_props<'a>(
             let (center, radius) = (model.transform_point3(center), radius * prop.scale);
             // the distance from the eye to the sphere (0 inside it)
             let distance = (center.distance(view.eye) - radius).max(0.0);
-            let in_view = view
-                .frustum
-                .intersects(center - Vec3::splat(radius), center + Vec3::splat(radius));
+            let (sphere_low, sphere_high) =
+                (center - Vec3::splat(radius), center + Vec3::splat(radius));
+            // its shadow (milestone 12): within the reach, wherever its mesh is drawn, at the
+            // main view's level, into every cascade whose box holds it
+            if let Some(casting) = casting.as_mut()
+                && cell_casts
+                && distance <= casting.view.reach
+                && mesh_drawn_at(drawn, reach, distance)
+            {
+                let level = drawn.level_at(distance, view.pixels_per_meter);
+                for (cascade, batch) in casting.view.cascades.iter().zip(casting.batches.iter_mut())
+                {
+                    if cascade.intersects(sphere_low, sphere_high) {
+                        drawn.push_copy(batch, level, model, Vec4::ZERO, 1.0);
+                    }
+                }
+            }
+            let in_view = cell_in_view && view.frustum.intersects(sphere_low, sphere_high);
             if !in_view {
                 stats.culled += 1;
                 continue;
@@ -702,5 +785,130 @@ mod tests {
         let (stats, _, handed) = select(&kind);
         assert_eq!((stats.impostors, stats.drawn()), (0, 3));
         assert!(handed.iter().all(|h| !h.instance.has_fade()));
+    }
+
+    /// `[check: shadow caster tests]` (milestone 12, D5 (b) with (1), D1 (b)): in the same walk
+    /// as the main view's selection, every prop within the shadows' reach whose mesh is drawn at
+    /// its distance casts, off screen too, at the level the main view's rule gives it, fully
+    /// (a fading copy and a cross-fade's mesh half alike), into each cascade whose box holds it;
+    /// beyond the reach, handed over or impostor alone, it does not; a pure function of its
+    /// inputs.
+    #[test]
+    fn props_cast_into_the_cascades_holding_them_at_the_main_views_level() {
+        let mut kind = kind();
+        kind.impostor = Some(ImpostorId::from_index(0));
+        // behind the camera (off screen), in view, in the cross-fade's band, an impostor
+        let props: Vec<Prop> = [-12.0, 30.0, 94.0, 104.0]
+            .iter()
+            .map(|&z| prop(0.0, -z))
+            .collect();
+        let cells = [cell(Vec2::ZERO, &props)];
+        let (frustum, eye) = view();
+        let view = PropView {
+            frustum: &frustum,
+            eye,
+            pixels_per_meter: pixels_per_meter(FRAC_PI_4),
+        };
+        // two cascades: one holding everything, one the main view's frustum alone
+        let cascades = [Frustum::everything(), frustum];
+        let select = |kind: &PropKindDrawn, reach: PropReach, shadow_reach: f32| {
+            let mut batch = MeshBatchBuilder::default();
+            let mut casters = [MeshBatchBuilder::default(), MeshBatchBuilder::default()];
+            let mut handed = Vec::new();
+            let stats = select_props_casting(
+                cells.iter().copied(),
+                |_| Some((kind, reach)),
+                &view,
+                false,
+                &mut batch,
+                &mut handed,
+                Some(Casting {
+                    view: CasterView {
+                        cascades: &cascades,
+                        reach: shadow_reach,
+                    },
+                    batches: &mut casters,
+                }),
+            );
+            batch.finish();
+            for caster in &mut casters {
+                caster.finish();
+            }
+            (stats, batch, casters)
+        };
+        let reach = PropReach {
+            near: 300.0,
+            far: Some(1000.0),
+            impostor: Some(100.0),
+        };
+        let (stats, batch, casters) = select(&kind, reach, 110.0);
+        // the distance as the selection measures it: from the eye to the sphere
+        let distance = |z: f32| {
+            let (center, radius) = kind.sphere();
+            let model = placement_model(&prop(0.0, -z), Vec2::ZERO);
+            (model.transform_point3(center).distance(eye) - radius).max(0.0)
+        };
+        let copies = |caster: &MeshBatchBuilder| {
+            let mut found: Vec<(f32, u32, f32)> = caster
+                .batch()
+                .draws
+                .iter()
+                .flat_map(|draw| {
+                    caster.batch().placements
+                        [draw.instances.start as usize..draw.instances.end as usize]
+                        .iter()
+                        .map(|placement| (-placement.model.w_axis.z, draw.part, placement.fade))
+                })
+                .collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            found
+        };
+        // the cascade holding everything: the prop behind the camera, the one in view, the
+        // cross-fade's mesh half, each submesh at the main view's level, fully
+        let all = copies(&casters[0]);
+        let expected: Vec<(f32, u32, f32)> = [-12.0_f32, 30.0, 94.0]
+            .iter()
+            .flat_map(|&z| {
+                let level = kind.level_at(distance(z), view.pixels_per_meter);
+                [(z, kind.part(level, 0), 1.0), (z, kind.part(level, 1), 1.0)]
+            })
+            .collect();
+        assert_eq!(all, expected);
+        // the main view's cascade: not the prop behind the camera
+        assert!(copies(&casters[1]).iter().all(|&(z, _, _)| z > 0.0));
+        assert_eq!(copies(&casters[1]).len(), 4);
+        // the main view draws the band's mesh half faded, and nothing behind the camera
+        let drawn: Vec<f32> = batch.batch().placements.iter().map(|p| p.fade).collect();
+        assert_eq!(drawn.len(), 4);
+        assert!(drawn.iter().any(|&fade| fade < 1.0));
+        assert_eq!(stats.impostors, 2, "the band's and the impostor's");
+        // past the shadows' reach a drawn prop does not cast
+        let (_, near, short) = select(&kind, reach, 50.0);
+        assert_eq!(
+            copies(&short[0]).len(),
+            4,
+            "behind the camera and in view only"
+        );
+        assert_eq!(near.batch().placements.len(), 4, "drawn all the same");
+        // a fading copy where a kind ends for good casts fully too
+        let ending = PropReach {
+            near: 100.0,
+            far: None,
+            impostor: None,
+        };
+        kind.impostor = None;
+        let (_, batch, casters) = select(&kind, ending, 110.0);
+        let fading: Vec<f32> = copies(&casters[0])
+            .iter()
+            .map(|&(_, _, fade)| fade)
+            .collect();
+        assert_eq!(fading, [1.0; 6], "behind, in view and in the band: fully");
+        assert!(batch.batch().placements.iter().any(|p| p.fade < 1.0));
+        // a pure function of its inputs
+        let (_, _, again) = select(&kind, ending, 110.0);
+        assert_eq!(copies(&again[0]), copies(&casters[0]));
+        // nothing casts without a caster output: the selection is milestone 9's
+        let (plain, _, _) = select_reaching(&cells, ending);
+        assert_eq!(plain.drawn(), 2, "in view and in the band");
     }
 }

@@ -628,3 +628,127 @@ fn level_2_and_level_3_meet_on_identical_vertices() {
         );
     }
 }
+
+// The shadow cascades (milestone 12).
+
+/// The cascades of the hills' view from (9, 13), with a sun `elevation` degrees up.
+fn cascades_of(viewpoint: Viewpoint, elevation: f32) -> Vec<crate::render::shadow::Cascade> {
+    use crate::render::shadow::{
+        DepthBias, ShadowSettings, ShadowView, fit_cascades, sun_at_elevation,
+    };
+    let settings = ShadowSettings {
+        cascades: 3,
+        resolution: 2048,
+        split_lambda: 0.75,
+        filter_size: 5,
+        blend_share: 0.1,
+        normal_offset: 0.6,
+        depth_bias: DepthBias {
+            constant: 0,
+            slope_scale: 1.5,
+            clamp: 0.002,
+        },
+        reach: None,
+        fade_share: 0.1,
+    };
+    let view = ShadowView {
+        viewpoint,
+        aspect_ratio: 16.0 / 9.0,
+        direction_to_sun: sun_at_elevation(Vec3::new(0.5, 1.0, 0.35), elevation),
+        reach: 200.0,
+        highest_caster: 40.0,
+    };
+    let mut cascades = Vec::new();
+    fit_cascades(&view, &settings, &mut cascades);
+    cascades
+}
+
+fn hills_view() -> Viewpoint {
+    Viewpoint {
+        eye: Vec3::new(9.0, 20.0, 25.0),
+        forward: Vec3::new(0.2, -0.45, -0.85).normalize(),
+        vertical_fov: 45_f32.to_radians(),
+    }
+}
+
+/// `[check: shadow caster tests]` (milestone 12, scope item 1): a cascade's orthographic
+/// frustum holds a box inside its box, and refuses one wholly beyond each of its six faces;
+/// one across a face is held.
+#[test]
+fn a_cascades_frustum_has_six_faces() {
+    let cascade = cascades_of(hills_view(), 58.6)[1];
+    let origin = Vec3::new(9.0, 20.0, 25.0);
+    let frustum = Frustum::of_cascade(&cascade, origin);
+    let basis = cascade.basis;
+    let center = cascade.light_center;
+    let (toward_sun, far) = cascade.light_depth;
+    // a world point from light coordinates
+    let world = |x: f64, y: f64, z: f64| (basis.x * x + basis.y * y + basis.z * z).as_vec3();
+    let middle = (toward_sun + far) / 2.0;
+    let small = Vec3::splat(0.5);
+    let inside = world(center.x, center.y, middle);
+    assert!(frustum.intersects(inside - small, inside + small));
+    let half = cascade.half_size;
+    for outside in [
+        world(center.x + half + 2.0, center.y, middle),
+        world(center.x - half - 2.0, center.y, middle),
+        world(center.x, center.y + half + 2.0, middle),
+        world(center.x, center.y - half - 2.0, middle),
+        world(center.x, center.y, toward_sun + 2.0),
+        world(center.x, center.y, far - 2.0),
+    ] {
+        assert!(
+            !frustum.intersects(outside - small, outside + small),
+            "{outside}"
+        );
+        // a box from inside to beyond the face crosses it
+        assert!(frustum.intersects(inside.min(outside), inside.max(outside)));
+    }
+}
+
+/// `[check: shadow caster tests]` (milestone 12, D8 (a2), scope item 3): each cascade's
+/// terrain is selected with its box and the main view's LOD center, so a node both the main
+/// view and a cascade select is the same node, at the same level with the same morph: the
+/// terrain casts exactly what is drawn. A cascade selects nodes off the screen too (toward the
+/// sun), and the selection is a pure function of its inputs.
+#[test]
+fn each_cascade_selects_the_main_views_nodes_where_they_meet() {
+    let world = World::square(hills);
+    let viewpoint = hills_view();
+    let center = Vec3::new(9.0, 3.0, 13.0);
+    let main = world.select(&Frustum::of_view(&viewpoint, 16.0 / 9.0), center);
+    let key = |node: &SelectedNode| (node.source, node.origin, node.quarter);
+    let drawn: BTreeMap<_, _> = main
+        .selected()
+        .iter()
+        .zip(main.nodes())
+        .map(|(node, instance)| (key(node), (node.level, *instance)))
+        .collect();
+    let origin = viewpoint.render_origin();
+    for elevation in [58.6, 20.0] {
+        let mut shared = 0;
+        for cascade in cascades_of(viewpoint, elevation) {
+            let frustum = Frustum::of_cascade(&cascade, origin);
+            let casting = world.select(&frustum, center);
+            assert_eq!(
+                casting.selected(),
+                world.select(&frustum, center).selected()
+            );
+            let mut off_screen = 0;
+            for (node, instance) in casting.selected().iter().zip(casting.nodes()) {
+                match drawn.get(&key(node)) {
+                    Some((level, drawn_instance)) => {
+                        shared += 1;
+                        assert_eq!((node.level, instance), (*level, drawn_instance), "{node:?}");
+                    }
+                    None => off_screen += 1,
+                }
+            }
+            assert!(
+                off_screen > 0,
+                "the cascade selects nodes off the screen too"
+            );
+        }
+        assert!(shared > 10, "only {shared} nodes in common");
+    }
+}

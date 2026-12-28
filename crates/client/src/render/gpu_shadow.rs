@@ -231,6 +231,7 @@ pub fn begin_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     layer: &wgpu::TextureView,
     cascade: usize,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(&format!("shadow pass {cascade}")),
@@ -244,7 +245,7 @@ pub fn begin_pass<'e>(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes,
         occlusion_query_set: None,
         multiview_mask: None,
     })

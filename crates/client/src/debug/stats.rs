@@ -13,6 +13,10 @@
 //!   (logical bytes uploaded), the horizon map's on its own (milestone 8).
 //! - **Levels of detail** (milestone 8): the terrain's nodes drawn at each level, 0 the
 //!   finest, and whether `L` tints them.
+//! - **Shadows** (milestone 12): the shadow maps' memory, the shadow passes' GPU time (part of
+//!   the frame's, which counts them too), the triangles each cascade's pass drew, the terrain's
+//!   and the meshes' (`terrain+meshes`, in thousands), their draws, and whether `K` tints the
+//!   receivers by cascade.
 
 use std::collections::VecDeque;
 use std::fmt::Write;
@@ -117,6 +121,19 @@ pub struct FarOverlay {
     pub impostor_bytes: u64,
 }
 
+/// The shadows a frame drew (milestone 12): their maps' memory and each cascade's casters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShadowOverlay {
+    pub bytes: u64,
+    /// Each cascade's triangles, the terrain's and the meshes', the first `cascades` of them.
+    pub triangles: [(u32, u32); 4],
+    pub cascades: usize,
+    /// The shadow passes' draw calls.
+    pub draws: u32,
+    /// Whether `K` tints the receivers by cascade.
+    pub tinted: bool,
+}
+
 /// Everything the overlay shows about one frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameReport {
@@ -124,8 +141,10 @@ pub struct FrameReport {
     pub worst: Duration,
     pub cpu: Duration,
     /// `None` when the GPU cannot time passes (no `TIMESTAMP_QUERY`) or no
-    /// measurement has arrived yet.
+    /// measurement has arrived yet. The frame's passes, the shadow passes included.
     pub gpu: Option<Duration>,
+    /// The shadow passes' part of it (milestone 12), when there were any.
+    pub gpu_shadows: Option<Duration>,
     pub draw_calls: u32,
     pub triangles: u32,
     /// Whether textures are sampled with mipmaps (a debug toggle).
@@ -143,6 +162,8 @@ pub struct FrameReport {
     pub props: Option<PropOverlay>,
     /// The far props (milestone 10).
     pub far: Option<FarOverlay>,
+    /// The shadows (milestone 12): `None` when they are off.
+    pub shadows: Option<ShadowOverlay>,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -303,6 +324,36 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             mib(far.impostor_bytes)
         );
     }
+    let _ = match report.shadows {
+        Some(shadows) => {
+            let _ = write!(out, "shadows {:.0} MiB", mib(shadows.bytes));
+            if !report.reproducible
+                && let Some(gpu) = report.gpu_shadows
+            {
+                let _ = write!(out, " {:.2} ms", milliseconds(gpu));
+            }
+            let _ = write!(out, ":");
+            for (terrain, meshes) in &shadows.triangles[..shadows.cascades.min(4)] {
+                let _ = write!(
+                    out,
+                    " {}+{}k",
+                    terrain.div_ceil(1000),
+                    meshes.div_ceil(1000)
+                );
+            }
+            writeln!(
+                out,
+                " tris, {} draws ({})",
+                shadows.draws,
+                if shadows.tinted {
+                    "K: no tint"
+                } else {
+                    "K: tint"
+                }
+            )
+        }
+        None => writeln!(out, "shadows off"),
+    };
     let _ = write!(out, "{context}; Café naïve: Latin-1 accents");
 }
 
@@ -342,6 +393,7 @@ mod tests {
             worst: MS * 25,
             cpu: MS,
             gpu: Some(MS * 2),
+            gpu_shadows: None,
             draw_calls: 7,
             triangles: 120,
             mipmaps: true,
@@ -351,6 +403,7 @@ mod tests {
             cells: None,
             props: None,
             far: None,
+            shadows: None,
             reproducible: false,
         };
         let mut out = String::new();
@@ -414,6 +467,49 @@ mod tests {
         assert!(out.lines().all(|line| line.chars().count() <= 71), "{out}");
         write_overlay(&mut out, &FrameReport::default(), "character");
         assert!(!out.contains("far:"), "{out}");
+    }
+
+    /// `[check: shadow overlay and key tests]` (milestone 12): the shadow maps' memory, the
+    /// shadow passes' GPU time (left out of captures), each cascade's triangles (the terrain's
+    /// and the meshes', in thousands), their draws and `K`; "off" without shadows.
+    #[test]
+    fn overlay_shows_the_shadows() {
+        let mut out = String::new();
+        let shadows = ShadowOverlay {
+            bytes: 48 << 20,
+            triangles: [(98_304, 11_200), (120_000, 2_900), (151_552, 640), (0, 0)],
+            cascades: 3,
+            draws: 54,
+            tinted: false,
+        };
+        let report = FrameReport {
+            gpu: Some(MS * 2),
+            gpu_shadows: Some(MS / 4),
+            shadows: Some(shadows),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &report, "character");
+        assert!(
+            out.contains("shadows 48 MiB 0.25 ms: 99+12k 120+3k 152+1k tris, 54 draws (K: tint)"),
+            "{out}"
+        );
+        assert!(out.contains("gpu 2.00 ms"), "{out}");
+        assert!(out.lines().all(|line| line.chars().count() <= 76), "{out}");
+        let captured = FrameReport {
+            reproducible: true,
+            shadows: Some(ShadowOverlay {
+                tinted: true,
+                ..shadows
+            }),
+            ..report
+        };
+        write_overlay(&mut out, &captured, "character");
+        assert!(
+            out.contains("shadows 48 MiB: 99+12k 120+3k 152+1k tris, 54 draws (K: no tint)"),
+            "{out}"
+        );
+        write_overlay(&mut out, &FrameReport::default(), "character");
+        assert!(out.contains("shadows off"), "{out}");
     }
 
     /// Milestone 5: the ground point under the cursor, or "none" when there is no hit.
@@ -540,8 +636,10 @@ mod tests {
             .expect("a line");
         assert!(memory.chars().count() <= 71, "{memory}");
         // frame and cpu (one line since milestone 10), draws, mipmaps and ground, the two of
-        // the cells, the view and the accents: the overlay keeps its height
-        assert_eq!(out.lines().count(), 6, "{out}");
+        // the cells, the view and the accents: the overlay keeps its height. Changed by design
+        // (milestone 12): one more, the shadows' (scope item 5: their memory, time and casters
+        // per cascade do not fit on another line)
+        assert_eq!(out.lines().count(), 7, "{out}");
         write_overlay(&mut out, &FrameReport::default(), "main scene");
         assert!(!out.contains("cells:"), "{out}");
     }

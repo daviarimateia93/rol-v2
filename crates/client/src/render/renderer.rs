@@ -54,7 +54,6 @@
 //! `StoreOp::Discard`): on Apple GPUs they never leave on-chip tile memory.
 
 use std::ops::Range;
-use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -69,7 +68,7 @@ use super::gpu_shadow::{
 use super::gpu_sky::SkyRenderer;
 use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
-use super::gpu_timer::GpuTimer;
+use super::gpu_timer::{GpuTimer, GpuTimes};
 use super::impostor::{GpuImpostor, ImpostorData, ImpostorId, impostor_layout, impostor_sampler};
 use super::lines::{LineRenderer, LineVertex};
 use super::material::{
@@ -1139,7 +1138,15 @@ impl Renderer {
         };
         for cascade in 0..self.shadow_cascades {
             let globals = &self.cascade_globals[cascade].bind_group;
-            let mut pass = begin_pass(encoder, &self.shadow_maps.layers[cascade], cascade);
+            let timestamps = self.timer.as_ref().and_then(|timer| {
+                timer.shadow_pass_timestamps(cascade == 0, cascade + 1 == self.shadow_cascades)
+            });
+            let mut pass = begin_pass(
+                encoder,
+                &self.shadow_maps.layers[cascade],
+                cascade,
+                timestamps,
+            );
             let shadow_counts = &mut counts.shadows[cascade];
             let (draws, triangles) = self.terrain.draw_shadow(&mut pass, globals, cascade);
             shadow_counts.terrain.add(draws, triangles);
@@ -1198,10 +1205,14 @@ impl Renderer {
     ) -> DrawCounts {
         profiling::scope!("record main pass");
         let mut counts = DrawCounts::default();
+        let shadows = self.shadow_cascades > 0 && self.caster_pipelines.is_some();
+        if let Some(timer) = &mut self.timer {
+            timer.arm(shadows);
+        }
         self.record_shadow_passes(encoder, &mut counts);
         // the far props' visible slices into the frame's ranges, before the pass reads them
         self.far.copy(encoder);
-        let timestamp_writes = self.timer.as_mut().and_then(GpuTimer::pass_timestamps);
+        let timestamp_writes = self.timer.as_ref().and_then(GpuTimer::main_pass_timestamps);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("main pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1406,8 +1417,9 @@ impl Renderer {
         }
     }
 
-    /// The latest measured GPU time of the main pass. Never waits for the GPU.
-    pub fn gpu_time(&mut self, device: &wgpu::Device) -> Option<Duration> {
+    /// The latest measured GPU times of a frame (its passes', and the shadow passes'). Never
+    /// waits for the GPU.
+    pub fn gpu_time(&mut self, device: &wgpu::Device) -> Option<GpuTimes> {
         let timer = self.timer.as_mut()?;
         // runs the callbacks of finished mappings, without blocking
         if let Err(error) = device.poll(wgpu::PollType::Poll) {
@@ -1419,7 +1431,7 @@ impl Renderer {
     /// Waits until the GPU has run everything submitted, then gives the GPU time of the last
     /// frame recorded, if it was measured (the stress scene, milestone 10: it waits after
     /// every frame, so each frame's time is its own).
-    pub fn wait_for_last_frame(&mut self, device: &wgpu::Device) -> Option<Duration> {
+    pub fn wait_for_last_frame(&mut self, device: &wgpu::Device) -> Option<GpuTimes> {
         if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
             log::warn!("waiting for the device failed: {error}");
         }

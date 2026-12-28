@@ -520,7 +520,7 @@ fn measure_view(
     for _ in 0..measured {
         let (cpu_time, gpu_time) = frame(&mut session, FRAME_STEP);
         cpu.push(cpu_time);
-        gpu.extend(gpu_time);
+        gpu.extend(gpu_time.map(|times| times.frame));
     }
     let viewpoint = session.cameras.active().viewpoint();
     Ok(ViewNumbers {

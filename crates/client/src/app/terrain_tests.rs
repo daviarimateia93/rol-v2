@@ -193,12 +193,30 @@ struct Seen {
     impostors: u32,
     impostor_triangles: u32,
     impostor_draws: usize,
+    /// Each shadow cascade's casters (milestone 12): the props' triangles and draws, and the
+    /// terrain's, selected with the cascade's box and the LOD center `center`.
+    casters: Vec<CascadeCasters>,
+}
+
+/// What one cascade's shadow pass draws (milestone 12), counted on the CPU.
+#[derive(Debug)]
+struct CascadeCasters {
+    prop_triangles: u32,
+    prop_draws: usize,
+    terrain_triangles: u32,
+    terrain_draws: usize,
 }
 
 /// The props of the ring around `center` as the game streams them (the real loader threads,
 /// the cooked files), and the region's far props, seen from `viewpoint` as the session
-/// selects them: what they draw.
-fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> Seen {
+/// selects them: what they draw. And the shadow casters of each cascade fitted to the view as
+/// the session fits them (milestone 12), the terrain's selected with the LOD center
+/// `lod_center`.
+fn props_seen_from(
+    viewpoint: &crate::render::Viewpoint,
+    center: glam::Vec2,
+    lod_center: Vec3,
+) -> Seen {
     use std::sync::Arc;
 
     use super::far_props::{PropSelection, read_far_props, register_far_props};
@@ -247,10 +265,60 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
         eye: viewpoint.eye,
         pixels_per_meter: pixels_per_meter(viewpoint.vertical_fov),
     };
+    // the shadow cascades as the session fits them (milestone 12)
+    let (_, loaded, horizon) = ring_around(center);
+    let scene = crate::scene::Scene::default();
+    let reach = manifest
+        .prop_kinds
+        .iter()
+        .filter_map(|kind| kind.impostor_distance)
+        .fold(f32::INFINITY, f32::min);
+    let mut cascades = Vec::new();
+    crate::render::shadow::fit_cascades(
+        &crate::render::shadow::ShadowView {
+            viewpoint: *viewpoint,
+            aspect_ratio: 16.0 / 9.0,
+            direction_to_sun: scene.lighting.direction_to_sun.normalize(),
+            reach,
+            highest_caster: streamer
+                .highest_loaded()
+                .expect("cells")
+                .max(horizon.whole().1),
+        },
+        &scene.shadows,
+        &mut cascades,
+    );
+    let origin = viewpoint.render_origin();
+    let frusta: Vec<Frustum> = cascades
+        .iter()
+        .map(|cascade| Frustum::of_cascade(cascade, origin))
+        .collect();
+    let mut caster_batches: Vec<MeshBatchBuilder> =
+        frusta.iter().map(|_| MeshBatchBuilder::default()).collect();
     // as the session selects them
     let mut selection = PropSelection::default();
-    let (stats, far_stats) = selection.select(&streamer, &far_kinds, &view, false, &mut batch, &[]);
+    let (stats, far_stats) = selection.select(
+        &streamer,
+        &far_kinds,
+        &view,
+        false,
+        &mut batch,
+        &[],
+        Some(crate::scene::props::Casting {
+            view: crate::scene::props::CasterView {
+                cascades: &frusta,
+                reach,
+            },
+            batches: &mut caster_batches,
+        }),
+    );
     batch.finish();
+    let sources = LodSources {
+        grid: manifest.grid(),
+        horizon: TerrainHorizonId::from_raw(0),
+        horizon_pyramid: &horizon,
+        cell: |cell: CellCoord| loaded.get(&cell).map(|(id, pyramid)| (*id, pyramid)),
+    };
     // each mesh's parts, to count the triangles the draws draw
     let parts: BTreeMap<crate::render::MeshId, Vec<std::ops::Range<u32>>> = (0..names.len() as u16)
         .filter_map(|kind| {
@@ -271,7 +339,32 @@ fn props_seen_from(viewpoint: &crate::render::Viewpoint, center: glam::Vec2) -> 
             (part.end - part.start) / 3 * (instances.end - instances.start)
         };
     let frame = selection.far_frame();
+    let casters = frusta
+        .iter()
+        .zip(&mut caster_batches)
+        .map(|(frustum, casting)| {
+            casting.finish();
+            let mut lod = TerrainLod::new(LodSettings::default());
+            lod.select(&sources, frustum, lod_center);
+            CascadeCasters {
+                prop_triangles: casting
+                    .batch()
+                    .draws
+                    .iter()
+                    .map(|draw| triangles_of(draw.mesh, draw.part, &draw.instances))
+                    .sum(),
+                prop_draws: casting.batch().draws.len(),
+                terrain_triangles: lod.triangles(),
+                terrain_draws: lod
+                    .batches()
+                    .iter()
+                    .map(|batch| usize::from(batch.whole.1 > 0) + usize::from(batch.quarters.1 > 0))
+                    .sum(),
+            }
+        })
+        .collect();
     Seen {
+        casters,
         stats,
         triangles: batch
             .batch()
@@ -314,12 +407,23 @@ const FAR_DRAW_BUDGET: usize = 20;
 const IMPOSTOR_TRIANGLE_BUDGET: u32 = 40_000;
 const IMPOSTOR_DRAW_BUDGET: usize = 2;
 
+/// The shadow casters' budgets (milestone 12), counted on the CPU per cascade: the terrain's and
+/// the props' triangles and draws one shadow pass may draw, and the triangles of all of them.
+/// Measured with three cascades to 200 m (the most in the densest spot's views: 14 + 1, 39 + 9
+/// and 197 + 57 thousand triangles, the terrain's then the props', the last cascade drawing 22
+/// draws; the overview's last cascade draws 117 thousand of terrain, its nearest visible ground
+/// beyond the reach).
+const SHADOW_CASCADE_TRIANGLE_BUDGET: u32 = 300_000;
+const SHADOW_CASCADE_DRAW_BUDGET: usize = 30;
+const SHADOW_TRIANGLE_BUDGET: u32 = 400_000;
+
 /// `[check: prop budget test]`: the props drawn from the spawn's character view stay under
 /// the budgets, with every kind loaded; so do the far props (milestone 10) and the impostors
 /// (milestone 11). So do they from the overview (515 584 triangles at
 /// level 0 alone: the levels of detail bring them under) and from every view of the stress
 /// scene (milestone 10: the densest spot at both zooms, the summit), found from the cooked
-/// region as `cargo xtask stress` finds them.
+/// region as `cargo xtask stress` finds them. `[check: shadow caster budget test]` (milestone
+/// 12): so do each view's shadow casters, per cascade and all of them.
 #[test]
 fn the_props_draw_under_the_budget_in_the_test_and_stress_views() {
     use crate::app::stress::stress_views;
@@ -346,8 +450,23 @@ fn the_props_draw_under_the_budget_in_the_test_and_stress_views() {
                 (" (overview)", cameras.overview.viewpoint()),
             ];
         }
+        let lod_center = character.simulation().character().position();
         for (which, viewpoint) in viewpoints {
-            let seen = props_seen_from(&viewpoint, start);
+            let seen = props_seen_from(&viewpoint, start, lod_center);
+            let total: u32 = seen
+                .casters
+                .iter()
+                .map(|cascade| cascade.prop_triangles + cascade.terrain_triangles)
+                .sum();
+            let within = total < SHADOW_TRIANGLE_BUDGET
+                && seen.casters.iter().all(|cascade| {
+                    cascade.prop_triangles + cascade.terrain_triangles
+                        < SHADOW_CASCADE_TRIANGLE_BUDGET
+                        && cascade.prop_draws + cascade.terrain_draws < SHADOW_CASCADE_DRAW_BUDGET
+                });
+            if !within {
+                over.push(format!("{name}{which}: the casters {:?}", seen.casters));
+            }
             assert!(seen.stats.drawn() > 0, "no prop in the {name}{which} view");
             assert!(
                 seen.triangles < PROP_TRIANGLE_BUDGET && seen.draws < PROP_DRAW_BUDGET,

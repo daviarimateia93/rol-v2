@@ -2956,10 +2956,14 @@ fn compare_fade(
 fn acceptance_far_props_fade_at_their_end() {
     use crate::app::capture::FixedProp;
 
-    // the near path: a bush drawn alone
+    // the near path: a bush drawn alone. Changed by design (milestone 12, scope item 7):
+    // without shadows, the subject being the fade: a fading bush casts fully until its end
+    // (D5 (1)), so its shadow on the ground behind it would be in the half faded capture and
+    // not in the bare one
     let setup = |prop| Setup {
         pitch: Some(0.0),
         props: false,
+        shadows: false,
         prop,
         ..plain(ViewMode::Character)
     };
@@ -3386,6 +3390,9 @@ const IMPOSTOR_TREE_AT: Vec3 = Vec3::new(12.0, 0.0, -10.0);
 /// A capture of the tree alone at [`IMPOSTOR_TREE_AT`], seen from `distance` meters at `pitch`
 /// (radians), the region's props left out: as its mesh (`impostor: None`), or a cross-fade at
 /// an amount (`Some(0.0)`: the impostor alone); `tree: false` for the background alone.
+/// Changed by design (milestone 12, scope item 7): without shadows, the subject being the bake:
+/// at 50 m the mesh's crown shadows itself and its shadow falls behind it, while the impostor
+/// neither casts nor receives (D1 (b)).
 fn impostor_capture(distance: f32, pitch: f32, tree: bool, impostor: Option<f32>) -> Capture {
     use crate::app::capture::FixedProp;
     use crate::scene::OrbitCamera;
@@ -3394,6 +3401,7 @@ fn impostor_capture(distance: f32, pitch: f32, tree: bool, impostor: Option<f32>
     let away = Vec2::new(IMPOSTOR_TREE_AT.x, IMPOSTOR_TREE_AT.z).normalize();
     capture_setup(Setup {
         props: false,
+        shadows: false,
         camera: Some(OrbitCamera {
             target,
             yaw: away.x.atan2(away.y),
