@@ -1,7 +1,17 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-28 (milestone 11 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 11 done** (the trees and bushes get leaves and the far trees stop costing a mesh each:
+Last updated: 2026-12-28 (milestone 12 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 12 done** (the world gets the sun's shadows: **cascaded shadow maps**, three layers of
+2048 texels of one `Depth32Float` array, fitted every frame to the view by the practical split, each box around a
+sphere of its slice and **snapped to whole texels** so shadows hold still, stretched toward the sun to the highest
+caster; one **depth-only pass** per cascade before the main pass draws the terrain (selected per cascade with the
+main view's LOD center) and the props within the reach at the main view's levels, off screen too, leaves cut by a
+plain alpha test; every receiver reads the finest cascade whose box holds it with **Castaño's 5 x 5 PCF** in 9
+comparison taps, blended across a band to the next, moved along its normal against acne, and faded out by its
+distance from the eye toward the **reach**, which follows the impostor distance (200 m): impostors and far props
+neither cast nor receive; `K` tints by cascade; the window takes its first options, `--sun-elevation`,
+`--shadow-reach` and `--impostor-distance`; the stress scene measures every view with and without shadows), on top
+of milestone 11 (the trees and bushes get leaves and the far trees stop costing a mesh each:
 **masked materials** read from glTF (`alphaMode`, `alphaCutoff`, `doubleSided`; `ROLMATL` version 2) draw their
 alpha as a share of each pixel's MSAA samples (`@builtin(sample_mask)`), each surface in an order of its own so
 overlapping cards add up, double-sided ones lit on the back face with the normal reversed; **masked textures** are
@@ -53,7 +63,7 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 12** (cascaded shadows; its spec is being drafted).
+Next: **milestone 13** (networking; its spec is being drafted).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -150,7 +160,7 @@ a loading screen, connected to the world through portals.
 | Right-handed coordinates, +Y up, 1 unit = 1 meter, `f32` local to the region | the same convention as glTF (assets without axis conversion, a lesson from roseonline-like); in an 8 km region `f32` still has ~1 mm of precision |
 | **Camera-relative rendering** and **reversed-Z** | without them, objects far from the origin jitter and depth loses precision in the distance (today 10 m already use 99% of the depth range); this is what Unreal does with *Large World Coordinates* |
 | A grid of cells streamed in rings (*World Partition* style) | only what is near is loaded; the same cell serves the server (AoI), the editor and the client |
-| **Continuous terrain LOD up to the horizon: CDLOD** (milestone 8, D1 (a), Strugar 2009): one patch of 32 x 32 squares drawn once per node of a quadtree (an instance with integer sample coordinates, a step, a level and a morph range), heights read in the vertex shader; level k drawn up to `R0 x 2^k` m with **R0 = 120 m as data** (D4 (a)), 32 m leaves, a level 3 node a cell, 2 km roots laid from the region's corner (any region size); the **LOD center is the streaming center** (the character, D5 (b)); vertices morph over the last third of each range, each odd vertex onto its even neighbor with the ground query's diagonal, the target selected (not blended) when fully morphed; the selection runs on the CPU every frame (`scene::lod`) with frustum culling per node, boxes from min/max pyramids (85 ranges per cell, built on the loader thread, the horizon map's at load), a split child beyond its range drawn as a quarter of its parent; reused buffers | terrain is what you see kilometers away; CDLOD maps onto the cells and the streamer (a node's data is a cell up to level 2, the horizon map from level 3; data not loaded means "do not split"), culls per node, follows the 3D distance, and the same selection serves milestone 12's shadows with another frustum. Measured at the spawn: 37 376 triangles in the character view, 585 728 for the whole region without culling (milestone 7: 2.36 million) |
+| **Continuous terrain LOD up to the horizon: CDLOD** (milestone 8, D1 (a), Strugar 2009): one patch of 32 x 32 squares drawn once per node of a quadtree (an instance with integer sample coordinates, a step, a level and a morph range), heights read in the vertex shader; level k drawn up to `R0 x 2^k` m with **R0 = 120 m as data** (D4 (a)), 32 m leaves, a level 3 node a cell, 2 km roots laid from the region's corner (any region size); the **LOD center is the streaming center** (the character, D5 (b)); vertices morph over the last third of each range, each odd vertex onto its even neighbor with the ground query's diagonal, the target selected (not blended) when fully morphed; the selection runs on the CPU every frame (`scene::lod`) with frustum culling per node, boxes from min/max pyramids (85 ranges per cell, built on the loader thread, the horizon map's at load), a split child beyond its range drawn as a quarter of its parent; reused buffers | terrain is what you see kilometers away; CDLOD maps onto the cells and the streamer (a node's data is a cell up to level 2, the horizon map from level 3; data not loaded means "do not split"), culls per node, follows the 3D distance, and the same selection serves the shadows (milestone 12): each cascade selects with its box and the same center, so a node both select is the same node with the same morph. Measured at the spawn: 37 376 triangles in the character view, 585 728 for the whole region without culling (milestone 7: 2.36 million) |
 | **The horizon map** (milestone 8, D2 (a), D14 (b)): the whole region's heights and splat at one sample every 8 m (1 025 x 1 025 for 8 km), always loaded, in its own versioned file next to the manifest (magic `ROLHRZN`, heights as `i32` steps of the global step in an `HI32` section, the splat in `SPLT`), heights **decimated** (exactly the cells' every 8th sample), splat **averaged** over the 8 m square around each sample; generated with the cells from world positions (each cell's contribution as it is generated); a missing or bad one fails the startup naming its file; about 12 MiB on the GPU, counted as its own kind outside the cells' budget | no hole while cells stream, exact where it meets the cells (no crack between level 2 and 3), the server never reads it; `i32` steps keep the relief limit per cell (a single 16-bit base would cap the whole region at 256 m) |
 | **Cells on the GPU as textures** (milestone 8, D13 (b), D6 (a), D7 (b), D3 (a)): a cell's drawn data is its bordered heights as `R32Float` meters (the very values the queries read), its splat map and an `Rg8Snorm` normal map (x and z, the up component rebuilt; central differences of the bordered heights, identical on both sides of an edge), both with odd-size mipmaps (257, 128 ... 1, the half-texel drift accepted), and its uniform: about 0.76 MiB instead of 1.76; one bind group per cell, one pipeline and one vertex function for the cells and the horizon map, instances sorted by source (at most two instanced draws per source) | one layout for both sources so a texture array of cell slots (GPU-driven rendering, "Research and polish") changes only the renderer; normals in a texture keep the lighting independent of the level (far hills keep their shading, the hand-over to the horizon map stays continuous) |
 | Mesh LOD **generated offline** by the cooker, plus **per-cell HLOD** and impostors for trees | far away, many objects become few draws; this is the main gain of Unreal's HLOD. Since props are instanced, milestone 10's HLOD is instances (below); since milestone 11 a kind's last level may be its **impostor** (below), which a tree of leaf cards (whose cards no simplifier reduces) needs |
@@ -224,7 +234,12 @@ a loading screen, connected to the world through portals.
 | **Meshes by id** (milestone 6, D6): `MeshId`s in registration order (the cube is mesh 0, the capsule mesh 1), a bounding box per mesh from its vertices, instances drawn grouped by mesh and material; the character is a CPU-built capsule (1.8 m × 0.35 m, origin at its feet) with a flat material | the step from one hard-coded cube to the cooker's many meshes (milestone 9) at a small cost; bounds for tests now and culling later; the origin at the feet as a skinned glTF character's |
 | **Meshes drawn instanced** (milestone 9, D12 (a), (α)): a mesh has **parts** (index ranges drawn with one material); a frame's `MeshBatch` lists every copy's placement and the draws of a part with a material over a range of instances; one reused instance buffer (three rows of the model matrix relative to the render origin and a debug tint, 64 bytes, stepped per instance); normals by the inverse transpose rebuilt in the shader from the rows' cross products; the cubes and the capsule go the same way | one mesh path and shader, fog and `L` in one place; the per-object bind group is gone |
 | Skill effects as data (a timeline of emitters, meshes, light, sound), particles on the GPU | GLB is not the right format for effects; CPU particles were a bottleneck in the old project |
-| Stylized visuals: forward rendering, shadows in few cascades, no global illumination, atmospheric sky and fog | fits one person's effort and the budget; it is BotW's visual path |
+| Stylized visuals: forward rendering, the sun's shadows in three cascades to about 200 m (milestone 12), no global illumination, atmospheric sky and fog | fits one person's effort and the budget; it is BotW's visual path |
+| **Cascaded shadow maps** (milestone 12, D2 (a) with (i), D3 (b) with (ii) and (2)): three cascades of 2048 x 2048 in one `Depth32Float` texture array (48 MiB), split by the practical split (lambda 0.75: about 17.6, 45.2 and 200 m); each cascade's orthographic box bounds the **sphere** around its slice of the view, its radius analytic, the texel rounded up to 2^-12 m, the box holding the sphere, a blend band (a tenth of the radius) and the filter's margin, and is **snapped to whole texels** in the light's space of the world (`f64`), its matrix built relative to the render origin (`render::shadow`); the boxes stretched toward the sun to the highest ground, prop or object loaded (D4 (i)). One depth-only pass per cascade before the main pass, the maps stored; the shadow passes bind a group 0 of their own. The lookup (`common.wgsl`): the finest cascade whose box less its margin holds the point (selection by box), Castaño's 5 x 5 kernel in 9 bilinear comparison taps, the next cascade blended in across the band, no lookup where the surface faces away from the sun; the sun's term only multiplied (D7 (a): a shadow keeps the ambient). Settings are scene data (`Scene::shadows`), the seed of a quality setting; a test-only switch turns the stable fit off | stable shadows for a camera that always turns; finer cascades reach farther for free with selection by box; soft edges at a fixed, measured cost; `Depth32Float` keeps under a millimeter of depth over kilometers, so a low sun or kilometer mountains need no new bias. Measured at 1920 x 1080 on the M1 Pro: the shadow passes 0.29 to 0.36 ms, a frame 0.3 to 1.2 ms more with shadows than without |
+| **Acne and contact** (milestone 12, D4 (c) as the expert reframed it, (i), (1)): one set of values for every cascade, a slope-scaled depth bias of 1.5 clamped at 0.002 of depth where the adapter reports `DEPTH_BIAS_CLAMP` (0 elsewhere), no constant; the receiver moved along the normal it is lit by (reversed on a double-sided back face) by 0.6 texels of the cascade read per texel of the filter's radius (1.5 texels), mixed across the band; closed casters cull back faces, the terrain and double-sided materials nothing | each part small, no new required feature; a cube resting on the ground keeps its shadow touching it (tested 3 cm from its base); a leaf touching the ground loses a few centimeters of shadow at its foot, within the bias |
+| **Shadow casters** (milestone 12, D5 (b) with (1), D8 (a2)): the props' selection walks the loaded cells once with two outputs, the main view's copies and each cascade's casters: every prop within the reach whose mesh is drawn at its distance casts, off screen too, **at the level the main view's rule gives it**, into each cascade whose box holds it; a fading bush and a cross-fade's mesh half cast fully; the scene's objects cast into the cascades holding them; the terrain casts, selected per cascade (three more CDLOD selections); masked casters last, through a plain `discard` (no sample mask in a single-sampled pass). Budgets per cascade: 300 000 triangles and 30 draws, 400 000 triangles in all (measured: up to 197 000 + 58 000 in the last cascade at the densest spot) | no shadow popping at the screen's edges as the camera turns; a caster at another level than the one drawn would shadow itself in stripes; the terrain casting is the plan's design and day and night will need it, though today's sun (58.6 degrees up, kept by the owner) is too high for any slope of the region to shadow itself |
+| **The reach** (milestone 12, D1 (b) with (α), (i), (y), and the owner's addition): shadows end at the smallest impostor distance of a kind with an impostor (200 m), fading over its last 10% (the props' `FADE_SHARE`) by the point's **distance from the eye**; the scene or `--shadow-reach` may ask for less, a larger reach is clamped and logged naming the kind; `--impostor-distance` sets, when the client starts and without a re-cook, every such kind's impostor distance (refused beyond its draw distance), and the reach follows it. Impostors and far props neither cast nor receive; beyond the reach surfaces keep their Lambert shading | trees change representation exactly where their shadows end, so nothing is shadowed on one side of the switch and not on the other; the passes' cost stays bounded by the loaded cells near the eye; the owner wanted both distances adjustable to judge them in the window |
+| **The window's options** (milestone 12, D8 and the owner's addition): `--sun-elevation`, `--shadow-reach` and `--impostor-distance` work in the window and in captures, the session taking them when it is made; captures also take `--no-shadows` (no shadow pass at all) and `--cascade-tint` (`K` in the window) | judging art values by looking, without editing code |
 | **The sky** (milestone 8, D9 (a)): a stylized gradient (zenith, horizon, below the horizon, blended by the view direction's height) plus a warm glow around the sun, scene data next to `Lighting` (provisional values); one triangle covering the screen at depth 0, drawn after the opaque geometry with a depth test of "equal" and no depth writes, before the debug lines. The per-frame globals and the atmosphere's functions live once in `shaders/common.wgsl`, prepended to every 3D shader | stylized and free, no HDR needed; on tile-based GPUs the hidden pixels cost almost nothing; one source so the sky and the fog never disagree (WGSL has no `#include`) |
 | **The fog** (milestone 8, D10 (b) with (b2)): exponential height fog, `density x exp(-falloff x height)` integrated in closed form along the ray (Beer-Lambert), a series branch for nearly horizontal rays (no `expm1` in WGSL), times a distance term `1 - (distance / end)^4` so the region's edge is fully fogged whatever its height; its color the sky's at the direction with the elevation clamped to at least 0; on the terrain and meshes, not on debug lines or text; density, falloff and end are scene data (provisional: 0.00035 /m, 0.02 /m, 3 900 m) | BotW's hazy valleys for little more than distance fog; fully fogged terrain matches the sky above its silhouette; the edge stays hidden until regions get designed edges |
 | Colors in linear RGB in code; the sRGB surface converts on output | lighting only adds and multiplies correctly in linear space |
@@ -245,7 +260,7 @@ a loading screen, connected to the world through portals.
 | Crate | Role | Status |
 |---|---|---|
 | `rol-protocol` | client/server messages; no network, no rendering, no rules | skeleton |
-| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 11 |
+| `rol-client` | window, renderer, scene, input, camera, UI; modules in layers `render` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 12 |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask cook`, `run` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
 | `rol-sim` | shared deterministic rules (a functional core, `glam` and `rol-world` only, no `png`): the tick, walking on the ground (any `rol_world::Ground`), later formulas | milestone 7 (walking on a region) |
@@ -433,7 +448,8 @@ Rules (the normative ones are in `docs/CONVENTIONS.md`, sections 2, 6 and 11):
 - Property tests (for example with `proptest`) for invariants: damage never makes health negative, a player
   never walks through a wall.
 - Load bots (200 to 500 fake clients) against the server as soon as it exists.
-- Golden images only for stable renderer milestones (terrain, shadows), not for everything.
+- Golden images once the look settles, after the art style and HDR (milestones 16 and 17), on a synthetic scene
+  (milestone 12, D6 (b)); until then GPU tests probe pixels at projected world points.
 - GPU-less CI: a software rasterizer (for example Lavapipe on Linux) for the renderer tests.
 
 ## 4. Roadmap
@@ -539,25 +555,24 @@ and gets networking in phase 3.
       impostors in 13 584 triangles and one draw, where milestone 10 drew 482 532 triangles of far meshes; impostor
       atlases 0.7 MiB, far records 3.2 MiB (2.8 at 28 bytes); the bake 0.2 s, 3.4 s with BC7 (dev profile). The
       owner's notebook is the performance reference from now on (the integrated M1 dropped, 2026-12-28)
-- [ ] 12. **Cascaded shadows**
-      *Notes from milestone 11*: the masked pipeline's coverage mask has no meaning in the depth-only shadow pass (no
-      MSAA there): masked materials use `discard` at their cutoff (D1 (b)), back faces of double-sided ones included;
-      whether impostors cast their frame's shadow or the mesh casts it within the impostor distance (200 m) stays its
-      question. From milestone 11's expert review: align the last cascade's reach with the impostor distance; if the
-      cascades end before about 200 m, impostors neither cast nor receive shadows and two of its questions vanish,
-      and "impostors with baked normals can receive the cascaded shadows" holds only if the cascades reach beyond it;
-      the normal atlas's free fourth channel can hold a baked depth then (a re-cook: the file states the channels'
-      layout)
-      *Notes from milestone 10*: masked materials (foliage, impostors) need their alpha in the shadow pass, with a
-      plain alpha test (`discard`): alpha-to-coverage and sample masks have no meaning in a depth-only pass without
-      MSAA; an impostor casts the shadow of its frame toward the light, or the mesh casts it within the impostor
-      distance; whether far props cast shadows beyond the cascades' reach (questions for its spec); impostors with
-      baked normals can receive the cascaded shadows (expert review)
-      *Note from milestone 9 (expert review)*: the shadow pass reuses the props' LOD selection made for the main
-      view, as the terrain's
-      *Note from milestone 8 (expert review)*: the terrain in the shadow pass uses the same selection (the same
-      center and ranges) with the light's frustum, or the geometry casting shadows differs from the drawn one
-      (acne); `scene::lod` already takes the frustum and the center apart
+- [x] 12. **Cascaded shadows** (`docs/milestones/12-cascaded-shadows.md`): three stable cascades of 2048 x 2048
+      (`render::shadow`: the practical split, a sphere around each slice, the box snapped to whole texels in the
+      light's space of the world, stretched toward the sun to the highest caster), one depth-only pass per cascade
+      (`render::gpu_shadow`) before the main pass drawing the terrain selected per cascade with the main view's LOD
+      center and the props within the reach at the main view's levels (off screen too, one walk with two outputs),
+      leaves through a plain `discard`; the lookup in `common.wgsl` (selection by box, Castaño's 5 x 5 PCF in 9 taps,
+      a blend band, a normal offset, a radial fade to the reach, which follows the impostor distance); `K` and
+      `--cascade-tint`; the window's first options (`--sun-elevation`, `--shadow-reach`, `--impostor-distance`);
+      `--no-shadows`; four timestamps (the shadow passes' time apart); the overlay keeps its height (the shadows' line
+      shares the mipmaps' and, with `K`, shows each cascade's casters); 8 new GPU acceptance tests (42 in total).
+      Measured on the owner's notebook (Apple M1 Pro), release, 1920 x 1080, medians of GPU (densest spot near and
+      far, summit, overview, under a crown): without shadows 0.28 / 0.58 / 0.76 / 1.01 / 0.69 ms (milestone 11: 0.27
+      / 0.56 / 0.74 / 0.99 / 0.65), with shadows 1.25 / 1.75 / 1.38 / 1.28 / 1.11 ms, the shadow passes 0.36 / 0.36 /
+      0.34 / 0.29 / 0.32 ms of it; CPU 0.54 to 0.63 ms with shadows, 0.26 to 0.53 without; the casters up to 318 728
+      triangles in 36 draws (the last cascade 196 096 of terrain and 58 256 of props at the densest spot); the
+      overview's last cascade draws 116 736 triangles of terrain with no visible shadow (its nearest ground lies
+      beyond the reach); shadow maps 48 MiB. The sun stays 58.6 degrees up and the shadows' darkness as it is
+      (the owner's walk, D7 (a), D8)
 
 ### Phase 3: minimal MMO (ROSE style)
 
@@ -612,6 +627,11 @@ and gets networking in phase 3.
       server sends angles); the provisional numbers of `DESIGN.md` section 4 (speed, size, camera) are revisited
       with the character's proportions (section 14); hide or fade the character when the chase camera pulls in
       closer than about 1 m.
+      *Notes from milestone 12*: the shadows' darkness and softness (D7, D3) and the sun's elevation (D8: 58.6
+      degrees, kept by the owner) are art choices to revisit with the style, a shadow strength (D7 (c), scene data)
+      the usual knob; the skinned character casts through the same depth pipelines, and with three cascades skinning
+      in their vertex stage runs four times a frame (the stress scene asks for 200 characters): skinning once per
+      frame in a compute pass, reused by the main and the shadow passes, is the alternative to weigh (expert review)
       *Notes from milestone 11*: bent, crown-shaped normals for foliage (D1's sub-choice (2)) and leaf translucency
       are art choices that change the impostors' bake too; an authored card with smooth (not flat) normals would get
       a different sample order per pixel (the seed comes from the normal), noise rather than its own order: give
@@ -624,6 +644,9 @@ and gets networking in phase 3.
       and tonemapping; the sky's and fog's colors, and the ambient light, may then come from one atmosphere model
       *Note from milestone 10*: impostors baked with lighting or with normals behave differently under HDR, day and
       night; baked normals (milestone 11) keep them right
+      *Notes from milestone 12*: under HDR and tonemapping the shadowed and sunlit levels are retuned; point and spot
+      lights' shadows (if any) are effects' own; alpha-blended effects do not cast; golden images (D6 (b)) once the
+      look settles after this milestone
 - [ ] 18. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
       instanced items (unique id), equipping changes the visuals.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking the slope
@@ -682,7 +705,19 @@ and gets networking in phase 3.
 - Nanite-style cluster LOD (only with a measured reason and confirmed Metal support)
 - Water with reflections and waves; dense grass with wind; day and night cycle; weather
 - Graphics quality levels; highlighting the selected target (outline). *From milestone 8*: R0 and the fog's
-  density, falloff and end are data, the seeds of quality settings
+  density, falloff and end are data, the seeds of quality settings. *From milestone 12*: the shadows' settings
+  (`Scene::shadows`: cascades, resolution, split, filter, bias) and the options `--shadow-reach`,
+  `--impostor-distance` and `--sun-elevation` are the seeds of saved settings; `--impostor-distance` sets every kind
+  with an impostor alike, so a per-kind value (or a scale) comes when content has several such kinds (milestone 20)
+- **Shadows** (milestone 12): a precomputed shadow of the far terrain for the fixed sun, from the horizon map, for
+  distant relief beyond the reach (D1 (ii): something to show only with a sun below about 45 degrees); caching the
+  far cascades (the sun is fixed) or skipping a cascade whose box holds no visible ground within the reach (the
+  overview's last cascade draws 117 000 triangles of terrain for no visible shadow) if the stress scene shows the
+  shadow passes costing; the main pass's lookup costs about as much as the passes (9 taps a pixel): fewer taps far
+  away, or the filter's size per cascade, if it shows; PCSS or filterable shadow maps (D3 (c), (d)) if the art style
+  asks for contact-hardening or softer shadows; a sun that moves (day and night) makes any cache or baked shadow
+  depend on the time and turns the light's grid, which the stable fit no longer holds still: the usual remedy is
+  moving the sun in steps (expert review)
 - Picking far away (milestone 8): the mouse ray has no ground beyond the loaded cells; a raycast against the
   horizon map's ground (`HorizonMap::ground`, 8 m heightmaps) could let a click far away walk towards it
 - On macOS winit 0.30.13 delivers the click that focuses an inactive window (`accepts_first_mouse` is `true` by
@@ -730,6 +765,7 @@ and gets networking in phase 3.
 | Audio crate | milestone 19 | `kira` or `rodio`, to be discussed |
 | Authentication | milestone 22 | argon2 for passwords, session tokens with expiry |
 | Hosting and deployment of the servers | milestone 25 | to be discussed (server on Linux) |
+| Golden images (milestone 12, D6 (b)) | after milestones 16 and 17, when the look settles | on a synthetic scene (the test cubes, the leaf card, the character on the flat area), small captures compared with a tolerance, rewritten by an ignored test, run by `cargo xtask accept` on the owner's notebook |
 | Renderer tests in CI, without a GPU | when there are golden images | Lavapipe (software Vulkan) on Linux |
 | ECS for the client's scene (the server is decided: no ECS) | milestone 16 (milestone 9: props are plain arrays per loaded cell, D13 (a)) | only if it measurably helps; standalone `bevy_ecs` or `hecs` |
 | Layers between the modules of `rol-server` (the graph, like the reference's) | milestone 13 | start from the reference's graph, without the cycles (the `Space` orchestrates) |
@@ -791,12 +827,15 @@ only).
   rol-client` alone fails naming `cargo xtask cook` when nothing is cooked) (left click on the ground: walk there; left drag: turn the camera; wheel: zoom; `F`:
   character, main scene, overview around the origin, far view; `M`: mipmaps off and on; `G`: outline the steep
   ground; `C`: outline the cells near the character, green loaded, orange loading; `L`: tint the terrain and the props by level
-  of detail, the far props pink, the impostors black; the overlay shows the ground point under the mouse, the character's position, tick and cell, the
+  of detail, the far props pink, the impostors black; `K`: tint the shadows' receivers by cascade (red, green, blue),
+  the overlay then showing each cascade's casters; the overlay shows the ground point under the mouse, the character's position, tick and cell, the
   cells' and the horizon map's memory, the textures' BC7 part, the terrain's nodes per level, the props drawn per level, culled and their
   kinds' memory, and the far props drawn, their cells, culled, the impostors drawn and the records' and atlases' memory); logs with `RUST_LOG=debug`. Without a
   window: `cargo run -p rol-client -- --frames <N> --capture <file.bmp> [--character | --far | --overview]
-  [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint] [--no-props]` (frames of 1/60 s, a tick every third; `--no-props`
-  leaves out the far props too); `--stress <report.md> [--commit <text>]` runs the stress scene. Generated
+  [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint] [--no-props] [--no-shadows] [--cascade-tint]` (frames of 1/60 s, a
+  tick every third; `--no-props` leaves out the far props too; `--no-shadows` records no shadow pass); the window
+  and captures take `--sun-elevation <degrees>` (today's sun is 58.6), `--shadow-reach <meters>` (at most the impostor
+  distance) and `--impostor-distance <meters>` (at most the kind's draw distance); `--stress <report.md> [--commit <text>]` runs the stress scene. Generated
   textures: `cargo test -p rol-assets regenerate_textures -- --ignored` after changing their generator; generated
   props: `cargo test -p rol-assets regenerate_props -- --ignored`. The test region (32 x 32 cells with their props
   and its horizon map) is cooked into `target/cooked/region/` by the cooker (missing cells, or cells of another
