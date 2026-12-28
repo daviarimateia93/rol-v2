@@ -1,6 +1,6 @@
 # Milestone 11: Alpha-tested foliage and impostors
 
-Status: Done (2026-12-28)
+Status: Done (2026-12-28, PR #24)
 
 ## Goal
 
