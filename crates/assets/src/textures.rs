@@ -26,9 +26,9 @@ pub const TILES_TEXTURE: &str = "textures/tiles.png";
 /// them by URI, and every kind naming one shares it.
 pub const PROP_BARK_TEXTURE: &str = "textures/prop-bark.png";
 pub const PROP_ROCK_TEXTURE: &str = "textures/prop-rock.png";
-pub const PROP_FOLIAGE_TEXTURE: &str = "textures/prop-foliage.png";
 /// The leaf texture (milestone 11): leaves on transparent texels, drawn by masked materials
-/// (the main scene's leaf card).
+/// (the main scene's leaf card, the tree's and the bush's leaf cards). It replaces milestone
+/// 10's opaque foliage texture.
 pub const LEAVES_TEXTURE: &str = "textures/leaves.png";
 
 /// The bark's bands around the trunk (milestone 10): `BARK_BANDS` vertical bands across u,
@@ -170,13 +170,6 @@ pub fn prop_rock() -> Vec<u8> {
     speckled([150, 140, 130], [195, 185, 172], 64, 50)
 }
 
-/// The foliage of the tree's crown and of the bush (milestone 10, shared by both kinds):
-/// greens, small blotches like clusters of leaves. Opaque: milestone 11's leaf cards
-/// replace it.
-pub fn prop_foliage() -> Vec<u8> {
-    speckled([45, 100, 40], [85, 150, 80], 16, 60)
-}
-
 /// One leaf of [`leaves`]: its center (texels), the direction of its axis (any length), its
 /// half length and its half width (texels).
 struct Leaf {
@@ -306,7 +299,7 @@ fn layer_key(layer: usize) -> String {
 }
 
 /// Every generated texture: its asset key and RGBA pixels (sRGB, top row first).
-pub fn generated() -> [(String, Vec<u8>); 10] {
+pub fn generated() -> [(String, Vec<u8>); 9] {
     [
         (GROUND_TEXTURE.to_owned(), ground()),
         (TEST_TEXTURE.to_owned(), test_quadrants()),
@@ -316,7 +309,6 @@ pub fn generated() -> [(String, Vec<u8>); 10] {
         (layer_key(MOSS_LAYER), moss()),
         (PROP_BARK_TEXTURE.to_owned(), prop_bark()),
         (PROP_ROCK_TEXTURE.to_owned(), prop_rock()),
-        (PROP_FOLIAGE_TEXTURE.to_owned(), prop_foliage()),
         (LEAVES_TEXTURE.to_owned(), leaves()),
     ]
 }

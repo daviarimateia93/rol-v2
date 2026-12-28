@@ -161,18 +161,20 @@ pub(crate) mod tests {
     }
 
     /// The textures, cooked by the cooker once per test process (milestone 10): their source
-    /// keys.
+    /// keys. Since milestone 11 the props cook first, as `cargo xtask cook` does: their cooked
+    /// materials say how each texture is used (D2).
     pub fn cooked_textures() -> &'static [String] {
         static KEYS: OnceLock<Vec<String>> = OnceLock::new();
         KEYS.get_or_init(|| {
-            rol_assets::texture_cook::cook_textures(
-                &rol_assets::asset_root(),
-                &cooked_root(),
-                &rol_assets::texture_cook::texture_uses(),
-                false,
-            )
-            .expect("the textures cook")
-            .0
+            let (assets, root) = (rol_assets::asset_root(), cooked_root());
+            let kinds = rol_assets::prop_cook::cook_props(&assets, &root, false)
+                .expect("the props cook")
+                .0;
+            let uses = rol_assets::texture_cook::plan_texture_uses(&root, &kinds)
+                .expect("the textures' uses");
+            rol_assets::texture_cook::cook_textures(&assets, &root, &uses, false)
+                .expect("the textures cook")
+                .0
         })
     }
 

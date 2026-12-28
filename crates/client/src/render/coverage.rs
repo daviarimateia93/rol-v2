@@ -15,9 +15,13 @@
 //! - a **cross-fade** (D7 (ii)): a mesh fading into its impostor writes a mask and the
 //!   impostor its complement ([`cross_fade_masks`]), so every sample is offered to exactly one.
 //!
-//! A masked copy that also fades writes both at once ([`coverage_mask`]): both masks take
-//! their samples in the same order, so the samples of the smaller amount are among the
-//! larger's, and combining them (AND) is the smaller amount's mask.
+//! A masked surface takes its alpha's samples **in an order of its own** ([`alpha_mask`]: the
+//! fade's pattern shifted and turned by a seed from the surface's normal, so each leaf card has
+//! its own): overlapping cards then cover different samples, and their coverage adds up as their
+//! leaves do (in one shared order, two cards of 27% would write the very same 27%: a crown far
+//! away, where each card is a few pixels, would look as sparse as one card). A masked copy that
+//! also fades writes its alpha's samples that its fade's mask keeps ([`coverage_mask`], AND):
+//! in a cross-fade that keeps it inside the mesh's half.
 
 /// The samples of a pixel a surface covering `amount` of it writes (milestone 10, D16): 16
 /// levels over a 2 x 2 block of pixels with 4 samples each, ordered so the covered samples
@@ -42,11 +46,20 @@ pub fn alpha_coverage(alpha: f32, cutoff: f32, width: f32) -> f32 {
     ((alpha - cutoff) / width.max(1.0 / 4096.0) + 0.5).clamp(0.0, 1.0)
 }
 
+/// The samples a surface covering `coverage` of a pixel writes, in the order `seed` (0 to 15)
+/// chooses: [`fade_mask`]'s pattern shifted over the 2 x 2 block and turned within the pixel.
+/// Seed 0 is `fade_mask`'s own order.
+pub fn alpha_mask(coverage: f32, pixel: (u32, u32), seed: u32) -> u32 {
+    let shifted = (pixel.0 + (seed & 1), pixel.1 + ((seed >> 1) & 1));
+    let mask = fade_mask(coverage, shifted);
+    let turn = (seed >> 2) & 3;
+    ((mask << turn) | (mask >> (4 - turn))) & 0b1111
+}
+
 /// The samples a masked copy covering `coverage` of a pixel writes while its fade is `fade`:
-/// the smaller amount's mask, which is the two masks combined (AND), since both take their
-/// samples in the same order.
-pub fn coverage_mask(coverage: f32, fade: f32, pixel: (u32, u32)) -> u32 {
-    fade_mask(coverage.min(fade), pixel)
+/// its alpha's, in its own order, that the fade's mask keeps.
+pub fn coverage_mask(coverage: f32, fade: f32, pixel: (u32, u32), seed: u32) -> u32 {
+    alpha_mask(coverage, pixel, seed) & fade_mask(fade, pixel)
 }
 
 /// The two halves of a cross-fade at `amount` (D7 (ii)): the samples the mesh writes, and the
@@ -80,21 +93,48 @@ mod tests {
         assert_eq!(alpha_coverage(1.0, 0.5, 1.0), 1.0);
     }
 
-    /// `[check: coverage mask tests]` (scope item 3, the rule stated): for every coverage,
-    /// fade and pixel, a masked copy's mask is the alpha's mask AND the fade's, which is the
-    /// smaller amount's mask; and it never writes a sample either would leave out.
+    /// `[check: coverage mask tests]` (scope item 3, the rule stated): in any order (seed), a
+    /// surface's alpha covers its amount of a 2 x 2 block's 16 samples, seed 0 being the fade's
+    /// order; different seeds take different samples, so two overlapping 25% cards cover more
+    /// than 25%; a masked fading copy writes its alpha's samples AND the fade's, never one either
+    /// leaves out, all of the fade's when fully covered, and inside the mesh's half of a
+    /// cross-fade.
     #[test]
-    fn a_masked_fading_copy_writes_the_smaller_amounts_mask() {
-        for coverage_level in 0..=16 {
-            for fade_level in 0..=16 {
-                let (coverage, fade) = (coverage_level as f32 / 16.0, fade_level as f32 / 16.0);
-                for y in 0..4 {
-                    for x in 0..4 {
-                        let pixel = (x, y);
-                        let mask = coverage_mask(coverage, fade, pixel);
-                        let (alpha, faded) = (fade_mask(coverage, pixel), fade_mask(fade, pixel));
+    fn a_masked_fading_copy_writes_its_alphas_samples_its_fade_keeps() {
+        for seed in 0..16 {
+            for level in 0..=16 {
+                let amount = level as f32 / 16.0;
+                let covered: u32 = BLOCK
+                    .iter()
+                    .map(|&pixel| alpha_mask(amount, pixel, seed).count_ones())
+                    .sum();
+                assert_eq!(covered, level, "seed {seed}, {amount}");
+                if seed == 0 {
+                    for pixel in BLOCK {
+                        assert_eq!(alpha_mask(amount, pixel, 0), fade_mask(amount, pixel));
+                    }
+                }
+            }
+        }
+        // two cards of a quarter, in different orders, overlapping: more than a quarter
+        let together: u32 = BLOCK
+            .iter()
+            .map(|&pixel| (alpha_mask(0.25, pixel, 0) | alpha_mask(0.25, pixel, 5)).count_ones())
+            .sum();
+        assert!(together > 4, "{together} of 16");
+        for seed in [0, 3, 9, 14] {
+            for coverage_level in 0..=16 {
+                for fade_level in 0..=16 {
+                    let (coverage, fade) = (coverage_level as f32 / 16.0, fade_level as f32 / 16.0);
+                    for pixel in BLOCK {
+                        let mask = coverage_mask(coverage, fade, pixel, seed);
+                        let (alpha, faded) =
+                            (alpha_mask(coverage, pixel, seed), fade_mask(fade, pixel));
                         assert_eq!(mask, alpha & faded, "{coverage} {fade} {pixel:?}");
-                        assert_eq!(mask, fade_mask(coverage.min(fade), pixel));
+                        assert_eq!(mask & cross_fade_masks(fade, pixel).1, 0);
+                        if coverage_level == 16 {
+                            assert_eq!(mask, faded);
+                        }
                     }
                 }
             }

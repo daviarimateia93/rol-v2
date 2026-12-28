@@ -63,7 +63,7 @@ use super::gpu_timer::GpuTimer;
 use super::impostor::{GpuImpostor, ImpostorData, ImpostorId, impostor_layout, impostor_sampler};
 use super::lines::{LineRenderer, LineVertex};
 use super::material::{
-    AlphaMode, Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
+    Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, MeshInstanceGpu, Vertex};
 use super::sky::{Fog, Sky};
@@ -206,9 +206,11 @@ impl DrawPipeline {
     /// The pipelines in the order the pass draws them.
     pub const ORDER: [Self; 3] = [Self::Opaque, Self::Faded, Self::Masked];
 
-    /// The pipeline of a draw with a material of `alpha`, fading (`faded`) or not.
-    pub fn of(faded: bool, alpha: AlphaMode) -> Self {
-        match (alpha.is_masked(), faded) {
+    /// The pipeline of a draw of `material`, fading (`faded`) or not: a masked or a
+    /// double-sided material by the masked pipeline (no culling, the back faces' normal
+    /// reversed), whatever its fade.
+    pub fn of(faded: bool, material: &Material) -> Self {
+        match (material.alpha.is_masked() || material.double_sided, faded) {
             (true, _) => Self::Masked,
             (false, true) => Self::Faded,
             (false, false) => Self::Opaque,
@@ -987,12 +989,11 @@ impl Renderer {
 
     /// The pipeline of a draw of `material` (registered: checked in prepare), fading or not.
     fn pipeline_of(&self, faded: bool, material: MaterialId) -> DrawPipeline {
-        let alpha = self
+        let material = self
             .registry
             .material(material)
-            .expect("checked in prepare")
-            .alpha;
-        DrawPipeline::of(faded, alpha)
+            .expect("checked in prepare");
+        DrawPipeline::of(faded, material)
     }
 
     /// Records the far props' draws of `pipeline`.
@@ -1184,8 +1185,10 @@ fn mesh_like_pipeline(device: &wgpu::Device, pipeline: MeshPipeline) -> wgpu::Re
         primitive: wgpu::PrimitiveState {
             front_face: wgpu::FrontFace::Ccw,
             // skip triangles facing away from the camera: on a closed mesh they are always
-            // hidden, so this halves the pixel work for free
-            cull_mode: Some(wgpu::Face::Back),
+            // hidden, so this halves the pixel work for free. The masked pipeline keeps them
+            // (milestone 11): a double-sided material shows its back faces, and the shader
+            // leaves out a single-sided one's
+            cull_mode: (pipeline.fragment != "fs_masked").then_some(wgpu::Face::Back),
             ..Default::default()
         },
         // Depth test: each sample remembers the depth of the closest thing drawn so far; a
@@ -1600,17 +1603,30 @@ mod tests {
     /// ones, after the opaque ones.
     #[test]
     fn a_draws_pipeline_follows_its_material_and_masked_draws_come_last() {
-        let masked = AlphaMode::Mask { cutoff: 0.5 };
-        assert_eq!(
-            DrawPipeline::of(false, AlphaMode::Opaque),
-            DrawPipeline::Opaque
-        );
-        assert_eq!(
-            DrawPipeline::of(true, AlphaMode::Opaque),
-            DrawPipeline::Faded
-        );
-        assert_eq!(DrawPipeline::of(false, masked), DrawPipeline::Masked);
-        assert_eq!(DrawPipeline::of(true, masked), DrawPipeline::Masked);
+        use crate::render::AlphaMode;
+
+        let opaque = Material {
+            base_color: None,
+            tint: Vec3::ONE,
+            uv_scale: glam::Vec2::ONE,
+            alpha: AlphaMode::Opaque,
+            alpha_factor: 1.0,
+            double_sided: false,
+        };
+        let masked = Material {
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            ..opaque
+        };
+        let double_sided = Material {
+            double_sided: true,
+            ..opaque
+        };
+        assert_eq!(DrawPipeline::of(false, &opaque), DrawPipeline::Opaque);
+        assert_eq!(DrawPipeline::of(true, &opaque), DrawPipeline::Faded);
+        assert_eq!(DrawPipeline::of(false, &masked), DrawPipeline::Masked);
+        assert_eq!(DrawPipeline::of(true, &masked), DrawPipeline::Masked);
+        // milestone 11: a double-sided opaque material too (no culling there)
+        assert_eq!(DrawPipeline::of(false, &double_sided), DrawPipeline::Masked);
         assert_eq!(
             DrawPipeline::ORDER,
             [
@@ -1632,7 +1648,7 @@ mod tests {
                 ("tint", offset_of!(MaterialUniform, tint)),
                 ("uv_scale", offset_of!(MaterialUniform, uv_scale)),
                 ("alpha_cutoff", offset_of!(MaterialUniform, alpha_cutoff)),
-                ("unused", offset_of!(MaterialUniform, unused)),
+                ("double_sided", offset_of!(MaterialUniform, double_sided)),
             ],
         );
     }

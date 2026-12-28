@@ -28,13 +28,14 @@
 
 // What the surface is made of: the texture's color times the tint.
 struct Material {
-    // linear RGB; w unused
+    // linear RGB; w the base color factor's alpha (milestone 11)
     tint: vec4<f32>,
     // how many times the texture repeats across a face, along u and v
     uv_scale: vec2<f32>,
-    // where a masked material's alpha cuts it (milestone 11); unread by opaque pipelines
+    // where a masked material's alpha cuts it (milestone 11); -1 for an opaque one
     alpha_cutoff: f32,
-    unused: f32,
+    // 1 for a double-sided material (milestone 11)
+    double_sided: f32,
 };
 
 // Color textures are in an sRGB format: sampling returns linear RGB.
@@ -68,6 +69,8 @@ struct VertexOutput {
     @location(3) tint: vec4<f32>,
     // the same for every vertex of a copy: not interpolated
     @location(4) @interpolate(flat) fade: f32,
+    // the order its alpha's samples are taken in (milestone 11): the provoking vertex's
+    @location(5) @interpolate(flat) seed: u32,
 };
 
 @vertex
@@ -99,6 +102,7 @@ fn vs_main(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     output.uv = input.uv * material.uv_scale;
     output.tint = instance.tint;
     output.fade = instance.fade.x;
+    output.seed = surface_seed(input.normal);
     return output;
 }
 
@@ -167,6 +171,7 @@ fn vs_far(input: VertexInput, instance: FarInstanceInput) -> VertexOutput {
         instance.fade,
         instance.fade >= 0.0,
     );
+    output.seed = surface_seed(input.normal);
     return output;
 }
 
@@ -196,11 +201,33 @@ fn alpha_coverage(alpha: f32, cutoff: f32, width: f32) -> f32 {
     return clamp((alpha - cutoff) / max(width, 1.0 / 4096.0) + 0.5, 0.0, 1.0);
 }
 
-// The samples a masked copy covering `coverage` of a pixel writes while it fades: both masks
-// take their samples in the same order, so their AND is the smaller amount's. CPU twin:
-// `coverage_mask`.
-fn coverage_mask(coverage: f32, fade: f32, pixel: vec2<f32>) -> u32 {
-    return fade_mask(min(coverage, fade), pixel);
+// The samples a surface covering `coverage` of a pixel writes, in an order of its own chosen
+// by `seed` (0 to 15): `fade_mask`'s pattern shifted over the 2 x 2 block and turned within the
+// pixel. Two overlapping leaf cards with different seeds cover different samples, so their
+// coverage adds up as their leaves do; in one order, two cards of 27% would both write the
+// same 27%. CPU twin: `alpha_mask`.
+fn alpha_mask(coverage: f32, pixel: vec2<f32>, seed: u32) -> u32 {
+    let shifted = pixel + vec2<f32>(f32(seed & 1u), f32((seed >> 1u) & 1u));
+    let mask = fade_mask(coverage, shifted);
+    let turn = (seed >> 2u) & 3u;
+    return ((mask << turn) | (mask >> (4u - turn))) & 15u;
+}
+
+// The samples a masked copy covering `coverage` of a pixel writes while it fades: its alpha's
+// (in its own order) that its fade's mask keeps. In a cross-fade the fade's mask is the mesh's
+// half, so the copy never writes a sample of the impostor's. CPU twin: `coverage_mask`.
+fn coverage_mask(coverage: f32, fade: f32, pixel: vec2<f32>, seed: u32) -> u32 {
+    return alpha_mask(coverage, pixel, seed) & fade_mask(fade, pixel);
+}
+
+// A surface's seed for `alpha_mask`, 0 to 15, from its normal's bits (object space, the same
+// at every vertex of a flat leaf card): different cards, different orders.
+fn surface_seed(normal: vec3<f32>) -> u32 {
+    var h = bitcast<u32>(normal.x) * 0x9E3779B1u;
+    h = h ^ (bitcast<u32>(normal.y) * 0x85EBCA77u);
+    h = h ^ (bitcast<u32>(normal.z) * 0xC2B2AE3Du);
+    h = h ^ (h >> 16u);
+    return h & 15u;
 }
 
 // The impostor's half of a cross-fade at `amount` (D7 (ii)): the complement of the mesh's
@@ -219,28 +246,36 @@ struct FadedOutput {
 @fragment
 fn fs_faded(input: VertexOutput) -> FadedOutput {
     var output: FadedOutput;
-    output.color = shade(input, surface_texel(input));
+    output.color = shade(input, surface_texel(input), 1.0);
     output.mask = fade_mask(input.fade, input.clip_position.xy);
     return output;
 }
 
-// A masked material (milestone 11): writes only the samples its alpha covers, and of those
-// only the ones its fade keeps.
+// A masked material (milestone 11): writes only the samples its alpha covers (the texture's
+// alpha times the factor's), and of those only the ones its fade keeps. Its pipeline culls
+// nothing: a back face of a double-sided material is lit with its normal reversed (glTF's
+// rule: a card turned away from the sun is lit as its front would be from the other side),
+// one of a single-sided material writes nothing (an opaque double-sided material comes here
+// too, its cutoff -1 covering all of it).
 @fragment
-fn fs_masked(input: VertexOutput) -> FadedOutput {
+fn fs_masked(input: VertexOutput, @builtin(front_facing) front: bool) -> FadedOutput {
     let texel = surface_texel(input);
+    let alpha = texel.a * material.tint.w;
     // how fast alpha changes between neighboring pixels: the same derivative that picks the
     // mip level, here making the cut edge about one pixel wide
-    let coverage = alpha_coverage(texel.a, material.alpha_cutoff, fwidth(texel.a));
+    let coverage = alpha_coverage(alpha, material.alpha_cutoff, fwidth(alpha));
     var output: FadedOutput;
-    output.color = shade(input, texel);
-    output.mask = coverage_mask(coverage, input.fade, input.clip_position.xy);
+    output.color = shade(input, texel, select(-1.0, 1.0, front));
+    output.mask = coverage_mask(coverage, input.fade, input.clip_position.xy, input.seed);
+    if (!front && material.double_sided < 0.5) {
+        output.mask = 0u;
+    }
     return output;
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return shade(input, surface_texel(input));
+    return shade(input, surface_texel(input), 1.0);
 }
 
 // The material's texture at the fragment. The GPU picks the mip level from how fast `uv`
@@ -250,10 +285,11 @@ fn surface_texel(input: VertexOutput) -> vec4<f32> {
     return textureSample(base_color_texture, texture_sampler, input.uv);
 }
 
-// The lit, fogged color of a mesh's surface whose texture shows `texel` there.
-fn shade(input: VertexOutput, texel: vec4<f32>) -> vec4<f32> {
+// The lit, fogged color of a mesh's surface whose texture shows `texel` there, its normal
+// times `facing` (-1 on a double-sided material's back face).
+fn shade(input: VertexOutput, texel: vec4<f32>, facing: f32) -> vec4<f32> {
     // interpolating between vertices shortens the vector, so normalize again
-    let normal = normalize(input.world_normal);
+    let normal = normalize(input.world_normal) * facing;
 
     let surface = texel.rgb * material.tint.rgb;
     // the debug tint (`L`: the level of detail), 0 for none
@@ -451,8 +487,10 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32, instance: FarInstanceInput) -
 }
 
 // An impostor's pixel: the three frames blended by their weights and coverage, its coverage
-// turned into samples as a masked surface's (`alpha_coverage`), combined with its fade: the
-// complement of the mesh's samples in a cross-fade, the far end's fade otherwise.
+// written as that share of the pixel's samples (the atlas's alpha is the share of a texel the
+// prop covers, baked with the leaves' cutoff already applied: it is not cut again, or a porous
+// crown would turn solid), combined with its fade: the complement of the mesh's samples in a
+// cross-fade, the far end's fade otherwise.
 @fragment
 fn fs_impostor(input: ImpostorOutput) -> FadedOutput {
     let a = textureSample(impostor_color, impostor_sampler, input.uv_a);
@@ -468,14 +506,13 @@ fn fs_impostor(input: ImpostorOutput) -> FadedOutput {
     let summed = na * w.x + nb * w.y + nc * w.z;
     let own = select(vec3<f32>(0.0, 1.0, 0.0), normalize(summed), length(summed) > 1e-6);
     let normal = turned(own, input.turn.x, input.turn.y);
-    let coverage = alpha_coverage(alpha, 0.5, fwidth(alpha));
     let pixel = input.clip_position.xy;
     var band = fade_mask(input.fade.x, pixel);
     if (input.fade.y > 0.5) {
         band = complement_mask(input.fade.x, pixel);
     }
     var output: FadedOutput;
-    output.mask = fade_mask(coverage, pixel) & band;
+    output.mask = fade_mask(alpha, pixel) & band;
     output.color = lit(mix(albedo, input.tint.rgb, input.tint.w), normal, input.relative_position);
     return output;
 }

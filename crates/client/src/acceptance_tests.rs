@@ -2104,7 +2104,10 @@ fn acceptance_prop_levels_switch_unnoticed() {
     )
     .expect("the tree loads");
     let errors = &products.level_errors;
-    assert!(errors.len() >= 4, "{errors:?}");
+    // changed by design (milestone 11, D4 (b)): the leaf cards stay in every level, so the
+    // tree's chain is short (its trunk alone simplified): one switch, its cards the same on
+    // both sides
+    assert!(errors.len() >= 2, "{errors:?}");
     // looking up from the character, the props of the region left out
     let setup = |prop| Setup {
         pitch: Some(-0.25),
@@ -2193,7 +2196,7 @@ fn acceptance_prop_levels_switch_unnoticed() {
         );
         checked += 1;
     }
-    assert!(checked >= 2, "only {checked} switches checked");
+    assert!(checked >= 1, "only {checked} switches checked");
 }
 
 /// `[accept: acceptance_props_are_tinted_by_level]`: the overview with `--lod-tint`: the
@@ -2734,6 +2737,10 @@ fn acceptance_props_reach_beyond_the_ring() {
 /// props draw it, at its cell's level). The tree covers nearly the same pixels (its
 /// pixels, where each capture differs from the same capture without props, overlap by at
 /// least 70%) and its common pixels differ on average by under a level switch's error.
+/// Changed by design (milestone 11): the tree is its impostor on both paths; its pixels are
+/// looked for within its bounding sphere's projection (a fifth more), since the near path also
+/// draws the bushes the far props never do, and their leaf cards reach further than milestone
+/// 10's lumps (one in front of the tree came into the old window).
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_trees_do_not_pop_at_the_ring_edge() {
@@ -2741,6 +2748,7 @@ fn acceptance_trees_do_not_pop_at_the_ring_edge() {
     use crate::app::streaming::RING;
     use crate::scene::OrbitCamera;
     use crate::scene::character::SPAWN;
+    use crate::scene::props::pixels_per_meter;
     use rol_world::CellCoord;
 
     let manifest = cooked_test_region();
@@ -2751,6 +2759,17 @@ fn acceptance_trees_do_not_pop_at_the_ring_edge() {
         .position(|kind| kind.name == "tree")
         .expect("trees") as u16;
     let grid = manifest.grid();
+    // looking at a crown from above the spawn, a little down
+    let camera_at = |crown: Vec3| {
+        let towards_spawn = (SPAWN - Vec2::new(crown.x, crown.z)).normalize();
+        OrbitCamera {
+            target: crown,
+            yaw: towards_spawn.x.atan2(towards_spawn.y),
+            pitch: 0.04,
+            distance: Vec2::new(crown.x, crown.z).distance(SPAWN),
+            max_distance: 1000.0,
+        }
+    };
     // a tree 500 to 540 m from the spawn whose cell the spawn's ring loads, the first found
     let (crown, cell) = far
         .cells
@@ -2772,20 +2791,21 @@ fn acceptance_trees_do_not_pop_at_the_ring_edge() {
         })
         .find(|&(crown, coord)| {
             let away = Vec2::new(crown.x, crown.z).distance(SPAWN);
+            // changed by design (milestone 11): one the camera sees, no hill in between (the
+            // first found before was behind one, and the test measured other props)
+            let eye = camera_at(crown).eye();
+            let length = crown.distance(eye);
+            let seen = horizon_ground()
+                .raycast(eye, crown - eye, 0.0, length)
+                .is_none_or(|hit| hit.distance > length - 3.0);
             (500.0..540.0).contains(&away)
                 && grid.distance_to(SPAWN, coord) <= RING.load_radius - 20.0
+                && seen
         })
         .expect("a tree at the ring's edge");
-    // looking at it from above the spawn, a little down
-    let towards_spawn = (SPAWN - Vec2::new(crown.x, crown.z)).normalize();
     let distance = Vec2::new(crown.x, crown.z).distance(SPAWN);
-    let camera = OrbitCamera {
-        target: crown,
-        yaw: towards_spawn.x.atan2(towards_spawn.y),
-        pitch: 0.04,
-        distance,
-        max_distance: 1000.0,
-    };
+    let camera = camera_at(crown);
+    let towards_spawn = (SPAWN - Vec2::new(crown.x, crown.z)).normalize();
     let setup = |start, props| Setup {
         start: Some(start),
         camera: Some(camera),
@@ -2805,10 +2825,16 @@ fn acceptance_trees_do_not_pop_at_the_ring_edge() {
     );
     let center = loaded.0.project(crown).expect("the tree in view");
     assert!(!loaded.0.under_text(center), "{center}");
+    // the tree's sphere (about 3.9 m across its scale) seen from the camera, a fifth more
+    let reach = 1.2 * 3.9 * 1.2 * pixels_per_meter(camera.viewpoint().vertical_fov) / distance;
+    let reach = reach.max(6.0) as i32;
     let tree_pixels = |(with, bare): &(Capture, Capture)| {
         let mut pixels = std::collections::BTreeSet::new();
-        for dy in -24..=24 {
-            for dx in -16..=16 {
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                if dx * dx + dy * dy > reach * reach {
+                    continue;
+                }
                 let pixel = center + Vec2::new(dx as f32, dy as f32);
                 if let Some((x, y)) = with.pixel_at(pixel)
                     && with.color(x, y).distance(bare.color(x, y)) > 0.03
@@ -2849,6 +2875,7 @@ fn acceptance_trees_do_not_pop_at_the_ring_edge() {
 /// many pixels it compared and what it found wrong.
 fn compare_fade(
     [whole, half, none, bare]: [&Capture; 4],
+    three_quarters: Option<&Capture>,
     center: Vec2,
     reach: (i32, i32),
 ) -> (usize, Vec<String>) {
@@ -2880,6 +2907,14 @@ fn compare_fade(
                     whole.color(nx, ny).distance(bare.color(nx, ny)) > 0.05
                         && whole.color(nx, ny).distance(whole.color(x, y)) < 0.05
                         && bare.color(nx, ny).distance(bare.color(x, y)) < 0.05
+                });
+            // milestone 11: a porous surface (an impostor's crown) covers a pixel's samples only
+            // in part even where its neighbors look even; one fully covered shows three
+            // quarters of the way to the surface at three quarters of its fade
+            let full = full
+                && three_quarters.is_none_or(|quarters| {
+                    let expected = bare.color(x, y) + (whole.color(x, y) - bare.color(x, y)) * 0.75;
+                    quarters.color(x, y).distance(expected) < 0.02
                 });
             if !full {
                 continue;
@@ -2929,7 +2964,7 @@ fn acceptance_far_props_fade_at_their_end() {
     };
     let (whole, half, none) = (bush(1.0), bush(0.5), bush(0.0));
     let center = whole.project(at + Vec3::Y * 0.35).expect("in view");
-    let (covered, wrong) = compare_fade([&whole, &half, &none, &bare], center, (40, 30));
+    let (covered, wrong) = compare_fade([&whole, &half, &none, &bare], None, center, (40, 30));
     assert!(covered >= 200, "only {covered} pixels covered by the bush");
     assert!(
         wrong.is_empty(),
@@ -2948,8 +2983,16 @@ fn acceptance_far_props_fade_at_their_end() {
         at_band(tree.distance / 0.95),
         at_band(tree.distance * 0.98),
     );
+    // changed by design (milestone 11): the far tree is its impostor, its crown porous; three
+    // quarters of its fade tell the pixels it covers whole
+    let three_quarters = at_band(tree.distance / 0.925);
     let center = whole.project(tree.sphere).expect("the tree in view");
-    let (covered, wrong) = compare_fade([&whole, &half, &none, &bare], center, (90, 120));
+    let (covered, wrong) = compare_fade(
+        [&whole, &half, &none, &bare],
+        Some(&three_quarters),
+        center,
+        (90, 120),
+    );
     assert!(covered >= 200, "only {covered} pixels covered by the tree");
     assert!(
         wrong.is_empty(),
@@ -3373,8 +3416,11 @@ fn silhouette(capture: &Capture, bare: &Capture) -> Vec<(u32, u32)> {
 /// `[accept: acceptance_impostor_matches_its_tree]` (milestone 11, D5, D6, D7): the tree drawn
 /// as its mesh and as its impostor, at 50 m (about 87 pixels tall, the impostor forced by the
 /// cross-fade's amount) and at the impostor distance (200 m), level and from a summit's
-/// elevation: their silhouettes differ in under a stated share of their pixels, and their
-/// mean colors by under a stated amount.
+/// elevation: their silhouettes differ in under a stated share of their pixels, and their mean
+/// colors, over the pixels either covers, by under a stated amount. Changed by design (the
+/// leaf cards, D9 (b)): the thresholds fixed on the opaque crown are fixed again on the porous
+/// one, and the mean is taken over the union of both silhouettes (over each one's own, the
+/// impostor's softer fringe, mostly background, would count twice: in its size and its color).
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_impostor_matches_its_tree() {
@@ -3383,34 +3429,34 @@ fn acceptance_impostor_matches_its_tree() {
         let bare = impostor_capture(distance, pitch, false, None);
         let mesh = impostor_capture(distance, pitch, true, None);
         let impostor = impostor_capture(distance, pitch, true, Some(0.0));
-        let (mesh_pixels, impostor_pixels) =
-            (silhouette(&mesh, &bare), silhouette(&impostor, &bare));
-        let mesh_set: std::collections::BTreeSet<_> = mesh_pixels.iter().copied().collect();
-        let impostor_set: std::collections::BTreeSet<_> = impostor_pixels.iter().copied().collect();
+        let mesh_set: std::collections::BTreeSet<_> =
+            silhouette(&mesh, &bare).into_iter().collect();
+        let impostor_set: std::collections::BTreeSet<_> =
+            silhouette(&impostor, &bare).into_iter().collect();
         let differ = mesh_set.symmetric_difference(&impostor_set).count();
-        let union = mesh_set.union(&impostor_set).count();
-        let mean = |capture: &Capture, pixels: &[(u32, u32)]| {
-            pixels
+        let union: Vec<(u32, u32)> = mesh_set.union(&impostor_set).copied().collect();
+        let mean = |capture: &Capture| {
+            union
                 .iter()
                 .map(|&(x, y)| capture.color(x, y))
                 .sum::<Vec3>()
-                / pixels.len() as f32
+                / union.len() as f32
         };
-        let (mesh_mean, impostor_mean) =
-            (mean(&mesh, &mesh_pixels), mean(&impostor, &impostor_pixels));
+        let (mesh_mean, impostor_mean) = (mean(&mesh), mean(&impostor));
         let shares = (
-            differ as f32 / union as f32,
+            differ as f32 / union.len() as f32,
             mesh_mean.distance(impostor_mean),
         );
-        if mesh_pixels.len() < 150
+        if mesh_set.len() < 100
             || shares.0 > SILHOUETTE_DIFFERENCE
             || shares.1 > MEAN_COLOR_DIFFERENCE
         {
             wrong.push(format!(
                 "{distance} m at a pitch of {pitch}: {} mesh pixels, {} impostor pixels, \
-                 {differ} of {union} differ, mean colors {mesh_mean} and {impostor_mean}",
-                mesh_pixels.len(),
-                impostor_pixels.len(),
+                 {differ} of {} differ, mean colors {mesh_mean} and {impostor_mean}",
+                mesh_set.len(),
+                impostor_set.len(),
+                union.len(),
             ));
         }
     }
@@ -3418,11 +3464,17 @@ fn acceptance_impostor_matches_its_tree() {
 }
 
 /// How much the tree's silhouettes as its mesh and as its impostor may differ, a share of
-/// their union: 10%, measured (5.0% and 4.9% at 50 m level and from above, 8.3% and 4.3% at
-/// 200 m, where the tree is about 22 pixels tall and a pixel along its edge is a larger share).
-const SILHOUETTE_DIFFERENCE: f32 = 0.10;
-/// How far their mean colors may be (linear RGB): 0.04, measured (0.018, 0.005, 0.025, 0.004).
-const MEAN_COLOR_DIFFERENCE: f32 = 0.04;
+/// their union: 35%, measured with the leaf cards (18% and 22% at 50 m level and from above,
+/// 22% and 32% at 200 m, where the tree is about 25 pixels tall: the impostor's edge is softer
+/// and, from above, blends frames 30 degrees apart, a wider union; more frames are the next
+/// step if the switch shows, D5's expert view). On the opaque crown it was 10% (5.0, 4.9, 8.3,
+/// 4.3%).
+const SILHOUETTE_DIFFERENCE: f32 = 0.35;
+/// How far their mean colors over the union may be (linear RGB): 0.08, measured with the leaf
+/// cards (0.012, 0.009, 0.060, 0.069; the impostor at 200 m covers 14% and 23% more than the
+/// mesh, whose distant cards read the leaf texture's smallest levels). On the opaque crown it
+/// was 0.04 over each one's own silhouette.
+const MEAN_COLOR_DIFFERENCE: f32 = 0.08;
 
 /// `[accept: acceptance_cross_fade_leaves_no_holes]` (milestone 11, D7 (ii)): the tree 50 m
 /// away drawn with the cross-fade's amount forced to 0, 0.5 and 1: over the pixels that both
@@ -3487,3 +3539,73 @@ fn acceptance_cross_fade_leaves_no_holes() {
 /// of a pixel's samples left to the background would move it by about a quarter of the
 /// background's distance, many times more).
 const CROSS_FADE_OFF: f32 = 0.03;
+
+/// A capture of the leaf card high up against the sky, turned `turn` radians from facing the
+/// sun (its front's normal towards the sun's horizontal direction), seen from the sun's side;
+/// `present: false` for the sky alone.
+fn sun_side_capture(turn: f32, present: bool) -> Capture {
+    use crate::scene::{LEAF_CARD_SIZE, OrbitCamera};
+    let sun = Scene::default().lighting.direction_to_sun;
+    // a turn of `facing` about +y brings the card's +z to the sun's horizontal direction
+    let facing = sun.x.atan2(sun.z);
+    let model = if present {
+        Mat4::from_translation(FOLIAGE_CARD_CENTER - Vec3::Y * (LEAF_CARD_SIZE / 2.0))
+            * Mat4::from_rotation_y(facing + turn)
+    } else {
+        Mat4::from_translation(Vec3::new(0.0, -500.0, 0.0))
+    };
+    capture_setup(Setup {
+        props: false,
+        camera: Some(OrbitCamera {
+            target: FOLIAGE_CARD_CENTER,
+            yaw: facing,
+            pitch: FOLIAGE_PITCH,
+            distance: 2.6,
+            max_distance: 1000.0,
+        }),
+        leaf_card: Some(model),
+        ..plain(ViewMode::Main)
+    })
+}
+
+/// `[accept: acceptance_double_sided_foliage_shows_its_back_face]` (milestone 11, D1 (1)): the
+/// double-sided leaf card turned so its front faces the sun, and turned half around so its
+/// back does, each seen from the sun's side: the back face is drawn (not culled) and, its
+/// normal reversed by glTF's rule, its leaves show the same lit color as the front's (not the
+/// shade of a face turned away from the sun).
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_double_sided_foliage_shows_its_back_face() {
+    let bare = sun_side_capture(0.0, false);
+    let leaves = |capture: &Capture| {
+        let pixels: Vec<Vec3> = (0..capture.image.height)
+            .flat_map(|y| (0..capture.image.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                !capture.under_text(center_of(x, y))
+                    && capture.color(x, y).distance(bare.color(x, y)) > 0.2
+            })
+            .map(|(x, y)| capture.color(x, y))
+            .collect();
+        (
+            pixels.len(),
+            pixels.iter().sum::<Vec3>() / pixels.len().max(1) as f32,
+        )
+    };
+    let (front_pixels, front) = leaves(&sun_side_capture(0.0, true));
+    let (back_pixels, back) = leaves(&sun_side_capture(std::f32::consts::PI, true));
+    assert!(
+        front_pixels > 5000,
+        "the front shows {front_pixels} leaf pixels"
+    );
+    // the back face is drawn: about as many leaf pixels (the texture mirrored)
+    assert!(
+        (back_pixels as f32 - front_pixels as f32).abs() < 0.1 * front_pixels as f32,
+        "front {front_pixels}, back {back_pixels} leaf pixels"
+    );
+    // lit alike: the back's leaves as bright as the front's (a face turned away from the sun
+    // would get the ambient light alone)
+    assert!(
+        front.distance(back) < 0.03,
+        "the front's leaves {front}, the back's {back}"
+    );
+}

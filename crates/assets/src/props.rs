@@ -3,8 +3,11 @@
 //! (the same a `.glb` exported from Blender takes). Test props, not the game's art (the art
 //! style is decided before milestone 16): lumpy shapes, detailed enough for the
 //! level-of-detail chain to show (a tree has about 1 800 triangles), textured since milestone
-//! 10 (D4 (ii)): the trunk with bark, the rock with stone, the tree's crown and the bush with
-//! one foliage texture they share, every image a PNG under `assets/textures/` named by URI.
+//! 10 (D4 (ii)): the trunk with bark, the rock with stone, every image a PNG under
+//! `assets/textures/` named by URI. Since milestone 11 (scope item 4) the tree's crown and the
+//! bush are **leaf cards**: quads scattered over the old lumps' volume, each showing the leaf
+//! texture once, cut by its alpha (glTF's `MASK` at 0.5) and drawn on both faces
+//! (`doubleSided`), replacing milestone 10's opaque foliage texture.
 //!
 //! **The same files on every platform**: only correctly rounded operations (`+`, `-`, `*`,
 //! `/`, `sqrt`, which IEEE 754 rounds the same everywhere) and integer hashing; no `sin` or
@@ -24,7 +27,7 @@ use glam::Vec3;
 
 use super::glb::{GlbImage, GlbMaterial, GlbMesh, GlbNode, GlbPrimitive, GlbScene, write_glb};
 use super::noise::{hash, unit};
-use super::textures::{PROP_BARK_TEXTURE, PROP_FOLIAGE_TEXTURE, PROP_ROCK_TEXTURE};
+use super::textures::{LEAVES_TEXTURE, PROP_BARK_TEXTURE, PROP_ROCK_TEXTURE};
 
 /// The test props' asset keys and their files' bytes.
 pub fn test_props() -> Vec<(&'static str, Vec<u8>)> {
@@ -46,15 +49,6 @@ struct Shape {
 }
 
 impl Shape {
-    /// Appends another shape's triangles (shapes with their own UVs are not appended).
-    fn append(&mut self, other: Shape) {
-        debug_assert!(self.uvs.is_empty() && other.uvs.is_empty());
-        let first = self.positions.len() as u32;
-        self.positions.extend(other.positions);
-        self.indices
-            .extend(other.indices.iter().map(|&i| first + i));
-    }
-
     /// Smooth normals: each vertex's the sum of its triangles' (cross products, so bigger
     /// triangles weigh more), normalized. Vertices at the same position (a UV seam's) sum
     /// together, so the seam does not show in the lighting.
@@ -252,11 +246,82 @@ fn tube(rings: &[(f32, f32)], seed: u32) -> Shape {
 /// A material of a texture under `assets/textures/` (named by its URI from `assets/props/`),
 /// its tint multiplying the texture.
 fn textured(name: &str, texture: &str, tint: [f32; 3]) -> GlbMaterial {
+    GlbMaterial::opaque(
+        name,
+        [tint[0], tint[1], tint[2], 1.0],
+        Some(GlbImage::Uri(format!("../{texture}"))),
+    )
+}
+
+/// The leaf cards' cutoff (glTF's default).
+pub const LEAF_CUTOFF: f32 = 0.5;
+
+/// The leaves' material (milestone 11): the leaf texture, `MASK` at [`LEAF_CUTOFF`],
+/// double-sided, its tint multiplying the texture.
+fn leaves(tint: [f32; 3]) -> GlbMaterial {
     GlbMaterial {
-        name: name.to_owned(),
-        base_color: [tint[0], tint[1], tint[2], 1.0],
-        base_color_texture: Some(GlbImage::Uri(format!("../{texture}"))),
+        alpha_cutoff: Some(LEAF_CUTOFF),
+        double_sided: true,
+        ..textured("leaves", LEAVES_TEXTURE, tint)
     }
+}
+
+/// **Leaf cards** (milestone 11): `count` quads of half-size `half` scattered over the volume of
+/// `lumps` (centers and radii), so many per lump as its radius squared bids, each at a random
+/// place in its lump (between half and all of its radius from the center: leaves sit outside
+/// more than inside) facing mostly away from the center (a random direction added), the whole
+/// texture across it once. Each card has its own four vertices with its face's normal, its
+/// triangles counter-clockwise seen from where its normal points.
+fn leaf_cards(lumps: &[(Vec3, f32)], count: u32, half: f32, seed: u32) -> GlbPrimitive {
+    let total: f32 = lumps.iter().map(|&(_, radius)| radius * radius).sum();
+    // each lump's share rounded down, what is left one more each from the first: `count` in all
+    let mut shares: Vec<u32> = lumps
+        .iter()
+        .map(|&(_, radius)| (count as f32 * radius * radius / total) as u32)
+        .collect();
+    let left = count - shares.iter().sum::<u32>();
+    for share in shares.iter_mut().take(left as usize) {
+        *share += 1;
+    }
+    let mut primitive = GlbPrimitive::default();
+    let mut k = 0;
+    for (index, (&(center, radius), &share)) in lumps.iter().zip(&shares).enumerate() {
+        for _ in 0..share {
+            let out = direction(seed, k);
+            let distance = radius * (0.5 + 0.5 * unit(hash(k, 11, seed + index as u32)));
+            let place = center + out * distance;
+            let normal = (out + direction(seed + 1, k) * 0.8).normalize_or(Vec3::Y);
+            let across = Vec3::Y.cross(normal);
+            let right = if across.length() > 1e-4 {
+                across.normalize()
+            } else {
+                Vec3::X
+            };
+            let up = normal.cross(right);
+            let first = primitive.positions.len() as u32;
+            for (x, y, uv) in [
+                (-1.0, -1.0, [0.0, 1.0]),
+                (1.0, -1.0, [1.0, 1.0]),
+                (1.0, 1.0, [1.0, 0.0]),
+                (-1.0, 1.0, [0.0, 0.0]),
+            ] {
+                let corner = place + (right * x + up * y) * half;
+                primitive.positions.push(corner.to_array());
+                primitive.normals.push(normal.to_array());
+                primitive.uvs.push(uv);
+            }
+            primitive.indices.extend_from_slice(&[
+                first,
+                first + 1,
+                first + 2,
+                first,
+                first + 2,
+                first + 3,
+            ]);
+            k += 1;
+        }
+    }
+    primitive
 }
 
 /// One mesh of `primitives` in one node.
@@ -303,54 +368,45 @@ pub fn tree() -> GlbScene {
         ],
         201,
     );
-    let mut crown = Shape::default();
-    for (k, (center, radius)) in [
-        (Vec3::new(0.0, 3.6, 0.0), 1.3),
-        (Vec3::new(0.85, 3.1, 0.3), 0.9),
-        (Vec3::new(-0.75, 3.2, -0.4), 0.95),
-        (Vec3::new(0.2, 4.3, -0.45), 0.8),
-        (Vec3::new(-0.3, 2.9, 0.8), 0.85),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        crown.append(lump(
-            2,
-            210 + k as u32,
-            4,
-            0.25,
-            Vec3::splat(radius),
-            center,
-        ));
-    }
+    // the crown: leaf cards over the volume of milestone 9's five lumps
+    let mut crown = leaf_cards(&TREE_CROWN, TREE_CARDS, 0.55, 210);
+    crown.material = 1;
     scene(
         "tree",
         vec![
             textured("bark", PROP_BARK_TEXTURE, [1.0; 3]),
-            textured("leaves", PROP_FOLIAGE_TEXTURE, [1.0; 3]),
+            leaves([1.0; 3]),
         ],
-        vec![trunk.primitive(0), crown.primitive(1)],
+        vec![trunk.primitive(0), crown],
     )
 }
 
+/// The tree's crown: where milestone 9's five lumps were (centers, radii).
+const TREE_CROWN: [(Vec3, f32); 5] = [
+    (Vec3::new(0.0, 3.6, 0.0), 1.3),
+    (Vec3::new(0.85, 3.1, 0.3), 0.9),
+    (Vec3::new(-0.75, 3.2, -0.4), 0.95),
+    (Vec3::new(0.2, 4.3, -0.45), 0.8),
+    (Vec3::new(-0.3, 2.9, 0.8), 0.85),
+];
+/// Leaf cards in the tree's crown and the bush (milestone 11): measured against the stress
+/// scene.
+pub const TREE_CARDS: u32 = 140;
+pub const BUSH_CARDS: u32 = 40;
+
 /// A bush about 1.6 m wide and 0.9 m tall: three lumps, their bottoms below the ground.
 pub fn bush() -> GlbScene {
-    let mut shape = Shape::default();
-    for (k, (center, radius)) in [
+    // leaf cards over the volume of milestone 9's three lumps
+    let lumps = [
         (Vec3::new(0.0, 0.35, 0.0), 0.6),
         (Vec3::new(0.45, 0.25, 0.2), 0.45),
         (Vec3::new(-0.35, 0.25, -0.3), 0.5),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        shape.append(lump(2, 300 + k as u32, 4, 0.3, Vec3::splat(radius), center));
-    }
+    ];
     scene(
         "bush",
-        // the crown's foliage, a little yellower
-        vec![textured("leaves", PROP_FOLIAGE_TEXTURE, [1.0, 0.95, 0.6])],
-        vec![shape.primitive(0)],
+        // the tree's leaves, a little yellower
+        vec![leaves([1.0, 0.95, 0.6])],
+        vec![leaf_cards(&lumps, BUSH_CARDS, 0.35, 300)],
     )
 }
 
@@ -419,11 +475,12 @@ mod tests {
             .map(|(m, _)| m.name.as_str())
             .collect();
         assert_eq!(names, ["bark", "leaves"]);
-        assert!(
-            (1_000..=3_000).contains(&tree.triangle_count()),
-            "{}",
-            tree.triangle_count()
+        // changed by design (milestone 11): the crown is leaf cards, two triangles each
+        assert_eq!(
+            tree.triangle_count(),
+            tree.submeshes[0].1.len() / 3 + 2 * TREE_CARDS as usize
         );
+        assert_eq!(bush_cards(), BUSH_CARDS as usize);
         let (low, high) = bounds(&tree);
         assert!(low.y < -0.3 && high.y > 4.5, "{low} {high}");
         let rock = import("props/rock.glb");
@@ -433,6 +490,61 @@ mod tests {
         let bush = import("props/bush.glb");
         let (low, high) = bounds(&bush);
         assert!(low.y < -0.1 && high.y > 0.7, "{low} {high}");
+    }
+
+    /// The bush's cards, counted from its file.
+    fn bush_cards() -> usize {
+        let (key, bytes) = &test_props()[2];
+        import_glb(bytes, key).expect("imports").triangle_count() / 2
+    }
+
+    /// `[check: generated props tests]` (milestone 11, scope item 4): the tree's crown and the
+    /// bush are leaf cards: double-sided `MASK` materials at 0.5 textured with the leaf texture;
+    /// every card a flat quad of two triangles facing where its normal points; the opaque
+    /// foliage texture is gone.
+    #[test]
+    fn the_crown_and_the_bush_are_leaf_cards() {
+        use rol_cooked::MaterialAlpha;
+
+        for (key, submesh, cards) in [
+            ("props/tree.glb", 1, TREE_CARDS),
+            ("props/bush.glb", 0, BUSH_CARDS),
+        ] {
+            let bytes = &test_props()
+                .into_iter()
+                .find(|(k, _)| *k == key)
+                .expect("a prop")
+                .1;
+            let mesh = import_glb(bytes, key).expect("imports");
+            let (material, indices) = &mesh.submeshes[submesh];
+            assert_eq!(
+                material.alpha,
+                MaterialAlpha::Mask {
+                    cutoff: LEAF_CUTOFF
+                },
+                "{key}"
+            );
+            assert!(material.double_sided, "{key}");
+            assert_eq!(
+                material.base_color_texture,
+                Some(crate::import::ImportedImage::File(
+                    LEAVES_TEXTURE.to_owned()
+                ))
+            );
+            assert_eq!(indices.len() as u32, cards * 6, "{key}");
+            for triangle in indices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
+                let face = (Vec3::from(b.position) - Vec3::from(a.position))
+                    .cross(Vec3::from(c.position) - Vec3::from(a.position));
+                assert!(face.dot(Vec3::from(a.normal)) > 0.0, "{key}: {triangle:?}");
+                assert_eq!(a.normal, c.normal);
+            }
+        }
+        assert!(
+            crate::textures::generated()
+                .iter()
+                .all(|(key, _)| key != "textures/prop-foliage.png")
+        );
     }
 
     /// `[check: generated props tests]`: the committed `.glb` files are the generator's

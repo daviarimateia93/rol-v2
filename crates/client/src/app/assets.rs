@@ -176,6 +176,8 @@ pub fn register_materials(
                 tint: description.tint,
                 uv_scale: description.uv_scale,
                 alpha: description.alpha,
+                alpha_factor: 1.0,
+                double_sided: description.double_sided,
             });
             // the scene names materials by table index before registering them
             assert_eq!(
@@ -320,6 +322,7 @@ mod tests {
             tint: Vec3::ONE,
             uv_scale: Vec2::ONE,
             alpha: AlphaMode::Opaque,
+            double_sided: false,
         }
     }
 

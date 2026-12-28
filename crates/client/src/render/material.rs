@@ -83,6 +83,11 @@ pub struct Material {
     pub uv_scale: Vec2,
     /// Whether the texture's alpha cuts the surface (milestone 11).
     pub alpha: AlphaMode,
+    /// The base color factor's alpha (milestone 11), multiplying the texture's.
+    pub alpha_factor: f32,
+    /// Whether its back faces are drawn too, lit with the normal reversed (milestone 11,
+    /// glTF's rule).
+    pub double_sided: bool,
 }
 
 /// Rust twin of `Material` in mesh.wgsl. Laid out in 16-byte blocks, so it can later
@@ -90,25 +95,26 @@ pub struct Material {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct MaterialUniform {
-    /// Linear RGB; w unused.
+    /// Linear RGB; w the base color factor's alpha (milestone 11).
     pub tint: [f32; 4],
     pub uv_scale: [f32; 2],
-    /// Where a masked material's alpha cuts it (milestone 11); 0 for an opaque one, whose
-    /// pipeline never reads it.
+    /// Where a masked material's alpha cuts it (milestone 11); -1 for an opaque one, so the
+    /// masked pipeline (which draws a double-sided opaque material too) covers all of it.
     pub alpha_cutoff: f32,
-    pub unused: f32,
+    /// 1 for a double-sided material, 0 for one whose back faces are left out (milestone 11).
+    pub double_sided: f32,
 }
 
 impl MaterialUniform {
     pub fn new(material: &Material) -> Self {
         Self {
-            tint: material.tint.extend(1.0).to_array(),
+            tint: material.tint.extend(material.alpha_factor).to_array(),
             uv_scale: material.uv_scale.to_array(),
             alpha_cutoff: match material.alpha {
-                AlphaMode::Opaque => 0.0,
+                AlphaMode::Opaque => -1.0,
                 AlphaMode::Mask { cutoff } => cutoff,
             },
-            unused: 0.0,
+            double_sided: f32::from(u8::from(material.double_sided)),
         }
     }
 }
@@ -514,6 +520,8 @@ mod tests {
             tint,
             uv_scale: Vec2::ONE,
             alpha: AlphaMode::Opaque,
+            alpha_factor: 1.0,
+            double_sided: false,
         }
     }
 
@@ -524,17 +532,25 @@ mod tests {
             tint: Vec3::new(0.85, 0.25, 0.2),
             uv_scale: Vec2::new(20.0, 10.0),
             alpha: AlphaMode::Opaque,
+            alpha_factor: 1.0,
+            double_sided: false,
         };
         let uniform = MaterialUniform::new(&material);
         assert_eq!(uniform.tint, [0.85, 0.25, 0.2, 1.0]);
         assert_eq!(uniform.uv_scale, [20.0, 10.0]);
-        assert_eq!(uniform.alpha_cutoff, 0.0);
-        // milestone 11: a masked material carries its cutoff
+        assert_eq!((uniform.alpha_cutoff, uniform.double_sided), (-1.0, 0.0));
+        // milestone 11: a masked material carries its cutoff, its factor's alpha and its sides
         let masked = Material {
             alpha: AlphaMode::Mask { cutoff: 0.4 },
+            alpha_factor: 0.5,
+            double_sided: true,
             ..material
         };
-        assert_eq!(MaterialUniform::new(&masked).alpha_cutoff, 0.4);
+        let uniform = MaterialUniform::new(&masked);
+        assert_eq!(
+            (uniform.alpha_cutoff, uniform.tint[3], uniform.double_sided),
+            (0.4, 0.5, 1.0)
+        );
         assert!(masked.alpha.is_masked() && !material.alpha.is_masked());
         // 16-byte blocks: a vec4, then a vec2 and its padding
         assert_eq!(size_of::<MaterialUniform>(), 32);

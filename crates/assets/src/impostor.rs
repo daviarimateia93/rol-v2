@@ -19,9 +19,16 @@
 //! **A frame's texels** average `supersampling x supersampling` samples: the **coverage** (the
 //! share of samples covered, the color atlas's alpha), the **albedo** (unlit: lighting comes at
 //! run time from the baked normals, D5 (ii)) and the **normal** of the covered ones. Each frame
-//! is then filled and its mipmaps built **on its own** (`super::masked_texture`, coverage kept
-//! at a cutoff of 0.5: the leaves' cutoff is already applied, so the alpha is a supersampled
-//! coverage), and the frames are laid side by side in the atlases, a margin around each.
+//! is then filled and its mipmaps built **on its own** (`super::masked_texture`), and the
+//! frames are laid side by side in the atlases, a margin around each.
+//!
+//! **The atlas's alpha is a coverage, not cut**: the leaves' cutoff is already applied by the
+//! bake, so a texel's alpha is the share of it the prop covers, and the client draws it as that
+//! share of each pixel's samples (a crown seen through its gaps stays as porous as the mesh's).
+//! Cut at a cutoff instead, a texel 70% covered would draw whole and a porous crown would
+//! become a solid blob (measured at 200 m: the impostor's mean color half the mesh's). So its
+//! mipmaps keep the coverage's **mean** (a plain average of alpha, which keeps it exactly), not
+//! a share above a cutoff as a masked texture's do.
 //!
 //! The bake's parameters are a table per kind ([`IMPOSTOR_SETTINGS`], like the simplifier's
 //! `PROP_SETTINGS`), part of the impostor's **stamp** with the prop's stamp, every texture its
@@ -34,20 +41,19 @@ use std::time::Instant;
 use rol_cooked::impostor::{ImpostorChannels, frame_basis, frame_direction};
 use rol_cooked::keys::{cooked_texture_key, prop_impostor_key, prop_mesh_key, resolve};
 use rol_cooked::texture::{TextureData, TextureFormat, srgb_byte_to_linear};
-use rol_cooked::{CookedImpostor, CookedMaterial, CookedMesh, CookedTexture, MeshVertex};
+use rol_cooked::{
+    CookedImpostor, CookedMaterial, CookedMesh, CookedTexture, MaterialAlpha, MeshVertex,
+};
 
 use super::cook::{CookError, write_atomically};
-use super::masked_texture::{ColorSpace, masked_levels_in};
+use super::masked_texture::{ColorSpace, coverage_levels_in};
 use super::stable_hash::StableHasher;
 use super::texture_cook::{decompress_bc7, masked_settings, opaque_settings, to_bc7};
 
 /// The baker's version: part of every impostor's stamp. Raise it whenever what it writes for
-/// the same sources changes.
-pub const IMPOSTOR_BAKER_VERSION: u32 = 1;
-
-/// The cutoff the atlas's coverage is kept at by its mipmaps: the leaves' own cutoff is already
-/// applied by the bake, so a texel's alpha is the share of its samples covered.
-pub const ATLAS_CUTOFF: f32 = 0.5;
+/// the same sources changes (2: the atlas's mipmaps keep the coverage's mean, not a share
+/// above a cutoff).
+pub const IMPOSTOR_BAKER_VERSION: u32 = 2;
 
 /// How a kind's impostor is baked (D5): frames per side of the atlas, texels per side of a
 /// frame (margin included), the margin, the deepest mip level the client samples and the
@@ -486,15 +492,8 @@ pub fn bake(mesh: &BakeMesh, settings: &ImpostorSettings) -> BakedImpostor {
             );
             let (color, normal) = frame_images(&frame, settings.frame_size, settings.margin);
             let size = settings.frame_size;
-            colors.push(masked_levels_in(
-                size,
-                size,
-                &color,
-                ATLAS_CUTOFF,
-                ColorSpace::Srgb,
-            ));
-            let mut normal =
-                masked_levels_in(size, size, &normal, ATLAS_CUTOFF, ColorSpace::Linear);
+            colors.push(coverage_levels_in(size, size, &color, ColorSpace::Srgb));
+            let mut normal = coverage_levels_in(size, size, &normal, ColorSpace::Linear);
             // the fourth channel is unused (kept for a baked depth)
             for level in &mut normal {
                 for texel in level.as_chunks_mut::<4>().0 {
@@ -705,7 +704,12 @@ fn bake_mesh(
                     } else {
                         level0.levels[0].clone()
                     };
-                    Some(BakeTexture::from_srgb(level0.width, level0.height, &rgba))
+                    let mut texture = BakeTexture::from_srgb(level0.width, level0.height, &rgba);
+                    // glTF multiplies the texture's alpha by the factor's
+                    for texel in &mut texture.texels {
+                        texel[3] *= material.alpha_factor;
+                    }
+                    Some(texture)
                 }
                 None => None,
             };
@@ -715,9 +719,11 @@ fn bake_mesh(
                     tint: material.tint,
                     uv_scale: material.uv_scale,
                     texture,
-                    // the cooked material carries no alpha mode yet: opaque, single-sided
-                    alpha: BakeAlpha::Opaque,
-                    double_sided: false,
+                    alpha: match material.alpha {
+                        MaterialAlpha::Opaque => BakeAlpha::Opaque,
+                        MaterialAlpha::Mask { cutoff } => BakeAlpha::Mask { cutoff },
+                    },
+                    double_sided: material.double_sided,
                 },
             ))
         })
@@ -926,9 +932,12 @@ pub(crate) mod tests {
             let png = crate::png_image::encode_rgba_png(side, side, &rgba);
             std::fs::write(resolve(&assets, &key).expect("key"), png).expect("write");
         }
-        let uses = crate::texture_cook::texture_uses();
+        // as `cargo xtask cook` does: the props, their textures' uses, the textures
+        let kinds = crate::prop_cook::cook_props(&assets, &cooked, false)
+            .expect("props")
+            .0;
+        let uses = crate::texture_cook::plan_texture_uses(&cooked, &kinds).expect("uses");
         crate::texture_cook::cook_textures(&assets, &cooked, &uses, false).expect("textures");
-        crate::prop_cook::cook_props(&assets, &cooked, false).expect("props");
         (assets, cooked)
     }
 
@@ -1042,7 +1051,8 @@ pub(crate) mod tests {
                         differ += u32::from(baked != decoded);
                     }
                 }
-                // coverage per level down to the mip limit, and transparent outermost texels
+                // coverage (the mean alpha) per level down to the mip limit, and transparent
+                // outermost texels
                 let level0 = coverage_of(&texels);
                 for level in 0..=impostor.mip_limit as usize {
                     let (side, texels) = frame_texels(&colors, &impostor, level, (column, row));
@@ -1092,10 +1102,10 @@ pub(crate) mod tests {
         assert_eq!(CookedImpostor::decode(&impostor.encode()), Ok(impostor));
     }
 
-    /// How far a frame's coverage at a level the client samples may stray from its level 0's,
-    /// decoded back from BC7: 5 points, measured (a frame at the mip limit is 8 x 8 texels, one
-    /// 1.6 points).
-    const FRAME_COVERAGE_TOLERANCE: f32 = 0.05;
+    /// How far a frame's coverage (its mean alpha) at a level the client samples may stray from
+    /// its level 0's, decoded back from BC7: 2 points (the plain average keeps it exactly; BC7's
+    /// alpha error moves it a little).
+    const FRAME_COVERAGE_TOLERANCE: f32 = 0.02;
     /// The share of a frame's silhouette texels whose coverage differs once decoded from BC7:
     /// 4%, measured (texels along the edge, whose alpha is near the cutoff).
     const SILHOUETTE_TOLERANCE: f32 = 0.04;
@@ -1105,9 +1115,9 @@ pub(crate) mod tests {
     /// and BC7 interpolates its alpha), far under the cutoff.
     const MARGIN_ALPHA: u8 = 32;
 
-    /// The share of texels at or above alpha 128.
+    /// The mean alpha of texels, 0 to 1: the share of the frame the prop covers.
     fn coverage_of(texels: &[[u8; 4]]) -> f32 {
-        texels.iter().filter(|texel| texel[3] >= 128).count() as f32 / texels.len() as f32
+        texels.iter().map(|texel| f32::from(texel[3])).sum::<f32>() / (255.0 * texels.len() as f32)
     }
 
     /// `[check: impostor bake tests]` (expert review): the impostor is baked again when a
@@ -1122,7 +1132,8 @@ pub(crate) mod tests {
         let bark = crate::textures::PROP_BARK_TEXTURE;
         let png = crate::png_image::encode_rgba_png(4, 4, &[90; 64]);
         std::fs::write(resolve(&assets, bark).expect("key"), png).expect("write");
-        let uses = crate::texture_cook::texture_uses();
+        let kinds = crate::prop_cook::prop_kinds(&assets).expect("kinds");
+        let uses = crate::texture_cook::plan_texture_uses(&cooked, &kinds).expect("uses");
         crate::texture_cook::cook_textures(&assets, &cooked, &uses, false).expect("textures");
         assert_eq!(cook_impostors(&cooked, false).expect("bakes").1, 1);
         // a missing atlas: baked again

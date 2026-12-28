@@ -284,12 +284,7 @@ impl Loader for ManualLoader {
 
 /// A cooked material of a white tint and the texture `texture` names, if any.
 fn cooked_material(texture: Option<&str>) -> rol_cooked::CookedMaterial {
-    rol_cooked::CookedMaterial {
-        tint: [1.0; 3],
-        uv_scale: [1.0; 2],
-        base_color: texture.map(str::to_owned),
-        source: 0,
-    }
+    rol_cooked::CookedMaterial::opaque([1.0; 3], [1.0; 2], texture.map(str::to_owned), 0)
 }
 
 /// A prop kind's products: a cube of one level and one material.

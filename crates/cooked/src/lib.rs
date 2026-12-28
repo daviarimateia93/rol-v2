@@ -18,6 +18,6 @@ pub mod texture;
 pub use bytes::CookedError;
 pub use far_props::{FarCell, FarProp, FarProps};
 pub use impostor::CookedImpostor;
-pub use material::CookedMaterial;
+pub use material::{CookedMaterial, MaterialAlpha};
 pub use mesh::{CookedMesh, MeshLevel, MeshVertex};
 pub use texture::{CookedTexture, TextureData, TextureFormat};

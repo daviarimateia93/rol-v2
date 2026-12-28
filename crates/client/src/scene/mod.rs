@@ -114,6 +114,8 @@ pub struct MaterialDescription {
     pub uv_scale: Vec2,
     /// Whether the texture's alpha cuts the surface (milestone 11).
     pub alpha: AlphaMode,
+    /// Whether its back faces show too, lit with the normal reversed (milestone 11).
+    pub double_sided: bool,
 }
 
 impl MaterialDescription {
@@ -123,6 +125,7 @@ impl MaterialDescription {
             tint,
             uv_scale: Vec2::ONE,
             alpha: AlphaMode::Opaque,
+            double_sided: false,
         }
     }
 
@@ -132,16 +135,18 @@ impl MaterialDescription {
             tint,
             uv_scale: Vec2::splat(uv_scale),
             alpha: AlphaMode::Opaque,
+            double_sided: false,
         }
     }
 
-    /// A texture cut by its alpha at `cutoff` (milestone 11).
+    /// A texture cut by its alpha at `cutoff`, both faces shown (milestone 11: a leaf card).
     const fn masked(texture: &'static str, cutoff: f32) -> Self {
         Self {
             texture: Some(texture),
             tint: Vec3::ONE,
             uv_scale: Vec2::ONE,
             alpha: AlphaMode::Mask { cutoff },
+            double_sided: true,
         }
     }
 }

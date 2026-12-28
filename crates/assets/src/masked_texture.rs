@@ -322,6 +322,23 @@ pub fn masked_levels(width: u32, height: u32, rgba: &[u8], cutoff: f32) -> Vec<V
     masked_levels_in(width, height, rgba, cutoff, ColorSpace::Srgb)
 }
 
+/// Every mip level of an image whose alpha is a **coverage** (the share of a texel something
+/// covers: an impostor's frame, milestone 11), its color bytes in `space`: its transparent
+/// texels' color filled, each smaller level's colors averaged weighted by alpha and its alpha
+/// the plain average, which keeps the coverage's mean exactly (what such an alpha is drawn as:
+/// a share of each pixel's samples, not cut at a cutoff).
+pub fn coverage_levels_in(width: u32, height: u32, rgba: &[u8], space: ColorSpace) -> Vec<Vec<u8>> {
+    let mut level0 = rgba.to_vec();
+    fill_transparent_in(&mut level0, width, height, space);
+    let mut levels = vec![level0.clone()];
+    let mut level = LinearLevel::from_rgba8(width, height, &level0, space);
+    while level.width > 1 || level.height > 1 {
+        level = level.half();
+        levels.push(level.to_rgba8(1.0));
+    }
+    levels
+}
+
 /// [`masked_levels`] of an image whose color bytes are in `space`.
 pub fn masked_levels_in(
     width: u32,

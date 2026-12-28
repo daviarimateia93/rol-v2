@@ -20,7 +20,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use rol_cooked::keys::{cooked_texture_key, prop_impostor_key, prop_mesh_key, resolve};
-use rol_cooked::{CookedImpostor, CookedMaterial, CookedMesh, CookedTexture};
+use rol_cooked::{CookedImpostor, CookedMaterial, CookedMesh, CookedTexture, MaterialAlpha};
 
 use crate::render::{
     AlphaMode, Bounds, ImpostorData, Material, MeshData, Registrar, TextureData, TextureId, Vertex,
@@ -128,7 +128,12 @@ pub fn material_of(material: &CookedMaterial, texture: Option<TextureId>) -> Mat
         base_color: texture,
         tint: material.tint.into(),
         uv_scale: material.uv_scale.into(),
-        alpha: AlphaMode::Opaque,
+        alpha: match material.alpha {
+            MaterialAlpha::Opaque => AlphaMode::Opaque,
+            MaterialAlpha::Mask { cutoff } => AlphaMode::Mask { cutoff },
+        },
+        alpha_factor: material.alpha_factor,
+        double_sided: material.double_sided,
     }
 }
 
@@ -291,12 +296,11 @@ pub(crate) mod tests {
     pub fn cooked_props() -> &'static [String] {
         static KINDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         KINDS.get_or_init(|| {
-            // the textures first: the impostors are baked from them (milestone 11)
+            // the props, then their textures (milestone 11, D2), then the impostors baked from
+            // both
             crate::app::cooked::tests::cooked_textures();
-            let kinds =
-                rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &cooked_root(), false)
-                    .expect("the props cook")
-                    .0;
+            let kinds = rol_assets::prop_cook::prop_kinds(&rol_assets::asset_root())
+                .expect("the prop kinds");
             rol_assets::impostor::cook_impostors(&cooked_root(), false)
                 .expect("the impostors bake");
             kinds
@@ -337,12 +341,9 @@ pub(crate) mod tests {
         assert!(products.bounds.1.y > 4.5);
         let (key, leaves) = &products.materials[1];
         assert_eq!(key, "props/tree/leaves.material");
-        assert_eq!(
-            leaves.base_color.as_deref(),
-            Some("textures/prop-foliage.png")
-        );
-        let texture =
-            load_prop_texture(&cooked_files(), "textures/prop-foliage.png").expect("loads");
+        // changed by design (milestone 11): the leaf cards' texture
+        assert_eq!(leaves.base_color.as_deref(), Some("textures/leaves.png"));
+        let texture = load_prop_texture(&cooked_files(), "textures/leaves.png").expect("loads");
         assert_eq!(
             texture.format,
             crate::render::texture::TextureFormat::Bc7Srgb
@@ -354,10 +355,7 @@ pub(crate) mod tests {
             loaded.push(key.to_owned());
             texture.clone()
         });
-        assert_eq!(
-            loaded,
-            ["textures/prop-bark.png", "textures/prop-foliage.png"]
-        );
+        assert_eq!(loaded, ["textures/prop-bark.png", "textures/leaves.png"]);
         assert_eq!(drawn.materials.len(), 2);
         let impostor = drawn.impostor.expect("registered with the kind");
         assert!(registry.has_impostor(impostor));
@@ -370,6 +368,9 @@ pub(crate) mod tests {
         );
         let leaves = registry.material(drawn.materials[1]).expect("registered");
         assert_eq!(leaves.tint, glam::Vec3::ONE);
+        // milestone 11: masked at 0.5, double-sided
+        assert_eq!(leaves.alpha, AlphaMode::Mask { cutoff: 0.5 });
+        assert!(leaves.double_sided);
         assert!(leaves.base_color.is_some());
         let error = load_prop_texture(&cooked_files(), "textures/missing.png").expect_err("none");
         let message = error.to_string();

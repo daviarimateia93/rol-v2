@@ -14,8 +14,15 @@
 //! Since milestone 11 a texture has a **use** ([`TextureUse`]): opaque, as above, or
 //! **masked** at a cutoff (glTF's `MASK`), cooked by `super::masked_texture` (its
 //! transparent texels' color filled, its mipmaps keeping its coverage at the cutoff) and
-//! compressed with BC7's alpha preset. Which textures are masked comes from
-//! [`texture_uses`]: today the main scene's leaf card (milestone 11, build step 1).
+//! compressed with BC7's alpha preset. Which textures are masked comes from the **cooked
+//! materials** ([`plan_texture_uses`], D2 (1) by the expert's mechanism): the props cook
+//! first, then this planning step reads every kind's cooked materials (version 2 carries the
+//! alpha mode and cutoff, so an up-to-date prop is not imported again) into a map from texture
+//! key to use, with the main scene's own ([`texture_uses`]); then the sweep cooks every texture
+//! for its use, one writer per file. A texture named by two masked materials with different
+//! cutoffs is refused naming both (D2 (i)); one named by an opaque and a masked material is
+//! cooked for the masked use, which the opaque one samples (its transparent texels filled, so
+//! nothing shows), and the cooker logs it.
 //!
 //! Only what is stale is cooked again: every file is stamped with a stable hash of the
 //! texture cooker's version and the source's bytes, and of its cutoff when masked (an opaque
@@ -79,6 +86,113 @@ pub fn texture_uses() -> TextureUses {
     )])
 }
 
+/// Who uses a texture how, while planning: the use and the material that asked for it.
+type Planned = BTreeMap<String, (TextureUse, String)>;
+
+/// Adds `material`'s use of texture `key` to `planned` (see [`plan_texture_uses`]).
+fn plan_use(
+    planned: &mut Planned,
+    key: &str,
+    texture_use: TextureUse,
+    material: &str,
+) -> Result<(), CookError> {
+    let Some((known, by)) = planned.get(key).cloned() else {
+        planned.insert(key.to_owned(), (texture_use, material.to_owned()));
+        return Ok(());
+    };
+    match (known, texture_use) {
+        (TextureUse::Masked { cutoff: a }, TextureUse::Masked { cutoff: b }) if a != b => {
+            Err(CookError {
+                kind: "texture",
+                key: key.to_owned(),
+                path: None,
+                reason: format!(
+                    "{by} masks it at {a} and {material} at {b}: one texture's mipmaps keep \
+                     its coverage at one cutoff (give the materials one cutoff, or each its own \
+                     texture)"
+                ),
+            })
+        }
+        (TextureUse::Opaque, TextureUse::Masked { .. }) => {
+            log::info!(
+                "texture {key}: {by} draws it opaque, {material} masked: cooked for the masked \
+                 use (its transparent texels filled), which {by} samples"
+            );
+            planned.insert(key.to_owned(), (texture_use, material.to_owned()));
+            Ok(())
+        }
+        (TextureUse::Masked { .. }, TextureUse::Opaque) => {
+            log::info!(
+                "texture {key}: {by} draws it masked, {material} opaque: cooked for the masked \
+                 use (its transparent texels filled), which {material} samples"
+            );
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Every texture's use (milestone 11, D2): the cooked materials of `kinds` under `cooked_root`
+/// (the props cook first) and the main scene's ([`texture_uses`]). A texture two masked
+/// materials cut at different cutoffs is refused naming both.
+pub fn plan_texture_uses(cooked_root: &Path, kinds: &[String]) -> Result<TextureUses, CookError> {
+    use rol_cooked::keys::prop_mesh_key;
+    use rol_cooked::{CookedMaterial, CookedMesh, MaterialAlpha};
+
+    let read = |key: &str| {
+        let path = resolve(cooked_root, key).map_err(|e| CookError {
+            kind: "cooked prop",
+            key: key.to_owned(),
+            path: None,
+            reason: e.to_string(),
+        })?;
+        std::fs::read(&path).map_err(|e| CookError {
+            kind: "cooked prop",
+            key: key.to_owned(),
+            path: Some(path.clone()),
+            reason: e.to_string(),
+        })
+    };
+    let mut planned = Planned::new();
+    for (key, texture_use) in texture_uses() {
+        plan_use(
+            &mut planned,
+            &key,
+            texture_use,
+            "the main scene's leaf card",
+        )?;
+    }
+    for kind in kinds {
+        let mesh_key = prop_mesh_key(kind);
+        let mesh = CookedMesh::decode(&read(&mesh_key)?).map_err(|e| CookError {
+            kind: "cooked prop",
+            key: mesh_key.clone(),
+            path: None,
+            reason: e.to_string(),
+        })?;
+        for material_key in &mesh.submeshes {
+            let material = CookedMaterial::decode(&read(material_key)?).map_err(|e| CookError {
+                kind: "cooked material",
+                key: material_key.clone(),
+                path: None,
+                reason: e.to_string(),
+            })?;
+            let Some(texture) = &material.base_color else {
+                continue;
+            };
+            let texture_use = match material.alpha {
+                MaterialAlpha::Opaque => TextureUse::Opaque,
+                MaterialAlpha::Mask { cutoff } => TextureUse::Masked { cutoff },
+            };
+            plan_use(&mut planned, texture, texture_use, material_key)?;
+        }
+    }
+    Ok(planned
+        .into_iter()
+        .map(|(key, (texture_use, _))| (key, texture_use))
+        .collect())
+}
+
 /// Where a cooked texture's stamp is: after the magic (8 bytes) and the version (4).
 const TEXTURE_STAMP_OFFSET: usize = 12;
 
@@ -91,8 +205,55 @@ pub fn texture_stamp(source: &[u8], texture_use: TextureUse) -> u64 {
         .bytes(source);
     match texture_use {
         TextureUse::Opaque => hasher.finish(),
-        TextureUse::Masked { cutoff } => hasher.text("masked").u32(cutoff.to_bits()).finish(),
+        TextureUse::Masked { cutoff } => hasher
+            .text("masked")
+            .u32(MASKED_COOKER_VERSION)
+            .u32(cutoff.to_bits())
+            .finish(),
     }
+}
+
+/// The masked textures' own cooking version (milestone 11), in their stamps alone, so a change
+/// to it leaves the opaque textures' stamps (milestone 10's) as they are. 2: the small levels'
+/// coverage measured after compressing.
+pub const MASKED_COOKER_VERSION: u32 = 2;
+
+/// The largest side of a level whose coverage is fixed after compressing: at 16 x 16 and under
+/// a texel is a large share and the level a few BC7 blocks, whose alpha error moves the
+/// coverage by points (the leaf texture's 8 x 8 level fell from 27% to 20%), and such a level
+/// is cheap to compress again.
+const FIX_AFTER_BC7: u32 = 16;
+
+/// A small masked level compressed to BC7 with its coverage at `cutoff` brought back to
+/// `target` (a share): its alpha bytes scaled by the factor (tried from half to twice, in steps
+/// of 5%) whose decoded level comes nearest, the original first, so a level already right stays
+/// as it is.
+fn bc7_keeping_coverage(rgba: &[u8], width: u32, height: u32, cutoff: f32, target: f32) -> Vec<u8> {
+    let compress = |factor: f32| {
+        let scaled: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, a]| {
+                let alpha = (f32::from(a) * factor).round().clamp(0.0, 255.0) as u8;
+                [r, g, b, alpha]
+            })
+            .collect();
+        let blocks = compress_bc7(&scaled, width, height, masked_settings());
+        let decoded = decompress_bc7(&blocks, width, height);
+        let miss = (super::masked_texture::coverage(&decoded, cutoff) - target).abs();
+        (miss, blocks)
+    };
+    let mut best = compress(1.0);
+    let mut factor = 0.5_f32;
+    while factor <= 2.0 && best.0 > 0.0 {
+        let tried = compress(factor);
+        if tried.0 < best.0 {
+            best = tried;
+        }
+        factor *= 1.05;
+    }
+    best.1
 }
 
 /// `rgba` (`width` x `height` texels, RGBA8) padded to its physical size in BC blocks: the
@@ -224,12 +385,18 @@ pub fn cook_masked_texture(
     TextureData::from_rgba8(width, height, TextureFormat::Rgba8Srgb, image.to_rgba8())
         .map_err(|error| TextureCookError::Image(error.into()))?;
     let levels = masked_levels(width, height, &image.to_rgba8(), cutoff);
+    let target = super::masked_texture::coverage(&levels[0], cutoff);
     let texture = TextureData::from_levels(width, height, TextureFormat::Rgba8Srgb, levels)
         .map_err(|error| TextureCookError::Image(error.into()))?;
-    Ok(CookedTexture::from_texture(
-        &to_bc7(&texture, masked_settings()),
-        stamp,
-    ))
+    let mut compressed = to_bc7(&texture, masked_settings());
+    // the small levels' coverage, measured on what the GPU will read
+    for (level, blocks) in compressed.levels.iter_mut().enumerate().skip(1) {
+        let (w, h) = texture.level_size(level);
+        if w.max(h) <= FIX_AFTER_BC7 {
+            *blocks = bc7_keeping_coverage(&texture.levels[level], w, h, cutoff, target);
+        }
+    }
+    Ok(CookedTexture::from_texture(&compressed, stamp))
 }
 
 /// The keys of the source textures under `assets_root`: every `.png` in `textures/`, sorted.
@@ -522,8 +689,9 @@ pub(crate) mod tests {
     }
 
     /// The digests of milestone 10's cooked opaque textures (their levels' bytes), measured
-    /// before milestone 11 changed the cooker.
-    const MILESTONE_10_DIGESTS: [(&str, u64); 9] = [
+    /// before milestone 11 changed the cooker (the foliage texture, removed with the leaf
+    /// cards, left out).
+    const MILESTONE_10_DIGESTS: [(&str, u64); 8] = [
         ("textures/ground.png", 0x1389d0fa2be773e7),
         ("textures/test-quadrants.png", 0xbab60568c941a603),
         ("textures/tiles.png", 0xaa57b2e42e3dc20e),
@@ -532,7 +700,6 @@ pub(crate) mod tests {
         ("textures/terrain-moss.png", 0x0de7f48ec2c68007),
         ("textures/prop-bark.png", 0xec5ffa968e18d781),
         ("textures/prop-rock.png", 0xd6ea683105693b45),
-        ("textures/prop-foliage.png", 0x9a3a01e465f7a204),
     ];
 
     /// `[check: alpha coverage tests]` (D3): masked textures change, opaque ones do not:
@@ -572,10 +739,10 @@ pub(crate) mod tests {
     /// sparse random leaves at 16 x 16 (2.4 points, where a texel is 0.4).
     const COVERAGE_TOLERANCE: f32 = 0.03;
 
-    /// The smallest level whose coverage is checked: 16 x 16, measured. At 8 x 8 a texel is 1.6
-    /// points and the level is four BC7 blocks, whose alpha moves the leaf texture's coverage
-    /// from 27% to 20%; a leaf card at that level is a few pixels on screen.
-    const SMALLEST_CHECKED: u32 = 16;
+    /// The smallest level whose coverage is checked: 8 x 8, where a texel is 1.6 points. BC7's
+    /// alpha moved the leaf texture's 8 x 8 level from 27% to 20% until its small levels were
+    /// fixed after compressing (`bc7_keeping_coverage`).
+    const SMALLEST_CHECKED: u32 = 8;
 
     /// The share of each level drawn at `cutoff`, decoded back from BC7.
     fn decoded_coverage(cooked: &CookedTexture, cutoff: f32) -> Vec<(u32, f32)> {
@@ -673,5 +840,95 @@ pub(crate) mod tests {
                 .iter()
                 .any(|texel| texel[3] == 255)
         );
+    }
+
+    /// `[check: alpha coverage tests]` (D2 (1) and (i)): the uses come from the cooked
+    /// materials, also when the props are up to date (not imported again): the leaf texture
+    /// masked at 0.5 (the props' and the main scene's), the bark and the stone opaque; a texture
+    /// two masked materials cut at different cutoffs is refused naming both; one named by an
+    /// opaque and a masked material is cooked for the masked use.
+    #[test]
+    fn the_textures_uses_come_from_the_cooked_materials() {
+        let (assets, cooked) = (scratch_dir("plan-assets"), scratch_dir("plan-cooked"));
+        std::fs::create_dir_all(assets.join(rol_cooked::keys::PROPS)).expect("directory");
+        std::fs::create_dir_all(assets.join(TEXTURES)).expect("directory");
+        for (key, bytes) in crate::props::test_props() {
+            std::fs::write(resolve(&assets, key).expect("key"), bytes).expect("write");
+        }
+        for (key, rgba) in generated() {
+            let path = resolve(&assets, &key).expect("key");
+            std::fs::write(path, encode_rgba_png(SIDE, SIDE, &rgba)).expect("write");
+        }
+        let (kinds, count) = crate::prop_cook::cook_props(&assets, &cooked, false).expect("props");
+        assert_eq!(count, 3);
+        let uses = plan_texture_uses(&cooked, &kinds).expect("uses");
+        let masked = TextureUse::Masked { cutoff: 0.5 };
+        assert_eq!(uses.get(crate::textures::LEAVES_TEXTURE), Some(&masked));
+        assert_eq!(
+            uses.get(crate::textures::PROP_BARK_TEXTURE),
+            Some(&TextureUse::Opaque)
+        );
+        // the props up to date: nothing imported, the same uses
+        assert_eq!(
+            crate::prop_cook::cook_props(&assets, &cooked, false)
+                .expect("props")
+                .1,
+            0
+        );
+        assert_eq!(plan_texture_uses(&cooked, &kinds).expect("uses"), uses);
+        // the sweep cooks the leaves masked: transparent texels survive
+        cook_textures(&assets, &cooked, &uses, false).expect("textures");
+        let leaves = CookedTexture::decode(
+            &std::fs::read(
+                resolve(
+                    &cooked,
+                    &cooked_texture_key(crate::textures::LEAVES_TEXTURE),
+                )
+                .expect("key"),
+            )
+            .expect("a file"),
+        )
+        .expect("a texture");
+        assert_eq!(
+            leaves.source,
+            texture_stamp(
+                &std::fs::read(resolve(&assets, crate::textures::LEAVES_TEXTURE).expect("key"))
+                    .expect("the source"),
+                masked
+            )
+        );
+        // conflicts and mixes
+        let mut planned = Planned::new();
+        plan_use(&mut planned, "t.png", masked, "props/a/leaves.material").expect("first");
+        let error = plan_use(
+            &mut planned,
+            "t.png",
+            TextureUse::Masked { cutoff: 0.3 },
+            "props/b/leaves.material",
+        )
+        .expect_err("two cutoffs");
+        let message = error.to_string();
+        assert!(
+            message.contains("props/a/leaves.material")
+                && message.contains("props/b/leaves.material"),
+            "{message}"
+        );
+        plan_use(
+            &mut planned,
+            "u.png",
+            TextureUse::Opaque,
+            "props/a/bark.material",
+        )
+        .expect("ok");
+        plan_use(&mut planned, "u.png", masked, "props/b/twigs.material").expect("ok");
+        assert_eq!(planned["u.png"].0, masked);
+        plan_use(
+            &mut planned,
+            "u.png",
+            TextureUse::Opaque,
+            "props/c/bark.material",
+        )
+        .expect("ok");
+        assert_eq!(planned["u.png"].0, masked);
     }
 }

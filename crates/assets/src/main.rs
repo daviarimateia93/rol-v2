@@ -21,27 +21,33 @@ fn main() -> ExitCode {
         }
     }
     let root = rol_assets::cooked_root();
-    match rol_assets::texture_cook::cook_textures(
-        &rol_assets::asset_root(),
-        &root,
-        &rol_assets::texture_cook::texture_uses(),
-        force,
-    ) {
-        Ok((textures, cooked)) => log::info!(
-            "textures up to date in {}: {} texture(s), {cooked} cooked",
-            root.display(),
-            textures.len()
-        ),
+    // the props first: their cooked materials say how their textures are used (D2)
+    let kinds = match rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &root, force) {
+        Ok((kinds, cooked)) => {
+            log::info!(
+                "props up to date in {}: {} kind(s), {cooked} cooked",
+                root.display(),
+                kinds.len()
+            );
+            kinds
+        }
         Err(error) => {
             log::error!("{error}");
             return ExitCode::FAILURE;
         }
-    }
-    match rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &root, force) {
-        Ok((kinds, cooked)) => log::info!(
-            "props up to date in {}: {} kind(s), {cooked} cooked",
+    };
+    let uses = match rol_assets::texture_cook::plan_texture_uses(&root, &kinds) {
+        Ok(uses) => uses,
+        Err(error) => {
+            log::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rol_assets::texture_cook::cook_textures(&rol_assets::asset_root(), &root, &uses, force) {
+        Ok((textures, cooked)) => log::info!(
+            "textures up to date in {}: {} texture(s), {cooked} cooked",
             root.display(),
-            kinds.len()
+            textures.len()
         ),
         Err(error) => {
             log::error!("{error}");
