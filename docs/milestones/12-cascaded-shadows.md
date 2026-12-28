@@ -5,8 +5,9 @@ Status: Draft
 ## Goal
 
 The world gets shadows. Walking across the test region, the owner sees the character, the cubes, the rocks, the trees
-and the bushes cast shadows on the terrain and on each other, the hills cast shadows on the valleys behind them, and
-the leaves cast dappled shadows cut by their alpha, not solid blobs. Close to the character the shadows are sharp;
+and the bushes cast shadows on the terrain and on each other, the hills cast shadows on the valleys behind them where
+the sun is low enough for it (D8: with today's sun, 58.6° up, no slope of the test region is steep enough), and the
+leaves cast dappled shadows cut by their alpha, not solid blobs. Close to the character the shadows are sharp;
 farther away they come from coarser **cascades** of the same sun, and they end softly where the trees become
 impostors instead of stopping at a line. The shadows hold still while the camera turns and the character walks (no
 crawling edges), show no stripes on sunlit ground (acne) and touch the objects that cast them (no floating). `K` tints
@@ -23,7 +24,10 @@ of milestones 8 to 11 live, were read from that branch at `f30788e`). What exist
   color (1, 0.95, 0.85), and hemisphere ambient (sky (0.22, 0.26, 0.34), ground bounce (0.10, 0.08, 0.06)). Every
   surface is lit by `lit()` (Lambert sun plus hemisphere ambient), duplicated in `terrain.wgsl` and `mesh.wgsl`, then
   fogged by `fogged()` in `common.wgsl`, which every 3D shader is prepended with. Nothing casts a shadow: a face
-  turned from the sun gets the ambient only.
+  turned from the sun gets the ambient only. The terrain's generator keeps every triangle under 48° (`MAX_SLOPE`, tan
+  48° = 1.11, in `rol-assets::terrain`; the region's relief is about 77 m), so a ray toward a sun 58.6° up (rising
+  1.64 m per meter) never meets the ground again: **with today's sun the terrain cannot shadow itself** (expert
+  review; D8).
 - **One render pass** (`render::renderer::Renderer::render`): 4x MSAA, `Depth32Float`, reversed-Z with an infinite far
   plane, the multisampled targets transient (`StoreOp::Discard`); the terrain first, then the meshes by pipeline
   (opaque, faded, masked: `DrawPipeline::ORDER`), the far props, the impostors, the sky, lines and text. Positions are
@@ -77,12 +81,23 @@ terms, not game vocabulary).
    its box fitted and snapped by D2 and extended toward the sun by D4. The casters draw with depth-only pipelines: the
    terrain (its vertex function, with its LOD center), opaque meshes (no fragment stage), masked and double-sided
    meshes (a fragment stage that **discards** below the material's cutoff, the texture's alpha times the base color
-   factor's, culling nothing), as D5 lists. The bias of D4. Counted as GPU memory of its own kind.
+   factor's, culling nothing), as D5 lists; the masked casters last in each shadow pass, as in the main pass (a
+   `discard` hinders hidden surface removal on a tile-based GPU; expert review). The terrain casts without culling (an
+   open heightfield); closed opaque meshes cull back faces as in the main view, or front faces (which moves the acne to
+   the dark side): the implementer states which (expert review). The shadow passes bind **a group 0 of their own**
+   per cascade (the cascade's matrix, without the shadow maps): a layer that is both an attachment and a sampled
+   texture in one pass conflicts in wgpu's usage tracking (expert review). The bias of D4. Counted as GPU memory of its
+   own kind.
 2. **Receiving shadows**: the terrain and every mesh (opaque, faded and masked, near and far within the reach) multiply
    **the sun's term only** by a shadow factor (the ambient stays: a shadowed point looks as a face turned from the sun
    does today, unless D7 says otherwise), computed in `common.wgsl` from the position relative to the render origin:
-   the cascade chosen by the point's depth in the view, the lookup filtered by D3, offset by D4, the transitions
-   between cascades by D3, and **faded out toward the reach** by D1. The cascades' matrices are built relative to the
+   the cascade chosen by D3's sub-choice (the point's depth in the view, or the finest cascade whose box holds it),
+   the lookup filtered by D3, offset by D4, the transitions between cascades by D3, and **faded out toward the reach**
+   by D1, **by the point's distance from the eye** (radial, the same measure as the props' impostor distance: faded by
+   depth in the view, a point at the screen's edge 200 m away would sit at a depth of about 160 m, still shadowed by
+   trees that have become impostors, and turning the camera would move the shadows near the reach; expert review).
+   The lookup is skipped where the surface faces away from the sun (it gets the ambient only anyway), and two cascades
+   are read only inside the transition band (expert review). The cascades' matrices are built relative to the
    render origin, their snapping done in the light's space of the world (D2 (i)), so the shadows keep milestone 8's
    precision kilometers from the origin. The sky, the lines and the text receive nothing.
 3. **The casters' selection** (D5, the roadmap's notes): the terrain selected **per cascade** by `TerrainLod::select`
@@ -90,18 +105,23 @@ terms, not game vocabulary).
    node the main view and a cascade both select is the same node with the same morph (one geometry casting and
    drawn); the props by D5's rule, each at **the level the main view's rule gives it from the eye** (never a level of
    the shadow pass's own); impostors and far props by D1; the selection a pure function of the view and the loaded
-   data, its buffers reused (CONVENTIONS 9).
+   data, its buffers reused (CONVENTIONS 9). With D5 (b), for example one walk over the cells with two outputs (drawn
+   in the main view; a mask of the cascades it casts into) rather than two walks, and ranges of instances per cascade
+   (expert review). The terrain casts by D8.
 4. **The reach** (D1): the last cascade ends at the reach; beyond it nothing casts or receives (surfaces keep the
    Lambert shading they have today); the shadows fade out over a band before it, so they end softly.
 5. **Seeing it**: `K` (and `--cascade-tint` for captures) tints the receivers by the cascade they read (four distinct
    colors, the blend band visible), as `L` tints by level; `--no-shadows` turns shadows off (captures, the stress
    scene's comparison run); the overlay shows the shadow maps' memory and the casters drawn per cascade (draws and
    triangles); test-only overrides (as milestones 10 and 11's `far_reach` and `impostor_reach`) put the reach and the
-   split near the camera for the acceptance tests.
-6. **The stress scene**: the GPU time covers the shadow passes too (a timestamp at the start of the first shadow pass
-   and at the end of the main pass, as pass-level timestamps allow on the M1 Pro), and the report gives the shadow
-   passes' time apart, the casters' draws and triangles as their own kind and the shadow maps in the memory; run with
-   shadows and once with `--no-shadows`, compared with milestone 11's last run; the views keep their positions (the
+   split near the camera and lower the sun (D8) for the acceptance tests.
+6. **The stress scene**: the GPU time covers the shadow passes too, and the report gives the shadow passes' time
+   apart (four pass-level timestamps, as the M1 Pro allows: the start of the first shadow pass, the end of the last,
+   the start and the end of the main pass; on a tile-based GPU passes overlap, so the parts need not add up to the
+   whole, which the report says; expert review), the casters' draws and triangles as their own kind and the shadow
+   maps in the memory; run with shadows and once with `--no-shadows`, which **skips the passes**, not only the lookup,
+   so the comparison measures their real cost; compared with milestone 11's last run, the view under a crown (where
+   the leaf cards' overdraw multiplies the lookup's taps) with and without shadows; the views keep their positions (the
    overview, 450 m from the ground, shows no shadows with D1 (a) or (b): its numbers then measure the passes' fixed
    cost). The props' budget test gets the casters' budgets.
 7. **Every view keeps working**: the character, main, overview and far views, `--walk-to`, `--no-props` and captures
@@ -116,7 +136,9 @@ terms, not game vocabulary).
 8. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the shadows' technique, the cascades, the
    reach and what is beyond it, the filtering, the bias, the casters and their selection, impostors and shadows, the
    darkness, golden images), updates PLAN 2's "Stylized visuals" row and the terrain row's "the same selection serves
-   milestone 12's shadows", PLAN 3's automated tests table if D6 changes it, PLAN 7's keys and options (`K`,
+   milestone 12's shadows", the golden images' trigger in PLAN 3's automated tests (its rules) and in CONVENTIONS 11
+   ("only in stable milestones (terrain, shadows)") with D6's answer, changed together as CONVENTIONS 15 asks (expert
+   review), the sun's elevation if D8 changes it, PLAN 7's keys and options (`K`,
    `--no-shadows`, `--cascade-tint`), the stress numbers, and moves this spec's notes into the later milestones'
    entries.
 
@@ -154,13 +176,18 @@ at `f30788e`, pull request #24), the plan on that branch, and the sources of `wg
 31.0.1 in the lock. Screen sizes use milestone 9's rule: with the 45° vertical field of view a 1080-line image shows
 about 1 304 pixels per meter one meter away, so 13 pixels per meter at 100 m and 6.5 at 200 m. Cascade sizes below
 assume a 16:9 view, a near plane of 0.1 m and a **bounding sphere** around each slice of the view (D2 (i)); a slice
-from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm per texel there.
+from 45.2 m to 200 m needs a sphere 338 m across (the far end's rectangle alone sets it), so 2 048 texels give 16.5 cm
+per texel there. The expert review (`game-architect`, 2026-12-28) recomputed every split, sphere and texel size,
+checked wgpu-hal, wgpu-types, wgpu-core and naga 31.0.1, Microsoft's "Depth Bias" and "Cascaded Shadow Maps" articles
+and Castaño's "Shadow Mapping Summary"; it corrected the facts marked so, raised D8 and D3's cascade selection, and the
+items marked "expert review" in the scope. The recommendations are this draft's own, written before the review and not
+rewritten after it.
 
 - **D1. The reach, and impostors and far props in the shadows** [open] (the roadmap's notes from milestones 10 and
   11). How far from the eye shadows are cast and received sets what the last cascade covers, whether the fading
   bushes, the trees' cross-fade, the impostors and the far props ever take part, and the texel size of the last
-  cascade (for its sphere, about 0.85 m of width per meter of reach: 12 cm per texel at 2 048 for 150 m, 16.5 cm for
-  200 m, 50 cm for 600 m). Beyond the reach nothing casts or receives; inside a band before it the shadow factor
+  cascade (for its sphere, about 1.69 m of width, 0.85 m of radius, per meter of reach (corrected by the expert
+  review): 12 cm per texel at 2 048 for 150 m, 16.5 cm for 200 m, 50 cm for 600 m). Beyond the reach nothing casts or receives; inside a band before it the shadow factor
   fades to 1, so shadows end softly.
   - **(a) 150 m**: inside the bushes' end (135 to 150 m: their fade and the shadows' overlap) and before the trees'
     cross-fade (180 to 200 m); no impostor and no far prop ever takes part; the sharpest last cascade. Trees between
@@ -183,15 +210,32 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
     change: a re-cook), so impostors look shaded inside their crowns too.
   - **Beyond the reach** (sub-choice): **(i)** nothing (Lambert only, as today); **(ii)** a shadow of the far terrain
     for the fixed sun, computed from the horizon map at 8 m (cooked or at load), sampled by the far terrain: hills 2
-    km away shading the valleys behind them; a feature of its own.
+    km away shading the valleys behind them; a feature of its own, and an empty image with today's sun (D8): only a
+    sun below about 45° gives it anything to show (expert review).
   - Facts for all: the overview (450 m from the origin) and the main view zoomed out to 300 m show no shadows with (a)
-    or (b); the chase camera (2 to 30 m) always has its character and its surroundings in the first cascade.
+    or (b); the character stands at a depth about the chase camera's zoom (2 to 30 m), so with D2 (a) and selection by
+    depth it is in the second cascade beyond 17.6 m (corrected by the expert review; D3's selection by box keeps it in
+    the first).
   - **Recommendation: (b) with (α) and (i)**: the plan's "shadows in few cascades" and milestone 11's alignment note;
     trees change representation exactly where their shadows end, so nothing is shadowed on one side of the switch and
     not on the other; impostors and far props stay out of the shadow pass, which keeps the passes' cost bounded by the
     loaded cells near the eye. (ii) is a good idea for BotW's distant relief, but a feature of its own: a note for
     "Research and polish".
-  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Expert view** (`game-architect`, 2026-12-28): **keep (b) with (α) and (i)**, with two corrections. (b) is right:
+    impostors neither cast nor receive and the switch coincides with the shadows' end, so nothing is shadowed on one
+    side of it and not on the other; the passes' cost stays bounded by the loaded cells near the eye; the ~150 m area
+    of interest fits inside, so every character and monster seen on the network casts. (c) costs a re-cook (baked depth
+    in the impostor), 50 cm texels and every tree within 600 m in the passes: too much for the gain; (a) drops the
+    crown's self-shadow 30 to 50 m before the switch for no reason. Correction 1: the fade's measure must be written in
+    the spec: the **radial distance from the eye, the props' own**; by depth in the view, a point 200 m away at the
+    screen's edge (depth about 160 m) would still be fully shadowed by neighbors that are meshes next to trees already
+    impostors, and turning the camera would move the shadows near the reach (applied in scope item 2). Correction 2:
+    (ii) has value only with a sun below about 45°; with 58.6° it is empty: right as a "Research and polish" note, tied
+    to the sun's elevation. The test "reach not beyond the smallest impostor distance" is a good alarm: impostors for
+    bushes (perhaps at 80 m) or other kinds will trip it, and the choice returns to (c), impostors that cast and
+    receive. `acceptance_impostor_matches_its_tree` running without shadows hides the real difference: the mesh's
+    self-shadowed crown is darker inside than the impostor (unlit albedo and normals, no occlusion), so with (α) trees
+    lighten between 180 and 200 m; that belongs in the owner's walk, and (γ) is the remedy if it shows, later.
   - **Owner's choice**: pending.
 
 - **D2. The cascades: count, resolution, split and fit** [open]. Each cascade is a layer of the shadow map array,
@@ -202,8 +246,8 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
     At 100 to 200 m the last cascade's texel is 1 to 2 pixels on 1080 lines.
   - **(b) 4 cascades of 2 048**, 64 MiB: splits at about 13, 28, 60 and 200 m; texels of about 1.1, 2.3, 4.9 and 16.5
     cm: sharper in the middle distance, one more pass.
-  - **(c) 4 cascades of 1 024**, 16 MiB: texels of about 2.2, 4.7, 9.9 and 33 cm: the last cascade's texel is 2 to 4
-    pixels at 100 m, a leaf card's shadow a blur there.
+  - **(c) 4 cascades of 1 024**, 16 MiB: texels of about 2.2, 4.7, 9.9 and 33 cm: the last cascade's texel is about
+    4.3 pixels at 100 m and 2 at 200 m (corrected by the expert review), a leaf card's shadow a blur there.
   - **(d) 3 cascades of 1 024**, 12 MiB: about 2.9, 7.5 and 33 cm.
   - **The fit** (sub-choice): **(i) stable**: each cascade's box bounds the **sphere** around its slice of the view
     (whose size does not change as the camera turns) and its position is **snapped to whole texels** in the light's
@@ -211,14 +255,35 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
     (the texel sizes above); **(ii) tight**: each cascade's box bounds its slice's corners in the light's space every
     frame, about 1.5 to 2 times smaller texels, but the grid moves and rescales with the camera, so shadow edges
     crawl and flicker as the chase camera turns.
-  - The format: **`Depth32Float`** (as the main pass): with D4 (i)'s boxes stretched toward the sun over kilometers, its
-    precision near 1 stays under a millimeter for 8 km of depth; `Depth16Unorm` would halve the memory but its steps
-    would be about 12 cm over 8 km, which only D4 (ii)'s depth clamp avoids.
+  - The format: **`Depth32Float`** (as the main pass). Corrected by the expert review: D4 (i)'s boxes are stretched
+    toward the sun by about 100 to 120 m (the region's relief of about 77 m plus a tree, over sin 58.6°), not kilometers,
+    so each cascade's depth range is about 130 m (the first) to 460 m (the last); `Depth16Unorm` would then step by
+    about 2 to 7 mm, acceptable with a normal offset, for half the memory and bandwidth. `Depth32Float` keeps under a
+    millimeter even for kilometers of depth (2^-24 x 8 000 m), so mountains of milestone 20 and a low sun need no new
+    bias; changing the format later is a constant and the bias.
+  - With the sphere fit, the texel per pixel ratio is worst **at the start** of each cascade, in proportion to the
+    ratio of its far split to the previous one: with (a) about 4.8 pixels per texel just beyond 45 m and 2.8 just
+    beyond 17.6 m, with (b) 3.6 at most; the band from 45 to 70 m, mid-screen for the chase camera, is where (a)'s
+    shadows are blurriest (expert review). For the grid not to breathe, the sphere's radius is computed analytically
+    (from the near and far splits, the field of view and the aspect), rounded up to a whole number of texels, and the
+    box keeps a margin of half the filter's kernel (expert review).
   - **Recommendation: (a) with (i)**, `Depth32Float`: three cascades cover a 200 m reach with texels at about a pixel
     on a 1080-line screen at their far end; the chase camera turns all the time, so stability matters more than the
     sharper texels of (ii). The count, size and λ are the scene's data, so (b) or (c) are a value away if the stress
     scene or the eye asks.
-  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Expert view** (`game-architect`, 2026-12-28): **keep (a) with (i) and `Depth32Float` as starting values**, with
+    the facts corrected (applied above: the stretch toward the sun is about 100 to 120 m, not kilometers, so
+    `Depth16Unorm` would step by 2 to 7 mm, not 12 cm; `Depth32Float` is still the choice, for kilometer mountains in
+    milestone 20 and a low sun without rethinking the bias, but for that reason). Every split, sphere and texel size of
+    the options was recomputed and is correct. The weakness the draft did not state: with the sphere fit the texel per
+    pixel ratio is worst at the start of each cascade (4.8 pixels per texel just beyond 45 m with (a), 3.6 at most with
+    (b)), so the band from 45 to 70 m, mid-screen for the chase camera, is where (a) is blurriest; not a reason for a
+    fourth cascade now (The Witness used four stable partitions, Castaño's article checked), since D3's selection by
+    box recovers much of it for free; λ, the count and the resolution are data, the stress scene and the eye decide.
+    With (b) the first split at 13 m passes at the character's feet at the default 12 m zoom, a point against (b). For
+    stability the spec must say: the sphere's radius computed analytically and rounded up to whole texels (else it
+    wobbles in its last bits and the grid breathes), and the box padded by half the PCF kernel (Microsoft's "padding
+    for PCF kernels") (applied above).
   - **Owner's choice**: pending.
 
 - **D3. Filtering and the transitions between cascades** [open]. A shadow map answers "lit or not" per texel; read
@@ -241,9 +306,22 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
     and its texels change along a line; **(ii)** a blend band (for example the last 10% of each cascade's depth), both
     cascades read and mixed: twice the taps inside the band; **(iii)** a dither between them by pixel: no extra taps,
     a noise the MSAA does not smooth (one fragment per pixel).
+  - **Which cascade a point reads** (sub-choice raised by the expert review): **(1) by interval**: the cascade whose
+    slice of the view holds the point's depth; **(2) by box** ("map-based selection" in Microsoft's "Cascaded Shadow
+    Maps"): the finest cascade whose box, less the filter's margin, holds the point: with the sphere fit each box covers
+    well beyond its slice, so finer texels reach farther for free and the first cascade holds the character at the
+    default zoom with room to spare; one box test per cascade in the shader, the transition band at the box's edge in
+    the light's space. Drafter's recommendation (written after the review raised it): **(2)**, for those reasons.
   - **Recommendation: (b) with (ii)**: soft edges that suit a stylized look (DESIGN 14), at a fixed and measurable cost;
     (c) and (d) are a later refinement if the stress scene leaves room and the art style asks for it.
-  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Expert view** (`game-architect`, 2026-12-28): **keep (b) with (ii), reframed in two points**. A good start for
+    (b): Castaño's 5 x 5 kernel in **9 bilinear comparison taps** (a 6 x 6 texel footprint, checked in his article),
+    its size and weights as data. (c) and (d) later, agreed: (d)'s light leaks where casters overlap are exactly a
+    forest. Reject (iii): one fragment per pixel with MSAA, as the draft says. Reframing 1: the choice of cascade is
+    missing; selection by box uses the cascades more efficiently (Microsoft's article) and is the expert's preference
+    (now the sub-choice above). Reframing 2: cost rules to write down: skip the lookup where N·L ≤ 0, branch to read
+    two cascades only inside the band (applied in scope item 2), and measure the view under a crown, where the cards'
+    overdraw (0.32 to 0.65 ms) multiplies the 9 taps, with and without shadows (applied in scope item 6).
   - **Owner's choice**: pending.
 
 - **D4. Acne, detached shadows and casters outside a cascade's box** [open]. A surface compared with its own depth in
@@ -251,11 +329,15 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
   the comparison away fixes it but too far detaches a shadow from its caster (**peter-panning**). And a caster
   between the sun and a cascade's box (a hill toward the sun, a tree just outside the box) must still be drawn.
   - **Bias**: **(a)** the rasterizer's depth bias only (`DepthBiasState`: a constant and a slope-scaled part, pipeline
-    state in wgpu 31, the same for every cascade, whose texels differ tenfold); **(b)** a **normal offset** only: the
+    state in wgpu 31, which has no `set_depth_bias` on a render pass; corrected by the expert review: the slope-scaled
+    part is measured in depth per texel, so it **scales with each cascade's texel by itself**, while the constant part
+    does not, and on a `Depth32Float` target its unit is 2^(exponent of the primitive's largest depth - 23), varying by
+    a factor of 2 per octave of depth; a pipeline per cascade gives each its own values cheaply); **(b)** a **normal offset** only: the
     receiver's lookup moved along its normal by about a texel of the cascade it reads (scaled per cascade, no pipeline
     state; grazing surfaces need it most); **(c)** both, each small.
   - **Casters in front of the box**: **(i)** each cascade's box is stretched toward the sun to the region's highest
-    ground (the horizon map's maximum), so every caster is inside it; no feature needed, and `Depth32Float` keeps
+    ground (the horizon map's maximum) **plus the tallest caster** (the prop kinds' bounds: a tree on the summit stands
+    above the highest ground; expert review), so every caster is inside it; no feature needed, and `Depth32Float` keeps
     under a millimeter of precision over that range (D2); the terrain's selection for that cascade then reaches toward
     the sun too, at the coarse levels its distance from the LOD center gives; **(ii)** "pancaking": the box stays
     tight and casters in front of it are clamped onto its near plane by **unclipped depth**
@@ -265,8 +347,20 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
     the adapter supports it).
   - **Recommendation: (c) with (i)**: the usual pair, each part small, tested on flat sunlit ground and at the foot of
     a cube; (i) needs no new required feature, and the terrain selected toward the sun is what lets a hill shadow the
-    valley behind it.
-  - **Expert view**: pending (to be added by the agent that launched this draft).
+    valley behind it (with a sun low enough for that, D8: with today's sun no hill can, corrected by the expert
+    review).
+  - **Expert view** (`game-architect`, 2026-12-28): **reframe the bias, keep (i) for the casters with a correction**.
+    (a)'s premise was half wrong: the slope-scaled part scales with each cascade's texel by itself, the constant part
+    does not, and on `Depth32Float` its unit varies with the depth's exponent (Microsoft's "Depth Bias" formula; Vulkan
+    and Metal follow the same rule); a pipeline per cascade costs little if per-cascade values are wanted, since wgpu
+    31.0.1 has no dynamic `set_depth_bias`. Its recommendation: **a small slope scale with a clamp** (the clamp needs
+    the `DEPTH_BIAS_CLAMP` downlevel flag, default on Metal and DX12, a feature on Vulkan), **plus a normal offset on the
+    receiver scaled by the cascade's texel and by the kernel's radius, interpolated across the transition band**
+    (Castaño reports seams between cascades without it), the rasterizer's constant at zero or minimal; the offset along
+    the normal already reversed on the back face of double-sided cards. Keep (i): no feature, no clipping trap, but the
+    box must reach the highest ground **plus the tallest caster** (applied above). (ii)'s facts checked in wgpu-hal
+    31.0.1 (Metal on every macOS, DX12 always, Vulkan with `depthClamp`); it is the cheap way out if the stretch ever
+    grows too large.
   - **Owner's choice**: pending.
 
 - **D5. Which props cast, and how they are selected** [open] (milestone 9's note: the shadow pass reuses the props'
@@ -293,7 +387,14 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
   - **Recommendation: (b) with (1)**: shadows popping at the screen's edges are seen every time the camera turns,
     while the second pass is cheap and keeps the notes' rule (the level from the main view); a bush's shadow vanishing
     at 150 m is small, and (2) is the remedy if it shows.
-  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Expert view** (`game-architect`, 2026-12-28): **keep (b) with (1)**. Shadows appearing at the screen's edge at
+    every turn of the camera are the most visible artifact of the three; the level from the main view's rule is what
+    avoids striped self-shadowing ((c) is ruled out by the notes); the cost is small (a few cells after the cell cull,
+    about 1 000 to 2 000 sphere tests). Worth writing down (applied in scope items 1 and 3): one walk over the cells with
+    two outputs (drawn in the main view; a mask of cascades as a caster) rather than two walks; ranges of instances per
+    cascade in reused buffers; the masked casters last in each shadow pass, as in the main pass; the casters' culling
+    mode (none for the terrain and masked materials; back faces as in the main view, or front faces, for closed meshes).
+    (1) is right for the bushes: with a high sun a 1.4 m shadow lies mostly under the bush itself.
   - **Owner's choice**: pending.
 
 - **D6. Golden images** [open] (PLAN 3's automated tests: "golden images only for stable renderer milestones
@@ -311,7 +412,11 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
     public repository's history; the open question is recorded with its trigger.
   - **Recommendation: (b)**: the probes below check what shadows must do (cast, cut, hold still, end, meet), and a
     golden image now would be rewritten twice within six milestones.
-  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Expert view** (`game-architect`, 2026-12-28): **keep (b)**: the look changes with the art style (before
+    milestone 16) and HDR (17), each rewrite puts binaries into a public repository's history, and the probes cover
+    what shadows must do. Missing from the draft: with (b), CONVENTIONS 11's "only in stable milestones (terrain,
+    shadows)" and PLAN 3's rule name shadows too, and must get the new trigger, changed together as CONVENTIONS 15 asks
+    (applied in scope item 8).
   - **Owner's choice**: pending.
 
 - **D7. How dark a shadow is** [open] (an art choice: DESIGN 14, "stylized, colorful"; the palette is open). With
@@ -325,7 +430,37 @@ from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm p
     the sun (25% here), lighter shadows without changing anything unshadowed or faces turned from the sun.
   - **Recommendation: (a)**, then the owner judges in the window ([owner] check below) and retunes with (c) if the
     shadows look too heavy for a stylized world.
-  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Expert view** (`game-architect`, 2026-12-28): **keep (a), and judge it in the window together with the sun's
+    elevation (D8)**. The draft's numbers check out (20% to 32% of the sunlit brightness on flat ground): dark for a
+    "stylized, colorful" style. But lowering the sun changes the lit side too (N·L on flat ground falls from 0.854 to
+    0.64 at 40°), so the two are seen together. If shadows must be lighter, (c) is the knob engines use, as scene data;
+    caveat: a cast shadow keeping 25% of the sun is lighter than the object's own face turned from the sun (0%), which
+    usually passes in a stylized look. The real retuning (ambient and sky) belongs to milestones 16 and 17.
+  - **Owner's choice**: pending.
+
+- **D8. The sun's elevation, and the terrain as a caster** [open] (raised by the expert review; an art choice, DESIGN
+  14). With today's sun 58.6° up the terrain can never shadow itself (the generator's slopes stay under tan 48° =
+  1.11, even the CDLOD's coarse triangles under 1.57, while the ray toward the sun rises 1.64 m per meter): the
+  Goal's hills shading valleys, `acceptance_terrain_shadows_itself` as first written and D1 (ii) have nothing to show,
+  and drawing the terrain into the shadow passes costs three more CDLOD selections and their triangles for no visible
+  effect, and risks acne on the ground.
+  - **(a) Keep the sun at 58.6°**: **(a1)** the terrain out of the casters for now (three selections and their
+    triangles saved, no acne on the ground), back with a lower sun or day and night; **(a2)** the terrain casting
+    anyway, as the plan designs it, and tested with a **test-only low sun** (for example 20° up).
+  - **(b) A lower sun, about 30° to 40°**: hills shade valleys where the relief rises faster than the sun (at 35°, a
+    rise above 0.70: long rocky slopes only); longer shadows (a 5 m tree's about 7 m), more casters off the screen, a
+    longer stretch toward the sun, a darker lit ground (N·L on flat ground 0.64 at 40°); the sun is scene data, the
+    lighting tests use the scene's sun through their CPU twins, and impostors bake albedo and normals, so no re-cook.
+  - The acceptance test `acceptance_terrain_shadows_itself` uses a test-only low sun in every case, so it does not
+    depend on the art choice (expert review).
+  - **Drafter's recommendation** (written after the review raised it): **(a2)**: the terrain casting is the plan's
+    design and day and night will need it, the test with a low sun proves it works, and the owner chooses the
+    elevation in the window together with D7 (an [owner] check), a value away.
+  - **Expert view** (`game-architect`, 2026-12-28): to be decided in this milestone. Its leaning: **keep the terrain as
+    a caster** (the plan's design; day and night will need it), **write `acceptance_terrain_shadows_itself` with a
+    test-only low sun** (for example 20°) so the test does not depend on the art choice, and let **the owner choose the
+    elevation in the window, together with D7**; changing the sun is cheap (scene data, the lighting tests read the
+    scene's sun through their CPU twins, impostors bake albedo and normals: no re-cook).
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -337,20 +472,22 @@ example" are fixed by the implementer with the measurement, before the test is w
 The cascades and the casters (no GPU):
 
 - The cascades (D2): the splits follow the settings (count, reach, λ); each cascade's box contains its slice of the
-  view (with (i), the slice's bounding sphere), stretched toward the sun to the region's highest ground (D4 (i)); with
-  (i), moving the eye by less than a texel and turning the camera leave each cascade's texel grid where it was against
+  view (with (i), the slice's bounding sphere, its radius computed analytically and rounded up to whole texels, padded
+  by half the filter's kernel), stretched toward the sun to the region's highest ground plus the tallest caster (D4
+  (i)); with (i), moving the eye by less than a texel and turning the camera leave each cascade's texel grid where it was against
   the world (its origin moves by whole texels, its size not at all), also 4 km from the origin; the matrices relative
   to the render origin give the same light-space position as the world's, within a stated tolerance.
   `[check: cascade tests]`
-- The casters (D5, D1): per cascade, the terrain is selected with the cascade's frustum and the main view's LOD
+- The casters (D5, D1, D8): per cascade, the terrain (when it casts, D8) is selected with the cascade's frustum and the main view's LOD
   center, and a node selected by both the main view and a cascade has the same origin, level and morph; the props
   casting are those D5 says (with (b), an off-screen prop whose box is in the casters' volume casts), each at the level
   the main view's rule gives it from the eye; impostors and far props cast as D1 says; masked and double-sided
   materials cast through the masked depth pipeline; the reach is not beyond the smallest impostor distance (D1 (b));
   the selection is a pure function of the view and the loaded data. `[check: shadow caster tests]`
-- The lookup's CPU twins: the cascade chosen for a point by its depth, the transition band's weights (D3), the
-  filter's weights summing to 1, the normal offset scaled by the cascade's texel (D4), and the fade at the reach (1
-  inside the band's start, 0 at the reach, continuous between) match the shader's functions on sample inputs.
+- The lookup's CPU twins: the cascade chosen for a point (by D3's sub-choice), the transition band's weights (D3), the
+  filter's weights summing to 1, the normal offset scaled by the cascade's texel (D4), and the fade at the reach by the
+  point's radial distance from the eye (1 inside the band's start, 0 at the reach, continuous between, the same for a
+  point whatever the camera's direction) match the shader's functions on sample inputs.
   `[check: shadow lookup tests]`
 
 Shadows on screen (GPU):
@@ -361,9 +498,11 @@ Shadows on screen (GPU):
   shadow). `[accept: acceptance_objects_cast_shadows_on_the_ground]`
 - Sunlit open ground (the flat area, and a slope facing the sun at a grazing angle found from the cooked data) shows
   the sunlit color at every probe: no acne. `[accept: acceptance_sunlit_ground_shows_no_acne]`
-- The terrain shadows itself: ground points found from the cooked data, facing the sun but whose ray toward the sun
-  hits the terrain (`rol-world`'s raycast), are shadowed; points nearby whose ray is free are lit.
-  `[accept: acceptance_terrain_shadows_itself]`
+- The terrain shadows itself, under a **test-only low sun** (for example 20° up; D8: today's sun is too high for any
+  slope of the region): ground points found from the cooked data, facing the sun but whose ray toward the sun hits the
+  terrain (`rol-world`'s raycast), are shadowed; points nearby whose ray is free are lit. (With D8 (a1) the terrain
+  casts only under that test setting, or the criterion moves with the terrain to a later milestone: the owner's answer
+  says which.) `[accept: acceptance_terrain_shadows_itself]`
 - The leaf card's shadow on the flat ground is cut by its alpha: ground points where the ray toward the sun passes
   through transparent texels are lit, through opaque texels shadowed (the masked `discard`).
   `[accept: acceptance_foliage_casts_cut_shadows]`
@@ -409,7 +548,9 @@ Everything:
 - In the window, walking across the region and turning the camera: objects, trees, bushes and hills cast shadows that
   touch their casters, show no acne and do not crawl; the leaves' shadows are dappled; the cascades' transitions are
   not noticed (watched with `K`); shadows end softly toward the reach and trees switch to impostors there without
-  catching the eye; the shadows' darkness and softness are approved or retuned (D7). `[owner]`
+  catching the eye, nor visibly lightening between 180 and 200 m as their crowns' self-shadow fades (D1, expert
+  review); the shadows' darkness and softness and the sun's elevation are approved or retuned together (D7, D8).
+  `[owner]`
 
 ## Tests
 
@@ -467,10 +608,14 @@ shadows out, and why it lines up with the impostors. Measuring several passes wi
 - **Research and polish**: a precomputed shadow of the far terrain for the fixed sun, from the horizon map (D1 (ii)),
   for distant relief beyond the reach; caching the far cascades (the sun is fixed) if the stress scene shows the shadow
   passes costing; PCSS or filterable shadow maps (D3 (c), (d)) if the art style asks for contact-hardening or softer
-  shadows; a sun that moves (day and night) would make the cascades' caching and any baked shadow depend on the time.
-- **Note for milestone 16 (character and art style)**: the shadows' darkness and softness (D7, D3) are art choices to
-  revisit with the style; the skinned character casts through the same depth pipelines (its skinning in their vertex
-  stage too).
+  shadows; a sun that moves (day and night) would make the cascades' caching and any baked shadow depend on the time,
+  and turns the light's grid, which the stable fit no longer holds still: the usual remedy is moving the sun in steps
+  (expert review); D1 (ii)'s far terrain shadow has something to show only with a sun below about 45°.
+- **Note for milestone 16 (character and art style)**: the shadows' darkness and softness (D7, D3) and the sun's
+  elevation (D8) are art choices to revisit with the style; the skinned character casts through the same depth
+  pipelines; with three cascades, skinning in their vertex stage runs four times a frame (the stress scene asks for 200
+  characters), so skinning once per frame in a compute pass, reused by the main and the shadow passes, is the
+  alternative to weigh (expert review).
 - **Note for milestone 17 (effects, HDR)**: under HDR and tonemapping the shadowed and sunlit levels are retuned; point
   and spot lights' shadows (if any) are effects' own; alpha-blended effects do not cast.
 - **Open question (PLAN 5)**, if D6 (b): golden images, when the look settles (after milestones 16 and 17), on a
