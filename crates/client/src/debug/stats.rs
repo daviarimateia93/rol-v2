@@ -13,10 +13,12 @@
 //!   (logical bytes uploaded), the horizon map's on its own (milestone 8).
 //! - **Levels of detail** (milestone 8): the terrain's nodes drawn at each level, 0 the
 //!   finest, and whether `L` tints them.
-//! - **Shadows** (milestone 12): the shadow maps' memory, the shadow passes' GPU time (part of
-//!   the frame's, which counts them too), the triangles each cascade's pass drew, the terrain's
-//!   and the meshes' (`terrain+meshes`, in thousands), their draws, and whether `K` tints the
-//!   receivers by cascade.
+//! - **Shadows** (milestone 12): the shadow passes' GPU time (part of the frame's, which counts
+//!   them too) on the frame's line, and the shadow maps' memory after the mipmaps and the ground.
+//!   With `K` (the receivers tinted by cascade, the shadows' debug view) that line shows instead
+//!   the triangles each cascade's pass drew, the terrain's and the meshes' (`terrain+meshes`, in
+//!   thousands), and their draws. The overlay keeps its height and width (the acceptance tests
+//!   read the scene below and beside it).
 
 use std::collections::VecDeque;
 use std::fmt::Write;
@@ -200,9 +202,15 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
         writeln!(out, "cpu, gpu not in captures")
     } else {
         write!(out, "cpu {:.2} ms, gpu ", milliseconds(report.cpu)).and_then(|()| {
-            match report.gpu {
-                Some(gpu) => writeln!(out, "{:.2} ms", milliseconds(gpu)),
-                None => writeln!(out, "n/a"),
+            match (report.gpu, report.gpu_shadows) {
+                (Some(gpu), Some(shadows)) => writeln!(
+                    out,
+                    "{:.2} ms, shadows {:.2}",
+                    milliseconds(gpu),
+                    milliseconds(shadows)
+                ),
+                (Some(gpu), None) => writeln!(out, "{:.2} ms", milliseconds(gpu)),
+                (None, _) => writeln!(out, "n/a"),
             }
         })
     };
@@ -231,24 +239,42 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
         None => writeln!(out),
     };
     // mipmaps and the ground under the cursor share a line, so the overlay keeps the height
-    // milestone 6's had (the acceptance tests read the scene below it)
-    let _ = write!(
-        out,
-        "{}; ",
-        if report.mipmaps {
-            "mipmaps: on (M: off)"
-        } else {
-            "mipmaps: off (M: on)"
+    // milestone 6's had (the acceptance tests read the scene below it); since milestone 12 the
+    // shadow maps' memory too, or with `K` the shadow casters per cascade instead
+    match report.shadows {
+        Some(shadows) if shadows.tinted => {
+            let _ = write!(out, "shadows {:.0} MiB:", mib(shadows.bytes));
+            for (terrain, meshes) in &shadows.triangles[..shadows.cascades.min(4)] {
+                let _ = write!(
+                    out,
+                    " {}+{}k",
+                    terrain.div_ceil(1000),
+                    meshes.div_ceil(1000)
+                );
+            }
+            let _ = writeln!(out, " tris, {} draws (K: no tint)", shadows.draws);
         }
-    );
-    let _ = match report.ground {
-        Some(point) => writeln!(
-            out,
-            "ground: {:.2}, {:.2}, {:.2}",
-            point.x, point.y, point.z
-        ),
-        None => writeln!(out, "ground: none"),
-    };
+        shadows => {
+            let mipmaps = if report.mipmaps {
+                "mipmaps: on (M: off)"
+            } else {
+                "mipmaps: off (M: on)"
+            };
+            let _ = write!(out, "{mipmaps}; ");
+            let _ = match report.ground {
+                Some(point) => write!(
+                    out,
+                    "ground: {:.2}, {:.2}, {:.2}",
+                    point.x, point.y, point.z
+                ),
+                None => write!(out, "ground: none"),
+            };
+            let _ = match shadows {
+                Some(shadows) => writeln!(out, "; shadows {:.0} MiB (K: tint)", mib(shadows.bytes)),
+                None => writeln!(out, "; shadows off"),
+            };
+        }
+    }
     if let Some((position, tick)) = report.character {
         let _ = writeln!(
             out,
@@ -324,36 +350,6 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             mib(far.impostor_bytes)
         );
     }
-    let _ = match report.shadows {
-        Some(shadows) => {
-            let _ = write!(out, "shadows {:.0} MiB", mib(shadows.bytes));
-            if !report.reproducible
-                && let Some(gpu) = report.gpu_shadows
-            {
-                let _ = write!(out, " {:.2} ms", milliseconds(gpu));
-            }
-            let _ = write!(out, ":");
-            for (terrain, meshes) in &shadows.triangles[..shadows.cascades.min(4)] {
-                let _ = write!(
-                    out,
-                    " {}+{}k",
-                    terrain.div_ceil(1000),
-                    meshes.div_ceil(1000)
-                );
-            }
-            writeln!(
-                out,
-                " tris, {} draws ({})",
-                shadows.draws,
-                if shadows.tinted {
-                    "K: no tint"
-                } else {
-                    "K: tint"
-                }
-            )
-        }
-        None => writeln!(out, "shadows off"),
-    };
     let _ = write!(out, "{context}; Café naïve: Latin-1 accents");
 }
 
@@ -490,11 +486,17 @@ mod tests {
         };
         write_overlay(&mut out, &report, "character");
         assert!(
-            out.contains("shadows 48 MiB 0.25 ms: 99+12k 120+3k 152+1k tris, 54 draws (K: tint)"),
+            out.contains("mipmaps: off (M: on); ground: none; shadows 48 MiB (K: tint)"),
             "{out}"
         );
-        assert!(out.contains("gpu 2.00 ms"), "{out}");
-        assert!(out.lines().all(|line| line.chars().count() <= 76), "{out}");
+        assert!(!out.contains("99+12k"), "{out}");
+        assert!(out.contains("gpu 2.00 ms, shadows 0.25"), "{out}");
+        // no wider than milestone 9's widest line (71 characters) below the frame's line
+        assert!(
+            out.lines().skip(1).all(|line| line.chars().count() <= 71),
+            "{out}"
+        );
+        // with `K`, the casters per cascade where the mipmaps were
         let captured = FrameReport {
             reproducible: true,
             shadows: Some(ShadowOverlay {
@@ -508,8 +510,11 @@ mod tests {
             out.contains("shadows 48 MiB: 99+12k 120+3k 152+1k tris, 54 draws (K: no tint)"),
             "{out}"
         );
+        assert!(!out.contains("mipmaps"), "{out}");
+        assert!(out.lines().all(|line| line.chars().count() <= 71), "{out}");
+        assert!(out.contains("cpu, gpu not in captures"), "{out}");
         write_overlay(&mut out, &FrameReport::default(), "character");
-        assert!(out.contains("shadows off"), "{out}");
+        assert!(out.contains("ground: none; shadows off"), "{out}");
     }
 
     /// Milestone 5: the ground point under the cursor, or "none" when there is no hit.
@@ -635,11 +640,10 @@ mod tests {
             .find(|line| line.starts_with("MiB:"))
             .expect("a line");
         assert!(memory.chars().count() <= 71, "{memory}");
-        // frame and cpu (one line since milestone 10), draws, mipmaps and ground, the two of
-        // the cells, the view and the accents: the overlay keeps its height. Changed by design
-        // (milestone 12): one more, the shadows' (scope item 5: their memory, time and casters
-        // per cascade do not fit on another line)
-        assert_eq!(out.lines().count(), 7, "{out}");
+        // frame and cpu (one line since milestone 10), draws, mipmaps and ground (and since
+        // milestone 12 the shadows), the two of the cells, the view and the accents: the overlay
+        // keeps its height
+        assert_eq!(out.lines().count(), 6, "{out}");
         write_overlay(&mut out, &FrameReport::default(), "main scene");
         assert!(!out.contains("cells:"), "{out}");
     }

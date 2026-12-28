@@ -48,6 +48,9 @@ pub use renderer::{
     DrawCounts, DrawKind, KindCounts, Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement,
     RenderFrame, Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TextureFiltering,
 };
+// the shadow passes' counts by cascade, for the stress report's tests (milestone 12)
+#[cfg(test)]
+pub use renderer::ShadowCounts;
 pub use sky::{Fog, Sky};
 pub use terrain::{
     TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainNodeInstance,

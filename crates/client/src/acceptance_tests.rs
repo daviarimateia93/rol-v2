@@ -2417,7 +2417,10 @@ fn material_colors(material: &rol_cooked::CookedMaterial) -> (Vec3, Vec3, Vec3) 
 /// mode renders each of its views (a few frames here, at the stress scene's resolution) and
 /// reports, for every view, the CPU frame time, the GPU frame time where the GPU can time
 /// passes, the triangles and draws by kind (terrain everywhere, props at the densest spot)
-/// and the memory by kind; the report names the machine and the code.
+/// and the memory by kind; the report names the machine and the code. Changed by design
+/// (milestone 12, scope item 6): the GPU time includes the shadow passes, whose own time is
+/// apart; every view is measured without shadows too; the shadow casters (each cascade's terrain
+/// and meshes) are a kind of their own, and the shadow maps' memory a column.
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_stress_scene_reports_its_numbers() {
@@ -2448,6 +2451,20 @@ fn acceptance_stress_scene_reports_its_numbers() {
             numbers.cpu
         );
         assert_eq!(numbers.gpu.is_some(), timestamps, "{name}: gpu time");
+        assert_eq!(
+            numbers.gpu_shadows.is_some(),
+            timestamps,
+            "{name}: shadow time"
+        );
+        assert_eq!(numbers.gpu_without_shadows.is_some(), timestamps, "{name}");
+        assert!(numbers.cpu_without_shadows.median > std::time::Duration::ZERO);
+        assert!(
+            numbers.counts.shadow_casters().triangles > 0
+                && numbers.counts.shadows[2].terrain.triangles > 0,
+            "{name}: no shadow casters: {:?}",
+            numbers.counts.shadows
+        );
+        assert_eq!(numbers.memory.shadow_maps, 3 * 2048 * 2048 * 4, "{name}");
         assert!(numbers.counts.terrain.triangles > 0, "{name}: no terrain");
         assert!(numbers.counts.other.draw_calls > 0, "{name}: no sky");
         assert!(
@@ -2476,13 +2493,15 @@ fn acceptance_stress_scene_reports_its_numbers() {
         "resolution: 1920 x 1080",
         "## Frame times (ms)",
         "## Draws / triangles",
+        "## Shadow casters",
+        "Without shadows",
         "## GPU memory (MiB)",
         "## Views",
     ] {
         assert!(text.contains(heading), "missing {heading:?} in\n{text}");
     }
     for numbers in &report.views {
-        assert_eq!(text.matches(numbers.view.name).count(), 4, "{text}");
+        assert_eq!(text.matches(numbers.view.name).count(), 6, "{text}");
     }
 }
 
