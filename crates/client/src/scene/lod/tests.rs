@@ -657,7 +657,7 @@ fn cascades_of(viewpoint: Viewpoint, elevation: f32) -> Vec<crate::render::shado
         aspect_ratio: 16.0 / 9.0,
         direction_to_sun: sun_at_elevation(Vec3::new(0.5, 1.0, 0.35), elevation),
         reach: 200.0,
-        highest_caster: 40.0,
+        highest_shadow_caster: 40.0,
     };
     let mut cascades = Vec::new();
     fit_cascades(&view, &settings, &mut cascades);

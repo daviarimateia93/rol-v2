@@ -66,7 +66,7 @@ use crate::scene::character::SPAWN;
 use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{
-    CasterView, Casting, PropKindDrawn, PropStats, PropView, pixels_per_meter,
+    PropKindDrawn, PropStats, PropView, ShadowCasterView, ShadowCasting, pixels_per_meter,
     with_impostor_distance,
 };
 use crate::scene::shadows::{shadow_reach, smallest};
@@ -122,15 +122,15 @@ pub struct Session {
     shadow_lods: Vec<TerrainLod>,
     /// Each cascade's box, for culling, and the mesh copies casting into it (D5 (b)).
     cascade_frusta: Vec<Frustum>,
-    caster_batches: Vec<MeshBatchBuilder>,
+    shadow_caster_batches: Vec<MeshBatchBuilder>,
     /// The region's highest ground (the horizon map's), for the cascades' stretch toward the sun.
     highest_ground: f32,
     /// The smallest impostor distance of a prop kind with an impostor, and its name (D1).
     impostor_reach: Option<(f32, String)>,
     /// A shadow reach asked for on the command line (`--shadow-reach`).
     reach_asked: Option<f32>,
-    /// The last reach warning logged, so it is logged once.
-    reach_warned: Option<String>,
+    /// The reach asked for when the last warning was logged, so it is logged once.
+    reach_warned: Option<f32>,
     /// What the last frame's lookup read (the renderer's uniform, built the same way): the
     /// acceptance tests' CPU twins read it.
     shadow_uniform: ShadowUniform,
@@ -353,7 +353,7 @@ impl Session {
                 .map(|_| TerrainLod::new(LodSettings::default()))
                 .collect(),
             cascade_frusta: Vec::with_capacity(MAX_CASCADES),
-            caster_batches: (0..MAX_CASCADES)
+            shadow_caster_batches: (0..MAX_CASCADES)
                 .map(|_| MeshBatchBuilder::default())
                 .collect(),
             highest_ground: high,
@@ -489,9 +489,12 @@ impl Session {
             .as_ref()
             .map(|(distance, name)| (*distance, name.as_str()));
         let reach = shadow_reach(asked, impostor, SHADOW_REACH_WITHOUT_IMPOSTORS);
-        if reach.clamped.is_some() && reach.clamped != self.reach_warned {
-            log::warn!("{}", reach.clamped.as_deref().unwrap_or_default());
-            self.reach_warned = reach.clamped;
+        let asked = reach.clamped.map(|(asked, _)| asked);
+        if asked.is_some() && asked != self.reach_warned {
+            if let Some(warning) = reach.warning() {
+                log::warn!("{warning}");
+            }
+            self.reach_warned = asked;
         }
         reach.meters
     }
@@ -592,7 +595,7 @@ impl Session {
                 .chain([&self.scene.leaf_card, &character])
                 .map(|object| self.scene.bounds(object).1.y)
                 .fold(f32::NEG_INFINITY, f32::max);
-            let highest_caster = streamer
+            let highest_shadow_caster = streamer
                 .highest_loaded()
                 .unwrap_or(f32::NEG_INFINITY)
                 .max(self.highest_ground)
@@ -602,7 +605,7 @@ impl Session {
                 aspect_ratio: self.image_size.x / self.image_size.y,
                 direction_to_sun: self.scene.lighting.direction_to_sun.normalize(),
                 reach,
-                highest_caster,
+                highest_shadow_caster,
             };
             fit_cascades(&view, &self.scene.shadows, &mut self.cascades);
         }
@@ -664,12 +667,19 @@ impl Session {
         // the shadows the previous frame drew, as the draw counts are
         self.report.shadows = self.show_shadows.then(|| {
             let mut triangles = [(0, 0); 4];
-            for (shown, counts) in triangles.iter_mut().zip(&self.counts.shadows) {
+            let mut cascade_draws = [0; 4];
+            for ((shown, draws), counts) in triangles
+                .iter_mut()
+                .zip(&mut cascade_draws)
+                .zip(&self.counts.shadows)
+            {
                 *shown = (counts.terrain.triangles, counts.meshes.triangles);
+                *draws = counts.total().draw_calls;
             }
             ShadowOverlay {
                 bytes: memory.shadow_maps,
                 triangles,
+                cascade_draws,
                 cascades: self.scene.shadows.cascade_count(),
                 draws: self.counts.shadow_casters().draw_calls,
                 tinted: self.show_cascades,
@@ -731,7 +741,7 @@ impl Session {
         self.meshes.push_instance(&self.scene.leaf_card);
         self.meshes.push_instance(&self.scene.character.instance());
         // the scene's objects cast into every cascade whose box holds them (milestone 12)
-        let casting = &mut self.caster_batches[..self.cascades.len()];
+        let casting = &mut self.shadow_caster_batches[..self.cascades.len()];
         for batch in casting.iter_mut() {
             batch.clear();
         }
@@ -755,8 +765,19 @@ impl Session {
                 fixed
                     .drawn
                     .push_copy(&mut self.meshes, fixed.level, fixed.model, Vec4::ZERO, fade);
-                // a capture's prop casts as its kind's copies do: fully, wherever its mesh is
-                for batch in &mut self.caster_batches[..self.cascades.len()] {
+                // a capture's prop casts as its kind's copies do: fully, into every cascade
+                // whose box holds it, within the reach
+                let (center, radius) = fixed.drawn.sphere();
+                let scale = fixed.model.x_axis.truncate().length();
+                let (center, radius) = (fixed.model.transform_point3(center), radius * scale);
+                let within = (center.distance(viewpoint.eye) - radius).max(0.0) <= reach;
+                let (low, high) = (center - Vec3::splat(radius), center + Vec3::splat(radius));
+                for (_, batch) in self
+                    .cascade_frusta
+                    .iter()
+                    .zip(&mut self.shadow_caster_batches)
+                    .filter(|(frustum, _)| within && frustum.intersects(low, high))
+                {
                     fixed
                         .drawn
                         .push_copy(batch, fixed.level, fixed.model, Vec4::ZERO, 1.0);
@@ -792,12 +813,12 @@ impl Session {
                 self.show_lod,
                 &mut self.meshes,
                 &fixed_impostors,
-                Some(Casting {
-                    view: CasterView {
+                Some(ShadowCasting {
+                    view: ShadowCasterView {
                         cascades: &self.cascade_frusta,
                         reach,
                     },
-                    batches: &mut self.caster_batches[..self.cascades.len()],
+                    batches: &mut self.shadow_caster_batches[..self.cascades.len()],
                 }),
             )
         } else {
@@ -805,14 +826,14 @@ impl Session {
             (PropStats::default(), FarStats::default())
         };
         self.meshes.finish();
-        for batch in &mut self.caster_batches[..self.cascades.len()] {
+        for batch in &mut self.shadow_caster_batches[..self.cascades.len()] {
             batch.finish();
         }
         let mut casters = [ShadowCasters::default(); MAX_CASCADES];
         for ((casters, lod), batch) in casters
             .iter_mut()
             .zip(&self.shadow_lods)
-            .zip(&self.caster_batches)
+            .zip(&self.shadow_caster_batches)
             .take(self.cascades.len())
         {
             *casters = ShadowCasters {

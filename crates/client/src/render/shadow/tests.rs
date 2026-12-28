@@ -37,7 +37,7 @@ fn view(eye: Vec3, forward: Vec3) -> ShadowView {
         aspect_ratio: 16.0 / 9.0,
         direction_to_sun: SUN.normalize(),
         reach: 200.0,
-        highest_caster: 80.0,
+        highest_shadow_caster: 80.0,
     }
 }
 
@@ -192,7 +192,7 @@ fn each_box_reaches_the_highest_caster_toward_the_sun() {
                 let corner = cascade.light_center + DVec2::new(a, b) * cascade.half_size;
                 // the point over this corner of the footprint at the highest caster's height
                 let along =
-                    (f64::from(view.highest_caster) - corner.x * x.y - corner.y * y.y) / z.y;
+                    (f64::from(view.highest_shadow_caster) - corner.x * x.y - corner.y * y.y) / z.y;
                 assert!(
                     along <= cascade.light_depth.0 + 1e-6,
                     "{elevation}°: a caster at {along} beyond the box's end {}",
@@ -443,6 +443,25 @@ fn the_normal_offset_follows_the_cascades_texel() {
     });
     let expected = (cascades[0].texel + cascades[1].texel) as f32 / 2.0 * texels;
     assert!((halfway - expected).abs() < 1e-6);
+    // a double-sided back face is moved along its reversed normal, the one it is lit by, as
+    // mesh.wgsl's `shade` passes `normal * facing` to the lookup
+    let point = Vec3::new(3.0, 1.0, -2.0);
+    let front_normal = Vec3::new(0.6, 0.0, 0.8);
+    let inside = CascadeChoice {
+        cascade: 0,
+        blend: 0.0,
+    };
+    let offset = uniform.normal_offset(inside);
+    let front = uniform.lookup_point(point, front_normal, true, inside);
+    let back = uniform.lookup_point(point, front_normal, false, inside);
+    assert!(front.distance(point + front_normal * offset) < 1e-6);
+    assert!(back.distance(point - front_normal * offset) < 1e-6);
+    let mesh = include_str!("../../../shaders/mesh.wgsl");
+    assert!(
+        mesh.contains("let normal = normalize(input.world_normal) * facing;")
+            && mesh.contains("shadow_lookup(input.relative_position, normal)"),
+        "the lookup reads the normal the surface is lit by"
+    );
     // the last cascade has no next: its own texel
     let last = uniform.normal_offset(CascadeChoice {
         cascade: 2,

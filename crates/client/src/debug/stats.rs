@@ -129,6 +129,8 @@ pub struct ShadowOverlay {
     pub bytes: u64,
     /// Each cascade's triangles, the terrain's and the meshes', the first `cascades` of them.
     pub triangles: [(u32, u32); 4],
+    /// Each cascade's draws.
+    pub cascade_draws: [u32; 4],
     pub cascades: usize,
     /// The shadow passes' draw calls.
     pub draws: u32,
@@ -244,15 +246,19 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
     match report.shadows {
         Some(shadows) if shadows.tinted => {
             let _ = write!(out, "shadows {:.0} MiB:", mib(shadows.bytes));
-            for (terrain, meshes) in &shadows.triangles[..shadows.cascades.min(4)] {
+            let cascades = shadows.cascades.min(4);
+            for ((terrain, meshes), draws) in shadows.triangles[..cascades]
+                .iter()
+                .zip(&shadows.cascade_draws)
+            {
                 let _ = write!(
                     out,
-                    " {}+{}k",
+                    " {}+{}k/{draws}",
                     terrain.div_ceil(1000),
                     meshes.div_ceil(1000)
                 );
             }
-            let _ = writeln!(out, " tris, {} draws (K: no tint)", shadows.draws);
+            let _ = writeln!(out, " tris/draws (K: no tint)");
         }
         shadows => {
             let mipmaps = if report.mipmaps {
@@ -476,6 +482,7 @@ mod tests {
             triangles: [(98_304, 11_200), (120_000, 2_900), (151_552, 640), (0, 0)],
             cascades: 3,
             draws: 54,
+            cascade_draws: [12, 20, 22, 0],
             tinted: false,
         };
         let report = FrameReport {
@@ -507,7 +514,7 @@ mod tests {
         };
         write_overlay(&mut out, &captured, "character");
         assert!(
-            out.contains("shadows 48 MiB: 99+12k 120+3k 152+1k tris, 54 draws (K: no tint)"),
+            out.contains("shadows 48 MiB: 99+12k/12 120+3k/20 152+1k/22 tris/draws (K: no tint)"),
             "{out}"
         );
         assert!(!out.contains("mipmaps"), "{out}");

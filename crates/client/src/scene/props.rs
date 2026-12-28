@@ -231,14 +231,14 @@ pub struct PropView<'a> {
 /// Where props cast shadows (milestone 12, D5 (b)): each cascade's box, and the shadows' reach
 /// (meters from the eye).
 #[derive(Debug, Clone, Copy)]
-pub struct CasterView<'a> {
+pub struct ShadowCasterView<'a> {
     pub cascades: &'a [Frustum],
     pub reach: f32,
 }
 
 /// The selection's second output (milestone 12): where props cast, and each cascade's copies.
-pub struct Casting<'a, 'b> {
-    pub view: CasterView<'a>,
+pub struct ShadowCasting<'a, 'b> {
+    pub view: ShadowCasterView<'a>,
     /// One per cascade of `view`, at least.
     pub batches: &'b mut [MeshBatchBuilder],
 }
@@ -299,19 +299,19 @@ pub fn select_props<'a>(
     batch: &mut MeshBatchBuilder,
     handed_over: &mut Vec<HandedOver>,
 ) -> PropStats {
-    select_props_casting(cells, kind, view, tint, batch, handed_over, None)
+    select_props_and_shadow_casters(cells, kind, view, tint, batch, handed_over, None)
 }
 
 /// [`select_props`], and with `casting` the shadow casters too (milestone 12, D5 (b)): one walk
 /// over the cells with two outputs.
-pub fn select_props_casting<'a>(
+pub fn select_props_and_shadow_casters<'a>(
     cells: impl IntoIterator<Item = PropCell<'a>>,
     kind: impl Fn(u16) -> Option<(&'a PropKindDrawn, PropReach)>,
     view: &PropView,
     tint: bool,
     batch: &mut MeshBatchBuilder,
     handed_over: &mut Vec<HandedOver>,
-    mut casting: Option<Casting>,
+    mut casting: Option<ShadowCasting>,
 ) -> PropStats {
     handed_over.clear();
     let mut stats = PropStats::default();
@@ -883,15 +883,15 @@ mod tests {
             let mut batch = MeshBatchBuilder::default();
             let mut casters = [MeshBatchBuilder::default(), MeshBatchBuilder::default()];
             let mut handed = Vec::new();
-            let stats = select_props_casting(
+            let stats = select_props_and_shadow_casters(
                 cells.iter().copied(),
                 |_| Some((kind, reach)),
                 &view,
                 false,
                 &mut batch,
                 &mut handed,
-                Some(Casting {
-                    view: CasterView {
+                Some(ShadowCasting {
+                    view: ShadowCasterView {
                         cascades: &cascades,
                         reach: shadow_reach,
                     },

@@ -19,7 +19,8 @@ use crate::render::{FarPropInstance, Registrar};
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::far_props::{FarKind, FarKindCell, FarSelection, FarStats, FixedImpostor};
 use crate::scene::props::{
-    Casting, HandedOver, PropCell, PropReach, PropStats, PropView, select_props_casting,
+    HandedOver, PropCell, PropReach, PropStats, PropView, ShadowCasting,
+    select_props_and_shadow_casters,
 };
 
 /// The region's index of a cell (row by row), if the region has it.
@@ -154,7 +155,7 @@ impl PropSelection {
         tint: bool,
         meshes: &mut MeshBatchBuilder,
         fixed: &[FixedImpostor],
-        casting: Option<Casting>,
+        casting: Option<ShadowCasting>,
     ) -> (PropStats, FarStats) {
         let grid = streamer.grid();
         let index_of = |corner: glam::Vec2| {
@@ -168,7 +169,7 @@ impl PropSelection {
                 (drawn, PropReach { far, ..reach })
             })
         };
-        let near = select_props_casting(
+        let near = select_props_and_shadow_casters(
             streamer.cell_props().filter_map(|cell| {
                 Some(PropCell {
                     index: index_of(cell.corner)?,

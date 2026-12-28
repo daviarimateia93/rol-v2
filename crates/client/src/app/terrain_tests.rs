@@ -195,12 +195,12 @@ struct Seen {
     impostor_draws: usize,
     /// Each shadow cascade's casters (milestone 12): the props' triangles and draws, and the
     /// terrain's, selected with the cascade's box and the LOD center `center`.
-    casters: Vec<CascadeCasters>,
+    casters: Vec<CascadeShadowCasters>,
 }
 
 /// What one cascade's shadow pass draws (milestone 12), counted on the CPU.
 #[derive(Debug)]
-struct CascadeCasters {
+struct CascadeShadowCasters {
     prop_triangles: u32,
     prop_draws: usize,
     terrain_triangles: u32,
@@ -280,7 +280,7 @@ fn props_seen_from(
             aspect_ratio: 16.0 / 9.0,
             direction_to_sun: scene.lighting.direction_to_sun.normalize(),
             reach,
-            highest_caster: streamer
+            highest_shadow_caster: streamer
                 .highest_loaded()
                 .expect("cells")
                 .max(horizon.whole().1),
@@ -293,7 +293,7 @@ fn props_seen_from(
         .iter()
         .map(|cascade| Frustum::of_cascade(cascade, origin))
         .collect();
-    let mut caster_batches: Vec<MeshBatchBuilder> =
+    let mut shadow_caster_batches: Vec<MeshBatchBuilder> =
         frusta.iter().map(|_| MeshBatchBuilder::default()).collect();
     // as the session selects them
     let mut selection = PropSelection::default();
@@ -304,12 +304,12 @@ fn props_seen_from(
         false,
         &mut batch,
         &[],
-        Some(crate::scene::props::Casting {
-            view: crate::scene::props::CasterView {
+        Some(crate::scene::props::ShadowCasting {
+            view: crate::scene::props::ShadowCasterView {
                 cascades: &frusta,
                 reach,
             },
-            batches: &mut caster_batches,
+            batches: &mut shadow_caster_batches,
         }),
     );
     batch.finish();
@@ -341,12 +341,12 @@ fn props_seen_from(
     let frame = selection.far_frame();
     let casters = frusta
         .iter()
-        .zip(&mut caster_batches)
+        .zip(&mut shadow_caster_batches)
         .map(|(frustum, casting)| {
             casting.finish();
             let mut lod = TerrainLod::new(LodSettings::default());
             lod.select(&sources, frustum, lod_center);
-            CascadeCasters {
+            CascadeShadowCasters {
                 prop_triangles: casting
                     .batch()
                     .draws

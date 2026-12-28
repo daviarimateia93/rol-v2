@@ -312,6 +312,17 @@ fn acceptance_objects_cast_shadows_on_the_ground() {
     // `--no-shadows` records no shadow pass and no shadow draw (the stress comparison's base)
     assert_eq!(bare.counts.shadow_casters(), KindCounts::default());
     assert!(shaded.counts.shadow_casters().draw_calls > 0);
+    // the reach follows the cooked region's impostor distance (200 m), and moves with
+    // `--impostor-distance` (`[check: shadow reach tests]`, the owner's addition to D1)
+    assert_eq!(shaded.shadows.reach[1], 200.0);
+    let moved = capture_setup(Setup {
+        world: WorldOptions {
+            impostor_distance: Some(150.0),
+            ..WorldOptions::default()
+        },
+        ..over_the_cubes_shadow()
+    });
+    assert_eq!(moved.shadows.reach[1], 150.0);
     let scene = &shaded.scene;
     let lighting = &scene.lighting;
     let sun = lighting.direction_to_sun.normalize();
@@ -781,7 +792,7 @@ fn view_uniform(
             aspect_ratio: CAPTURE_WIDTH as f32 / CAPTURE_HEIGHT as f32,
             direction_to_sun: Scene::default().lighting.direction_to_sun.normalize(),
             reach,
-            highest_caster: 40.0,
+            highest_shadow_caster: 40.0,
         },
         settings,
         &mut cascades,

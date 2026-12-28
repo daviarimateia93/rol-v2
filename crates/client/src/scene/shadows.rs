@@ -7,29 +7,40 @@
 //! impostor; the scene or the command line may ask for less, never for more: a larger reach is
 //! clamped to it, and the kind is named in the log.
 
-/// Where shadows end, and the warning to log when the reach asked for was clamped.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Reach {
+/// Where shadows end, and when the reach asked for was clamped, what was asked and the kind
+/// that clamped it (no string built every frame: [`Reach::warning`] writes it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reach<'a> {
     pub meters: f32,
-    pub clamped: Option<String>,
+    pub clamped: Option<(f32, &'a str)>,
+}
+
+impl Reach<'_> {
+    /// The warning to log when the reach was clamped.
+    pub fn warning(&self) -> Option<String> {
+        self.clamped.map(|(asked, kind)| {
+            format!(
+                "a shadow reach of {asked} m was asked for, beyond the impostor distance of prop \
+                 kind {kind:?} ({} m): the reach is {} m, so no impostor stands shadowless next \
+                 to shadowed meshes",
+                self.meters, self.meters
+            )
+        })
+    }
 }
 
 /// The reach: `asked` (the smallest of the scene's own and the command line's, if any), within
 /// `impostor` (the smallest impostor distance of a kind with an impostor, and that kind's name);
 /// with no kind having an impostor, `asked` or `without_impostors`.
-pub fn shadow_reach(
+pub fn shadow_reach<'a>(
     asked: Option<f32>,
-    impostor: Option<(f32, &str)>,
+    impostor: Option<(f32, &'a str)>,
     without_impostors: f32,
-) -> Reach {
+) -> Reach<'a> {
     match (asked, impostor) {
         (Some(asked), Some((distance, kind))) if asked > distance => Reach {
             meters: distance,
-            clamped: Some(format!(
-                "a shadow reach of {asked} m was asked for, beyond the impostor distance of prop \
-                 kind {kind:?} ({distance} m): the reach is {distance} m, so no impostor stands \
-                 shadowless next to shadowed meshes"
-            )),
+            clamped: Some((asked, kind)),
         },
         (Some(asked), _) => Reach {
             meters: asked,
@@ -70,7 +81,8 @@ mod tests {
         assert_eq!((kept.meters, kept.clamped), (120.0, None));
         let clamped = shadow_reach(Some(300.0), tree, 150.0);
         assert_eq!(clamped.meters, 200.0);
-        let warning = clamped.clamped.expect("a warning");
+        assert_eq!(clamped.clamped, Some((300.0, "tree")));
+        let warning = clamped.warning().expect("a warning");
         assert!(
             warning.contains("\"tree\"") && warning.contains("300"),
             "{warning}"

@@ -30,7 +30,7 @@ use std::ops::Range;
 use glam::Vec3;
 use wgpu::util::DeviceExt;
 
-use super::gpu_shadow::CasterState;
+use super::gpu_shadow::ShadowCasterState;
 use super::gpu_texture::{GpuTexture, level_copy, wgpu_format};
 use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT, TerrainFrame, uniform_buffer, uniform_entry};
 use super::stream_buffer::StreamBuffer;
@@ -73,7 +73,7 @@ pub struct TerrainRenderer {
     shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
     /// The shadow passes' pipeline (milestone 12), built for its caster state.
-    shadow_pipeline: Option<(CasterState, wgpu::RenderPipeline)>,
+    shadow_pipeline: Option<(ShadowCasterState, wgpu::RenderPipeline)>,
     source_layout: wgpu::BindGroupLayout,
     draw_layout: wgpu::BindGroupLayout,
     /// Clamp-to-edge, trilinear and anisotropic: for the splat and normal maps.
@@ -209,7 +209,7 @@ impl TerrainRenderer {
         &mut self,
         device: &wgpu::Device,
         pass_layout: &wgpu::BindGroupLayout,
-        state: CasterState,
+        state: ShadowCasterState,
     ) {
         if self
             .shadow_pipeline

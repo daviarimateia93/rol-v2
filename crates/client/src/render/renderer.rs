@@ -62,7 +62,7 @@ use wgpu::util::DeviceExt;
 
 use super::far_props::{FarDraw, FarFrame, FarPropInstance, FarPropsGpu, FarRecordsId};
 use super::gpu_shadow::{
-    CascadeGlobals, CasterState, ShadowMaps, begin_pass, cascade_globals, comparison_sampler,
+    CascadeGlobals, ShadowCasterState, ShadowMaps, begin_pass, cascade_globals, comparison_sampler,
     main_layout_entries, pass_layout,
 };
 use super::gpu_sky::SkyRenderer;
@@ -461,8 +461,8 @@ impl RenderTargets {
     }
 }
 
-/// The pipelines of mesh shadow casters (milestone 12), by [`caster_pipeline`].
-type CasterPipelines = [wgpu::RenderPipeline; 4];
+/// The pipelines of mesh shadow casters (milestone 12), by [`shadow_caster_pipeline`].
+type ShadowCasterPipelines = [wgpu::RenderPipeline; 4];
 
 pub struct Renderer {
     color_format: wgpu::TextureFormat,
@@ -499,8 +499,8 @@ pub struct Renderer {
     shadow_pass_layout: wgpu::BindGroupLayout,
     cascade_globals: Vec<CascadeGlobals>,
     /// The mesh casters' pipeline layout and pipelines, built for their caster state.
-    caster_layout: wgpu::PipelineLayout,
-    caster_pipelines: Option<(CasterState, CasterPipelines)>,
+    shadow_caster_layout: wgpu::PipelineLayout,
+    shadow_caster_pipelines: Option<(ShadowCasterState, ShadowCasterPipelines)>,
     /// Whether the adapter can clamp the depth bias (`DownlevelFlags::DEPTH_BIAS_CLAMP`).
     bias_clamp_supported: bool,
     /// The frame's mesh casters, every cascade's, relative to the render origin, and their
@@ -643,7 +643,7 @@ impl Renderer {
             &material_layout,
         );
 
-        let caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let shadow_caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh shadow pipeline layout"),
             bind_group_layouts: &[Some(&shadow_pass_layout), Some(&material_layout)],
             immediate_size: 0,
@@ -689,8 +689,8 @@ impl Renderer {
             shadow_sampler,
             shadow_pass_layout,
             cascade_globals,
-            caster_layout,
-            caster_pipelines: None,
+            shadow_caster_layout,
+            shadow_caster_pipelines: None,
             bias_clamp_supported,
             shadow_instances: Vec::new(),
             shadow_instance_buffer: StreamBuffer::new(
@@ -1045,23 +1045,23 @@ impl Renderer {
             };
             queue.write_buffer(&pass_globals.buffer, 0, bytemuck::bytes_of(&globals));
         }
-        let state = CasterState::of(settings, self.bias_clamp_supported);
+        let state = ShadowCasterState::of(settings, self.bias_clamp_supported);
         if self
-            .caster_pipelines
+            .shadow_caster_pipelines
             .as_ref()
             .is_none_or(|(built, _)| *built != state)
         {
             let pipeline = |masked, culled| {
-                caster_pipeline(
+                shadow_caster_pipeline(
                     device,
-                    &self.caster_layout,
+                    &self.shadow_caster_layout,
                     &self.mesh_shader,
                     state,
                     masked,
                     culled,
                 )
             };
-            self.caster_pipelines = Some((
+            self.shadow_caster_pipelines = Some((
                 state,
                 [
                     pipeline(false, true),
@@ -1144,7 +1144,7 @@ impl Renderer {
     /// then the opaque mesh casters, then the masked ones (a `discard` hinders a tile-based
     /// GPU's hidden surface removal, as in the main pass).
     fn record_shadow_passes(&self, encoder: &mut wgpu::CommandEncoder, counts: &mut DrawCounts) {
-        let Some((_, pipelines)) = &self.caster_pipelines else {
+        let Some((_, pipelines)) = &self.shadow_caster_pipelines else {
             return;
         };
         for cascade in 0..self.shadow_cascades {
@@ -1174,7 +1174,7 @@ impl Renderer {
                         .registry
                         .material(draw.material)
                         .expect("checked in prepare");
-                    if caster_pipeline_index(material) != index {
+                    if shadow_caster_pipeline_index(material) != index {
                         continue;
                     }
                     if !bound.2 {
@@ -1216,7 +1216,7 @@ impl Renderer {
     ) -> DrawCounts {
         profiling::scope!("record main pass");
         let mut counts = DrawCounts::default();
-        let shadows = self.shadow_cascades > 0 && self.caster_pipelines.is_some();
+        let shadows = self.shadow_cascades > 0 && self.shadow_caster_pipelines.is_some();
         if let Some(timer) = &mut self.timer {
             timer.arm(shadows);
         }
@@ -1456,18 +1456,18 @@ impl Renderer {
 /// fragment stage, masked ones through `fs_shadow_masked` (the plain alpha test); a
 /// single-sided material culls its back faces as in the main view (D4 (1)), a double-sided one
 /// culls nothing. In the order drawn: the opaque ones first.
-pub fn caster_pipeline_index(material: &Material) -> usize {
+pub fn shadow_caster_pipeline_index(material: &Material) -> usize {
     usize::from(material.alpha.is_masked()) * 2 + usize::from(material.double_sided)
 }
 
 /// A mesh casters' pipeline (milestone 12): `vs_main` with the cascade's matrix, depth only,
 /// single-sampled, with the bias of `state`; `masked` adds the alpha test, `culled` culls back
 /// faces.
-fn caster_pipeline(
+fn shadow_caster_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
-    state: CasterState,
+    state: ShadowCasterState,
     masked: bool,
     culled: bool,
 ) -> wgpu::RenderPipeline {
@@ -2113,7 +2113,7 @@ mod tests {
                 aspect_ratio: 16.0 / 9.0,
                 direction_to_sun: Vec3::new(0.5, 1.0, 0.35).normalize(),
                 reach: 200.0,
-                highest_caster: 40.0,
+                highest_shadow_caster: 40.0,
             },
             &settings,
             &mut cascades,
@@ -2173,11 +2173,11 @@ mod tests {
             ..material
         };
         // opaque culled, opaque double-sided, masked culled, masked double-sided: the order of
-        // `caster_pipeline`'s list
-        assert_eq!(caster_pipeline_index(&opaque), 0);
-        assert_eq!(caster_pipeline_index(&both(opaque)), 1);
-        assert_eq!(caster_pipeline_index(&masked), 2);
-        assert_eq!(caster_pipeline_index(&both(masked)), 3);
+        // `shadow_caster_pipeline`'s list
+        assert_eq!(shadow_caster_pipeline_index(&opaque), 0);
+        assert_eq!(shadow_caster_pipeline_index(&both(opaque)), 1);
+        assert_eq!(shadow_caster_pipeline_index(&masked), 2);
+        assert_eq!(shadow_caster_pipeline_index(&both(masked)), 3);
     }
 
     #[test]

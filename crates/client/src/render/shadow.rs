@@ -125,7 +125,7 @@ pub struct ShadowView {
     pub reach: f32,
     /// The highest point any caster can reach (world height): the highest ground plus the
     /// tallest caster (D4 (i)).
-    pub highest_caster: f32,
+    pub highest_shadow_caster: f32,
 }
 
 /// The light's axes: x horizontal, y up the light's view, z toward the sun (`x x y = z`).
@@ -295,12 +295,12 @@ pub fn fit_cascades(view: &ShadowView, settings: &ShadowSettings, out: &mut Vec<
         // toward the sun: as far as a caster at the highest point over the box can be. A
         // world point a x + b y + c z has the height a x.y + b y.y + c z.y (x is horizontal)
         let far_end = light.z - half_size;
-        let highest = f64::from(view.highest_caster);
-        let caster_end = [light_center.y - half_size, light_center.y + half_size]
+        let highest = f64::from(view.highest_shadow_caster);
+        let shadow_caster_end = [light_center.y - half_size, light_center.y + half_size]
             .map(|b| (highest - b * basis.y.y) / sun_height)
             .into_iter()
             .fold(f64::NEG_INFINITY, f64::max);
-        let toward_sun = caster_end
+        let toward_sun = shadow_caster_end
             .max(light.z + half_size)
             .min(far_end + MAX_STRETCH);
         out.push(Cascade {
@@ -319,8 +319,8 @@ pub fn fit_cascades(view: &ShadowView, settings: &ShadowSettings, out: &mut Vec<
     }
 }
 
-/// How much of the shadow is left at `distance` meters from the eye (D1): 0 before the fade
-/// starts, 1 from the reach on, linear between. CPU twin of the shader's fade.
+/// How much of the shadow has faded at `distance` meters from the eye (D1): 0 (none) before the
+/// fade starts, 1 (all) from the reach on, linear between. CPU twin of the shader's fade.
 #[cfg(test)]
 pub fn fade(distance: f32, start: f32, reach: f32) -> f32 {
     if reach <= start {
@@ -422,6 +422,21 @@ impl ShadowUniform {
         let blend = if has_next { choice.blend } else { 0.0 };
         let texel = texel + (self.texels[next][0] - texel) * blend;
         texel * self.reach[2]
+    }
+
+    /// Where a point (relative to the render origin) on a surface whose front faces
+    /// `front_normal` is looked up, reading `choice`: moved by the normal offset along the normal
+    /// it is lit by, the front's, or the reversed one on a double-sided material's back face
+    /// (`front: false`). CPU twin of `shade` (mesh.wgsl) passing `normal * facing` to the lookup.
+    pub fn lookup_point(
+        &self,
+        relative: Vec3,
+        front_normal: Vec3,
+        front: bool,
+        choice: CascadeChoice,
+    ) -> Vec3 {
+        let normal = if front { front_normal } else { -front_normal };
+        relative + normal * self.normal_offset(choice)
     }
 
     /// How much of a point's shadow has faded (0 none, 1 all), for a point and the eye both

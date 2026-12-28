@@ -192,12 +192,12 @@ pub fn comparison_sampler(device: &wgpu::Device) -> wgpu::Sampler {
 /// What the shadow passes' pipelines are built for: the bias, and whether the adapter can clamp
 /// it. Pipelines are rebuilt when it changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CasterState {
+pub struct ShadowCasterState {
     pub bias: DepthBias,
     pub clamp_supported: bool,
 }
 
-impl CasterState {
+impl ShadowCasterState {
     pub fn of(settings: &ShadowSettings, clamp_supported: bool) -> Self {
         Self {
             bias: settings.depth_bias,
@@ -226,6 +226,14 @@ impl CasterState {
     }
 }
 
+/// The shadow passes' labels (no string built every frame).
+const PASS_LABELS: [&str; MAX_CASCADES] = [
+    "shadow pass 0",
+    "shadow pass 1",
+    "shadow pass 2",
+    "shadow pass 3",
+];
+
 /// Starts the shadow pass drawing into `layer`, cleared.
 pub fn begin_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
@@ -234,7 +242,7 @@ pub fn begin_pass<'e>(
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(&format!("shadow pass {cascade}")),
+        label: Some(PASS_LABELS[cascade.min(MAX_CASCADES - 1)]),
         color_attachments: &[],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: layer,
