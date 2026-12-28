@@ -1,4 +1,5 @@
-//! Measures how long the GPU takes to run the main render pass.
+//! Measures how long the GPU takes to run the frame's passes: the shadow passes (milestone
+//! 12) and the main pass.
 //!
 //! The CPU only *records* commands and submits them; the GPU runs them later, in
 //! parallel, often a frame or two behind. So the CPU clock cannot time GPU work.
@@ -14,16 +15,28 @@
 //!
 //! Timestamps at pass level are the only kind the owner's Apple M1 Pro supports
 //! (not inside passes or encoders), so the whole main pass (scene, lines and text)
-//! is measured as one number.
+//! is measured as one number. Since milestone 12 four are written: the beginning of the first
+//! shadow pass and the end of the last one, the beginning and the end of the main pass. The
+//! frame's time runs from the first to the last; the shadows' from their first to their last.
+//! On a tile-based GPU passes may overlap, so the parts need not add up to the whole.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 pub const RING_SIZE: usize = 3;
-/// Two timestamps: the beginning and the end of the pass.
-const QUERY_COUNT: u32 = 2;
+/// Four timestamps: the shadow passes' beginning and end, the main pass's beginning and end.
+const QUERY_COUNT: u32 = 4;
+/// Where the main pass's two are.
+const MAIN_FIRST: u32 = 2;
 const RESULT_BYTES: u64 = QUERY_COUNT as u64 * size_of::<u64>() as u64;
+
+/// A frame's GPU times: the whole frame's, and the shadow passes' when there were any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuTimes {
+    pub frame: Duration,
+    pub shadows: Option<Duration>,
+}
 
 // The life of a readback slot.
 const FREE: u8 = 0;
@@ -41,6 +54,8 @@ struct Slot {
     buffer: wgpu::Buffer,
     /// Which frame's timestamps it holds (frames are numbered as they are armed).
     frame: u64,
+    /// Whether that frame had shadow passes (else only the main pass's two were written).
+    shadows: bool,
     /// Written by the `map_async` callback, which may run on another thread.
     state: Arc<AtomicU8>,
 }
@@ -56,7 +71,7 @@ pub struct GpuTimer {
     /// Frames measured so far, to number them.
     frames_armed: u64,
     /// The newest result and the number of its frame.
-    latest: Option<(u64, Duration)>,
+    latest: Option<(u64, GpuTimes)>,
 }
 
 impl GpuTimer {
@@ -86,6 +101,7 @@ impl GpuTimer {
                 mapped_at_creation: false,
             }),
             frame: 0,
+            shadows: false,
             state: Arc::new(AtomicU8::new(FREE)),
         });
         Some(Self {
@@ -99,73 +115,121 @@ impl GpuTimer {
         })
     }
 
-    /// Reads every slot whose mapping finished and returns the most recent GPU time.
+    /// Reads every slot whose mapping finished and returns the most recent GPU times.
     /// Call `device.poll` before, so finished mappings run their callbacks.
-    pub fn collect(&mut self) -> Option<Duration> {
+    pub fn collect(&mut self) -> Option<GpuTimes> {
         for slot in &self.slots {
             if slot.state.load(Ordering::Acquire) != READY {
                 continue;
             }
-            let (begin, end) = {
+            let stamps: [u64; QUERY_COUNT as usize] = {
                 let view = slot
                     .buffer
                     .get_mapped_range(..)
                     .expect("a READY timestamp slot is mapped");
-                let read = |at: usize| bytemuck::pod_read_unaligned::<u64>(&view[at..at + 8]);
-                (read(0), read(8))
+                std::array::from_fn(|i| {
+                    bytemuck::pod_read_unaligned::<u64>(&view[i * 8..i * 8 + 8])
+                })
             };
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
-            // the counter may wrap around between the two writes
-            let ticks = end.wrapping_sub(begin);
-            let duration = Duration::from_nanos((ticks as f64 * self.period).round() as u64);
+            // the counter may wrap around between two writes
+            let between = |begin: u64, end: u64| {
+                Duration::from_nanos((end.wrapping_sub(begin) as f64 * self.period).round() as u64)
+            };
+            let times = if slot.shadows {
+                GpuTimes {
+                    frame: between(stamps[0], stamps[3]),
+                    shadows: Some(between(stamps[0], stamps[1])),
+                }
+            } else {
+                GpuTimes {
+                    frame: between(stamps[2], stamps[3]),
+                    shadows: None,
+                }
+            };
             // slots can finish in any order: keep the newest frame's time
             if self.latest.is_none_or(|(frame, _)| slot.frame > frame) {
-                self.latest = Some((slot.frame, duration));
+                self.latest = Some((slot.frame, times));
             }
         }
-        self.latest.map(|(_, duration)| duration)
+        self.latest.map(|(_, times)| times)
     }
 
-    /// The GPU time of the last frame armed, once collected; `None` if that frame was not
+    /// The GPU times of the last frame armed, once collected; `None` if that frame was not
     /// measured or its result has not arrived.
-    pub fn last_frame(&self) -> Option<Duration> {
+    pub fn last_frame(&self) -> Option<GpuTimes> {
         self.latest
             .filter(|&(frame, _)| frame == self.frames_armed)
-            .map(|(_, duration)| duration)
+            .map(|(_, times)| times)
     }
 
-    /// Picks a free slot for the frame being recorded and returns the timestamp
-    /// writes for its main pass, or `None` if every slot is still busy.
-    pub fn pass_timestamps(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        let free = self
+    /// Picks a free slot for the frame being recorded, which has shadow passes or not;
+    /// `false` if every slot is still busy (the frame is not measured).
+    pub fn arm(&mut self, shadows: bool) -> bool {
+        let Some(free) = self
             .slots
             .iter()
-            .position(|slot| slot.state.load(Ordering::Acquire) == FREE)?;
+            .position(|slot| slot.state.load(Ordering::Acquire) == FREE)
+        else {
+            self.armed = None;
+            return false;
+        };
         self.frames_armed += 1;
         let slot = &mut self.slots[free];
         slot.frame = self.frames_armed;
+        slot.shadows = shadows;
         slot.state.store(RECORDED, Ordering::Release);
         self.armed = Some(free);
-        Some(wgpu::RenderPassTimestampWrites {
+        true
+    }
+
+    /// The timestamp writes of a shadow pass (milestone 12): the first writes the shadows'
+    /// beginning, the last their end; `None` when the frame is not measured or the pass is
+    /// neither.
+    pub fn shadow_pass_timestamps(
+        &self,
+        first: bool,
+        last: bool,
+    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.armed?;
+        (first || last).then_some(wgpu::RenderPassTimestampWrites {
             query_set: &self.query_set,
-            beginning_of_pass_write_index: Some(0),
-            end_of_pass_write_index: Some(1),
+            beginning_of_pass_write_index: first.then_some(0),
+            end_of_pass_write_index: last.then_some(1),
         })
     }
 
-    /// After the pass: copies the timestamps into the armed slot.
+    /// The timestamp writes of the main pass, or `None` when the frame is not measured.
+    pub fn main_pass_timestamps(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.armed?;
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(MAIN_FIRST),
+            end_of_pass_write_index: Some(MAIN_FIRST + 1),
+        })
+    }
+
+    /// After the passes: copies the timestamps written into the armed slot (the main pass's
+    /// alone when there was no shadow pass, at their place).
     pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
         let Some(armed) = self.armed else {
             return;
         };
-        encoder.resolve_query_set(&self.query_set, 0..QUERY_COUNT, &self.resolve_buffer, 0);
+        let first = if self.slots[armed].shadows {
+            0
+        } else {
+            MAIN_FIRST
+        };
+        let bytes = u64::from(QUERY_COUNT - first) * size_of::<u64>() as u64;
+        // a resolve's destination must be aligned to 256 bytes: resolved at 0, copied to place
+        encoder.resolve_query_set(&self.query_set, first..QUERY_COUNT, &self.resolve_buffer, 0);
         encoder.copy_buffer_to_buffer(
             &self.resolve_buffer,
             0,
             &self.slots[armed].buffer,
-            0,
-            RESULT_BYTES,
+            u64::from(first) * size_of::<u64>() as u64,
+            bytes,
         );
     }
 

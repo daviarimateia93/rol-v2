@@ -1453,7 +1453,7 @@ fn near_and_far_props_draw_every_tree_exactly_once() {
             pixels_per_meter: 600.0,
         };
         meshes.clear();
-        selection.select(streamer, &far_kinds, &view, false, &mut meshes, &[]);
+        selection.select(streamer, &far_kinds, &view, false, &mut meshes, &[], None);
         meshes.finish();
         let Some((drawn, _)) = streamer.prop_kind(1) else {
             let far = selection.far_frame();

@@ -53,9 +53,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let _profiler = profiler::start();
 
     match mode {
-        cli::Mode::Window => {
+        cli::Mode::Window(world) => {
             let event_loop = EventLoop::new().expect("failed to create the event loop");
-            let mut app = window::App::default();
+            let mut app = window::App::new(world);
             event_loop.run_app(&mut app).expect("the event loop failed");
             ExitCode::SUCCESS
         }

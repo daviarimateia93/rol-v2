@@ -18,7 +18,10 @@ use super::streaming::{Loader, Streamer};
 use crate::render::{FarPropInstance, Registrar};
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::far_props::{FarKind, FarKindCell, FarSelection, FarStats, FixedImpostor};
-use crate::scene::props::{HandedOver, PropCell, PropReach, PropStats, PropView, select_props};
+use crate::scene::props::{
+    HandedOver, PropCell, PropReach, PropStats, PropView, ShadowCasting,
+    select_props_and_shadow_casters,
+};
 
 /// The region's index of a cell (row by row), if the region has it.
 pub fn region_index(grid: &RegionGrid, cell: CellCoord) -> Option<usize> {
@@ -142,7 +145,8 @@ pub struct PropSelection {
 impl PropSelection {
     /// Selects the frame's props from `streamer`'s cells and `far_kinds`, pushing the near
     /// ones' copies to `meshes`; `tint` with `L`. `fixed` are copies drawn alone as their
-    /// impostor (a capture's).
+    /// impostor (a capture's). With `casting`, the shadow casters too (milestone 12).
+    #[allow(clippy::too_many_arguments)] // the selection's inputs and its two outputs
     pub fn select<L: Loader>(
         &mut self,
         streamer: &Streamer<L>,
@@ -151,6 +155,7 @@ impl PropSelection {
         tint: bool,
         meshes: &mut MeshBatchBuilder,
         fixed: &[FixedImpostor],
+        casting: Option<ShadowCasting>,
     ) -> (PropStats, FarStats) {
         let grid = streamer.grid();
         let index_of = |corner: glam::Vec2| {
@@ -164,7 +169,7 @@ impl PropSelection {
                 (drawn, PropReach { far, ..reach })
             })
         };
-        let near = select_props(
+        let near = select_props_and_shadow_casters(
             streamer.cell_props().filter_map(|cell| {
                 Some(PropCell {
                     index: index_of(cell.corner)?,
@@ -178,6 +183,7 @@ impl PropSelection {
             tint,
             meshes,
             &mut self.handed_over,
+            casting,
         );
         let cells = grid.extent.width() as usize * grid.extent.depth() as usize;
         self.near_drawn.clear();
