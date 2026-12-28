@@ -24,6 +24,14 @@
 //! timestamps) is its own; the median, the 95th percentile and the longest of each. The
 //! triangles and draws by kind (terrain, props, far props, impostors, objects, other) and the GPU memory
 //! by kind are the last frame's.
+//!
+//! **Shadows** (milestone 12): the GPU time runs from the first shadow pass to the end of the main
+//! pass, and the shadow passes' own time (from the first's beginning to the last's end) is
+//! reported apart: four pass-level timestamps, as the M1 Pro allows; on a tile-based GPU passes
+//! may overlap, so the parts need not add up to the whole. Each view is measured again without
+//! shadows (`--no-shadows`: no shadow pass at all, not only no lookup), so the comparison gives
+//! their real cost. The shadow casters' draws and triangles are their own kind, each cascade's
+//! terrain apart from its meshes, and the shadow maps' memory its own column.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -35,10 +43,12 @@ use rol_world::RegionManifest;
 
 use super::assets::cooked_root;
 use super::capture::FRAME_STEP;
-use super::cli::StressOptions;
+use super::cli::{StressOptions, WorldOptions};
 use super::cooked::{REGION, read_cell_props, read_horizon_map, read_manifest};
 use super::session::Session;
 use super::streaming::RING;
+#[cfg(test)]
+use crate::render::ShadowCounts;
 use crate::render::{DrawCounts, GpuContext, KindCounts, MemoryUsage, OffscreenTarget};
 use crate::scene::camera::{
     CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, CHASE_START_PITCH,
@@ -284,8 +294,14 @@ pub struct ViewNumbers {
     pub eye: Vec3,
     pub forward: Vec3,
     pub cpu: Timing,
-    /// `None` when the GPU cannot time passes (no `TIMESTAMP_QUERY`).
+    /// `None` when the GPU cannot time passes (no `TIMESTAMP_QUERY`). The shadow passes
+    /// included (milestone 12).
     pub gpu: Option<Timing>,
+    /// The shadow passes' own GPU time (milestone 12).
+    pub gpu_shadows: Option<Timing>,
+    /// The same view without shadows (`--no-shadows`, milestone 12): its CPU and GPU times.
+    pub cpu_without_shadows: Timing,
+    pub gpu_without_shadows: Option<Timing>,
     pub counts: DrawCounts,
     pub memory: MemoryUsage,
     /// The registered prop kinds' bytes (meshes and materials; part of the meshes' and
@@ -342,21 +358,54 @@ impl StressReport {
         let _ = writeln!(out, "\n## Frame times (ms)\n");
         let _ = writeln!(
             out,
-            "| view | cpu median | cpu p95 | cpu longest | gpu median | gpu p95 | gpu longest |"
+            "With shadows: the GPU's time runs from the first shadow pass to the end of the main \
+             pass; the shadow passes' own time is apart (passes may overlap on a tile-based GPU, \
+             so the parts need not add up to the whole).\n"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|");
-        for numbers in &self.views {
-            let gpu = numbers.gpu.map_or_else(
+        let _ = writeln!(
+            out,
+            "| view | cpu median | cpu p95 | cpu longest | gpu median | gpu p95 | gpu longest | shadow passes median | shadow passes p95 |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|");
+        let three = |timing: Option<Timing>| {
+            timing.map_or_else(
                 || ["n/a".to_owned(), "n/a".to_owned(), "n/a".to_owned()],
-                |gpu| [ms(gpu.median), ms(gpu.p95), ms(gpu.longest)],
-            );
+                |timing| [ms(timing.median), ms(timing.p95), ms(timing.longest)],
+            )
+        };
+        for numbers in &self.views {
+            let gpu = three(numbers.gpu);
+            let shadows = three(numbers.gpu_shadows);
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
                 ms(numbers.cpu.median),
                 ms(numbers.cpu.p95),
                 ms(numbers.cpu.longest),
+                gpu[0],
+                gpu[1],
+                gpu[2],
+                shadows[0],
+                shadows[1]
+            );
+        }
+        let _ = writeln!(out, "\nWithout shadows (`--no-shadows`: no shadow pass):\n");
+        let _ = writeln!(
+            out,
+            "| view | cpu median | cpu p95 | cpu longest | gpu median | gpu p95 | gpu longest |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|");
+        for numbers in &self.views {
+            let gpu = three(numbers.gpu_without_shadows);
+            let cpu = numbers.cpu_without_shadows;
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                numbers.view.name,
+                ms(cpu.median),
+                ms(cpu.p95),
+                ms(cpu.longest),
                 gpu[0],
                 gpu[1],
                 gpu[2]
@@ -383,17 +432,43 @@ impl StressReport {
                 draws(counts.total())
             );
         }
+        let _ = writeln!(
+            out,
+            "\n## Shadow casters, draws / triangles (terrain + meshes, per cascade)\n"
+        );
+        let _ = writeln!(
+            out,
+            "| view | cascade 1 | cascade 2 | cascade 3 | cascade 4 | all |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|");
+        for numbers in &self.views {
+            let counts = numbers.counts;
+            let cascade = |index: usize| {
+                let shadows = counts.shadows[index];
+                format!("{} + {}", draws(shadows.terrain), draws(shadows.meshes))
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} |",
+                numbers.view.name,
+                cascade(0),
+                cascade(1),
+                cascade(2),
+                cascade(3),
+                draws(counts.shadow_casters())
+            );
+        }
         let _ = writeln!(out, "\n## GPU memory (MiB)\n");
         let _ = writeln!(
             out,
-            "| view | textures | of which impostor atlases | terrain layers | of which BC7 | meshes | terrain cells | horizon map | far props | of which prop kinds |"
+            "| view | textures | of which impostor atlases | terrain layers | of which BC7 | meshes | terrain cells | horizon map | far props | of which prop kinds | shadow maps |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|");
         for numbers in &self.views {
             let memory = numbers.memory;
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
                 // the impostors' atlases are textures too (milestone 11)
                 mib(memory.textures + memory.impostors),
@@ -404,7 +479,8 @@ impl StressReport {
                 mib(memory.terrain_cells),
                 mib(memory.terrain_horizon),
                 mib(memory.far_props),
-                mib(numbers.prop_kinds)
+                mib(numbers.prop_kinds),
+                mib(memory.shadow_maps)
             );
         }
         let _ = writeln!(out, "\n## Views\n");
@@ -492,6 +568,7 @@ fn measure_view(
         height,
         TEXT_SCALE,
         view.start,
+        &WorldOptions::default(),
     )?;
     view.configure(&mut session.cameras);
     // every frame waits for the cells in flight, so a view is measured with its ring loaded
@@ -516,12 +593,23 @@ fn measure_view(
             },
         );
     }
-    let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
-    for _ in 0..measured {
-        let (cpu_time, gpu_time) = frame(&mut session, FRAME_STEP);
-        cpu.push(cpu_time);
-        gpu.extend(gpu_time);
-    }
+    // with shadows, then without (milestone 12): the comparison is their real cost
+    let series = |session: &mut Session, shadows: bool| {
+        session.show_shadows = shadows;
+        // a frame for the change to settle (the first frame without shadows still reads the
+        // timer armed with them)
+        frame(session, FRAME_STEP);
+        let (mut cpu, mut gpu, mut gpu_shadows) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..measured {
+            let (cpu_time, gpu_time) = frame(session, FRAME_STEP);
+            cpu.push(cpu_time);
+            gpu.extend(gpu_time.map(|times| times.frame));
+            gpu_shadows.extend(gpu_time.and_then(|times| times.shadows));
+        }
+        (cpu, gpu, gpu_shadows)
+    };
+    let (cpu_bare, gpu_bare, _) = series(&mut session, false);
+    let (cpu, gpu, gpu_shadows) = series(&mut session, true);
     let viewpoint = session.cameras.active().viewpoint();
     Ok(ViewNumbers {
         view: *view,
@@ -529,6 +617,9 @@ fn measure_view(
         forward: viewpoint.forward,
         cpu: Timing::of(&cpu).unwrap_or_default(),
         gpu: Timing::of(&gpu),
+        gpu_shadows: Timing::of(&gpu_shadows),
+        cpu_without_shadows: Timing::of(&cpu_bare).unwrap_or_default(),
+        gpu_without_shadows: Timing::of(&gpu_bare),
         counts: session.draw_counts(),
         memory: session.memory(),
         prop_kinds: session.streaming().props.bytes,
@@ -746,6 +837,30 @@ mod tests {
                 draw_calls: 1,
                 triangles: 400,
             },
+            shadows: [
+                ShadowCounts {
+                    terrain: KindCounts {
+                        draw_calls: 2,
+                        triangles: 14_336,
+                    },
+                    meshes: KindCounts {
+                        draw_calls: 3,
+                        triangles: 952,
+                    },
+                },
+                ShadowCounts::default(),
+                ShadowCounts {
+                    terrain: KindCounts {
+                        draw_calls: 12,
+                        triangles: 196_096,
+                    },
+                    meshes: KindCounts {
+                        draw_calls: 10,
+                        triangles: 57_488,
+                    },
+                },
+                ShadowCounts::default(),
+            ],
             ..DrawCounts::default()
         };
         StressReport {
@@ -772,11 +887,27 @@ mod tests {
                         p95: MS * 5,
                         longest: MS * 6,
                     }),
+                    gpu_shadows: Some(Timing {
+                        median: MS,
+                        p95: MS * 2,
+                        longest: MS * 3,
+                    }),
+                    cpu_without_shadows: Timing {
+                        median: MS / 2,
+                        p95: MS,
+                        longest: MS * 2,
+                    },
+                    gpu_without_shadows: Some(Timing {
+                        median: MS * 3,
+                        p95: MS * 4,
+                        longest: MS * 5,
+                    }),
                     counts,
                     memory: MemoryUsage {
                         textures: 1 << 20,
                         far_props: 2 << 20,
                         impostors: 1 << 20,
+                        shadow_maps: 48 << 20,
                         ..MemoryUsage::default()
                     },
                     prop_kinds: 1 << 19,
@@ -796,6 +927,9 @@ mod tests {
             forward: Vec3::X,
             cpu: Timing::default(),
             gpu: None,
+            gpu_shadows: None,
+            cpu_without_shadows: Timing::default(),
+            gpu_without_shadows: None,
             counts: DrawCounts::default(),
             memory: MemoryUsage::default(),
             prop_kinds: 0,
@@ -805,7 +939,9 @@ mod tests {
     /// `[check: stress scene tests]`: the report names the machine and the code, and holds
     /// every view's times, draws and triangles by kind, memory by kind and position. Changed
     /// by design (milestone 11): the impostors are a kind of draw of their own, and their
-    /// atlases are counted in the textures' memory.
+    /// atlases are counted in the textures' memory. Changed by design (milestone 12): the shadow
+    /// passes' time apart, the times without shadows, the shadow casters per cascade (the
+    /// terrain's and the meshes') and the shadow maps' memory.
     #[test]
     fn the_report_holds_every_field() {
         let text = report().to_markdown();
@@ -816,10 +952,13 @@ mod tests {
             "adapter: Apple M1 Pro (Metal, IntegratedGpu)",
             "resolution: 1920 x 1080",
             "120 warm-up, 300 measured",
-            "| densest spot, nearest zoom | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 | 6.00 |",
+            "| densest spot, nearest zoom | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 | 6.00 | 1.00 | 2.00 |",
+            "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a | n/a | n/a |",
+            "| densest spot, nearest zoom | 0.50 | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 |",
             "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a |",
-            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 3 / 900 | 1 / 400 | 0 / 0 | 0 / 0 | 23 / 47300 |",
-            "| densest spot, nearest zoom | 2.0 | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 | 0.5 |",
+            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 3 / 900 | 1 / 400 | 0 / 0 | 0 / 0 | 50 / 316172 |",
+            "| densest spot, nearest zoom | 2 / 14336 + 3 / 952 | 0 / 0 + 0 / 0 | 12 / 196096 + 10 / 57488 | 0 / 0 + 0 / 0 | 27 / 268872 |",
+            "| densest spot, nearest zoom | 2.0 | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 | 0.5 | 48.0 |",
             "| densest spot, nearest zoom | -640.0, 384.0 | 1.0, 2.0, 3.0 | 0.000, 0.000, -1.000 |",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in\n{text}");

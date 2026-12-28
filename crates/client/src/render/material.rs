@@ -141,6 +141,9 @@ pub struct MemoryUsage {
     pub far_props: u64,
     /// The impostors' atlases (milestone 11), every level, color and normal.
     pub impostors: u64,
+    /// The shadow maps (milestone 12): 4 bytes per texel, every cascade's layer. Not uploaded:
+    /// drawn by the GPU every frame, counted by the renderer.
+    pub shadow_maps: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each

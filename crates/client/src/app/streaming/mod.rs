@@ -1074,6 +1074,21 @@ impl<L: Loader> Streamer<L> {
         }
     }
 
+    /// The highest point of the loaded cells' ground and props (milestone 12: how far the
+    /// shadow cascades stretch toward the sun, D4 (i)), or `None` with no cell loaded.
+    pub fn highest_loaded(&self) -> Option<f32> {
+        self.cells
+            .values()
+            .filter_map(|state| match state {
+                CellState::Loaded { bounds, props, .. } => {
+                    let ground = bounds.whole().1;
+                    Some(props.bounds.map_or(ground, |(_, high)| high.y.max(ground)))
+                }
+                _ => None,
+            })
+            .reduce(f32::max)
+    }
+
     /// The loaded cells' props (milestone 9), in coordinate order: what the props' selection
     /// reads.
     pub fn cell_props(&self) -> impl Iterator<Item = &CellProps> + '_ {

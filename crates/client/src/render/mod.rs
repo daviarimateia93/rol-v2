@@ -12,6 +12,7 @@ mod context;
 #[cfg(test)]
 mod coverage;
 pub mod far_props;
+mod gpu_shadow;
 mod gpu_sky;
 mod gpu_terrain;
 mod gpu_texture;
@@ -23,6 +24,7 @@ mod material;
 mod mesh;
 mod readback;
 mod renderer;
+pub mod shadow;
 pub mod sky;
 mod stream_buffer;
 pub mod terrain;
@@ -32,6 +34,7 @@ mod viewpoint;
 
 pub use context::{GpuContext, WindowSurface};
 pub use far_props::{FarCopy, FarDraw, FarFrame, FarPropInstance, FarRecordsId, FarWrite};
+pub use gpu_timer::GpuTimes;
 pub use image::Image;
 pub use impostor::{ImpostorData, ImpostorDraw, ImpostorId};
 pub use lines::LineVertex;
@@ -43,8 +46,11 @@ pub use material::Registry;
 pub use readback::OffscreenTarget;
 pub use renderer::{
     DrawCounts, DrawKind, KindCounts, Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement,
-    RenderFrame, Renderer, TerrainFrame, TextureFiltering,
+    RenderFrame, Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TextureFiltering,
 };
+// the shadow passes' counts by cascade, for the stress report's tests (milestone 12)
+#[cfg(test)]
+pub use renderer::ShadowCounts;
 pub use sky::{Fog, Sky};
 pub use terrain::{
     TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainNodeInstance,

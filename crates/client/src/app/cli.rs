@@ -1,6 +1,8 @@
 //! Command-line options.
 //!
-//! Without options the client opens its window. The verification mode renders a
+//! Without options the client opens its window; the options of the world it shows (milestone
+//! 12: the sun's elevation, the shadows' reach) work in the window and in captures. The
+//! verification mode renders a
 //! fixed number of frames without a window, writes the last one to a BMP file and
 //! exits: how an agent (or a test) sees a frame without a screen or a mouse.
 
@@ -13,9 +15,10 @@ use glam::Vec2;
 use crate::scene::ViewMode;
 
 pub const USAGE: &str = "\
-usage: rol-client                                  open the window
+usage: rol-client [world options]                  open the window
        rol-client --frames <N> --capture <file.bmp> [--character | --far | --overview]
                   [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint] [--no-props]
+                  [--no-shadows] [--cascade-tint] [world options]
                                                    render N frames offscreen (1/60 s each),
                                                    write the last one as BMP and exit;
                                                    without a view option, the main scene;
@@ -27,7 +30,16 @@ usage: rol-client                                  open the window
                                                    --no-mipmaps turns mipmaps off,
                                                    --lod-tint tints the terrain and the props
                                                    by level of detail (L in the window),
-                                                   --no-props leaves the props out
+                                                   --no-props leaves the props out,
+                                                   --no-shadows turns the shadows off,
+                                                   --cascade-tint tints the receivers by
+                                                   shadow cascade (K in the window)
+       world options: --sun-elevation <degrees>    the sun's height above the horizon
+                                                   (above 0, at most 90; today's direction)
+                      --shadow-reach <meters>      how far shadows reach (at most the
+                                                   smallest impostor distance)
+                      --impostor-distance <meters> where trees become impostors (at most
+                                                   their draw distance)
        rol-client --stress <report.md> [--commit <text>]
                                                    the world stress scene: renders its views
                                                    offscreen, measures each frame and writes
@@ -37,7 +49,7 @@ usage: rol-client                                  open the window
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
-    Window,
+    Window(WorldOptions),
     Capture(CaptureOptions),
     /// The world stress scene (milestone 10, D11).
     Stress(StressOptions),
@@ -49,6 +61,20 @@ pub struct StressOptions {
     pub path: PathBuf,
     /// The code measured, named in the report (`cargo xtask stress` passes the commit).
     pub commit: String,
+}
+
+/// The options of the world shown, in the window and in captures (milestone 12).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WorldOptions {
+    /// `--sun-elevation <degrees>` (D8): the sun's height above the horizon, its horizontal
+    /// direction kept.
+    pub sun_elevation: Option<f32>,
+    /// `--shadow-reach <meters>` (D1): how far shadows reach, at most the smallest impostor
+    /// distance.
+    pub shadow_reach: Option<f32>,
+    /// `--impostor-distance <meters>` (the owner's addition to D1): the impostor distance of
+    /// every prop kind that has one, instead of the region's manifest's.
+    pub impostor_distance: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +90,11 @@ pub struct CaptureOptions {
     pub lod_tint: bool,
     /// `false` with `--no-props`: the props left out (milestone 9), for the bare terrain.
     pub props: bool,
+    /// `false` with `--no-shadows`: no shadows, and no shadow pass (milestone 12).
+    pub shadows: bool,
+    /// `true` with `--cascade-tint`: the receivers tinted by cascade (milestone 12, `K`).
+    pub cascade_tint: bool,
+    pub world: WorldOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +112,8 @@ pub enum CliError {
     Incomplete,
     /// `--stress` takes no option but `--commit`, which needs it.
     StressOptions,
+    /// An option's value is not a number in its range: the option and the value given.
+    OutOfRange(&'static str, String),
 }
 
 impl fmt::Display for CliError {
@@ -106,8 +139,17 @@ impl fmt::Display for CliError {
             }
             Self::Incomplete => write!(
                 f,
-                "--character, --far, --overview, --walk-to, --no-mipmaps, --lod-tint and \
-                 --no-props need --frames and --capture, which go together"
+                "--character, --far, --overview, --walk-to, --no-mipmaps, --lod-tint, \
+                 --no-props, --no-shadows and --cascade-tint need --frames and --capture, which \
+                 go together"
+            ),
+            Self::OutOfRange(option, value) => write!(
+                f,
+                "{option} needs {}, got {value:?}",
+                match *option {
+                    "--sun-elevation" => "degrees above 0 and at most 90",
+                    _ => "a positive number of meters",
+                }
             ),
             Self::StressOptions => write!(
                 f,
@@ -124,6 +166,22 @@ fn parse_point(text: &str) -> Option<Vec2> {
     point.is_finite().then_some(point)
 }
 
+/// The value after `option`: a finite number in `range` (excluding its start), or an error
+/// naming the option.
+fn parse_number(
+    option: &'static str,
+    value: Option<OsString>,
+    low: f32,
+    high: f32,
+) -> Result<f32, CliError> {
+    let value = value.ok_or(CliError::MissingValue(option))?;
+    value
+        .to_str()
+        .and_then(|text| text.trim().parse::<f32>().ok())
+        .filter(|number| number.is_finite() && *number > low && *number <= high)
+        .ok_or_else(|| CliError::OutOfRange(option, value.to_string_lossy().into_owned()))
+}
+
 /// Parses the arguments after the program name. They are `OsString`s, not
 /// `String`s: a file name does not have to be valid UTF-8 (any bytes on Linux,
 /// unpaired UTF-16 on Windows), and `std::env::args` would panic on one.
@@ -136,6 +194,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut no_mipmaps = false;
     let mut lod_tint = false;
     let mut no_props = false;
+    let mut no_shadows = false;
+    let mut cascade_tint = false;
+    let mut world = WorldOptions::default();
     let mut stress = None;
     let mut commit = None;
     let mut args = args.into_iter();
@@ -203,6 +264,36 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                 }
                 no_props = true;
             }
+            "--no-shadows" => {
+                if no_shadows {
+                    return Err(CliError::Repeated("--no-shadows"));
+                }
+                no_shadows = true;
+            }
+            "--cascade-tint" => {
+                if cascade_tint {
+                    return Err(CliError::Repeated("--cascade-tint"));
+                }
+                cascade_tint = true;
+            }
+            "--sun-elevation" => {
+                let degrees = parse_number("--sun-elevation", args.next(), 0.0, 90.0)?;
+                if world.sun_elevation.replace(degrees).is_some() {
+                    return Err(CliError::Repeated("--sun-elevation"));
+                }
+            }
+            "--shadow-reach" => {
+                let meters = parse_number("--shadow-reach", args.next(), 0.0, f32::MAX)?;
+                if world.shadow_reach.replace(meters).is_some() {
+                    return Err(CliError::Repeated("--shadow-reach"));
+                }
+            }
+            "--impostor-distance" => {
+                let meters = parse_number("--impostor-distance", args.next(), 0.0, f32::MAX)?;
+                if world.impostor_distance.replace(meters).is_some() {
+                    return Err(CliError::Repeated("--impostor-distance"));
+                }
+            }
             "--stress" => {
                 let value = PathBuf::from(args.next().ok_or(CliError::MissingValue("--stress"))?);
                 if stress.replace(value).is_some() {
@@ -227,15 +318,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
         || walk_to.is_some()
         || no_mipmaps
         || lod_tint
-        || no_props;
+        || no_props
+        || no_shadows
+        || cascade_tint;
+    let world_options = world != WorldOptions::default();
     match (stress, capture_options) {
-        (Some(path), false) => {
+        (Some(path), false) if !world_options => {
             return Ok(Mode::Stress(StressOptions {
                 path,
                 commit: commit.unwrap_or_else(|| "unknown".to_owned()),
             }));
         }
-        (Some(_), true) => return Err(CliError::StressOptions),
+        (Some(_), _) => return Err(CliError::StressOptions),
         (None, _) if commit.is_some() => return Err(CliError::StressOptions),
         (None, _) => {}
     }
@@ -244,11 +338,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     }
     let view = views.first().map_or(ViewMode::Main, |&(_, view)| view);
     match (frames, path) {
-        (None, None)
-            if views.is_empty() && walk_to.is_none() && !no_mipmaps && !lod_tint && !no_props =>
-        {
-            Ok(Mode::Window)
-        }
+        (None, None) if !capture_options => Ok(Mode::Window(world)),
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
             frames,
             path,
@@ -257,6 +347,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
             walk_to,
             lod_tint,
             props: !no_props,
+            shadows: !no_shadows,
+            cascade_tint,
+            world,
         })),
         _ => Err(CliError::Incomplete),
     }
@@ -306,7 +399,88 @@ mod tests {
 
     #[test]
     fn no_options_open_the_window() {
-        assert_eq!(parse_str(""), Ok(Mode::Window));
+        assert_eq!(parse_str(""), Ok(Mode::Window(WorldOptions::default())));
+    }
+
+    /// `[check: command line tests]` (milestone 12): the world's options are taken in the window
+    /// and in captures, each value checked, a bad or repeated one refused naming the option.
+    #[test]
+    fn world_options_work_in_the_window_and_in_captures() {
+        let world = WorldOptions {
+            sun_elevation: Some(35.0),
+            shadow_reach: Some(150.0),
+            impostor_distance: Some(170.0),
+        };
+        assert_eq!(
+            parse_str("--sun-elevation 35 --shadow-reach 150 --impostor-distance 170"),
+            Ok(Mode::Window(world))
+        );
+        let Ok(Mode::Capture(options)) = parse_str(
+            "--frames 1 --capture a.bmp --impostor-distance 170 --shadow-reach 150 \
+             --sun-elevation 35",
+        ) else {
+            panic!("expected a capture");
+        };
+        assert_eq!(options.world, world);
+        assert!(options.shadows && !options.cascade_tint);
+        for (args, option, value) in [
+            ("--sun-elevation 0", "--sun-elevation", "0"),
+            ("--sun-elevation 90.5", "--sun-elevation", "90.5"),
+            ("--sun-elevation -10", "--sun-elevation", "-10"),
+            ("--sun-elevation high", "--sun-elevation", "high"),
+            ("--shadow-reach 0", "--shadow-reach", "0"),
+            ("--shadow-reach -5", "--shadow-reach", "-5"),
+            ("--shadow-reach inf", "--shadow-reach", "inf"),
+            ("--shadow-reach NaN", "--shadow-reach", "NaN"),
+            ("--impostor-distance 0", "--impostor-distance", "0"),
+            ("--impostor-distance -1", "--impostor-distance", "-1"),
+        ] {
+            assert_eq!(
+                parse_str(args),
+                Err(CliError::OutOfRange(option, value.into())),
+                "{args}"
+            );
+        }
+        assert!(
+            CliError::OutOfRange("--sun-elevation", "0".into())
+                .to_string()
+                .contains("at most 90")
+        );
+        assert_eq!(parse_str("--sun-elevation 90"), {
+            Ok(Mode::Window(WorldOptions {
+                sun_elevation: Some(90.0),
+                ..WorldOptions::default()
+            }))
+        });
+        for option in ["--sun-elevation", "--shadow-reach", "--impostor-distance"] {
+            assert_eq!(
+                parse_str(&format!("{option} 30 {option} 40")),
+                Err(CliError::Repeated(option))
+            );
+            assert_eq!(parse_str(option), Err(CliError::MissingValue(option)));
+        }
+        assert_eq!(
+            parse_str("--stress s.md --sun-elevation 30"),
+            Err(CliError::StressOptions)
+        );
+    }
+
+    /// Milestone 12: `--no-shadows` and `--cascade-tint` go with captures, as `K` in the window.
+    #[test]
+    fn shadow_options_go_with_captures() {
+        let Ok(Mode::Capture(options)) =
+            parse_str("--frames 1 --no-shadows --cascade-tint --capture a.bmp")
+        else {
+            panic!("expected a capture");
+        };
+        assert!(!options.shadows && options.cascade_tint);
+        for option in ["--no-shadows", "--cascade-tint"] {
+            assert_eq!(parse_str(option), Err(CliError::Incomplete));
+            assert_eq!(
+                parse_str(&format!("--frames 1 {option} {option} --capture a.bmp")),
+                Err(CliError::Repeated(option))
+            );
+        }
     }
 
     #[test]
@@ -319,6 +493,9 @@ mod tests {
             walk_to: None,
             lod_tint: false,
             props: true,
+            shadows: true,
+            cascade_tint: false,
+            world: WorldOptions::default(),
         });
         assert_eq!(
             parse_str("--frames 120 --capture out.bmp"),

@@ -234,8 +234,8 @@ Rules that go with the layers:
   (tags `[check: ...]`, `[accept: acceptance_...]`, `[owner]`; see `docs/milestones/README.md`). A feature is
   delivered when a machine says so: a criterion with no test and no `[owner]` tag is incomplete.
 - GPU acceptance tests check pixels at positions computed from known world points, with a color tolerance, so
-  they do not depend on exact images. Golden images (whole-image comparison) only in stable milestones
-  (terrain, shadows).
+  they do not depend on exact images. Golden images (whole-image comparison) only once the look settles, after
+  the art style and HDR (milestones 16 and 17), on a synthetic scene (milestone 12, D6 (b)).
 - Never disable, ignore or weaken a test to make the check pass; if the test is wrong, fix it and explain why.
   A test whose expected behavior changes **by design** (the milestone spec says so, for example reversed-Z
   inverting the depth range) is rewritten to the new behavior, with the reason in the commit message.

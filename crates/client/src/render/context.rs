@@ -19,6 +19,9 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     /// Which GPU and backend: the stress scene's report names it (milestone 10).
     pub adapter: wgpu::AdapterInfo,
+    /// What the adapter can do beyond WebGPU's baseline (milestone 12: whether the shadow
+    /// casters' depth bias may be clamped, `DEPTH_BIAS_CLAMP`).
+    pub downlevel: wgpu::DownlevelFlags,
 }
 
 impl GpuContext {
@@ -45,6 +48,7 @@ impl GpuContext {
             device,
             queue,
             adapter: info,
+            downlevel: adapter.get_downlevel_capabilities().flags,
         })
     }
 

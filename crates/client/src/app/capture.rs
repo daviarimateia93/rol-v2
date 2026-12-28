@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec2};
 
-use super::cli::CaptureOptions;
+use super::cli::{CaptureOptions, WorldOptions};
 use super::session::Session;
 use super::streaming::StreamingReport;
-use crate::render::{Fog, GpuContext, Image, OffscreenTarget, Sky};
+use crate::render::shadow::{ShadowSettings, ShadowUniform};
+use crate::render::{DrawCounts, Fog, GpuContext, Image, OffscreenTarget, Sky};
 use crate::scene::{ChaseCamera, OrbitCamera, Scene, ViewMode};
 
 /// The time of a frame in the verification mode: 1/60 s, which is not a whole number of
@@ -44,6 +45,10 @@ pub struct Capture {
     pub text_scale: u32,
     /// The cells loaded and loading at the last frame.
     pub streaming: StreamingReport,
+    /// What the last frame's shadow lookup read (milestone 12), from the render origin.
+    pub shadows: ShadowUniform,
+    /// What the last frame drew, by kind (milestone 12: the shadow passes' too).
+    pub counts: DrawCounts,
 }
 
 /// What a capture shows.
@@ -83,6 +88,15 @@ pub struct Setup {
     /// Where the leaf card stands instead of its place in the scene (milestone 11): the
     /// foliage tests look at it alone, near and far.
     pub leaf_card: Option<Mat4>,
+    /// `false` turns the shadows off and records no shadow pass (`--no-shadows`, milestone 12).
+    pub shadows: bool,
+    /// `true` tints the receivers by cascade (`--cascade-tint`, `K`, milestone 12).
+    pub cascade_tint: bool,
+    /// The world's options (milestone 12: the sun's elevation, the shadows' reach).
+    pub world: WorldOptions,
+    /// The shadows' settings instead of the scene's (milestone 12): the tests put a transition
+    /// between two cascades near the camera, or turn the stable fit off.
+    pub shadow_settings: Option<ShadowSettings>,
 }
 
 /// A prop of kind `kind` drawn at `model`, at level `level`, covering `fade` of each pixel
@@ -126,6 +140,10 @@ pub fn render_frames(
             camera: None,
             far_distance: None,
             leaf_card: None,
+            shadows: true,
+            cascade_tint: false,
+            world: WorldOptions::default(),
+            shadow_settings: None,
         },
     )
 }
@@ -145,12 +163,15 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         height,
         CAPTURE_TEXT_SCALE,
         setup.start.unwrap_or(crate::scene::character::SPAWN),
+        &setup.world,
     )?;
     session.cameras.view = setup.view;
     session.mipmaps = setup.mipmaps;
     session.show_lod = setup.lod_tint;
     session.show_props = setup.props;
     session.props.far_reach = setup.far_distance;
+    session.show_shadows = setup.shadows;
+    session.show_cascades = setup.cascade_tint;
     session.make_reproducible();
     if let Some(goal) = setup.walk_to {
         session.scene.character.walk_to(goal);
@@ -182,6 +203,9 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     }
     if let Some(fog) = setup.fog {
         session.scene.fog = fog;
+    }
+    if let Some(settings) = setup.shadow_settings {
+        session.scene.shadows = settings;
     }
     if let Some(model) = setup.leaf_card {
         session.scene.leaf_card.model = model;
@@ -219,6 +243,8 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         text_bounds: session.text_bounds(),
         text_scale: CAPTURE_TEXT_SCALE,
         streaming: session.streaming(),
+        shadows: session.shadow_uniform(),
+        counts: session.draw_counts(),
     })
 }
 
@@ -247,6 +273,10 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        shadows: options.shadows,
+        cascade_tint: options.cascade_tint,
+        world: options.world,
+        shadow_settings: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

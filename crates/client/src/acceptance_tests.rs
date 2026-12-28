@@ -37,6 +37,7 @@ use rol_world::{CellCoord, CellLookup, LoadedCells};
 
 use crate::app::assets::cooked_root;
 use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Setup, render, render_frames};
+use crate::app::cli::WorldOptions;
 use crate::app::cooked::tests::{cooked_cell, cooked_test_region};
 use crate::app::cooked::{REGION, read_horizon_map};
 use crate::app::session::TEXT_COLOR;
@@ -53,6 +54,8 @@ use crate::scene::{
 };
 use rol_assets::region::{GRASS_LAYER, ROCK_LAYER};
 use rol_assets::textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
+
+mod shadows;
 
 /// One second in, at the fixed step of 1/60 s.
 const FRAMES: u32 = 61;
@@ -88,6 +91,10 @@ fn plain(view: ViewMode) -> Setup {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        shadows: true,
+        cascade_tint: false,
+        world: WorldOptions::default(),
+        shadow_settings: None,
     }
 }
 
@@ -1200,6 +1207,10 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        shadows: true,
+        cascade_tint: false,
+        world: WorldOptions::default(),
+        shadow_settings: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -2406,7 +2417,10 @@ fn material_colors(material: &rol_cooked::CookedMaterial) -> (Vec3, Vec3, Vec3) 
 /// mode renders each of its views (a few frames here, at the stress scene's resolution) and
 /// reports, for every view, the CPU frame time, the GPU frame time where the GPU can time
 /// passes, the triangles and draws by kind (terrain everywhere, props at the densest spot)
-/// and the memory by kind; the report names the machine and the code.
+/// and the memory by kind; the report names the machine and the code. Changed by design
+/// (milestone 12, scope item 6): the GPU time includes the shadow passes, whose own time is
+/// apart; every view is measured without shadows too; the shadow casters (each cascade's terrain
+/// and meshes) are a kind of their own, and the shadow maps' memory a column.
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_stress_scene_reports_its_numbers() {
@@ -2437,6 +2451,20 @@ fn acceptance_stress_scene_reports_its_numbers() {
             numbers.cpu
         );
         assert_eq!(numbers.gpu.is_some(), timestamps, "{name}: gpu time");
+        assert_eq!(
+            numbers.gpu_shadows.is_some(),
+            timestamps,
+            "{name}: shadow time"
+        );
+        assert_eq!(numbers.gpu_without_shadows.is_some(), timestamps, "{name}");
+        assert!(numbers.cpu_without_shadows.median > std::time::Duration::ZERO);
+        assert!(
+            numbers.counts.shadow_casters().triangles > 0
+                && numbers.counts.shadows[2].terrain.triangles > 0,
+            "{name}: no shadow casters: {:?}",
+            numbers.counts.shadows
+        );
+        assert_eq!(numbers.memory.shadow_maps, 3 * 2048 * 2048 * 4, "{name}");
         assert!(numbers.counts.terrain.triangles > 0, "{name}: no terrain");
         assert!(numbers.counts.other.draw_calls > 0, "{name}: no sky");
         assert!(
@@ -2465,13 +2493,15 @@ fn acceptance_stress_scene_reports_its_numbers() {
         "resolution: 1920 x 1080",
         "## Frame times (ms)",
         "## Draws / triangles",
+        "## Shadow casters",
+        "Without shadows",
         "## GPU memory (MiB)",
         "## Views",
     ] {
         assert!(text.contains(heading), "missing {heading:?} in\n{text}");
     }
     for numbers in &report.views {
-        assert_eq!(text.matches(numbers.view.name).count(), 4, "{text}");
+        assert_eq!(text.matches(numbers.view.name).count(), 6, "{text}");
     }
 }
 
@@ -2949,10 +2979,14 @@ fn compare_fade(
 fn acceptance_far_props_fade_at_their_end() {
     use crate::app::capture::FixedProp;
 
-    // the near path: a bush drawn alone
+    // the near path: a bush drawn alone. Changed by design (milestone 12, scope item 7):
+    // without shadows, the subject being the fade: a fading bush casts fully until its end
+    // (D5 (1)), so its shadow on the ground behind it would be in the half faded capture and
+    // not in the bare one
     let setup = |prop| Setup {
         pitch: Some(0.0),
         props: false,
+        shadows: false,
         prop,
         ..plain(ViewMode::Character)
     };
@@ -3379,6 +3413,9 @@ const IMPOSTOR_TREE_AT: Vec3 = Vec3::new(12.0, 0.0, -10.0);
 /// A capture of the tree alone at [`IMPOSTOR_TREE_AT`], seen from `distance` meters at `pitch`
 /// (radians), the region's props left out: as its mesh (`impostor: None`), or a cross-fade at
 /// an amount (`Some(0.0)`: the impostor alone); `tree: false` for the background alone.
+/// Changed by design (milestone 12, scope item 7): without shadows, the subject being the bake:
+/// at 50 m the mesh's crown shadows itself and its shadow falls behind it, while the impostor
+/// neither casts nor receives (D1 (b)).
 fn impostor_capture(distance: f32, pitch: f32, tree: bool, impostor: Option<f32>) -> Capture {
     use crate::app::capture::FixedProp;
     use crate::scene::OrbitCamera;
@@ -3387,6 +3424,7 @@ fn impostor_capture(distance: f32, pitch: f32, tree: bool, impostor: Option<f32>
     let away = Vec2::new(IMPOSTOR_TREE_AT.x, IMPOSTOR_TREE_AT.z).normalize();
     capture_setup(Setup {
         props: false,
+        shadows: false,
         camera: Some(OrbitCamera {
             target,
             yaw: away.x.atan2(away.y),
