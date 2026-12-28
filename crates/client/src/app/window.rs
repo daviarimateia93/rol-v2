@@ -19,6 +19,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+use super::cli::WorldOptions;
 use super::click::ClickOrDrag;
 use super::session::Session;
 use crate::render::{GpuContext, WindowSurface};
@@ -32,6 +33,14 @@ const TEXT_SCALE_PER_SCALE_FACTOR: f64 = 1.5;
 #[derive(Default)]
 pub struct App {
     state: Option<Running>,
+    /// The world's options from the command line (milestone 12).
+    world: WorldOptions,
+}
+
+impl App {
+    pub fn new(world: WorldOptions) -> Self {
+        Self { state: None, world }
+    }
 }
 
 /// Everything that exists once the window is open.
@@ -52,15 +61,20 @@ fn text_scale(scale_factor: f64) -> u32 {
 }
 
 impl Running {
-    fn new(surface: WindowSurface, context: GpuContext) -> Result<Self, String> {
+    fn new(
+        surface: WindowSurface,
+        context: GpuContext,
+        world: &WorldOptions,
+    ) -> Result<Self, String> {
         let (width, height) = surface.size();
-        let session = Session::new(
+        let mut session = Session::new(
             &context,
             surface.color_format(),
             width,
             height,
             text_scale(surface.scale_factor()),
         )?;
+        session.apply_world_options(world);
         let scale_factor = surface.scale_factor();
         Ok(Self {
             surface,
@@ -132,6 +146,14 @@ impl Running {
                 self.session.show_cells = !self.session.show_cells;
                 log::info!("cells outlined: {}", self.session.show_cells);
             }
+            // debug: the receivers tinted by the shadow cascade they read (milestone 12)
+            KeyCode::KeyK => {
+                self.session.show_cascades = !self.session.show_cascades;
+                log::info!(
+                    "receivers tinted by shadow cascade: {}",
+                    self.session.show_cascades
+                );
+            }
             _ => {}
         }
     }
@@ -199,7 +221,7 @@ impl ApplicationHandler for App {
 
         let (surface, context) = WindowSurface::new(event_loop, window);
         surface.request_redraw();
-        match Running::new(surface, context) {
+        match Running::new(surface, context, &self.world) {
             Ok(running) => self.state = Some(running),
             Err(error) => {
                 log::error!("{error}");

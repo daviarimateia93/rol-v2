@@ -27,6 +27,10 @@
 //! extract selects the terrain's nodes (`scene::lod`, milestone 8): the loaded cells near
 //! the character, the horizon map beyond them, each at its level of detail.
 //!
+//! **Shadows** (milestone 12): every frame the extract fits the sun's cascades to the view
+//! (`render::shadow`), selects each cascade's terrain with the main view's LOD center and
+//! gathers what casts into each; the renderer draws them in shadow passes before the main pass.
+//!
 //! **Mouse picking**: every frame the ray from the eye through the cursor's pixel
 //! (`Viewpoint::ray_through_pixel`, the inverse of the projection) is cast against the
 //! ground (`rol_world`'s raycast); the hit is marked with debug lines and shown in the
@@ -39,6 +43,7 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
+use super::cli::WorldOptions;
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
 use super::props::CookedFiles;
@@ -49,17 +54,24 @@ use crate::debug::stats::{
     CellStats, FarOverlay, FrameReport, FrameTimes, PropOverlay, write_overlay,
 };
 use crate::debug::{DebugLines, DebugText};
+use crate::render::shadow::{Cascade, MAX_CASCADES, ShadowView, fit_cascades, sun_at_elevation};
 use crate::render::{
     DrawCounts, FarPropInstance, GpuContext, MemoryUsage, MeshId, Registrar, RenderFrame, Renderer,
-    TerrainFrame, TerrainHorizonId, TextureFiltering,
+    ShadowCasters, ShadowFrame, TerrainFrame, TerrainHorizonId, TextureFiltering,
 };
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::SPAWN;
 use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{PropKindDrawn, PropStats, PropView, pixels_per_meter};
+use crate::scene::shadows::{shadow_reach, smallest};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
-use crate::scene::{Cameras, Character, Scene, TerrainDescription};
+use crate::scene::{Cameras, Character, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription};
+
+/// How far above the highest ground a caster may reach, in meters (D4 (i)): the tallest prop
+/// kind's top at its largest scale, and more. Milestone 12, build step 1: a margin; step 2 takes
+/// it from the kinds' bounds.
+const TALLEST_CASTER: f32 = 30.0;
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -100,6 +112,22 @@ pub struct Session {
     pub show_lod: bool,
     /// Whether the region's props are drawn (`--no-props` in captures: the bare terrain).
     pub show_props: bool,
+    /// Whether the sun casts shadows (`--no-shadows` in captures: none, and no shadow pass).
+    pub show_shadows: bool,
+    /// Debug setting (`K` in the window): tint the receivers by the shadow cascade they read.
+    pub show_cascades: bool,
+    /// The frame's shadow cascades and each one's terrain selection (milestone 12), in memory
+    /// kept between frames.
+    cascades: Vec<Cascade>,
+    shadow_lods: Vec<TerrainLod>,
+    /// The region's highest ground (the horizon map's), for the cascades' stretch toward the sun.
+    highest_ground: f32,
+    /// The smallest impostor distance of a prop kind with an impostor, and its name (D1).
+    impostor_reach: Option<(f32, String)>,
+    /// A shadow reach asked for on the command line (`--shadow-reach`).
+    reach_asked: Option<f32>,
+    /// The last reach warning logged, so it is logged once.
+    reach_warned: Option<String>,
     /// Streams the region's cells around the character.
     streamer: Streamer<ThreadedLoader>,
     /// The horizon map, registered, and its min/max pyramid (milestone 8).
@@ -176,6 +204,9 @@ impl Session {
             width,
             height,
             TEXTURE_FILTERING,
+            context
+                .downlevel
+                .contains(wgpu::DownlevelFlags::DEPTH_BIAS_CLAMP),
         );
         let mut scene = Scene::default();
         // the textures are read cooked (milestone 10)
@@ -230,6 +261,14 @@ impl Session {
             layers.first().levels.len()
         );
         let prop_kinds = manifest.prop_kinds.clone();
+        // the reach of the shadows follows the impostors (milestone 12, D1)
+        let impostor_reach = prop_kinds
+            .iter()
+            .filter_map(|kind| {
+                kind.impostor_distance
+                    .map(|distance| (distance, kind.name.clone()))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
         log::info!(
             "props: {} kind(s): {}",
             prop_kinds.len(),
@@ -281,6 +320,16 @@ impl Session {
             show_cells: false,
             show_lod: false,
             show_props: true,
+            show_shadows: true,
+            show_cascades: false,
+            cascades: Vec::with_capacity(MAX_CASCADES),
+            shadow_lods: (0..MAX_CASCADES)
+                .map(|_| TerrainLod::new(LodSettings::default()))
+                .collect(),
+            highest_ground: high,
+            impostor_reach,
+            reach_asked: None,
+            reach_warned: None,
             streamer,
             horizon: horizon_id,
             horizon_pyramid,
@@ -386,6 +435,33 @@ impl Session {
         Ok(())
     }
 
+    /// Applies the world's options from the command line (milestone 12): the sun's elevation,
+    /// its horizontal direction kept (D8), and the shadows' reach (D1).
+    pub fn apply_world_options(&mut self, world: &WorldOptions) {
+        if let Some(degrees) = world.sun_elevation {
+            let lighting = &mut self.scene.lighting;
+            lighting.direction_to_sun = sun_at_elevation(lighting.direction_to_sun, degrees);
+            log::info!("the sun at {degrees}° above the horizon");
+        }
+        self.reach_asked = world.shadow_reach;
+    }
+
+    /// Where the shadows end (D1): the impostor distance, or less if asked for; a reach asked
+    /// beyond it is clamped and logged once.
+    fn shadow_reach(&mut self) -> f32 {
+        let asked = smallest(self.scene.shadows.reach, self.reach_asked);
+        let impostor = self
+            .impostor_reach
+            .as_ref()
+            .map(|(distance, name)| (*distance, name.as_str()));
+        let reach = shadow_reach(asked, impostor, SHADOW_REACH_WITHOUT_IMPOSTORS);
+        if reach.clamped.is_some() && reach.clamped != self.reach_warned {
+            log::warn!("{}", reach.clamped.as_deref().unwrap_or_default());
+            self.reach_warned = reach.clamped;
+        }
+        reach.meters
+    }
+
     /// Tells the character to walk to a point on the ground, from the next tick.
     pub fn walk_to(&mut self, goal: Vec3) {
         self.scene.character.walk_to(Vec2::new(goal.x, goal.z));
@@ -455,6 +531,9 @@ impl Session {
 
         // extract (the terrain's part): the nodes drawn and how finely, around the LOD center,
         // which is the streaming's (the character, D5 (b)), within the view
+        // where the shadows end (milestone 12, D1)
+        let reach = self.shadow_reach();
+        let fade_start = reach * (1.0 - self.scene.shadows.fade_share);
         let frustum = Frustum::of_view(&viewpoint, self.image_size.x / self.image_size.y);
         let streamer = &self.streamer;
         let sources = LodSources {
@@ -464,6 +543,24 @@ impl Session {
             cell: |cell| streamer.cell(cell),
         };
         self.lod.select(&sources, &frustum, position);
+
+        // extract (the shadows' part, milestone 12): the cascades fitted to the view, and each
+        // one's terrain selected with its box and the main view's LOD center
+        self.cascades.clear();
+        if self.show_shadows {
+            let view = ShadowView {
+                viewpoint,
+                aspect_ratio: self.image_size.x / self.image_size.y,
+                direction_to_sun: self.scene.lighting.direction_to_sun.normalize(),
+                reach,
+                highest_caster: self.highest_ground + TALLEST_CASTER,
+            };
+            fit_cascades(&view, &self.scene.shadows, &mut self.cascades);
+        }
+        let origin = viewpoint.render_origin();
+        for (cascade, lod) in self.cascades.iter().zip(&mut self.shadow_lods) {
+            lod.select(&sources, &Frustum::of_cascade(cascade, origin), position);
+        }
 
         // the statistics shown are the latest known: CPU and draw counts from the
         // previous frame, GPU time from a frame or two before (it arrives later)
@@ -609,6 +706,19 @@ impl Session {
             (PropStats::default(), FarStats::default())
         };
         self.meshes.finish();
+        // milestone 12, build step 1: every copy the main view draws casts into every cascade
+        let mut casters = [ShadowCasters::default(); MAX_CASCADES];
+        for (casters, lod) in casters
+            .iter_mut()
+            .zip(&self.shadow_lods)
+            .take(self.cascades.len())
+        {
+            *casters = ShadowCasters {
+                terrain_batches: lod.batches(),
+                terrain_nodes: lod.nodes(),
+                meshes: self.meshes.batch(),
+            };
+        }
         self.renderer.prepare(
             device,
             queue,
@@ -625,6 +735,14 @@ impl Session {
                 },
                 meshes: self.meshes.batch(),
                 far: self.props.far_frame(),
+                shadows: ShadowFrame {
+                    settings: &self.scene.shadows,
+                    cascades: &self.cascades,
+                    casters,
+                    fade_start,
+                    reach,
+                    tint: self.show_cascades,
+                },
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,

@@ -37,6 +37,7 @@ use rol_world::{CellCoord, CellLookup, LoadedCells};
 
 use crate::app::assets::cooked_root;
 use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Setup, render, render_frames};
+use crate::app::cli::WorldOptions;
 use crate::app::cooked::tests::{cooked_cell, cooked_test_region};
 use crate::app::cooked::{REGION, read_horizon_map};
 use crate::app::session::TEXT_COLOR;
@@ -88,6 +89,9 @@ fn plain(view: ViewMode) -> Setup {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        shadows: true,
+        cascade_tint: false,
+        world: WorldOptions::default(),
     }
 }
 
@@ -1200,6 +1204,9 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        shadows: true,
+        cascade_tint: false,
+        world: WorldOptions::default(),
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }

@@ -12,6 +12,7 @@ mod context;
 #[cfg(test)]
 mod coverage;
 pub mod far_props;
+mod gpu_shadow;
 mod gpu_sky;
 mod gpu_terrain;
 mod gpu_texture;
@@ -23,6 +24,7 @@ mod material;
 mod mesh;
 mod readback;
 mod renderer;
+pub mod shadow;
 pub mod sky;
 mod stream_buffer;
 pub mod terrain;
@@ -43,7 +45,7 @@ pub use material::Registry;
 pub use readback::OffscreenTarget;
 pub use renderer::{
     DrawCounts, DrawKind, KindCounts, Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement,
-    RenderFrame, Renderer, TerrainFrame, TextureFiltering,
+    RenderFrame, Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TextureFiltering,
 };
 pub use sky::{Fog, Sky};
 pub use terrain::{

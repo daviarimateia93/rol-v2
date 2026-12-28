@@ -28,7 +28,9 @@
 //!   it.
 //! - **Frustum culling**: a node whose box lies entirely outside the view is not drawn, and
 //!   not split. The view's frustum and the LOD center are separate inputs, so a shadow pass
-//!   (milestone 12) can select with its own frustum and the same center.
+//!   (milestone 12) selects with its cascade's box ([`Frustum::of_cascade`]: an orthographic
+//!   frustum, six planes) and the same center: a node both select is the same node with the
+//!   same morph, so the terrain casts exactly what is drawn.
 //! - **Morphing**: within the last third of each level's range the vertices slide to the
 //!   next coarser grid (`render::terrain::patch_vertex`). Where a level `k` node meets a
 //!   level `k + 1` node, the shared edge lies outside the range of level `k` (that is why
@@ -41,6 +43,7 @@
 use glam::{Vec2, Vec3, Vec4};
 use rol_world::{CellCoord, RangePyramid, RegionGrid};
 
+use crate::render::shadow::Cascade;
 use crate::render::{
     TerrainBatch, TerrainCellId, TerrainHorizonId, TerrainNodeInstance, TerrainSource, Viewpoint,
 };
@@ -91,14 +94,16 @@ impl LodSettings {
     }
 }
 
-/// The view's frustum, as planes the selection tests node boxes against: the four sides
-/// and the near plane (reversed-Z with no far plane). Planes are in camera-relative
-/// space, as the renderer's; boxes are made relative to the eye first.
+/// A view's frustum, as planes the selection tests node boxes against: the four sides and the
+/// near plane of a perspective view (reversed-Z with no far plane), or the six faces of a
+/// cascade's box (milestone 12). Planes are relative to a point near the view (the eye, the
+/// render origin), as the renderer's; boxes are made relative to it first.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frustum {
     eye: Vec3,
-    /// `(normal, distance)`: a point `p` is inside when `normal . p + distance >= 0`.
-    planes: [Vec4; 5],
+    /// `(normal, distance)`: a point `p` is inside when `normal . p + distance >= 0`. A
+    /// perspective view's sixth plane holds everything (no far plane).
+    planes: [Vec4; 6],
     /// No planes at all: everything is inside (for tests and a view-less selection).
     everything: bool,
 }
@@ -112,7 +117,20 @@ impl Frustum {
         // reversed-Z; z >= 0, the far plane, is at infinity)
         Self {
             eye: viewpoint.eye,
-            planes: [w + x, w - x, w + y, w - y, w - z],
+            planes: [w + x, w - x, w + y, w - y, w - z, Vec4::W],
+            everything: false,
+        }
+    }
+
+    /// The box of a shadow cascade (milestone 12): an orthographic frustum, from its matrix
+    /// relative to `origin` (the render origin), six planes (clip space: -1 <= x, y <= 1, 0 <= z
+    /// <= 1, with w = 1).
+    pub fn of_cascade(cascade: &Cascade, origin: Vec3) -> Self {
+        let m = cascade.view_proj_from(origin);
+        let (x, y, z, w) = (m.row(0), m.row(1), m.row(2), m.row(3));
+        Self {
+            eye: origin,
+            planes: [w + x, w - x, w + y, w - y, z, w - z],
             everything: false,
         }
     }
@@ -122,7 +140,7 @@ impl Frustum {
     pub fn everything() -> Self {
         Self {
             eye: Vec3::ZERO,
-            planes: [Vec4::ZERO; 5],
+            planes: [Vec4::ZERO; 6],
             everything: true,
         }
     }

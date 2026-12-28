@@ -31,6 +31,7 @@ pub mod character;
 pub mod far_props;
 pub mod lod;
 pub mod props;
+pub mod shadows;
 pub mod terrain;
 
 use glam::{Mat4, Vec2, Vec3};
@@ -41,6 +42,7 @@ pub use character::Character;
 pub use terrain::{CellShown, TerrainDescription};
 
 use crate::debug::DebugLines;
+use crate::render::shadow::{DepthBias, ShadowSettings};
 use crate::render::{
     AlphaMode, Bounds, Fog, Lighting, MaterialId, MeshData, MeshId, MeshInstance, Sky,
     transformed_bounds,
@@ -184,7 +186,14 @@ pub struct Scene {
     /// The haze fading distant terrain and meshes into the sky (milestone 8, D10 (b) with
     /// (b2)): provisional values, tuned with the owner.
     pub fog: Fog,
+    /// The sun's cascaded shadows (milestone 12): the seed of a quality setting, as R0 and the
+    /// fog are.
+    pub shadows: ShadowSettings,
 }
+
+/// The shadows' reach when no prop kind has an impostor (milestone 12, D1: otherwise the reach
+/// follows the smallest impostor distance).
+pub const SHADOW_REACH_WITHOUT_IMPOSTORS: f32 = 200.0;
 
 impl Default for Scene {
     fn default() -> Self {
@@ -258,6 +267,25 @@ impl Default for Scene {
                 density: 0.00035,
                 falloff: 0.02,
                 end: 3900.0,
+            },
+            // D2 (a): three cascades of 2048 texels, the practical split at 0.75; D3 (b): Castaño's
+            // 5 x 5 kernel, a band of a tenth of each sphere; D4: a small slope-scaled bias,
+            // clamped, and a normal offset; D1: the reach follows the impostor distance, the
+            // shadows fading over the props' last tenth before it
+            shadows: ShadowSettings {
+                cascades: 3,
+                resolution: 2048,
+                split_lambda: 0.75,
+                filter_size: 5,
+                blend_share: 0.1,
+                normal_offset: 0.6,
+                depth_bias: DepthBias {
+                    constant: 0,
+                    slope_scale: 1.5,
+                    clamp: 0.002,
+                },
+                reach: None,
+                fade_share: props::FADE_SHARE,
             },
         };
         scene.set_time(0.0);

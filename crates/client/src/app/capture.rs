@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec2};
 
-use super::cli::CaptureOptions;
+use super::cli::{CaptureOptions, WorldOptions};
 use super::session::Session;
 use super::streaming::StreamingReport;
 use crate::render::{Fog, GpuContext, Image, OffscreenTarget, Sky};
@@ -83,6 +83,12 @@ pub struct Setup {
     /// Where the leaf card stands instead of its place in the scene (milestone 11): the
     /// foliage tests look at it alone, near and far.
     pub leaf_card: Option<Mat4>,
+    /// `false` turns the shadows off and records no shadow pass (`--no-shadows`, milestone 12).
+    pub shadows: bool,
+    /// `true` tints the receivers by cascade (`--cascade-tint`, `K`, milestone 12).
+    pub cascade_tint: bool,
+    /// The world's options (milestone 12: the sun's elevation, the shadows' reach).
+    pub world: WorldOptions,
 }
 
 /// A prop of kind `kind` drawn at `model`, at level `level`, covering `fade` of each pixel
@@ -126,6 +132,9 @@ pub fn render_frames(
             camera: None,
             far_distance: None,
             leaf_card: None,
+            shadows: true,
+            cascade_tint: false,
+            world: WorldOptions::default(),
         },
     )
 }
@@ -151,6 +160,9 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     session.show_lod = setup.lod_tint;
     session.show_props = setup.props;
     session.props.far_reach = setup.far_distance;
+    session.show_shadows = setup.shadows;
+    session.show_cascades = setup.cascade_tint;
+    session.apply_world_options(&setup.world);
     session.make_reproducible();
     if let Some(goal) = setup.walk_to {
         session.scene.character.walk_to(goal);
@@ -247,6 +259,9 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         camera: None,
         far_distance: None,
         leaf_card: None,
+        shadows: options.shadows,
+        cascade_tint: options.cascade_tint,
+        world: options.world,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

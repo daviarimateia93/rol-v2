@@ -13,16 +13,24 @@
 //! last submitted commands using it have finished on the GPU, so freeing it on the CPU
 //! side is safe (the GPU memory itself is released a little later).
 //!
+//! **Shadows** (milestone 12): the same nodes' function draws the terrain into each cascade's
+//! shadow map with a pipeline of its own (no fragment stage, no culling: an open heightfield
+//! seen from the sun may show its back), over the nodes that cascade's selection chose with the
+//! main view's LOD center: a node selected by both is the same node with the same morph, so the
+//! terrain casts exactly what is drawn. Every view's nodes share one instance buffer.
+//!
 //! A **texture array** is created like a 2D texture with `depth_or_array_layers` set to
 //! the number of layers, each layer written with its own `write_texture` (the copy's
 //! origin `z` names the layer), and seen through a `D2Array` view: the shader's
 //! `texture_2d_array` takes the layer index as an extra argument when sampling.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use glam::Vec3;
 use wgpu::util::DeviceExt;
 
+use super::gpu_shadow::CasterState;
 use super::gpu_texture::{GpuTexture, level_copy, wgpu_format};
 use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT, TerrainFrame, uniform_buffer, uniform_entry};
 use super::stream_buffer::StreamBuffer;
@@ -62,7 +70,10 @@ struct BatchDraw {
 }
 
 pub struct TerrainRenderer {
+    shader: wgpu::ShaderModule,
     pipeline: wgpu::RenderPipeline,
+    /// The shadow passes' pipeline (milestone 12), built for its caster state.
+    shadow_pipeline: Option<(CasterState, wgpu::RenderPipeline)>,
     source_layout: wgpu::BindGroupLayout,
     draw_layout: wgpu::BindGroupLayout,
     /// Clamp-to-edge, trilinear and anisotropic: for the splat and normal maps.
@@ -73,11 +84,15 @@ pub struct TerrainRenderer {
     /// The registered cells by id (ids are never reused, so a map, not a list).
     cells: BTreeMap<TerrainCellId, GpuSource>,
     horizons: Vec<GpuSource>,
-    /// The frame's nodes, every batch's, in one buffer.
+    /// The frame's nodes, every view's batches', in one buffer.
     instances: StreamBuffer,
+    /// The same, gathered on the CPU before the upload (kept between frames).
+    nodes: Vec<TerrainNodeInstance>,
     draws: Vec<BatchDraw>,
-    /// The batches of the current frame.
+    /// The batches of the current frame, every view's (their nodes' ranges in `nodes`).
     batches: Vec<TerrainBatch>,
+    /// Each view's batches: the main view, then each cascade's.
+    views: Vec<Range<usize>>,
 }
 
 impl TerrainRenderer {
@@ -164,7 +179,9 @@ impl TerrainRenderer {
             usage: wgpu::BufferUsages::INDEX,
         });
         Self {
+            shader,
             pipeline,
+            shadow_pipeline: None,
             source_layout,
             draw_layout,
             data_sampler,
@@ -179,9 +196,59 @@ impl TerrainRenderer {
                 wgpu::BufferUsages::VERTEX,
                 1024 * size_of::<TerrainNodeInstance>() as u64,
             ),
+            nodes: Vec::new(),
             draws: Vec::new(),
             batches: Vec::new(),
+            views: Vec::new(),
         }
+    }
+
+    /// Builds the shadow passes' pipeline for `state` (milestone 12), unless it is built for it
+    /// already: `vs_main` alone, depth only, no culling, single-sampled, with the bias.
+    pub fn ensure_shadow_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        pass_layout: &wgpu::BindGroupLayout,
+        state: CasterState,
+    ) {
+        if self
+            .shadow_pipeline
+            .as_ref()
+            .is_some_and(|(built, _)| *built == state)
+        {
+            return;
+        }
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain shadow pipeline layout"),
+            bind_group_layouts: &[
+                Some(pass_layout),
+                Some(&self.source_layout),
+                Some(&self.draw_layout),
+            ],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain shadow pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(TerrainNodeInstance::LAYOUT)],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                front_face: wgpu::FrontFace::Ccw,
+                // an open heightfield: seen from the sun, a slope turned away shows its back
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(state.depth_stencil()),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.shadow_pipeline = Some((state, pipeline));
     }
 
     /// Uploads a layer array; its index in the list is its id's.
@@ -296,16 +363,34 @@ impl TerrainRenderer {
     }
 
     /// Uploads the frame's nodes and where each batch is, relative to the render `origin`
-    /// (whole meters: a batch's corner stays exact, and so do its vertices).
-    pub fn prepare(
+    /// (whole meters: a batch's corner stays exact, and so do its vertices): the main view's
+    /// (`frame`), then each shadow cascade's (`cascades`: its batches and nodes, milestone 12).
+    pub fn prepare<'b>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        frame: &TerrainFrame,
+        frame: &TerrainFrame<'b>,
+        cascades: impl Iterator<Item = (&'b [TerrainBatch], &'b [TerrainNodeInstance])>,
         origin: Vec3,
     ) {
-        let batches = frame.batches;
-        while self.draws.len() < batches.len() {
+        // every view's batches and nodes in one list, each batch's ranges moved to its
+        // nodes' place there
+        self.batches.clear();
+        self.nodes.clear();
+        self.views.clear();
+        for (batches, nodes) in std::iter::once((frame.batches, frame.nodes)).chain(cascades) {
+            let first = self.nodes.len() as u32;
+            let start = self.batches.len();
+            self.batches
+                .extend(batches.iter().map(|batch| TerrainBatch {
+                    whole: (batch.whole.0 + first, batch.whole.1),
+                    quarters: (batch.quarters.0 + first, batch.quarters.1),
+                    ..*batch
+                }));
+            self.nodes.extend_from_slice(nodes);
+            self.views.push(start..self.batches.len());
+        }
+        while self.draws.len() < self.batches.len() {
             let label = format!("terrain batch {}", self.draws.len());
             let uniform_buffer = uniform_buffer::<TerrainDrawUniform>(device, &label);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -321,8 +406,7 @@ impl TerrainRenderer {
                 bind_group,
             });
         }
-        self.batches.clear();
-        for (batch, draw) in batches.iter().zip(&self.draws) {
+        for (batch, draw) in self.batches.iter().zip(&self.draws) {
             // ids only come from registration and are never reused: an unknown one is a
             // removed cell still drawn, a bug
             assert!(
@@ -333,25 +417,52 @@ impl TerrainRenderer {
             let uniform =
                 TerrainDrawUniform::new(batch.corner, origin, frame.lod_center, frame.tint_lod);
             queue.write_buffer(&draw.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
-            self.batches.push(*batch);
         }
         self.instances
-            .write(device, queue, bytemuck::cast_slice(frame.nodes));
+            .write(device, queue, bytemuck::cast_slice(&self.nodes));
     }
 
-    /// Records the frame's terrain draws, with `globals` at group 0. Returns the draw
+    /// Records the main view's terrain draws, with `globals` at group 0. Returns the draw
     /// calls and triangles.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, globals: &wgpu::BindGroup) -> (u32, u32) {
-        if self.batches.is_empty() {
+        self.draw_view(pass, &self.pipeline, globals, 0)
+    }
+
+    /// Records cascade `cascade`'s terrain into its shadow pass (milestone 12), with the
+    /// pass's `globals` at group 0. Returns the draw calls and triangles.
+    pub fn draw_shadow(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        globals: &wgpu::BindGroup,
+        cascade: usize,
+    ) -> (u32, u32) {
+        let (_, pipeline) = self
+            .shadow_pipeline
+            .as_ref()
+            .expect("the shadow pipeline is built before a shadow pass");
+        self.draw_view(pass, pipeline, globals, cascade + 1)
+    }
+
+    fn draw_view(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        globals: &wgpu::BindGroup,
+        view: usize,
+    ) -> (u32, u32) {
+        let Some(range) = self.views.get(view).filter(|range| !range.is_empty()) else {
             return (0, 0);
-        }
+        };
         let instances = self.instances.buffer();
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, globals, &[]);
         pass.set_index_buffer(self.patch.slice(..), wgpu::IndexFormat::Uint16);
         pass.set_vertex_buffer(0, instances.slice(..));
         let (mut draws, mut triangles) = (0, 0);
-        for (batch, draw) in self.batches.iter().zip(&self.draws) {
+        for (batch, draw) in self.batches[range.clone()]
+            .iter()
+            .zip(&self.draws[range.clone()])
+        {
             let source = self.source(batch.source).expect("checked in prepare");
             pass.set_bind_group(1, &source.bind_group, &[]);
             pass.set_bind_group(2, &draw.bind_group, &[]);

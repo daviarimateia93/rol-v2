@@ -153,14 +153,19 @@ fn decode_normal(texel: vec2<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(texel.x, up, texel.y));
 }
 
-// The same lighting as mesh.wgsl: a Lambert sun plus hemisphere ambient.
-fn lit(albedo: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    let sun_amount = max(dot(normal, globals.direction_to_sun.xyz), 0.0);
+// The same lighting as mesh.wgsl: a Lambert sun, times its shadow (milestone 12), plus
+// hemisphere ambient; tinted by cascade under `K`. `position` is relative to the render origin.
+fn lit(albedo: vec3<f32>, normal: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    let shadow = shadow_lookup(position, normal);
+    let sun_amount = max(dot(normal, globals.direction_to_sun.xyz), 0.0) * shadow.lit;
     let direct = globals.sun_color.rgb * sun_amount;
     let up_amount = normal.y * 0.5 + 0.5;
     let ambient = mix(globals.ambient_ground.rgb, globals.ambient_sky.rgb, up_amount);
-    return albedo * (direct + ambient);
+    return tinted_by_cascade(albedo, shadow) * (direct + ambient);
 }
+
+// The terrain in the shadow passes (milestone 12): `vs_main` alone, its depth written by a
+// pipeline without a fragment stage, so a node casts exactly the geometry drawn.
 
 // The debug tint of a level of detail (`L`): one color per level, blended towards the next
 // across the morph. CPU twin: `lod_tint` in src/render/terrain.rs.
@@ -189,6 +194,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let normal = decode_normal(textureSample(normal_map, data_sampler, splat_uv).rg);
     let albedo = terrain_albedo(splat_uv, input.node_local);
     let tinted = mix(albedo, lod_tint(input.lod), TINT_AMOUNT);
-    let color = lit(select(albedo, tinted, draw.lod_center.w > 0.5), normal);
+    let color = lit(select(albedo, tinted, draw.lod_center.w > 0.5), normal, input.relative_position);
     return vec4<f32>(fogged(color, input.relative_position), 1.0);
 }

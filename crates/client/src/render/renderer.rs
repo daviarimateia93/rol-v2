@@ -39,6 +39,12 @@
 //! a card) leave samples unwritten too, where their alpha is cut: they come after the fading
 //! copies, with a pipeline of their own (`fs_masked`), whatever their fade ([`DrawPipeline`]).
 //!
+//! **Shadows** (milestone 12, `super::shadow` and `super::gpu_shadow`): before the main pass,
+//! one depth-only pass per cascade draws the frame's shadow casters as the sun sees them into
+//! that cascade's layer of the shadow maps; the main pass then reads them (its group 0 holds
+//! the lookup's uniform, the maps and a comparison sampler) to darken the sun's light where
+//! something nearer the sun covers a point.
+//!
 //! Anti-aliasing (MSAA): the pass draws into a color texture with [`SAMPLE_COUNT`]
 //! samples per pixel. Coverage and depth are tested at every sample, but the
 //! fragment shader still runs once per pixel. At the end of the pass the samples
@@ -56,6 +62,10 @@ use glam::{Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 use super::far_props::{FarDraw, FarFrame, FarPropInstance, FarPropsGpu, FarRecordsId};
+use super::gpu_shadow::{
+    CascadeGlobals, CasterState, ShadowMaps, begin_pass, cascade_globals, comparison_sampler,
+    main_layout_entries, pass_layout,
+};
 use super::gpu_sky::SkyRenderer;
 use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
@@ -66,6 +76,7 @@ use super::material::{
     Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, MeshInstanceGpu, Vertex};
+use super::shadow::{Cascade, MAX_CASCADES, ShadowSettings, ShadowUniform};
 use super::sky::{Fog, Sky};
 use super::stream_buffer::StreamBuffer;
 use super::terrain::{
@@ -221,7 +232,7 @@ impl DrawPipeline {
 /// The meshes a frame draws: every copy's placement, and the draws grouped over them. The
 /// layers above group the copies (the scene's `MeshBatchBuilder`); the renderer only
 /// uploads and draws.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct MeshBatch<'a> {
     pub placements: &'a [MeshPlacement],
     pub draws: &'a [MeshDraw],
@@ -241,6 +252,30 @@ pub struct TerrainFrame<'a> {
     pub tint_lod: bool,
 }
 
+/// What one cascade's shadow pass draws (milestone 12): the terrain's nodes its own selection
+/// chose (with the main view's LOD center) and the mesh copies that cast into it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ShadowCasters<'a> {
+    pub terrain_batches: &'a [TerrainBatch],
+    pub terrain_nodes: &'a [TerrainNodeInstance],
+    pub meshes: MeshBatch<'a>,
+}
+
+/// A frame's shadows (milestone 12): the cascades fitted to the view (none: no shadows, and no
+/// shadow pass recorded), what casts into each, and how they are read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowFrame<'a> {
+    pub settings: &'a ShadowSettings,
+    pub cascades: &'a [Cascade],
+    /// Each cascade's casters, the first `cascades.len()` used.
+    pub casters: [ShadowCasters<'a>; MAX_CASCADES],
+    /// Where the shadows start fading and where they end (meters from the eye, D1).
+    pub fade_start: f32,
+    pub reach: f32,
+    /// Debug setting (`K`): tint the receivers by the cascade they read.
+    pub tint: bool,
+}
+
 /// Everything one frame draws, extracted from the game's state by the layers
 /// above. Plain data: the renderer needs nothing else.
 pub struct RenderFrame<'a> {
@@ -254,6 +289,8 @@ pub struct RenderFrame<'a> {
     pub meshes: MeshBatch<'a>,
     /// The region's far props (milestone 10).
     pub far: FarFrame<'a>,
+    /// The sun's shadows (milestone 12).
+    pub shadows: ShadowFrame<'a>,
     /// In world space; made camera-relative on upload.
     pub lines: &'a [LineVertex],
     /// In pixels from the top-left corner of the image.
@@ -296,6 +333,20 @@ impl std::ops::Add for KindCounts {
     }
 }
 
+/// What one cascade's shadow pass drew (milestone 12): the terrain apart from the meshes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShadowCounts {
+    pub terrain: KindCounts,
+    /// The objects, the character and the props casting.
+    pub meshes: KindCounts,
+}
+
+impl ShadowCounts {
+    pub fn total(&self) -> KindCounts {
+        self.terrain + self.meshes
+    }
+}
+
 /// How much work a frame sent to the GPU, by kind (milestone 10: the stress scene reports
 /// them apart).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -310,11 +361,27 @@ pub struct DrawCounts {
     pub impostors: KindCounts,
     /// The sky, the debug lines and the text.
     pub other: KindCounts,
+    /// The shadow passes' casters, per cascade (milestone 12).
+    pub shadows: [ShadowCounts; MAX_CASCADES],
 }
 
 impl DrawCounts {
+    /// Every pass's: the main pass and the shadow passes.
     pub fn total(&self) -> KindCounts {
-        self.terrain + self.objects + self.props + self.far_props + self.impostors + self.other
+        self.terrain
+            + self.objects
+            + self.props
+            + self.far_props
+            + self.impostors
+            + self.other
+            + self.shadow_casters()
+    }
+
+    /// The shadow passes' casters, every cascade's.
+    pub fn shadow_casters(&self) -> KindCounts {
+        self.shadows
+            .iter()
+            .fold(KindCounts::default(), |sum, cascade| sum + cascade.total())
     }
 }
 
@@ -372,9 +439,13 @@ impl RenderTargets {
     }
 }
 
+/// The pipelines of mesh shadow casters (milestone 12), by [`caster_pipeline`].
+type CasterPipelines = [wgpu::RenderPipeline; 4];
+
 pub struct Renderer {
     color_format: wgpu::TextureFormat,
     targets: RenderTargets,
+    mesh_shader: wgpu::ShaderModule,
     mesh_pipeline: wgpu::RenderPipeline,
     /// The same, for copies fading out (milestone 10): writes only their samples.
     mesh_faded_pipeline: wgpu::RenderPipeline,
@@ -390,10 +461,32 @@ pub struct Renderer {
     impostor_sampler: wgpu::Sampler,
     impostors: Vec<Option<GpuImpostor>>,
     globals_buffer: wgpu::Buffer,
+    /// The main pass's group 0: the globals, a texture sampler and the shadows' lookup.
+    globals_layout: wgpu::BindGroupLayout,
+    /// The texture sampler, and the mipmaps-off debug one.
+    samplers: [wgpu::Sampler; 2],
     /// The globals with the normal sampler, and with the mipmaps-off debug sampler.
     globals_bind_group: wgpu::BindGroup,
     globals_bind_group_without_mipmaps: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
+    /// The shadows (milestone 12): the lookup's uniform, the maps, the comparison sampler.
+    shadow_uniform: wgpu::Buffer,
+    shadow_maps: ShadowMaps,
+    shadow_sampler: wgpu::Sampler,
+    /// The shadow passes' group 0, one per cascade, and its layout.
+    shadow_pass_layout: wgpu::BindGroupLayout,
+    cascade_globals: Vec<CascadeGlobals>,
+    /// The mesh casters' pipeline layout and pipelines, built for their caster state.
+    caster_layout: wgpu::PipelineLayout,
+    caster_pipelines: Option<(CasterState, CasterPipelines)>,
+    /// Whether the adapter can clamp the depth bias (`DownlevelFlags::DEPTH_BIAS_CLAMP`).
+    bias_clamp_supported: bool,
+    /// The frame's mesh casters, every cascade's, relative to the render origin, and their
+    /// draws with the cascade each belongs to; cascades drawn this frame.
+    shadow_instances: Vec<MeshInstanceGpu>,
+    shadow_instance_buffer: StreamBuffer,
+    shadow_draws: Vec<(usize, MeshDraw)>,
+    shadow_cascades: usize,
     /// Which id is what; `textures`, `materials` and `meshes` are indexed by those ids.
     registry: Registry,
     /// By id; `None` once removed (ids are never reused).
@@ -416,6 +509,8 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// `bias_clamp_supported`: whether the adapter reports `DownlevelFlags::DEPTH_BIAS_CLAMP`
+    /// (milestone 12: the shadow casters' bias is clamped only then).
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -423,6 +518,7 @@ impl Renderer {
         width: u32,
         height: u32,
         filtering: TextureFiltering,
+        bias_clamp_supported: bool,
     ) -> Self {
         let globals_layout = globals_layout(device);
         let material_layout = material_layout(device);
@@ -430,20 +526,34 @@ impl Renderer {
         let globals_buffer = uniform_buffer::<GlobalsUniform>(device, "globals");
         let sampler = texture_sampler(device, "texture sampler", filtering.anisotropy, true);
         let sampler_without_mipmaps = texture_sampler(device, "level 0 sampler", 1, false);
-        let globals_bind_group = create_globals_bind_group(
-            device,
-            "globals",
-            &globals_layout,
-            &globals_buffer,
-            &sampler,
+        // the shadows (milestone 12): a placeholder map until a frame asks for its cascades
+        let shadow_uniform = uniform_buffer::<ShadowUniform>(device, "shadows");
+        queue.write_buffer(
+            &shadow_uniform,
+            0,
+            bytemuck::bytes_of(&ShadowUniform::none()),
         );
-        let globals_bind_group_without_mipmaps = create_globals_bind_group(
-            device,
-            "globals without mipmaps",
-            &globals_layout,
-            &globals_buffer,
-            &sampler_without_mipmaps,
-        );
+        let shadow_maps = ShadowMaps::new(device, 1, 1);
+        let shadow_sampler = comparison_sampler(device);
+        let shadow_pass_layout = pass_layout(device);
+        let cascade_globals = cascade_globals(device, &shadow_pass_layout, &sampler);
+        let main_groups = |sampler: &wgpu::Sampler, label: &str| {
+            create_globals_bind_group(
+                device,
+                label,
+                &globals_layout,
+                GlobalsResources {
+                    globals: &globals_buffer,
+                    sampler,
+                    shadows: &shadow_uniform,
+                    shadow_maps: &shadow_maps.view,
+                    shadow_sampler: &shadow_sampler,
+                },
+            )
+        };
+        let globals_bind_group = main_groups(&sampler, "globals");
+        let globals_bind_group_without_mipmaps =
+            main_groups(&sampler_without_mipmaps, "globals without mipmaps");
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh shader"),
@@ -511,6 +621,12 @@ impl Renderer {
             &material_layout,
         );
 
+        let caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh shadow pipeline layout"),
+            bind_group_layouts: &[Some(&shadow_pass_layout), Some(&material_layout)],
+            immediate_size: 0,
+        });
+
         let impostor_layout = impostor_layout(device);
         let impostor_pipeline = impostor_pipeline(
             device,
@@ -526,9 +642,12 @@ impl Renderer {
         let white = GpuTexture::upload(device, queue, "white texture", &TextureData::white());
         debug_assert_eq!(registry.white().index(), 0);
 
+        let sky = SkyRenderer::new(device, color_format, &globals_layout);
+        let lines = LineRenderer::new(device, color_format, &globals_layout);
         Self {
             color_format,
             targets: RenderTargets::new(device, color_format, width, height),
+            mesh_shader: shader,
             mesh_pipeline,
             mesh_faded_pipeline,
             mesh_masked_pipeline,
@@ -538,9 +657,28 @@ impl Renderer {
             impostor_sampler: impostor_sampler(device),
             impostors: Vec::new(),
             globals_buffer,
+            globals_layout,
+            samplers: [sampler, sampler_without_mipmaps],
             globals_bind_group,
             globals_bind_group_without_mipmaps,
             material_layout,
+            shadow_uniform,
+            shadow_maps,
+            shadow_sampler,
+            shadow_pass_layout,
+            cascade_globals,
+            caster_layout,
+            caster_pipelines: None,
+            bias_clamp_supported,
+            shadow_instances: Vec::new(),
+            shadow_instance_buffer: StreamBuffer::new(
+                device,
+                "shadow caster instances",
+                wgpu::BufferUsages::VERTEX,
+                256 * size_of::<MeshInstanceGpu>() as u64,
+            ),
+            shadow_draws: Vec::new(),
+            shadow_cascades: 0,
             registry,
             textures: vec![Some(white)],
             materials: Vec::new(),
@@ -555,8 +693,8 @@ impl Renderer {
             draws: Vec::new(),
             mipmaps: true,
             terrain,
-            sky: SkyRenderer::new(device, color_format, &globals_layout),
-            lines: LineRenderer::new(device, color_format, &globals_layout),
+            sky,
+            lines,
             text: TextRenderer::new(device, color_format),
             timer: GpuTimer::new(device, queue),
         }
@@ -701,9 +839,16 @@ impl Renderer {
         removed
     }
 
-    /// The bytes uploaded to the GPU, by kind.
+    /// The bytes uploaded to the GPU, by kind, and the shadow maps' (milestone 12).
     pub fn memory(&self) -> MemoryUsage {
-        self.registry.memory()
+        MemoryUsage {
+            shadow_maps: if self.shadow_maps.resolution > 1 {
+                self.shadow_maps.bytes()
+            } else {
+                0
+            },
+            ..self.registry.memory()
+        }
     }
 
     /// Uploads a mesh and gives its id.
@@ -792,6 +937,7 @@ impl Renderer {
             fog: [frame.fog.density, frame.fog.falloff, frame.fog.end, 0.0],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        self.prepare_shadows(device, queue, &frame.shadows, &globals, origin);
 
         // the copies of meshes: the camera moves every frame, so every origin-relative matrix
         // may change too
@@ -808,37 +954,16 @@ impl Renderer {
             .write(device, queue, bytemuck::cast_slice(&self.instances));
         self.draws.clear();
         for draw in frame.meshes.draws {
-            // ids and ranges only come from registrations and the batch builder: a bad one
-            // is a bug
-            assert!(
-                self.registry.material(draw.material).is_some(),
-                "mesh draw with an unregistered material {:?}",
-                draw.material
-            );
-            let parts = self
-                .meshes
-                .get(draw.mesh.index())
-                .and_then(Option::as_ref)
-                .map(|mesh| mesh.parts.len())
-                .unwrap_or_else(|| panic!("mesh draw with an unregistered mesh {:?}", draw.mesh));
-            assert!(
-                (draw.part as usize) < parts,
-                "mesh {:?} has {parts} parts, part {} was drawn",
-                draw.mesh,
-                draw.part
-            );
-            assert!(
-                draw.instances.start <= draw.instances.end
-                    && draw.instances.end as usize <= self.instances.len(),
-                "mesh draw of instances {:?} out of {}",
-                draw.instances,
-                self.instances.len()
-            );
+            self.check_draw(draw, self.instances.len());
             self.draws.push(draw.clone());
         }
         self.mipmaps = frame.mipmaps;
 
-        self.terrain.prepare(device, queue, &frame.terrain, origin);
+        let cascades = frame.shadows.casters[..self.shadow_cascades]
+            .iter()
+            .map(|casters| (casters.terrain_batches, casters.terrain_nodes));
+        self.terrain
+            .prepare(device, queue, &frame.terrain, cascades, origin);
         for draw in frame.far.draws {
             assert!(
                 self.registry.material(draw.material).is_some()
@@ -866,14 +991,214 @@ impl Renderer {
         );
     }
 
-    /// Records the main pass, resolving into `output` (the window image or an
-    /// offscreen texture of the same size and format).
+    /// The shadows' part of the prepare phase (milestone 12): the maps sized for the frame's
+    /// cascades, the lookup's uniform, each cascade's group 0 (the frame's `globals` with its
+    /// matrix), the casters' pipelines for the settings, and the mesh casters' instances.
+    fn prepare_shadows(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        shadows: &ShadowFrame,
+        globals: &GlobalsUniform,
+        origin: Vec3,
+    ) {
+        let settings = shadows.settings;
+        self.shadow_cascades = shadows.cascades.len().min(MAX_CASCADES);
+        self.shadow_instances.clear();
+        self.shadow_draws.clear();
+        if self.shadow_cascades == 0 {
+            queue.write_buffer(
+                &self.shadow_uniform,
+                0,
+                bytemuck::bytes_of(&ShadowUniform::none()),
+            );
+            return;
+        }
+        let (count, resolution) = (self.shadow_cascades as u32, settings.resolution);
+        if (self.shadow_maps.cascades, self.shadow_maps.resolution) != (count, resolution) {
+            self.shadow_maps = ShadowMaps::new(device, count, resolution);
+            self.rebuild_globals_bind_groups(device);
+        }
+        let uniform = ShadowUniform::new(
+            shadows.cascades,
+            origin,
+            settings,
+            shadows.fade_start,
+            shadows.reach,
+            shadows.tint,
+        );
+        queue.write_buffer(&self.shadow_uniform, 0, bytemuck::bytes_of(&uniform));
+        for (cascade, pass_globals) in shadows.cascades.iter().zip(&self.cascade_globals) {
+            let globals = GlobalsUniform {
+                view_proj: cascade.view_proj_from(origin).to_cols_array_2d(),
+                ..*globals
+            };
+            queue.write_buffer(&pass_globals.buffer, 0, bytemuck::bytes_of(&globals));
+        }
+        let state = CasterState::of(settings, self.bias_clamp_supported);
+        if self
+            .caster_pipelines
+            .as_ref()
+            .is_none_or(|(built, _)| *built != state)
+        {
+            let pipeline = |masked, culled| {
+                caster_pipeline(
+                    device,
+                    &self.caster_layout,
+                    &self.mesh_shader,
+                    state,
+                    masked,
+                    culled,
+                )
+            };
+            self.caster_pipelines = Some((
+                state,
+                [
+                    pipeline(false, true),
+                    pipeline(false, false),
+                    pipeline(true, true),
+                    pipeline(true, false),
+                ],
+            ));
+        }
+        self.terrain
+            .ensure_shadow_pipeline(device, &self.shadow_pass_layout, state);
+        for (cascade, casters) in shadows.casters[..self.shadow_cascades].iter().enumerate() {
+            let first = self.shadow_instances.len() as u32;
+            self.shadow_instances
+                .extend(casters.meshes.placements.iter().map(|placement| {
+                    MeshInstanceGpu::new(relative_to(placement.model, origin), Vec4::ZERO, 1.0)
+                }));
+            for draw in casters.meshes.draws {
+                self.check_draw(draw, casters.meshes.placements.len());
+                let mut draw = draw.clone();
+                draw.instances = draw.instances.start + first..draw.instances.end + first;
+                self.shadow_draws.push((cascade, draw));
+            }
+        }
+        self.shadow_instance_buffer.write(
+            device,
+            queue,
+            bytemuck::cast_slice(&self.shadow_instances),
+        );
+    }
+
+    /// The main pass's group 0 again, after the shadow maps were made anew.
+    fn rebuild_globals_bind_groups(&mut self, device: &wgpu::Device) {
+        let [sampler, without_mipmaps] = &self.samplers;
+        let resources = |sampler| GlobalsResources {
+            globals: &self.globals_buffer,
+            sampler,
+            shadows: &self.shadow_uniform,
+            shadow_maps: &self.shadow_maps.view,
+            shadow_sampler: &self.shadow_sampler,
+        };
+        self.globals_bind_group =
+            create_globals_bind_group(device, "globals", &self.globals_layout, resources(sampler));
+        self.globals_bind_group_without_mipmaps = create_globals_bind_group(
+            device,
+            "globals without mipmaps",
+            &self.globals_layout,
+            resources(without_mipmaps),
+        );
+    }
+
+    /// A mesh draw's ids and range come only from registrations and the batch builder: a bad
+    /// one is a bug.
+    fn check_draw(&self, draw: &MeshDraw, placements: usize) {
+        assert!(
+            self.registry.material(draw.material).is_some(),
+            "mesh draw with an unregistered material {:?}",
+            draw.material
+        );
+        let parts = self
+            .meshes
+            .get(draw.mesh.index())
+            .and_then(Option::as_ref)
+            .map(|mesh| mesh.parts.len())
+            .unwrap_or_else(|| panic!("mesh draw with an unregistered mesh {:?}", draw.mesh));
+        assert!(
+            (draw.part as usize) < parts,
+            "mesh {:?} has {parts} parts, part {} was drawn",
+            draw.mesh,
+            draw.part
+        );
+        assert!(
+            draw.instances.start <= draw.instances.end && draw.instances.end as usize <= placements,
+            "mesh draw of instances {:?} out of {placements}",
+            draw.instances,
+        );
+    }
+
+    /// Records the shadow passes (milestone 12), one per cascade of the frame: the terrain,
+    /// then the opaque mesh casters, then the masked ones (a `discard` hinders a tile-based
+    /// GPU's hidden surface removal, as in the main pass).
+    fn record_shadow_passes(&self, encoder: &mut wgpu::CommandEncoder, counts: &mut DrawCounts) {
+        let Some((_, pipelines)) = &self.caster_pipelines else {
+            return;
+        };
+        for cascade in 0..self.shadow_cascades {
+            let globals = &self.cascade_globals[cascade].bind_group;
+            let mut pass = begin_pass(encoder, &self.shadow_maps.layers[cascade], cascade);
+            let shadow_counts = &mut counts.shadows[cascade];
+            let (draws, triangles) = self.terrain.draw_shadow(&mut pass, globals, cascade);
+            shadow_counts.terrain.add(draws, triangles);
+            pass.set_bind_group(0, globals, &[]);
+            pass.set_vertex_buffer(1, self.shadow_instance_buffer.buffer().slice(..));
+            for (index, pipeline) in pipelines.iter().enumerate() {
+                let mut bound = (None, None, false);
+                for (_, draw) in self
+                    .shadow_draws
+                    .iter()
+                    .filter(|(of, draw)| *of == cascade && !draw.instances.is_empty())
+                {
+                    let material = self
+                        .registry
+                        .material(draw.material)
+                        .expect("checked in prepare");
+                    if caster_pipeline_index(material) != index {
+                        continue;
+                    }
+                    if !bound.2 {
+                        pass.set_pipeline(pipeline);
+                        bound.2 = true;
+                    }
+                    let mesh = self.meshes[draw.mesh.index()]
+                        .as_ref()
+                        .expect("checked in prepare");
+                    if bound.0 != Some(draw.mesh) {
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                        pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
+                        bound.0 = Some(draw.mesh);
+                    }
+                    if bound.1 != Some(draw.material) {
+                        let gpu = self.materials[draw.material.index()]
+                            .as_ref()
+                            .expect("checked in prepare");
+                        pass.set_bind_group(1, &gpu.bind_group, &[]);
+                        bound.1 = Some(draw.material);
+                    }
+                    let part = mesh.parts[draw.part as usize].clone();
+                    let triangles = (part.end - part.start) / 3;
+                    pass.draw_indexed(part, 0, draw.instances.clone());
+                    shadow_counts
+                        .meshes
+                        .add(1, triangles * (draw.instances.end - draw.instances.start));
+                }
+            }
+        }
+    }
+
+    /// Records the shadow passes, then the main pass resolving into `output` (the window image
+    /// or an offscreen texture of the same size and format).
     pub fn render(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
     ) -> DrawCounts {
         profiling::scope!("record main pass");
+        let mut counts = DrawCounts::default();
+        self.record_shadow_passes(encoder, &mut counts);
         // the far props' visible slices into the frame's ranges, before the pass reads them
         self.far.copy(encoder);
         let timestamp_writes = self.timer.as_mut().and_then(GpuTimer::pass_timestamps);
@@ -904,7 +1229,6 @@ impl Renderer {
             multiview_mask: None,
         });
 
-        let mut counts = DrawCounts::default();
         let globals = if self.mipmaps {
             &self.globals_bind_group
         } else {
@@ -1105,6 +1429,58 @@ impl Renderer {
     }
 }
 
+/// Which of the mesh casters' pipelines draws a material (milestone 12): opaque ones with no
+/// fragment stage, masked ones through `fs_shadow_masked` (the plain alpha test); a
+/// single-sided material culls its back faces as in the main view (D4 (1)), a double-sided one
+/// culls nothing. In the order drawn: the opaque ones first.
+pub fn caster_pipeline_index(material: &Material) -> usize {
+    usize::from(material.alpha.is_masked()) * 2 + usize::from(material.double_sided)
+}
+
+/// A mesh casters' pipeline (milestone 12): `vs_main` with the cascade's matrix, depth only,
+/// single-sampled, with the bias of `state`; `masked` adds the alpha test, `culled` culls back
+/// faces.
+fn caster_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    state: CasterState,
+    masked: bool,
+    culled: bool,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(match (masked, culled) {
+            (false, true) => "mesh shadow pipeline",
+            (false, false) => "double-sided mesh shadow pipeline",
+            (true, true) => "masked mesh shadow pipeline",
+            (true, false) => "double-sided masked mesh shadow pipeline",
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(Vertex::LAYOUT), Some(MeshInstanceGpu::LAYOUT)],
+            compilation_options: Default::default(),
+        },
+        // depth only: an opaque caster needs no fragment stage at all
+        fragment: masked.then(|| wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_shadow_masked"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        primitive: wgpu::PrimitiveState {
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: culled.then_some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(state.depth_stencil()),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// The impostors' pipeline (milestone 11): `vs_impostor` over far records alone (no mesh: the
 /// quad's corners come from the vertex index), `fs_impostor` writing its sample mask; no
 /// culling (the quad always faces the camera), depth tested and written like a mesh.
@@ -1236,9 +1612,11 @@ pub(super) fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> wgpu::Buf
     })
 }
 
-/// Group 0: the per-frame globals (binding 0) and the texture sampler (binding 1).
-/// The line pipeline shares this layout and does not use the sampler.
+/// Group 0 of the main pass: the per-frame globals (binding 0), the texture sampler (its
+/// binding 1) and the shadows' lookup (bindings 2 to 4, milestone 12). Every main pass pipeline
+/// shares it; the lines and the sky use neither the sampler nor the shadows.
 fn globals_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let [shadows, shadow_maps, shadow_sampler] = main_layout_entries();
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("globals layout"),
         entries: &[
@@ -1250,6 +1628,9 @@ fn globals_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            shadows,
+            shadow_maps,
+            shadow_sampler,
         ],
     })
 }
@@ -1301,12 +1682,20 @@ fn texture_sampler(
     })
 }
 
+/// What the main pass's group 0 binds.
+struct GlobalsResources<'a> {
+    globals: &'a wgpu::Buffer,
+    sampler: &'a wgpu::Sampler,
+    shadows: &'a wgpu::Buffer,
+    shadow_maps: &'a wgpu::TextureView,
+    shadow_sampler: &'a wgpu::Sampler,
+}
+
 fn create_globals_bind_group(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::BindGroupLayout,
-    globals: &wgpu::Buffer,
-    sampler: &wgpu::Sampler,
+    resources: GlobalsResources,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
@@ -1314,11 +1703,23 @@ fn create_globals_bind_group(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: globals.as_entire_binding(),
+                resource: resources.globals.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
+                resource: wgpu::BindingResource::Sampler(resources.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: resources.shadows.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(resources.shadow_maps),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(resources.shadow_sampler),
             },
         ],
     })
@@ -1635,6 +2036,54 @@ mod tests {
                 DrawPipeline::Masked
             ]
         );
+    }
+
+    /// `[check: shader and layout tests]` (milestone 12): the shadows' lookup uniform, in
+    /// common.wgsl, matches its Rust twin.
+    #[test]
+    fn shadow_layout_matches_wgsl() {
+        assert_layout_matches(
+            "common.wgsl",
+            COMMON_SHADER,
+            "Shadows",
+            size_of::<ShadowUniform>(),
+            &[
+                ("cascades", offset_of!(ShadowUniform, cascades)),
+                ("texels", offset_of!(ShadowUniform, texels)),
+                ("counts", offset_of!(ShadowUniform, counts)),
+                ("reach", offset_of!(ShadowUniform, reach)),
+            ],
+        );
+    }
+
+    /// Milestone 12: a material's casters' pipeline: opaque ones first, with no fragment stage;
+    /// a single-sided material culls its back faces (D4 (1)), a double-sided one nothing.
+    #[test]
+    fn a_casters_pipeline_follows_its_material() {
+        use crate::render::AlphaMode;
+
+        let opaque = Material {
+            base_color: None,
+            tint: Vec3::ONE,
+            uv_scale: glam::Vec2::ONE,
+            alpha: AlphaMode::Opaque,
+            alpha_factor: 1.0,
+            double_sided: false,
+        };
+        let masked = Material {
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            ..opaque
+        };
+        let both = |material: Material| Material {
+            double_sided: true,
+            ..material
+        };
+        // opaque culled, opaque double-sided, masked culled, masked double-sided: the order of
+        // `caster_pipeline`'s list
+        assert_eq!(caster_pipeline_index(&opaque), 0);
+        assert_eq!(caster_pipeline_index(&both(opaque)), 1);
+        assert_eq!(caster_pipeline_index(&masked), 2);
+        assert_eq!(caster_pipeline_index(&both(masked)), 3);
     }
 
     #[test]

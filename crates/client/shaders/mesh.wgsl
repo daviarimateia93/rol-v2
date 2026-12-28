@@ -278,6 +278,17 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     return shade(input, surface_texel(input), 1.0);
 }
 
+// A masked caster in the shadow passes (milestone 12, D1 (b) of milestone 11): a plain alpha
+// test, since a single-sampled depth pass has no samples to mask. Writes nothing but depth (the
+// pipeline has no color target). Opaque casters have no fragment stage at all.
+@fragment
+fn fs_shadow_masked(input: VertexOutput) {
+    let alpha = surface_texel(input).a * material.tint.w;
+    if (alpha < material.alpha_cutoff) {
+        discard;
+    }
+}
+
 // The material's texture at the fragment. The GPU picks the mip level from how fast `uv`
 // changes between neighboring pixels: far away (or at a grazing angle) it changes fast, so a
 // smaller level.
@@ -294,15 +305,23 @@ fn shade(input: VertexOutput, texel: vec4<f32>, facing: f32) -> vec4<f32> {
     let surface = texel.rgb * material.tint.rgb;
     // the debug tint (`L`: the level of detail), 0 for none
     let base_color = mix(surface, input.tint.rgb, input.tint.w);
-    return lit(base_color, normal, input.relative_position);
+    // the sun's shadow (milestone 12), read with the normal it is lit by
+    let shadow = shadow_lookup(input.relative_position, normal);
+    return lit(tinted_by_cascade(base_color, shadow), normal, input.relative_position, shadow.lit);
 }
 
-// A surface of `base_color` facing `normal` (unit), lit by the sun and the ambient light and
-// fogged, `relative_position` from the render origin: what every mesh and impostor shows.
-fn lit(base_color: vec3<f32>, normal: vec3<f32>, relative_position: vec3<f32>) -> vec4<f32> {
+// A surface of `base_color` facing `normal` (unit), lit by the sun (times `sun_shadow`: 1 lit,
+// 0 in the sun's shadow, milestone 12) and the ambient light, and fogged, `relative_position`
+// from the render origin: what every mesh and impostor shows.
+fn lit(
+    base_color: vec3<f32>,
+    normal: vec3<f32>,
+    relative_position: vec3<f32>,
+    sun_shadow: f32,
+) -> vec4<f32> {
     // Lambert: a surface facing the sun gets full light, one at 90 degrees or
     // facing away gets none.
-    let sun_amount = max(dot(normal, globals.direction_to_sun.xyz), 0.0);
+    let sun_amount = max(dot(normal, globals.direction_to_sun.xyz), 0.0) * sun_shadow;
     let direct = globals.sun_color.rgb * sun_amount;
 
     // Hemisphere ambient: surfaces facing up see the sky color, facing down see
@@ -522,6 +541,8 @@ fn fs_impostor(input: ImpostorOutput) -> FadedOutput {
     }
     var output: FadedOutput;
     output.mask = alpha_mask(alpha, pixel, input.seed) & band;
-    output.color = lit(mix(albedo, input.tint.rgb, input.tint.w), normal, input.relative_position);
+    // impostors neither cast nor receive shadows (milestone 12, D1 (b)): they begin where the
+    // shadows end
+    output.color = lit(mix(albedo, input.tint.rgb, input.tint.w), normal, input.relative_position, 1.0);
     return output;
 }
