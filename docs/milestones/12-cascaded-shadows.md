@@ -1,0 +1,477 @@
+# Milestone 12: Cascaded shadows
+
+Status: Draft
+
+## Goal
+
+The world gets shadows. Walking across the test region, the owner sees the character, the cubes, the rocks, the trees
+and the bushes cast shadows on the terrain and on each other, the hills cast shadows on the valleys behind them, and
+the leaves cast dappled shadows cut by their alpha, not solid blobs. Close to the character the shadows are sharp;
+farther away they come from coarser **cascades** of the same sun, and they end softly where the trees become
+impostors instead of stopping at a line. The shadows hold still while the camera turns and the character walks (no
+crawling edges), show no stripes on sunlit ground (acne) and touch the objects that cast them (no floating). `K` tints
+the ground by cascade, `--no-shadows` turns them off, and the stress scene measures what they cost.
+
+## Scope
+
+This spec is written against milestone 11 as built (pull request #24, branch `m11-alpha-tested-foliage-impostors`, not
+merged when this draft was written: its code and its `docs/PLAN.md`, where this milestone's roadmap entry and the notes
+of milestones 8 to 11 live, were read from that branch at `f30788e`). What exists:
+
+- **Lighting** (`render::renderer::Lighting`, the scene's values in `scene::Scene`): one sun, `direction_to_sun`
+  (0.5, 1, 0.35) normalized, about **58.6° above the horizon** (a 5 m tree casts a shadow about 3 m long), a warm sun
+  color (1, 0.95, 0.85), and hemisphere ambient (sky (0.22, 0.26, 0.34), ground bounce (0.10, 0.08, 0.06)). Every
+  surface is lit by `lit()` (Lambert sun plus hemisphere ambient), duplicated in `terrain.wgsl` and `mesh.wgsl`, then
+  fogged by `fogged()` in `common.wgsl`, which every 3D shader is prepended with. Nothing casts a shadow: a face
+  turned from the sun gets the ambient only.
+- **One render pass** (`render::renderer::Renderer::render`): 4x MSAA, `Depth32Float`, reversed-Z with an infinite far
+  plane, the multisampled targets transient (`StoreOp::Discard`); the terrain first, then the meshes by pipeline
+  (opaque, faded, masked: `DrawPipeline::ORDER`), the far props, the impostors, the sky, lines and text. Positions are
+  **relative to the render origin** (the eye snapped to the meter, milestone 8); the per-frame `Globals` (group 0)
+  hold the view-projection matrix from there. The GPU timer measures **this pass alone**, by pass-level timestamps (the
+  only kind the M1 Pro supports).
+- **The terrain** (`scene::lod`, CDLOD): selected every frame on the CPU from a `Frustum` (five planes of a
+  perspective view, `Frustum::of_view`) and a **LOD center** (the character) that are separate inputs, "so a shadow
+  pass (milestone 12) can select with its own frustum and the same center" (its documentation). The vertex shader
+  morphs each vertex by its distance to `draw.lod_center` and is `@invariant`, so the same node with the same center
+  gives the same bits in any pipeline.
+- **Props** (`scene::props::select_props`, run by `app::far_props::PropSelection`): culled by cell, then by prop,
+  against the main view's frustum; each prop's level is the coarsest whose error, seen from the eye, stays under a
+  pixel of a 720-line image (a pure function of the view); trees and rocks are drawn from their cells within 600 m and
+  handed over to the region's far props beyond it (out to 3 km for trees, 1.5 km for rocks, records copied on the GPU,
+  `scene::far_props`); the bushes end at 150 m, **fading** over their last 10% (135 to 150 m) through
+  `@builtin(sample_mask)`; a tree becomes its **impostor** from 200 m, **cross-fading** over 180 to 200 m (the mesh
+  covering a share of each pixel's samples, the impostor the complement). Masked materials (the leaf cards, a cutoff
+  of 0.5, double-sided) draw with `fs_masked`, whose coverage mask has no meaning without MSAA.
+- **The main scene** around the origin: the test cubes on a flat area at height 0 (one of them spinning), the leaf card
+  built in code (milestone 11's step 1) at (-1, 0, 4.5), the character's capsule; the overview's camera is 450 m from
+  the origin, the main view zooms out to 300 m, the chase camera from 2 to 30 m.
+- **The stress scene** (`cargo xtask stress`, milestones 10 and 11): five fixed views in the release profile at 1920 x
+  1080 (the densest spot near and far, a summit, the overview, under a tree's crown), CPU and GPU times, draws and
+  triangles by kind, GPU memory by kind (`render::MemoryUsage`). Milestone 11's medians of GPU on the owner's notebook
+  (Apple M1 Pro): 0.27 / 0.56 / 0.74 / 0.99 / 0.65 ms, and 0.26 to 0.59 ms of CPU.
+
+The notes this milestone starts from (its roadmap entry): masked materials use **`discard` at their cutoff** in the
+shadow pass (milestone 11, D1 (b): no MSAA there, so no sample mask), back faces of double-sided ones included; the
+terrain in the shadow pass uses **the same selection (the same center and ranges) with the light's frustum**, or the
+geometry casting shadows differs from the drawn one (milestone 8's expert review); the shadow pass **reuses the props'
+level of detail chosen for the main view** (milestone 9's expert review); whether impostors cast their frame's shadow
+or the mesh casts it within the impostor distance, and whether far props cast beyond the cascades' reach (milestones 10
+and 11); **align the last cascade's reach with the impostor distance**, and if the cascades end before about 200 m,
+impostors neither cast nor receive shadows (milestone 11's expert review). These are D1 and D5 below.
+
+Where the code goes (CONVENTIONS 4 and 7.1): the cascades' math (the splits, each cascade's light projection fitted
+and snapped, the CPU twins of the shader's lookup) in **`render`** (a new `render::shadow`, next to `Viewpoint`, which
+owns the main view's projection); the shadow maps, the depth-only pipelines and the shadow passes in **`render`**; the
+lookup in **`common.wgsl`**, shared by `terrain.wgsl` and `mesh.wgsl`; an orthographic frustum for culling next to
+`Frustum` in **`scene::lod`**; the casters' selection (the terrain per cascade, the props by D5) in **`scene`**; the
+shadows' settings as scene data next to `Fog` in **`scene`** (`Scene::shadows`: the reach, the cascades, their
+resolution, the split; the seed of a quality setting, as R0 and the fog are); the wiring, `K` and `--no-shadows` in
+**`app`**; the overlay's line in **`debug::stats`**. No new crate, **no new dependency**, no cooked format changes
+(unless D1's (c) or its (γ) is chosen), **no glossary term** (cascade, shadow map, caster and receiver are rendering
+terms, not game vocabulary).
+
+1. **Shadow maps and the shadow passes**: a `texture_depth_2d_array` of one layer per cascade (D2's count, size and
+   format), cleared and drawn every frame by one depth-only pass per cascade **before the main pass**, single-sampled,
+   stored (not transient: the main pass reads them); one orthographic projection per cascade, looking along the sun,
+   its box fitted and snapped by D2 and extended toward the sun by D4. The casters draw with depth-only pipelines: the
+   terrain (its vertex function, with its LOD center), opaque meshes (no fragment stage), masked and double-sided
+   meshes (a fragment stage that **discards** below the material's cutoff, the texture's alpha times the base color
+   factor's, culling nothing), as D5 lists. The bias of D4. Counted as GPU memory of its own kind.
+2. **Receiving shadows**: the terrain and every mesh (opaque, faded and masked, near and far within the reach) multiply
+   **the sun's term only** by a shadow factor (the ambient stays: a shadowed point looks as a face turned from the sun
+   does today, unless D7 says otherwise), computed in `common.wgsl` from the position relative to the render origin:
+   the cascade chosen by the point's depth in the view, the lookup filtered by D3, offset by D4, the transitions
+   between cascades by D3, and **faded out toward the reach** by D1. The cascades' matrices are built relative to the
+   render origin, their snapping done in the light's space of the world (D2 (i)), so the shadows keep milestone 8's
+   precision kilometers from the origin. The sky, the lines and the text receive nothing.
+3. **The casters' selection** (D5, the roadmap's notes): the terrain selected **per cascade** by `TerrainLod::select`
+   with the cascade's frustum (orthographic, extended toward the sun by D4) and **the main view's LOD center**, so a
+   node the main view and a cascade both select is the same node with the same morph (one geometry casting and
+   drawn); the props by D5's rule, each at **the level the main view's rule gives it from the eye** (never a level of
+   the shadow pass's own); impostors and far props by D1; the selection a pure function of the view and the loaded
+   data, its buffers reused (CONVENTIONS 9).
+4. **The reach** (D1): the last cascade ends at the reach; beyond it nothing casts or receives (surfaces keep the
+   Lambert shading they have today); the shadows fade out over a band before it, so they end softly.
+5. **Seeing it**: `K` (and `--cascade-tint` for captures) tints the receivers by the cascade they read (four distinct
+   colors, the blend band visible), as `L` tints by level; `--no-shadows` turns shadows off (captures, the stress
+   scene's comparison run); the overlay shows the shadow maps' memory and the casters drawn per cascade (draws and
+   triangles); test-only overrides (as milestones 10 and 11's `far_reach` and `impostor_reach`) put the reach and the
+   split near the camera for the acceptance tests.
+6. **The stress scene**: the GPU time covers the shadow passes too (a timestamp at the start of the first shadow pass
+   and at the end of the main pass, as pass-level timestamps allow on the M1 Pro), and the report gives the shadow
+   passes' time apart, the casters' draws and triangles as their own kind and the shadow maps in the memory; run with
+   shadows and once with `--no-shadows`, compared with milestone 11's last run; the views keep their positions (the
+   overview, 450 m from the ground, shows no shadows with D1 (a) or (b): its numbers then measure the passes' fixed
+   cost). The props' budget test gets the casters' budgets.
+7. **Every view keeps working**: the character, main, overview and far views, `--walk-to`, `--no-props` and captures
+   stay deterministic (the spinning cube's shadow moves with it, frame by frame as it does). Milestones 3 to 11's
+   acceptance tests keep their views; where shadows change a probed pixel, the test is either rewritten by design with
+   the reason in the commit (CONVENTIONS 11) or, when its subject is not lighting, captured with `--no-shadows`, as
+   milestone 9 captured the bare terrain with `--no-props` (for example `acceptance_terrain_is_lit_by_its_normals`
+   compares Lambert shading with its CPU twin: it probes unshadowed points or runs without shadows;
+   `acceptance_impostor_matches_its_tree` compares the bake with the mesh at 50 m, where the mesh's crown shadows
+   itself and the impostor does not: it runs without shadows, its subject being the bake). The implementer lists the
+   tests changed.
+8. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the shadows' technique, the cascades, the
+   reach and what is beyond it, the filtering, the bias, the casters and their selection, impostors and shadows, the
+   darkness, golden images), updates PLAN 2's "Stylized visuals" row and the terrain row's "the same selection serves
+   milestone 12's shadows", PLAN 3's automated tests table if D6 changes it, PLAN 7's keys and options (`K`,
+   `--no-shadows`, `--cascade-tint`), the stress numbers, and moves this spec's notes into the later milestones'
+   entries.
+
+**Build order**, each step seen working (in the window or a capture):
+
+1. **One shadow map** over a fixed box around the character: the terrain and opaque meshes cast, every receiver reads
+   it with one filtered tap and D4's bias; seen on the main scene's cubes and on the terrain around the spawn.
+2. **The cascades** (D2) with their fit and snapping, the terrain selected per cascade, the props' casters (D5), the
+   masked `discard` (the leaf card's dappled shadow), the filter and the transitions (D3), `K`.
+3. **The reach** (D1): the fade, the bushes' end and the trees' switch to impostors inside it, `--no-shadows`.
+4. **The stress scene** with and without shadows, the tests, and the owner's walk.
+
+## Out of scope
+
+- **Shadows beyond the reach**: distant mountains keep their Lambert shading only. A precomputed shadow of the far
+  terrain for a fixed sun (from the horizon map, cooked or computed at load) is "Research and polish" (D1's
+  sub-choice), as is a moving sun (day and night).
+- **Impostors casting or receiving shadows** unless D1 (c) is chosen; impostors with a baked occlusion term (D1 (γ)).
+- **Caching cascades** (drawing a far cascade every other frame, or only when the view moved enough): the sun is fixed,
+  so it is possible; only if the stress scene shows the shadow passes costing (a note for "Research and polish").
+- **Contact shadows, screen-space shadows, ambient occlusion** (SSAO or baked): later, with the art style or HDR
+  (milestones 16 and 17).
+- **Shadows of other lights** (point and spot lights come with effects, milestone 17); **cloud shadows**; translucent
+  shadows (alpha-blended effects, milestone 17).
+- **GPU culling of casters** and indirect draws (PLAN 4's "Research and polish", milestone 10's D12 (a) trigger).
+- **Graphics quality settings** as a menu: the shadows' settings are data (item 5's scene data), the seed of one.
+- **Golden images**, unless D6 (a) is chosen.
+- Milestones 7 to 11's pull request follow-ups stay follow-ups.
+
+## Decisions needed before starting
+
+Each decision lists the options with the facts behind them, this draft's recommendation, then the expert view and
+the owner's choice. Facts checked on 2026-12-28 against milestone 11's branch (`origin/m11-alpha-tested-foliage-impostors`
+at `f30788e`, pull request #24), the plan on that branch, and the sources of `wgpu-types`, `wgpu-hal` and `naga`
+31.0.1 in the lock. Screen sizes use milestone 9's rule: with the 45° vertical field of view a 1080-line image shows
+about 1 304 pixels per meter one meter away, so 13 pixels per meter at 100 m and 6.5 at 200 m. Cascade sizes below
+assume a 16:9 view, a near plane of 0.1 m and a **bounding sphere** around each slice of the view (D2 (i)); a slice
+from 74.6 m to 200 m needs a sphere 338 m across, so 2 048 texels give 16.5 cm per texel there.
+
+- **D1. The reach, and impostors and far props in the shadows** [open] (the roadmap's notes from milestones 10 and
+  11). How far from the eye shadows are cast and received sets what the last cascade covers, whether the fading
+  bushes, the trees' cross-fade, the impostors and the far props ever take part, and the texel size of the last
+  cascade (for its sphere, about 0.85 m of width per meter of reach: 12 cm per texel at 2 048 for 150 m, 16.5 cm for
+  200 m, 50 cm for 600 m). Beyond the reach nothing casts or receives; inside a band before it the shadow factor
+  fades to 1, so shadows end softly.
+  - **(a) 150 m**: inside the bushes' end (135 to 150 m: their fade and the shadows' overlap) and before the trees'
+    cross-fade (180 to 200 m); no impostor and no far prop ever takes part; the sharpest last cascade. Trees between
+    150 and 200 m are meshes without shadows: the crown's self-shadow is gone 30 to 50 m before the switch to the
+    impostor, which has none either.
+  - **(b) 200 m, the impostor distance** (milestone 11's expert note): the shadows fade out **over the trees'
+    cross-fade band** (180 to 200 m), so a tree's shadows (on the ground and on its own crown) are gone exactly where
+    it has become its impostor, which neither casts nor receives; the mesh half of the cross-fade casts fully (its
+    shadow fading by the receivers' factor). Far props (beyond 600 m) never take part. The reach is its own scene
+    value, and a test checks it is not beyond the smallest impostor distance of a kind with an impostor (a kind's
+    impostor distance moved below the reach would otherwise draw shadowless impostors next to shadowed meshes).
+  - **(c) Beyond 200 m, for example the ring's 600 m** with four cascades: impostors cast the shadow of **the frame
+    seen from the sun** (a quad facing the sun, the frame chosen by the sun's direction, which the hemi-octahedral
+    map covers: the sun is 58.6° up) and receive (their flat quad facing the camera would shadow itself unless a
+    baked depth goes into the normal atlas's free fourth channel: a re-cook); far props still never take part (the
+    hand-over is at 600 m); 50 cm texels in the last cascade at 2 048, and every tree within 600 m drawn into it.
+  - **The crown's self-shadow at the switch** (sub-choice for (a) and (b)): **(α)** the fade alone: with (b) the
+    crown's self-shadow thins over the 20 m of the cross-fade; **(β)** a longer fade (for example from 140 m), so it
+    thins over 60 m; **(γ)** bake a sun-independent occlusion term into the impostor (the cooked impostor's channels
+    change: a re-cook), so impostors look shaded inside their crowns too.
+  - **Beyond the reach** (sub-choice): **(i)** nothing (Lambert only, as today); **(ii)** a shadow of the far terrain
+    for the fixed sun, computed from the horizon map at 8 m (cooked or at load), sampled by the far terrain: hills 2
+    km away shading the valleys behind them; a feature of its own.
+  - Facts for all: the overview (450 m from the origin) and the main view zoomed out to 300 m show no shadows with (a)
+    or (b); the chase camera (2 to 30 m) always has its character and its surroundings in the first cascade.
+  - **Recommendation: (b) with (α) and (i)**: the plan's "shadows in few cascades" and milestone 11's alignment note;
+    trees change representation exactly where their shadows end, so nothing is shadowed on one side of the switch and
+    not on the other; impostors and far props stay out of the shadow pass, which keeps the passes' cost bounded by the
+    loaded cells near the eye. (ii) is a good idea for BotW's distant relief, but a feature of its own: a note for
+    "Research and polish".
+  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Owner's choice**: pending.
+
+- **D2. The cascades: count, resolution, split and fit** [open]. Each cascade is a layer of the shadow map array,
+  covering a slice of the view by depth. Memory: a 2 048 x 2 048 `Depth32Float` layer is 16 MiB, a 1 024 one 4 MiB
+  (Apple Silicon's memory is shared with the CPU; the terrain cells' budget is 64 MiB). Texel sizes for a 200 m reach
+  (D1 (b)) with the practical split (each split a blend of the logarithmic and the uniform split, weight λ = 0.75):
+  - **(a) 3 cascades of 2 048**, 48 MiB: splits at about 17.6, 45.2 and 200 m; texels of about 1.5, 3.7 and 16.5 cm.
+    At 100 to 200 m the last cascade's texel is 1 to 2 pixels on 1080 lines.
+  - **(b) 4 cascades of 2 048**, 64 MiB: splits at about 13, 28, 60 and 200 m; texels of about 1.1, 2.3, 4.9 and 16.5
+    cm: sharper in the middle distance, one more pass.
+  - **(c) 4 cascades of 1 024**, 16 MiB: texels of about 2.2, 4.7, 9.9 and 33 cm: the last cascade's texel is 2 to 4
+    pixels at 100 m, a leaf card's shadow a blur there.
+  - **(d) 3 cascades of 1 024**, 12 MiB: about 2.9, 7.5 and 33 cm.
+  - **The fit** (sub-choice): **(i) stable**: each cascade's box bounds the **sphere** around its slice of the view
+    (whose size does not change as the camera turns) and its position is **snapped to whole texels** in the light's
+    space, so turning or moving the camera never moves the shadow map's grid against the world and edges do not crawl
+    (the texel sizes above); **(ii) tight**: each cascade's box bounds its slice's corners in the light's space every
+    frame, about 1.5 to 2 times smaller texels, but the grid moves and rescales with the camera, so shadow edges
+    crawl and flicker as the chase camera turns.
+  - The format: **`Depth32Float`** (as the main pass): with D4 (i)'s boxes stretched toward the sun over kilometers, its
+    precision near 1 stays under a millimeter for 8 km of depth; `Depth16Unorm` would halve the memory but its steps
+    would be about 12 cm over 8 km, which only D4 (ii)'s depth clamp avoids.
+  - **Recommendation: (a) with (i)**, `Depth32Float`: three cascades cover a 200 m reach with texels at about a pixel
+    on a 1080-line screen at their far end; the chase camera turns all the time, so stability matters more than the
+    sharper texels of (ii). The count, size and λ are the scene's data, so (b) or (c) are a value away if the stress
+    scene or the eye asks.
+  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Owner's choice**: pending.
+
+- **D3. Filtering and the transitions between cascades** [open]. A shadow map answers "lit or not" per texel; read
+  as is, its edges are staircases the size of a texel. A comparison sampler (`compare` set, linear filtering) on a
+  `texture_depth_2d_array` makes one `textureSampleCompareLevel` compare the 4 nearest texels and blend the results
+  (hardware 2 x 2 PCF, WebGPU core, no feature).
+  - **(a) One hardware tap**: 2 x 2 PCF, edges about a texel soft; the cheapest; staircases still visible near the
+    camera when a texel covers several pixels.
+  - **(b) A fixed PCF kernel**, for example 3 x 3 hardware taps (a footprint of about 4 x 4 texels) or a weighted
+    kernel of 9 to 16 taps (Castaño's "optimized PCF", used in The Witness): soft edges of a few texels, smooth
+    staircases; 9 to 16 taps per pixel on every lit surface. The penumbra is fixed in texels, so it widens from cascade
+    to cascade (1.5 cm texels near, 16.5 cm far with D2 (a)).
+  - **(c) Percentage-closer soft shadows (PCSS)**: a blocker search, then a kernel sized by the distance between the
+    caster and the receiver: contact-hardening shadows (sharp at a tree's foot, soft at its crown's shadow); two to
+    three times (b)'s taps.
+  - **(d) Filterable shadow maps** (variance, exponential or moment shadow maps): the maps stored as color moments,
+    blurred and mipmapped; soft and cheap to read, but light leaks where casters overlap (a forest), and the maps cost
+    two to four times the memory.
+  - **The transition between two cascades** (sub-choice): **(i)** a hard switch at the split: the shadow's softness
+    and its texels change along a line; **(ii)** a blend band (for example the last 10% of each cascade's depth), both
+    cascades read and mixed: twice the taps inside the band; **(iii)** a dither between them by pixel: no extra taps,
+    a noise the MSAA does not smooth (one fragment per pixel).
+  - **Recommendation: (b) with (ii)**: soft edges that suit a stylized look (DESIGN 14), at a fixed and measurable cost;
+    (c) and (d) are a later refinement if the stress scene leaves room and the art style asks for it.
+  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Owner's choice**: pending.
+
+- **D4. Acne, detached shadows and casters outside a cascade's box** [open]. A surface compared with its own depth in
+  the shadow map shadows itself in stripes (**acne**: the texel's depth is one value over a tilted surface); pushing
+  the comparison away fixes it but too far detaches a shadow from its caster (**peter-panning**). And a caster
+  between the sun and a cascade's box (a hill toward the sun, a tree just outside the box) must still be drawn.
+  - **Bias**: **(a)** the rasterizer's depth bias only (`DepthBiasState`: a constant and a slope-scaled part, pipeline
+    state in wgpu 31, the same for every cascade, whose texels differ tenfold); **(b)** a **normal offset** only: the
+    receiver's lookup moved along its normal by about a texel of the cascade it reads (scaled per cascade, no pipeline
+    state; grazing surfaces need it most); **(c)** both, each small.
+  - **Casters in front of the box**: **(i)** each cascade's box is stretched toward the sun to the region's highest
+    ground (the horizon map's maximum), so every caster is inside it; no feature needed, and `Depth32Float` keeps
+    under a millimeter of precision over that range (D2); the terrain's selection for that cascade then reaches toward
+    the sun too, at the coarse levels its distance from the LOD center gives; **(ii)** "pancaking": the box stays
+    tight and casters in front of it are clamped onto its near plane by **unclipped depth**
+    (`PrimitiveState::unclipped_depth`, feature `DEPTH_CLIP_CONTROL`): in wgpu-hal 31.0.1 Metal reports it on every
+    macOS device, DX12 always, Vulkan where `depthClamp` is (nearly every desktop GPU); requiring it would refuse an
+    adapter without it, as `TEXTURE_COMPRESSION_BC` does (CONVENTIONS 7: an optional GPU feature only after checking
+    the adapter supports it).
+  - **Recommendation: (c) with (i)**: the usual pair, each part small, tested on flat sunlit ground and at the foot of
+    a cube; (i) needs no new required feature, and the terrain selected toward the sun is what lets a hill shadow the
+    valley behind it.
+  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Owner's choice**: pending.
+
+- **D5. Which props cast, and how they are selected** [open] (milestone 9's note: the shadow pass reuses the props'
+  levels chosen for the main view). The main view's selection keeps only the props in its frustum; a tree just off
+  the screen (behind the chase camera, or past the screen's side) still casts a shadow into view. With today's high
+  sun a tree's shadow reaches about 3 m beyond its foot (plus its crown's radius), farther with a lower sun.
+  - **(a) The main view's draws as they are**: every mesh copy the main pass draws casts (within the reach), and
+    nothing else; no selection of its own and no CPU cost; shadows of off-screen props are missing, so a shadow pops
+    in at the screen's edge as the camera turns (a few meters of ground along the edges with today's sun).
+  - **(b) A caster selection** run next to the main view's: every prop of the loaded cells within the reach whose box
+    is inside the casters' volume (the cascades' boxes stretched toward the sun, D4 (i)) casts, **at the level the main
+    view's rule gives it from the eye** (milestone 9's rule, the same function: an on-screen prop casts with exactly
+    the mesh it is drawn with, an off-screen one with the level it would have on screen); one list for all cascades,
+    each draw culled per cascade on the CPU; costs a second pass over the loaded cells' props (about 220 per cell,
+    culled by cell first), measured by the stress scene's CPU time.
+  - **(c) A selection per cascade with levels of its own** (coarser in the far cascades): fewer triangles, but a prop
+    casts with another mesh than the one drawn, so it shadows itself in stripes where the two differ (the notes rule it
+    out).
+  - **Fading copies** (sub-choice; the bushes' end at 135 to 150 m, inside the reach with D1 (b)): **(1)** they cast
+    fully until their end, so a bush's shadow (about 1.4 m wide, 9 pixels at 150 m on 1080 lines) disappears at once
+    while the bush itself dissolves; **(2)** they cast through a dithered `discard` following their fade (the same
+    16-level 2 x 2 pattern as `fade_mask`, in the shadow map's texels), so the shadow thins with the bush, the filter
+    softening the pattern.
+  - **Recommendation: (b) with (1)**: shadows popping at the screen's edges are seen every time the camera turns,
+    while the second pass is cheap and keeps the notes' rule (the level from the main view); a bush's shadow vanishing
+    at 150 m is small, and (2) is the remedy if it shows.
+  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Owner's choice**: pending.
+
+- **D6. Golden images** [open] (PLAN 3's automated tests: "golden images only for stable renderer milestones
+  (terrain, shadows)"; CONVENTIONS 11; PLAN 5's open question "renderer tests in CI without a GPU" waits for them).
+  Every GPU test so far probes pixels at projected world points; a golden image compares a whole capture with a
+  reference image within a tolerance.
+  - **(a) Golden images now, on a synthetic scene**: the main scene's cubes, the leaf card and the character on the
+    flat area at the origin (no region content, which milestone 20 will change), one or two small captures (for
+    example 512 x 288) stored compressed (as PNG through `rol-assets`, which the client's tests already use as a
+    dev-dependency, or as BMP, about 0.4 MiB each), compared per pixel with a tolerance and a share of pixels allowed
+    to differ, rewritten by an ignored test as `regenerate_textures` is; valid only on the GPU that made them, so run
+    by `cargo xtask accept` on the owner's notebook.
+  - **(b) Not yet**: probes only, as milestones 3 to 11, until the look settles: the art style (before milestone 16)
+    and HDR with tonemapping (milestone 17) would rewrite every golden image, and each rewrite adds binary files to a
+    public repository's history; the open question is recorded with its trigger.
+  - **Recommendation: (b)**: the probes below check what shadows must do (cast, cut, hold still, end, meet), and a
+    golden image now would be rewritten twice within six milestones.
+  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Owner's choice**: pending.
+
+- **D7. How dark a shadow is** [open] (an art choice: DESIGN 14, "stylized, colorful"; the palette is open). With
+  item 2, a shadowed point keeps the ambient light only: on flat ground today's values give about 20% (red) to 32%
+  (blue) of the sunlit brightness, a dark blue-gray shade.
+  - **(a) Today's lighting unchanged**: a shadow looks as a face turned from the sun looks today; nothing else changes
+    (every acceptance test's expected sunlit colors hold).
+  - **(b) More ambient light** (for example 1.5 times): lighter shadows, but every lit color changes too, and with it
+    the expected colors of the lighting tests (rewritten by design).
+  - **(c) A shadow strength** (scene data next to the lighting, for example 0.75): a shadowed point keeps a share of
+    the sun (25% here), lighter shadows without changing anything unshadowed or faces turned from the sun.
+  - **Recommendation: (a)**, then the owner judges in the window ([owner] check below) and retunes with (c) if the
+    shadows look too heavy for a stylized world.
+  - **Expert view**: pending (to be added by the agent that launched this draft).
+  - **Owner's choice**: pending.
+
+## Acceptance criteria
+
+Each criterion is tagged with how it is verified (`docs/milestones/README.md`). The milestone is done when
+`cargo xtask check` and `cargo xtask accept` pass and the owner ticked the `[owner]` items. Thresholds marked "for
+example" are fixed by the implementer with the measurement, before the test is written.
+
+The cascades and the casters (no GPU):
+
+- The cascades (D2): the splits follow the settings (count, reach, λ); each cascade's box contains its slice of the
+  view (with (i), the slice's bounding sphere), stretched toward the sun to the region's highest ground (D4 (i)); with
+  (i), moving the eye by less than a texel and turning the camera leave each cascade's texel grid where it was against
+  the world (its origin moves by whole texels, its size not at all), also 4 km from the origin; the matrices relative
+  to the render origin give the same light-space position as the world's, within a stated tolerance.
+  `[check: cascade tests]`
+- The casters (D5, D1): per cascade, the terrain is selected with the cascade's frustum and the main view's LOD
+  center, and a node selected by both the main view and a cascade has the same origin, level and morph; the props
+  casting are those D5 says (with (b), an off-screen prop whose box is in the casters' volume casts), each at the level
+  the main view's rule gives it from the eye; impostors and far props cast as D1 says; masked and double-sided
+  materials cast through the masked depth pipeline; the reach is not beyond the smallest impostor distance (D1 (b));
+  the selection is a pure function of the view and the loaded data. `[check: shadow caster tests]`
+- The lookup's CPU twins: the cascade chosen for a point by its depth, the transition band's weights (D3), the
+  filter's weights summing to 1, the normal offset scaled by the cascade's texel (D4), and the fade at the reach (1
+  inside the band's start, 0 at the reach, continuous between) match the shader's functions on sample inputs.
+  `[check: shadow lookup tests]`
+
+Shadows on screen (GPU):
+
+- A test cube on the flat area: ground points inside its shadow (found from the sun's direction) show the shadowed
+  color the CPU's lighting twin gives (ambient only with D7 (a)), within a stated tolerance; points just outside it
+  show the sunlit color; a point a few centimeters from the cube's base on the shadow's side is shadowed (no detached
+  shadow). `[accept: acceptance_objects_cast_shadows_on_the_ground]`
+- Sunlit open ground (the flat area, and a slope facing the sun at a grazing angle found from the cooked data) shows
+  the sunlit color at every probe: no acne. `[accept: acceptance_sunlit_ground_shows_no_acne]`
+- The terrain shadows itself: ground points found from the cooked data, facing the sun but whose ray toward the sun
+  hits the terrain (`rol-world`'s raycast), are shadowed; points nearby whose ray is free are lit.
+  `[accept: acceptance_terrain_shadows_itself]`
+- The leaf card's shadow on the flat ground is cut by its alpha: ground points where the ray toward the sun passes
+  through transparent texels are lit, through opaque texels shadowed (the masked `discard`).
+  `[accept: acceptance_foliage_casts_cut_shadows]`
+- Two captures with the camera moved by a few centimeters and turned by about a degree: the shadow at a set of fixed
+  world points on the ground is the same in both (for example under 2% of the probes differ), the stable fit of D2
+  (i). `[accept: acceptance_shadows_hold_still_as_the_camera_moves]`
+- A shadow crossing the split between two cascades (with the split put near the camera by a test-only override) is
+  shadowed on both sides of it and in the transition band, with no lit gap. `[accept: acceptance_cascades_meet_without_seams]`
+- With the reach put near the camera by a test-only override, a cube's shadow inside the fade's start is drawn, beyond
+  the reach it is not, and between the two it is partial. `[accept: acceptance_shadows_fade_at_their_reach]`
+
+Everything:
+
+- Every new and changed shader validates with naga, and every new or changed uniform matches its WGSL layout.
+  `[check: shader and layout tests]`
+- `K` and `--cascade-tint` tint the receivers by cascade; `--no-shadows` turns shadows off; the overlay shows the
+  shadow maps' memory and the casters drawn per cascade. `[check: shadow overlay and key tests]`
+- In the stress views, the casters' triangles and draws (counted on the CPU, per cascade) stay under the budgets the
+  pull request states. `[check: shadow caster budget test]`
+- The stress report gives the GPU time with the shadow passes, the shadow passes' time apart, the casters' draws and
+  triangles as their own kind and the shadow maps' memory, in every view. `[accept: acceptance_stress_scene_reports_its_numbers]`
+- Milestones 3 to 11's acceptance tests still pass, rewritten by design or captured with `--no-shadows` only where item
+  7 says: `[accept: acceptance_axes_are_drawn]`, `[accept: acceptance_boxes_surround_the_cubes]`,
+  `[accept: acceptance_debug_text_is_drawn]`, `[accept: acceptance_msaa_smooths_edges]`,
+  `[accept: acceptance_far_view_renders_the_far_cube]`, `[accept: acceptance_capture_is_the_same_every_run]`,
+  `[accept: acceptance_depth_cuts_at_the_ground]`, `[accept: acceptance_texture_is_upright]`,
+  `[accept: acceptance_srgb_texture_is_decoded]`, `[accept: acceptance_mipmaps_smooth_the_distant_ground]`,
+  `[accept: acceptance_terrain_matches_the_ground_query]`, `[accept: acceptance_terrain_shows_its_layers]`,
+  `[accept: acceptance_terrain_is_lit_by_its_normals]`, `[accept: acceptance_character_stands_on_the_ground]`,
+  `[accept: acceptance_chase_camera_sees_past_the_hill]`, `[accept: acceptance_cells_meet_without_cracks]`,
+  `[accept: acceptance_character_walks_across_a_cell_border]`, `[accept: acceptance_terrain_reaches_the_horizon]`,
+  `[accept: acceptance_lod_levels_meet_without_cracks]`, `[accept: acceptance_sky_is_drawn]`,
+  `[accept: acceptance_fog_fades_distant_terrain]`, `[accept: acceptance_props_stand_where_placed]`,
+  `[accept: acceptance_prop_levels_switch_unnoticed]`, `[accept: acceptance_props_are_tinted_by_level]`,
+  `[accept: acceptance_props_show_their_textures]`, `[accept: acceptance_props_reach_beyond_the_ring]`,
+  `[accept: acceptance_trees_do_not_pop_at_the_ring_edge]`, `[accept: acceptance_far_props_fade_at_their_end]`,
+  `[accept: acceptance_foliage_is_cut_by_its_alpha]`, `[accept: acceptance_foliage_keeps_its_coverage_far_away]`,
+  `[accept: acceptance_double_sided_foliage_shows_its_back_face]`, `[accept: acceptance_impostor_matches_its_tree]`,
+  `[accept: acceptance_cross_fade_leaves_no_holes]`
+- `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
+- The stress numbers with shadows and with `--no-shadows`, on the owner's notebook (Apple M1 Pro, the performance
+  reference), compared with milestone 11's last run. `[owner]`
+- In the window, walking across the region and turning the camera: objects, trees, bushes and hills cast shadows that
+  touch their casters, show no acne and do not crawl; the leaves' shadows are dappled; the cascades' transitions are
+  not noticed (watched with `K`); shadows end softly toward the reach and trees switch to impostors there without
+  catching the eye; the shadows' darkness and softness are approved or retuned (D7). `[owner]`
+
+## Tests
+
+`cargo xtask check` (no GPU):
+
+- Cascades (`render::shadow`): the splits, each box containing its slice (or sphere), the stretch toward the sun, the
+  texel snapping under small moves and turns (near the origin and 4 km away), the matrices relative to the render
+  origin.
+- Culling (`scene::lod`): the orthographic frustum's planes; a box inside, outside and across each of its six planes.
+- Casters (`scene::lod`, `scene::props`, the session's selection): the terrain per cascade with the main view's center
+  (shared nodes identical), the props by D5 (off-screen casters, levels from the main view's rule), impostors and far
+  props by D1, the fading copies by D5's sub-choice, masked materials through the masked pipeline, purity; the reach
+  against the impostor distances.
+- The lookup's CPU twins: cascade selection, the transition's weights, the filter's weights, the normal offset, the
+  fade at the reach.
+- Shaders and layouts: naga validation of the depth-only entries (terrain, opaque and masked meshes, far props if D1
+  (c)) and of the receivers' changes; the layouts of the new or changed uniforms (the globals with the cascades).
+- Overlay and keys: the shadow line, `K`'s tint, `--no-shadows`, `--cascade-tint`.
+- The casters' budget test in the stress views.
+
+`cargo xtask accept` (GPU; each renders offscreen at a fixed frame and size, like milestones 3 to 11):
+
+- `acceptance_objects_cast_shadows_on_the_ground`.
+- `acceptance_sunlit_ground_shows_no_acne`.
+- `acceptance_terrain_shadows_itself`.
+- `acceptance_foliage_casts_cut_shadows`.
+- `acceptance_shadows_hold_still_as_the_camera_moves`.
+- `acceptance_cascades_meet_without_seams`.
+- `acceptance_shadows_fade_at_their_reach`.
+
+**Existing tests changed by design** (CONVENTIONS 11), with the reason in the commit: the acceptance tests whose probes
+shadows change (item 7; the implementer lists the real ones), `acceptance_stress_scene_reports_its_numbers` (the
+shadow passes' time, the casters, the shadow maps' memory), the globals' layout test, the props' budget test if the
+casters join it.
+
+## New concepts
+
+**Shadow mapping**: rendering the scene's depth as the sun sees it, then asking for each visible point whether
+something nearer to the sun covers it; **orthographic projection** for a directional light; depth-only passes (no
+fragment stage) and rendering into the layers of a texture array; why the shadow maps are stored while the main pass's
+targets are transient on a tile-based GPU. **Cascaded shadow maps**: splitting the view by depth so near shadows get
+small texels and far ones large; the uniform, logarithmic and practical splits. **Fitting a cascade**: a sphere around
+the view's slice versus its tight box, and **snapping to texels** so shadows hold still (stabilization); doing it in
+the world's light space with camera-relative matrices. **Shadow acne and peter-panning**: depth bias (constant and
+slope-scaled), the **normal offset**, and why each cascade needs its own amount; casters in front of a cascade's box
+(stretching the box toward the sun, or pancaking with unclipped depth). **Filtering**: comparison samplers and
+hardware 2 x 2 PCF, PCF kernels, PCSS and filterable shadow maps (variance, moments) and their light leaks; blending
+two cascades across a band. **Casters and receivers**: selecting casters with the light's frustum while keeping the
+main view's level of detail (why a different mesh in the shadow pass shadows itself), off-screen casters, alpha-tested
+shadows with `discard`, and why sample masks mean nothing in a single-sampled depth pass. **The reach**: fading
+shadows out, and why it lines up with the impostors. Measuring several passes with pass-level timestamps.
+
+## Notes for the plan
+
+- **Research and polish**: a precomputed shadow of the far terrain for the fixed sun, from the horizon map (D1 (ii)),
+  for distant relief beyond the reach; caching the far cascades (the sun is fixed) if the stress scene shows the shadow
+  passes costing; PCSS or filterable shadow maps (D3 (c), (d)) if the art style asks for contact-hardening or softer
+  shadows; a sun that moves (day and night) would make the cascades' caching and any baked shadow depend on the time.
+- **Note for milestone 16 (character and art style)**: the shadows' darkness and softness (D7, D3) are art choices to
+  revisit with the style; the skinned character casts through the same depth pipelines (its skinning in their vertex
+  stage too).
+- **Note for milestone 17 (effects, HDR)**: under HDR and tonemapping the shadowed and sunlit levels are retuned; point
+  and spot lights' shadows (if any) are effects' own; alpha-blended effects do not cast.
+- **Open question (PLAN 5)**, if D6 (b): golden images, when the look settles (after milestones 16 and 17), on a
+  synthetic scene; the renderer tests in CI without a GPU wait for them.
