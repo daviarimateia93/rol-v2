@@ -247,10 +247,6 @@ pub struct Cooked {
     pub far_props: bool,
 }
 
-/// Cooks the region `description` describes under `root`, in the directory `region`:
-/// writes its manifest if missing or different, every cell that is missing or out of date,
-/// and the horizon map if missing or out of date (from every cell, generated again in
-/// memory). `force` cooks everything again. Blocks until done.
 /// The pixels a meter covers one meter from the eye on a 720-line image with the cameras'
 /// vertical field of view of 45 degrees (the client's `pixels_per_meter`, milestone 9's
 /// rule): 720 / (2 tan 22.5 degrees).
@@ -275,7 +271,8 @@ pub fn check_impostor_distances(
                 &kind.name,
                 None,
                 format!(
-                    "prop kind {:?} has an impostor distance of {distance} m but no impostor                      to bake (rol_assets::impostor::IMPOSTOR_SETTINGS)",
+                    "prop kind {:?} has an impostor distance of {distance} m but no impostor \
+                     to bake (rol_assets::impostor::IMPOSTOR_SETTINGS)",
                     kind.name
                 ),
             ));
@@ -290,7 +287,9 @@ pub fn check_impostor_distances(
             let sharp = texel * PIXELS_PER_METER;
             if distance < sharp {
                 warnings.push(format!(
-                    "prop kind {:?} turns into its impostor at {distance} m, where a frame's                      texel ({texel:.3} m) is still over a pixel of a 720-line image (from                      {sharp:.0} m): the impostor looks blurred there",
+                    "prop kind {:?} turns into its impostor at {distance} m, where a frame's \
+                     texel ({texel:.3} m) is still over a pixel of a 720-line image (from \
+                     {sharp:.0} m): the impostor looks blurred there",
                     kind.name
                 ));
             }
@@ -299,6 +298,11 @@ pub fn check_impostor_distances(
     Ok(warnings)
 }
 
+/// Cooks the region `description` describes under `root`, in the directory `region`:
+/// writes its manifest if missing or different (its impostor distances checked first,
+/// `check_impostor_distances`), every cell that is missing or out of date, and the horizon
+/// map if missing or out of date (from every cell, generated again in memory). `force`
+/// cooks everything again. Blocks until done.
 pub fn cook_region(
     root: &Path,
     region: &str,

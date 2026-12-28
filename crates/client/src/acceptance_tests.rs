@@ -88,7 +88,6 @@ fn plain(view: ViewMode) -> Setup {
         camera: None,
         far_distance: None,
         leaf_card: None,
-        impostor_distance: None,
     }
 }
 
@@ -1201,7 +1200,6 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         camera: None,
         far_distance: None,
         leaf_card: None,
-        impostor_distance: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -2825,8 +2823,17 @@ fn acceptance_trees_do_not_pop_at_the_ring_edge() {
     );
     let center = loaded.0.project(crown).expect("the tree in view");
     assert!(!loaded.0.under_text(center), "{center}");
-    // the tree's sphere (about 3.9 m across its scale) seen from the camera, a fifth more
-    let reach = 1.2 * 3.9 * 1.2 * pixels_per_meter(camera.viewpoint().vertical_fov) / distance;
+    // the tree's sphere (its radius at the largest scale, 1.2) seen from the camera, a fifth more
+    let (low, high) = crate::app::props::load_prop_kind(
+        &crate::app::props::CookedFiles {
+            root: cooked_root(),
+        },
+        "tree",
+    )
+    .expect("the tree loads")
+    .bounds;
+    let radius = (high - low).length() / 2.0;
+    let reach = 1.2 * radius * 1.2 * pixels_per_meter(camera.viewpoint().vertical_fov) / distance;
     let reach = reach.max(6.0) as i32;
     let tree_pixels = |(with, bare): &(Capture, Capture)| {
         let mut pixels = std::collections::BTreeSet::new();
@@ -3447,10 +3454,12 @@ fn acceptance_impostor_matches_its_tree() {
             differ as f32 / union.len() as f32,
             mesh_mean.distance(impostor_mean),
         );
-        if mesh_set.len() < 100
-            || shares.0 > SILHOUETTE_DIFFERENCE
-            || shares.1 > MEAN_COLOR_DIFFERENCE
-        {
+        let (silhouette_limit, color_limit) = if distance < 100.0 {
+            (SILHOUETTE_DIFFERENCE_NEAR, MEAN_COLOR_DIFFERENCE_NEAR)
+        } else {
+            (SILHOUETTE_DIFFERENCE, MEAN_COLOR_DIFFERENCE)
+        };
+        if mesh_set.len() < 100 || shares.0 > silhouette_limit || shares.1 > color_limit {
             wrong.push(format!(
                 "{distance} m at a pitch of {pitch}: {} mesh pixels, {} impostor pixels, \
                  {differ} of {} differ, mean colors {mesh_mean} and {impostor_mean}",
@@ -3463,18 +3472,22 @@ fn acceptance_impostor_matches_its_tree() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// How much the tree's silhouettes as its mesh and as its impostor may differ, a share of
-/// their union: 35%, measured with the leaf cards (18% and 22% at 50 m level and from above,
-/// 22% and 32% at 200 m, where the tree is about 25 pixels tall: the impostor's edge is softer
-/// and, from above, blends frames 30 degrees apart, a wider union; more frames are the next
-/// step if the switch shows, D5's expert view). On the opaque crown it was 10% (5.0, 4.9, 8.3,
-/// 4.3%).
+/// How much the tree's silhouettes as its mesh and as its impostor may differ at the impostor
+/// distance (200 m), a share of their union: 35%, measured with the leaf cards (22% level, 32%
+/// from above, where the tree is about 25 pixels tall: the impostor's edge is softer and, from
+/// above, blends frames 30 degrees apart, a wider union; more frames are the next step if the
+/// switch shows, D5's expert view). On the opaque crown it was 10% (8.3, 4.3%).
 const SILHOUETTE_DIFFERENCE: f32 = 0.35;
-/// How far their mean colors over the union may be (linear RGB): 0.08, measured with the leaf
-/// cards (0.012, 0.009, 0.060, 0.069; the impostor at 200 m covers 14% and 23% more than the
-/// mesh, whose distant cards read the leaf texture's smallest levels). On the opaque crown it
-/// was 0.04 over each one's own silhouette.
+/// How far their mean colors over the union may be at 200 m (linear RGB): 0.08, measured with
+/// the leaf cards (0.060, 0.069: the impostor covers 14% and 23% more than the mesh, whose
+/// distant cards read the leaf texture's smallest levels). On the opaque crown it was 0.04 over
+/// each one's own silhouette.
 const MEAN_COLOR_DIFFERENCE: f32 = 0.08;
+/// The same at 50 m, the impostor forced (review of PR #24: the nearer comparison is the
+/// telling one, so it has its own, tighter limits): 25% and 0.03, measured with the leaf cards
+/// (silhouettes 18% level and 22% from above, mean colors 0.012 and 0.009).
+const SILHOUETTE_DIFFERENCE_NEAR: f32 = 0.25;
+const MEAN_COLOR_DIFFERENCE_NEAR: f32 = 0.03;
 
 /// `[accept: acceptance_cross_fade_leaves_no_holes]` (milestone 11, D7 (ii)): the tree 50 m
 /// away drawn with the cross-fade's amount forced to 0, 0.5 and 1: over the pixels that both

@@ -434,6 +434,9 @@ struct ImpostorOutput {
     // the fade's amount, and 1 when it is a cross-fade's (the impostor takes the complement of
     // the mesh's samples) or 0 when it is the far end's
     @location(7) @interpolate(flat) fade: vec2<f32>,
+    // the order its coverage's samples are taken in: one per copy, from where it stands, so
+    // overlapping impostors and the two halves of a cross-fade do not take the same samples
+    @location(8) @interpolate(flat) seed: u32,
 };
 
 // One copy of an impostor: a quad of two triangles (6 vertices, from the vertex index) facing
@@ -477,6 +480,11 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32, instance: FarInstanceInput) -
     output.relative_position = world_position;
     output.turn = vec2<f32>(cosine, sine);
     output.tint = far_draw.tint;
+    output.seed = surface_seed(vec3<f32>(
+        instance.corner.x + instance.position.x,
+        instance.position.y,
+        instance.corner.y + instance.position.z,
+    ));
     let distance = max(length(center - globals.eye.xyz) - radius, 0.0);
     if (instance.fade >= 0.0) {
         output.fade = vec2<f32>(instance.fade, 1.0);
@@ -487,7 +495,8 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32, instance: FarInstanceInput) -
 }
 
 // An impostor's pixel: the three frames blended by their weights and coverage, its coverage
-// written as that share of the pixel's samples (the atlas's alpha is the share of a texel the
+// written as that share of the pixel's samples, in an order of its own per copy (CPU twin:
+// `impostor_mask`) (the atlas's alpha is the share of a texel the
 // prop covers, baked with the leaves' cutoff already applied: it is not cut again, or a porous
 // crown would turn solid), combined with its fade: the complement of the mesh's samples in a
 // cross-fade, the far end's fade otherwise.
@@ -512,7 +521,7 @@ fn fs_impostor(input: ImpostorOutput) -> FadedOutput {
         band = complement_mask(input.fade.x, pixel);
     }
     var output: FadedOutput;
-    output.mask = fade_mask(alpha, pixel) & band;
+    output.mask = alpha_mask(alpha, pixel, input.seed) & band;
     output.color = lit(mix(albedo, input.tint.rgb, input.tint.w), normal, input.relative_position);
     return output;
 }

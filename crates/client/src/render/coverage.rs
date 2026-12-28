@@ -62,6 +62,22 @@ pub fn coverage_mask(coverage: f32, fade: f32, pixel: (u32, u32), seed: u32) -> 
     alpha_mask(coverage, pixel, seed) & fade_mask(fade, pixel)
 }
 
+/// The samples an impostor's pixel writes (milestone 11): its coverage `alpha` (the atlas's
+/// share of the texel the prop covers) in the copy's own order (`seed`, from where the copy
+/// stands), kept by its fade: the complement of the mesh's `fade_mask(fade)` in a cross-fade
+/// (`cross_fade`), `fade_mask(fade)` at the far end. In its own order, a coverage of `alpha`
+/// covers about `alpha` of the complement's samples, so a porous crown keeps its density through
+/// the band; in the fade's own order it would take the very samples the mesh's half takes first,
+/// and a texel half covered would write nothing halfway through.
+pub fn impostor_mask(alpha: f32, fade: f32, cross_fade: bool, pixel: (u32, u32), seed: u32) -> u32 {
+    let band = if cross_fade {
+        cross_fade_masks(fade, pixel).1
+    } else {
+        fade_mask(fade, pixel)
+    };
+    alpha_mask(alpha, pixel, seed) & band
+}
+
 /// The two halves of a cross-fade at `amount` (D7 (ii)): the samples the mesh writes, and the
 /// samples the impostor writes, the complement. `fade_mask(1 - amount)` would **not** do for
 /// the impostor: it takes its samples in the same order as `fade_mask(amount)`, so at 0.5 the
@@ -168,5 +184,41 @@ mod tests {
         let pixel = (0, 0);
         assert_eq!(fade_mask(0.5, pixel), fade_mask(1.0 - 0.5, pixel));
         assert_ne!(cross_fade_masks(0.5, pixel).1, fade_mask(0.5, pixel));
+    }
+
+    /// `[check: coverage mask tests]` (review of PR #24): an impostor's pixel writes nothing of
+    /// the mesh's half in a cross-fade, and, over the copies' orders, about its coverage's share
+    /// of the impostor's half: a crown half covered keeps about half of its samples halfway
+    /// through the band (in the fade's own order it would keep none). Fully covered, it writes
+    /// the whole complement; at the far end, the fade's mask.
+    #[test]
+    fn an_impostor_keeps_its_coverage_through_the_cross_fade() {
+        for (alpha, fade) in [(0.5, 0.5), (0.25, 0.5), (0.75, 0.25), (0.5, 0.75)] {
+            let mut written = 0;
+            for seed in 0..16 {
+                for pixel in BLOCK {
+                    let mask = impostor_mask(alpha, fade, true, pixel, seed);
+                    assert_eq!(mask & fade_mask(fade, pixel), 0, "into the mesh's half");
+                    written += mask.count_ones();
+                }
+            }
+            // 16 orders x 16 samples of the block
+            let share = written as f32 / 256.0;
+            let expected = alpha * (1.0 - fade);
+            assert!(
+                (share - expected).abs() <= 0.07,
+                "coverage {alpha} at {fade}: {share} of the samples, not about {expected}"
+            );
+        }
+        for pixel in BLOCK {
+            assert_eq!(
+                impostor_mask(1.0, 0.5, true, pixel, 7),
+                cross_fade_masks(0.5, pixel).1
+            );
+            assert_eq!(
+                impostor_mask(1.0, 0.5, false, pixel, 7),
+                fade_mask(0.5, pixel)
+            );
+        }
     }
 }

@@ -137,9 +137,6 @@ pub struct PropSelection {
     /// Every far kind's far distance instead of its own (a capture's setting, to see a fade
     /// near the camera; `None` in the game).
     pub far_reach: Option<f32>,
-    /// Every kind with an impostor's impostor distance instead of its own (a capture's
-    /// setting, milestone 11: the impostor seen near the camera; `None` in the game).
-    pub impostor_reach: Option<f32>,
 }
 
 impl PropSelection {
@@ -160,21 +157,11 @@ impl PropSelection {
             let middle = corner + glam::Vec2::splat(grid.cell_size / 2.0);
             region_index(&grid, grid.cell_of(middle.x, middle.y)?)
         };
-        let (far_reach, impostor_reach) = (self.far_reach, self.impostor_reach);
+        let far_reach = self.far_reach;
         let kind = |kind: u16| {
             streamer.prop_kind(kind).map(|(drawn, reach)| {
                 let far = reach.far.map(|far| far_reach.unwrap_or(far));
-                let impostor = reach
-                    .impostor
-                    .map(|distance| impostor_reach.unwrap_or(distance));
-                (
-                    drawn,
-                    PropReach {
-                        far,
-                        impostor,
-                        ..reach
-                    },
-                )
+                (drawn, PropReach { far, ..reach })
             })
         };
         let near = select_props(

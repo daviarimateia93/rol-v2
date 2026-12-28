@@ -1202,16 +1202,18 @@ fn read_prop_kinds(reader: &mut Reader<'_>) -> Result<Vec<PropKind>, FormatError
             });
         };
         let impostor = reader.f32("a prop kind's impostor distance")?;
-        let end = far_distance.unwrap_or(draw_distance);
         let impostor_distance = if impostor == 0.0 {
             None
-        } else if impostor.is_finite() && impostor > 0.0 && impostor <= end {
+        } else if impostor.is_finite() && impostor > 0.0 && impostor <= draw_distance {
+            // within the near (draw) distance: the near path cross-fades from the mesh, and
+            // every far cell lies beyond it (milestone 11, scope item 7)
             Some(impostor)
         } else {
             return Err(FormatError::BadPropKind {
                 index,
                 reason: format!(
-                    "its impostor distance {impostor} m is not 0 (none) nor between 0 and where                      it ends, {end} m"
+                    "its impostor distance {impostor} m is not 0 (none) nor between 0 and its \
+                     draw distance, {draw_distance} m"
                 ),
             });
         };
@@ -1566,6 +1568,9 @@ mod tests {
         let mut version = good.clone();
         version[8] = 9;
         refused(&version, "version 9");
+        // milestone 10's version 3 (no impostor distances) is refused as older versions are
+        version[8] = 3;
+        refused(&version, "version 3");
         refused(&good[..30], "truncated");
         refused(&good[..good.len() - 3], "only 1 are left");
         let mut spacing = good.clone();
@@ -1608,6 +1613,11 @@ mod tests {
         let last = impostor.len() - 4;
         impostor[last..].copy_from_slice(&151.0f32.to_le_bytes());
         refused(&impostor, "prop kind 1: its impostor distance 151 m");
+        // beyond the draw distance, even within the far distance (review of PR #24)
+        let mut beyond = with_props.clone();
+        let rock_impostor = beyond.len() - (12 + "bush é".len() + 2) - 4;
+        beyond[rock_impostor..rock_impostor + 4].copy_from_slice(&700.0f32.to_le_bytes());
+        refused(&beyond, "prop kind 0: its impostor distance 700 m");
         impostor[last..].copy_from_slice(&(-3.0f32).to_le_bytes());
         refused(&impostor, "its impostor distance -3 m");
         let mut name = with_props.clone();

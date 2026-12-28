@@ -1,5 +1,6 @@
 //! The cooker's program: `cargo xtask cook [--force]` runs it (milestone 9, D2 (c)).
-//! Cooks what is stale under `target/cooked/` (the textures, the props, then the region);
+//! Cooks what is stale under `target/cooked/` (the props, the textures for their use, the
+//! impostors, then the region);
 //! `--force` cooks everything again.
 
 use std::process::ExitCode;
@@ -54,7 +55,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match rol_assets::impostor::cook_impostors(&root, force) {
+    match rol_assets::impostor::cook_impostors(
+        &root,
+        &rol_assets::impostor::IMPOSTOR_SETTINGS,
+        force,
+    ) {
         Ok((kinds, baked)) => log::info!(
             "impostors up to date in {}: {} kind(s), {baked} baked",
             root.display(),

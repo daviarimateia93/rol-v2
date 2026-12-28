@@ -578,13 +578,17 @@ fn read(cooked_root: &Path, key: &str, what: &'static str) -> Result<Vec<u8>, Co
     })
 }
 
-/// Cooks the impostor of every kind of [`IMPOSTOR_SETTINGS`] whose files are missing or stale
-/// (`force`: all of them), from the kind's cooked mesh, materials and textures under
-/// `cooked_root`. Returns the kinds and how many were baked.
-pub fn cook_impostors(cooked_root: &Path, force: bool) -> Result<(Vec<String>, usize), CookError> {
+/// Cooks the impostor of every kind of `table` (the game's: [`IMPOSTOR_SETTINGS`]) whose
+/// files are missing or stale (`force`: all of them), from the kind's cooked mesh, materials
+/// and textures under `cooked_root`. Returns the kinds and how many were baked.
+pub fn cook_impostors(
+    cooked_root: &Path,
+    table: &[ImpostorSettings],
+    force: bool,
+) -> Result<(Vec<String>, usize), CookError> {
     let mut kinds = Vec::new();
     let mut baked = 0;
-    for settings in &IMPOSTOR_SETTINGS {
+    for settings in table {
         let kind = settings.kind;
         kinds.push(kind.to_owned());
         let error = |what: &'static str, key: &str, reason: String| CookError {
@@ -817,6 +821,14 @@ pub(crate) mod tests {
             counts.iter().all(|&count| count <= 1),
             "a sample covered twice"
         );
+        // the samples centered exactly on the shared diagonal are covered, by one triangle: the
+        // card's corners (-1, -1) and (1, 1) land at the frame's lower left and upper right (y
+        // down), so the samples (k + 1/2, side - 1 - k + 1/2) lie on it exactly
+        let inset = ((1.0 - 1.0 / 2.0_f32.sqrt()) * side as f32 / 2.0).ceil() as u32 + 1;
+        for k in inset..side - inset {
+            let at = ((side - 1 - k) * side + k) as usize;
+            assert_eq!(counts[at], 1, "diagonal sample {k}");
+        }
         for (at, (count, sample)) in counts.iter().zip(&whole).enumerate() {
             assert_eq!(*count == 1, sample.is_some(), "sample {at}");
         }
@@ -986,10 +998,8 @@ pub(crate) mod tests {
     /// - the same sources bake the same bytes; the file round-trips.
     #[test]
     fn the_trees_impostor_matches_its_silhouette_and_keeps_its_frames_apart() {
-        let (_, cooked) = cooked_test_props("impostor-tree");
-        let (kinds, baked) = cook_impostors(&cooked, false).expect("bakes");
-        assert_eq!((kinds, baked), (vec!["tree".to_owned()], 1));
-        let read = |key: &str| std::fs::read(resolve(&cooked, key).expect("key")).expect("a file");
+        let cooked = baked_tree();
+        let read = |key: &str| std::fs::read(resolve(cooked, key).expect("key")).expect("a file");
         let impostor = CookedImpostor::decode(&read(&prop_impostor_key("tree"))).expect("reads");
         let settings = impostor_settings("tree").expect("the tree has an impostor");
         assert_eq!(
@@ -1006,8 +1016,8 @@ pub(crate) mod tests {
                 settings.mip_limit
             )
         );
-        let colors = decoded_atlas(&cooked, &impostor.color);
-        let normals = decoded_atlas(&cooked, &impostor.normal);
+        let colors = decoded_atlas(cooked, &impostor.color);
+        let normals = decoded_atlas(cooked, &impostor.normal);
         assert_eq!(colors[0].len(), (512 * 512 * 4) as usize);
         // the tree again, as the baker drew it
         let mesh = CookedMesh::decode(&read(&prop_mesh_key("tree"))).expect("a mesh");
@@ -1023,7 +1033,7 @@ pub(crate) mod tests {
                 (material, texture)
             })
             .collect();
-        let bake_mesh = bake_mesh(&mesh, materials, &cooked).expect("the mesh");
+        let bake_mesh = bake_mesh(&mesh, materials, cooked).expect("the mesh");
         let content = impostor.content();
         // what keeps frames apart down to the mip limit: a frame there is whole BC7 blocks,
         // aligned on them (no block spans two frames), and its content is a texel or more from
@@ -1094,11 +1104,6 @@ pub(crate) mod tests {
             facing > 0.0,
             "the normals face away from the viewer: {facing}"
         );
-        // the same sources: the same bytes
-        let first = read(&cooked_texture_key(&impostor.color));
-        assert_eq!(cook_impostors(&cooked, false).expect("bakes").1, 0);
-        assert_eq!(cook_impostors(&cooked, true).expect("bakes").1, 1);
-        assert!(read(&cooked_texture_key(&impostor.color)) == first);
         assert_eq!(CookedImpostor::decode(&impostor.encode()), Ok(impostor));
     }
 
@@ -1120,14 +1125,43 @@ pub(crate) mod tests {
         texels.iter().map(|texel| f32::from(texel[3])).sum::<f32>() / (255.0 * texels.len() as f32)
     }
 
+    /// The tree's impostor with the game's settings, baked once per test process (D6: the bake
+    /// and its BC7 take seconds in the dev profile) under its own cooked root.
+    fn baked_tree() -> &'static std::path::Path {
+        static COOKED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        COOKED.get_or_init(|| {
+            let (_, cooked) = cooked_test_props("impostor-tree");
+            let (kinds, baked) = cook_impostors(&cooked, &IMPOSTOR_SETTINGS, false).expect("bakes");
+            assert_eq!((kinds, baked), (vec!["tree".to_owned()], 1));
+            cooked
+        })
+    }
+
+    /// A tree impostor cheap to bake: 2 x 2 frames of 16 texels, one sample a texel.
+    const SMALL: [ImpostorSettings; 1] = [ImpostorSettings {
+        kind: "tree",
+        frames: 2,
+        frame_size: 16,
+        margin: 2,
+        mip_limit: 1,
+        supersampling: 1,
+    }];
+
     /// `[check: impostor bake tests]` (expert review): the impostor is baked again when a
-    /// texture of the kind changes (the bark, not only the leaves), and not otherwise; its
-    /// stamp follows the bake's parameters and the baker's version.
+    /// texture of the kind changes (the bark, not only the leaves), and not otherwise; the same
+    /// sources bake the same bytes; its stamp follows the bake's parameters and the baker's
+    /// version. With a small table, so the check pays the tree's real bake once (D6).
     #[test]
     fn the_impostor_is_baked_again_when_a_texture_or_its_parameters_change() {
         let (assets, cooked) = cooked_test_props("impostor-stale");
-        assert_eq!(cook_impostors(&cooked, false).expect("bakes").1, 1);
-        assert_eq!(cook_impostors(&cooked, false).expect("bakes").1, 0);
+        assert_eq!(cook_impostors(&cooked, &SMALL, false).expect("bakes").1, 1);
+        assert_eq!(cook_impostors(&cooked, &SMALL, false).expect("bakes").1, 0);
+        // the same sources: the same bytes
+        let (color, _) = atlas_keys("tree");
+        let read = |key: &str| std::fs::read(resolve(&cooked, key).expect("key")).expect("a file");
+        let first = read(&cooked_texture_key(&color));
+        assert_eq!(cook_impostors(&cooked, &SMALL, true).expect("bakes").1, 1);
+        assert!(read(&cooked_texture_key(&color)) == first);
         // the bark changes: its texture cooks again, and the tree's impostor bakes again
         let bark = crate::textures::PROP_BARK_TEXTURE;
         let png = crate::png_image::encode_rgba_png(4, 4, &[90; 64]);
@@ -1135,12 +1169,11 @@ pub(crate) mod tests {
         let kinds = crate::prop_cook::prop_kinds(&assets).expect("kinds");
         let uses = crate::texture_cook::plan_texture_uses(&cooked, &kinds).expect("uses");
         crate::texture_cook::cook_textures(&assets, &cooked, &uses, false).expect("textures");
-        assert_eq!(cook_impostors(&cooked, false).expect("bakes").1, 1);
+        assert_eq!(cook_impostors(&cooked, &SMALL, false).expect("bakes").1, 1);
         // a missing atlas: baked again
-        let (color, _) = atlas_keys("tree");
         std::fs::remove_file(resolve(&cooked, &cooked_texture_key(&color)).expect("key"))
             .expect("remove");
-        assert_eq!(cook_impostors(&cooked, false).expect("bakes").1, 1);
+        assert_eq!(cook_impostors(&cooked, &SMALL, false).expect("bakes").1, 1);
         // the stamp follows every parameter
         let settings = IMPOSTOR_SETTINGS[0];
         let stamp = impostor_stamp(&settings, 7, &[Some(1), None]);
@@ -1174,5 +1207,41 @@ pub(crate) mod tests {
         }
         assert_ne!(impostor_stamp(&settings, 8, &[Some(1), None]), stamp);
         assert_ne!(impostor_stamp(&settings, 7, &[Some(2), None]), stamp);
+    }
+
+    /// `[check: impostor bake tests]` (D7's conditions, review of PR #24): the cooker refuses an
+    /// impostor distance for a kind without an impostor to bake, naming it, and warns below the
+    /// distance where a frame's texel is under a pixel of a 720-line image (about 137 m for the
+    /// tree's), measured on the cooked impostor: not at 200 m, at 100 m.
+    #[test]
+    fn impostor_distances_are_checked_against_the_impostors() {
+        use crate::cook::check_impostor_distances;
+        use crate::region::RegionDescription;
+
+        let cooked = baked_tree();
+        let manifest_with = |name: &str, distance: f32| {
+            let mut manifest = RegionDescription::test_region().manifest();
+            for kind in &mut manifest.prop_kinds {
+                kind.impostor_distance = (kind.name == name).then_some(distance);
+            }
+            manifest
+        };
+        assert_eq!(
+            check_impostor_distances(&manifest_with("tree", 200.0), cooked),
+            Ok(Vec::new())
+        );
+        let warnings = check_impostor_distances(&manifest_with("tree", 100.0), cooked).expect("ok");
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("\"tree\"") && warnings[0].contains("blurred"),
+            "{warnings:?}"
+        );
+        let error = check_impostor_distances(&manifest_with("rock", 200.0), cooked)
+            .expect_err("no impostor for rocks");
+        let message = error.to_string();
+        assert!(
+            message.contains("rock") && message.contains("no impostor"),
+            "{message}"
+        );
     }
 }

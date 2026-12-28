@@ -83,8 +83,6 @@ pub struct Setup {
     /// Where the leaf card stands instead of its place in the scene (milestone 11): the
     /// foliage tests look at it alone, near and far.
     pub leaf_card: Option<Mat4>,
-    /// Every kind with an impostor's impostor distance instead of its own (milestone 11).
-    pub impostor_distance: Option<f32>,
 }
 
 /// A prop of kind `kind` drawn at `model`, at level `level`, covering `fade` of each pixel
@@ -128,7 +126,6 @@ pub fn render_frames(
             camera: None,
             far_distance: None,
             leaf_card: None,
-            impostor_distance: None,
         },
     )
 }
@@ -154,7 +151,6 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     session.show_lod = setup.lod_tint;
     session.show_props = setup.props;
     session.props.far_reach = setup.far_distance;
-    session.props.impostor_reach = setup.impostor_distance;
     session.make_reproducible();
     if let Some(goal) = setup.walk_to {
         session.scene.character.walk_to(goal);
@@ -251,7 +247,6 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         camera: None,
         far_distance: None,
         leaf_card: None,
-        impostor_distance: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

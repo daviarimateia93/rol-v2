@@ -35,6 +35,11 @@ pub trait AssetSource: Send + Sync + 'static {
     fn read(&self, key: &str) -> Result<Vec<u8>, String>;
     /// What `key` is read from, for errors.
     fn file(&self, key: &str) -> String;
+    /// Whether the asset `key` names is there at all (milestone 11: a kind without an impostor
+    /// has no impostor file, which is not an error; any other failure to read one is).
+    fn contains(&self, key: &str) -> bool {
+        self.read(key).is_ok()
+    }
 }
 
 /// The cooked files under a root (`target/cooked/`).
@@ -50,6 +55,10 @@ impl AssetSource for CookedFiles {
 
     fn file(&self, key: &str) -> String {
         resolve(&self.root, key).map_or_else(|_| key.to_owned(), |path| path.display().to_string())
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        resolve(&self.root, key).is_ok_and(|path| path.exists())
     }
 }
 
@@ -216,20 +225,22 @@ pub fn load_prop_kind(
 }
 
 /// Reads kind `kind`'s impostor and its atlases from `source` (milestone 11): `None` if it has
-/// no impostor file; an error naming the file if the file or an atlas is bad.
+/// no impostor file; an error naming the file if the file cannot be read or is bad, or an atlas
+/// is.
 fn load_impostor(
     source: &dyn AssetSource,
     kind: &str,
 ) -> Result<Option<ImpostorData>, PropLoadError> {
     let key = prop_impostor_key(kind);
-    let Ok(bytes) = source.read(&key) else {
+    if !source.contains(&key) {
         return Ok(None);
-    };
+    }
     let error = |key: &str, reason: String| PropLoadError {
         kind: kind.to_owned(),
         file: source.file(key),
         reason,
     };
+    let bytes = source.read(&key).map_err(|reason| error(&key, reason))?;
     let impostor =
         CookedImpostor::decode(&bytes).map_err(|reason| error(&key, reason.to_string()))?;
     let atlas = |key: &str| {
@@ -301,8 +312,12 @@ pub(crate) mod tests {
             crate::app::cooked::tests::cooked_textures();
             let kinds = rol_assets::prop_cook::prop_kinds(&rol_assets::asset_root())
                 .expect("the prop kinds");
-            rol_assets::impostor::cook_impostors(&cooked_root(), false)
-                .expect("the impostors bake");
+            rol_assets::impostor::cook_impostors(
+                &cooked_root(),
+                &rol_assets::impostor::IMPOSTOR_SETTINGS,
+                false,
+            )
+            .expect("the impostors bake");
             kinds
         })
     }
