@@ -6,6 +6,7 @@ members = [
     "crates/sim",
     "crates/cooked",
     "crates/assets",
+    "crates/server",
     "crates/client",
     "crates/xtask",
 ]
@@ -30,6 +31,11 @@ pollster = "1"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
+# the network codec (milestone 13, D2 (a), (x)): exact, because it is a wire format the client
+# and the server must share bit for bit (docs/CONVENTIONS.md, section 12); without its default
+# features (heapless), with `alloc` for strings and vectors. Format changes are caught by
+# rol-protocol's fixed-bytes test
+postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
 glam = "0.34"
 bytemuck = { version = "1", features = ["derive"] }
 # same major as wgpu's own naga, so tests validate shaders with the exact compiler the game uses

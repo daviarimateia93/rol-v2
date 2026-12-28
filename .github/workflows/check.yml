@@ -29,5 +29,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # cargo xtask check runs cargo-deny's offline checks and fails without it (milestone 13, D13);
+      # the version deny.toml is written for (crates/xtask/src/main.rs, DENY_INSTALL)
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.3 --locked
+
       - name: cargo xtask check
         run: cargo xtask check

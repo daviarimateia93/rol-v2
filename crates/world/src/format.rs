@@ -769,6 +769,28 @@ impl Cell {
         )
     }
 
+    /// The cell's ground **without its border**: only the `side` x `side` core heights, as the
+    /// server keeps them (milestone 13, D4 (a)). The border serves only the edge samples' vertex
+    /// normals (lighting, [`Heightmap::sample_normal`]); `height`, `gradient` and the raycast
+    /// read the core, so they answer bit for bit as [`Cell::heightmap`]'s, in half the memory
+    /// (about 258 KiB a cell instead of 520).
+    pub fn core_heightmap(&self, spacing: f32, corner: Vec2) -> Result<Heightmap, HeightmapError> {
+        let side = self.header.samples_per_side as usize;
+        let outer = side + 2;
+        let step = self.header.step;
+        let core = (1..=side)
+            .flat_map(|j| self.samples[j * outer + 1..j * outer + 1 + side].iter())
+            .map(|&sample| step.height(self.header.base + i32::from(sample)))
+            .collect();
+        Heightmap::new(
+            self.header.samples_per_side,
+            self.header.samples_per_side,
+            spacing,
+            corner,
+            core,
+        )
+    }
+
     /// The cell's file.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
@@ -1302,6 +1324,52 @@ mod tests {
             Cell::decode(&bytes, CellCoord::new(-2, 5), Sections::GROUND).expect("decodes");
         assert_eq!(ground_only.splat(), None);
         assert_eq!(ground_only.samples(), cell.samples());
+    }
+
+    /// The server's ground (milestone 13, D4): the core heights alone answer the walking rule's
+    /// queries (height, gradient) and the raycast bit for bit as the bordered heightmap does,
+    /// everywhere in the cell, its edges included. Only the edge samples' vertex normals
+    /// (lighting) read the border, which the server never draws.
+    #[test]
+    fn core_heights_answer_as_the_full_cell() {
+        use glam::Vec3;
+        let side = 33_u32;
+        let outer = (side + 2) as usize;
+        let steps: Vec<i32> = (0..outer * outer)
+            .map(|index| ((index * 7919) % 6_000) as i32 - 3_000)
+            .collect();
+        let cell =
+            Cell::from_steps(CellCoord::new(-1, 2), side, step(), 7, &steps, None).expect("valid");
+        let corner = Vec2::new(-32.0, 64.0);
+        let full = cell.heightmap(1.0, corner).expect("full");
+        let core = cell.core_heightmap(1.0, corner).expect("core");
+        assert!(full.has_border());
+        assert!(!core.has_border());
+        let mut checked = 0;
+        for j in 0..=128 {
+            for i in 0..=128 {
+                // every quarter meter, the edges and a little beyond them included
+                let x = corner.x - 0.5 + i as f32 * 0.265625;
+                let z = corner.y - 0.5 + j as f32 * 0.265625;
+                assert_eq!(core.height(x, z), full.height(x, z), "height at ({x}, {z})");
+                assert_eq!(
+                    core.gradient(x, z),
+                    full.gradient(x, z),
+                    "gradient at ({x}, {z})"
+                );
+                checked += usize::from(full.height(x, z).is_some());
+            }
+        }
+        assert!(checked > 10_000);
+        for k in 0..64 {
+            let origin = Vec3::new(corner.x + k as f32 * 0.5, 40.0, corner.y - 3.0);
+            let direction = Vec3::new(0.1 * k as f32 - 3.0, -1.0, 2.0).normalize();
+            assert_eq!(
+                core.raycast(origin, direction, 0.0, 200.0),
+                full.raycast(origin, direction, 0.0, 200.0),
+                "ray {k}"
+            );
+        }
     }
 
     /// A full cell: 259 x 259 heights with the border, 257 x 257 splat texels, every height

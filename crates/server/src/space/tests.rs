@@ -1,0 +1,401 @@
+use glam::{Vec2, Vec3};
+use rol_sim::{Movement, PLAYER_SPEED, Tick};
+use rol_world::Heightmap;
+
+use super::*;
+
+/// `side` x `side` samples 1 m apart from the origin, heights `f(x, z)`.
+fn ground(side: u32, f: impl Fn(f32, f32) -> f32) -> Heightmap {
+    let heights = (0..side * side)
+        .map(|index| f((index % side) as f32, (index / side) as f32))
+        .collect();
+    Heightmap::new(side, side, 1.0, Vec2::ZERO, heights).expect("a valid heightmap")
+}
+
+/// 65 x 65 m: flat at height 2 for x < 40, a 56° ramp from x = 40 to 50, a plateau beyond.
+fn test_ground() -> Heightmap {
+    ground(65, |x, _| 2.0 + 1.5 * (x.clamp(40.0, 50.0) - 40.0))
+}
+
+/// The region is larger than the ground: (70, 70) is inside the region but has no ground.
+const REGION: Area = Area {
+    min: Vec2::ZERO,
+    max: Vec2::new(80.0, 80.0),
+};
+
+const SPAWN: Vec2 = Vec2::new(9.0, 13.0);
+
+fn space(capacity: usize) -> Space<Heightmap> {
+    Space::new(test_ground(), REGION, capacity, PlayerFactory::new(SPAWN)).expect("a valid space")
+}
+
+fn entered(space: &mut Space<Heightmap>, name: &str) -> PlayerId {
+    let id = space.enter(name).expect("enters");
+    space.take_events();
+    id
+}
+
+#[test]
+fn a_space_needs_ground_at_its_spawn_point_inside_its_region() {
+    let outside = PlayerFactory::new(Vec2::new(90.0, 1.0));
+    assert_eq!(
+        Space::new(test_ground(), REGION, 4, outside).err(),
+        Some(SpaceError::SpawnOutsideRegion {
+            spawn: Vec2::new(90.0, 1.0)
+        })
+    );
+    let no_ground = PlayerFactory::new(Vec2::new(70.0, 1.0));
+    assert_eq!(
+        Space::new(test_ground(), REGION, 4, no_ground).err(),
+        Some(SpaceError::NoGroundAtSpawn {
+            spawn: Vec2::new(70.0, 1.0)
+        })
+    );
+    let space = space(4);
+    assert_eq!(space.tick(), Tick::ZERO);
+    assert_eq!(space.players().len(), 0);
+}
+
+#[test]
+fn entering_puts_the_player_at_the_spawn_point_and_records_it() {
+    let mut space = space(4);
+    let id = space.enter("Owner").expect("enters");
+    assert_eq!(id, PlayerId::new(1));
+    let player = space.player(id).expect("present");
+    assert_eq!(player.name().as_str(), "Owner");
+    assert_eq!(player.position(), Vec3::new(9.0, 2.0, 13.0));
+    assert_eq!(player.move_goal(), None);
+    assert_eq!(
+        space.take_events(),
+        vec![DomainEvent::PlayerEntered {
+            player: id,
+            name: PlayerName::new("Owner").expect("valid"),
+            position: Vec3::new(9.0, 2.0, 13.0),
+        }]
+    );
+    assert_eq!(space.take_events(), Vec::new());
+}
+
+#[test]
+fn entering_is_denied_when_the_space_is_full() {
+    let mut space = space(2);
+    entered(&mut space, "a");
+    entered(&mut space, "b");
+    assert_eq!(space.enter("c"), Err(EnterDenial::SpaceFull));
+    assert_eq!(space.take_events(), Vec::new());
+    assert_eq!(space.players().len(), 2);
+}
+
+#[test]
+fn entering_is_denied_to_a_name_taken_in_any_case() {
+    let mut space = space(4);
+    entered(&mut space, "Owner");
+    assert_eq!(space.enter("Owner"), Err(EnterDenial::NameTaken));
+    assert_eq!(space.enter("oWNER"), Err(EnterDenial::NameTaken));
+    assert_eq!(space.take_events(), Vec::new());
+    assert!(space.enter("Owner2").is_ok());
+}
+
+#[test]
+fn entering_is_denied_to_an_invalid_name() {
+    let mut space = space(4);
+    for name in ["", "two words", "x\u{202E}y", &"x".repeat(25)] {
+        assert_eq!(space.enter(name), Err(EnterDenial::InvalidName), "{name:?}");
+    }
+    assert_eq!(space.take_events(), Vec::new());
+}
+
+#[test]
+fn ids_only_go_up_and_are_never_reused() {
+    let mut space = space(4);
+    let a = entered(&mut space, "a");
+    space.leave(a).expect("leaves");
+    let b = entered(&mut space, "a");
+    let c = entered(&mut space, "c");
+    assert_eq!(
+        (a, b, c),
+        (PlayerId::new(1), PlayerId::new(2), PlayerId::new(3))
+    );
+}
+
+#[test]
+fn walking_sets_the_move_goal_and_records_it() {
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    space.walk_to(id, Vec2::new(20.0, 13.0)).expect("walks");
+    assert_eq!(
+        space.player(id).and_then(Player::move_goal),
+        Some(Vec2::new(20.0, 13.0))
+    );
+    // a goal where it stands is no movement
+    space.walk_to(id, SPAWN).expect("walks");
+    assert_eq!(
+        space.take_events(),
+        vec![
+            DomainEvent::MoveGoalSet {
+                player: id,
+                move_goal: Some(Vec2::new(20.0, 13.0)),
+            },
+            DomainEvent::MoveGoalSet {
+                player: id,
+                move_goal: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn walking_is_denied_to_an_unknown_player_or_outside_the_region() {
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    assert_eq!(
+        space.walk_to(PlayerId::new(99), Vec2::new(20.0, 13.0)),
+        Err(WalkToDenial::UnknownPlayer)
+    );
+    for goal in [
+        Vec2::new(-0.5, 10.0),
+        Vec2::new(10.0, 80.5),
+        Vec2::new(f32::NAN, 10.0),
+        Vec2::new(10.0, f32::INFINITY),
+    ] {
+        assert_eq!(
+            space.walk_to(id, goal),
+            Err(WalkToDenial::GoalOutsideRegion),
+            "{goal}"
+        );
+    }
+    assert_eq!(space.take_events(), Vec::new());
+    assert_eq!(space.player(id).and_then(Player::move_goal), None);
+}
+
+#[test]
+fn leaving_removes_the_player_and_records_it() {
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    space.leave(id).expect("leaves");
+    assert!(space.player(id).is_none());
+    assert_eq!(
+        space.take_events(),
+        vec![DomainEvent::PlayerLeft { player: id }]
+    );
+    assert_eq!(space.leave(id), Err(LeaveDenial::UnknownPlayer));
+    assert_eq!(space.take_events(), Vec::new());
+}
+
+#[test]
+fn teleporting_onto_walkable_ground_moves_the_player_at_once() {
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    space.walk_to(id, Vec2::new(30.0, 13.0)).expect("walks");
+    space.step();
+    space.step();
+    space.take_events();
+    space
+        .teleport(id, Vec2::new(55.0, 20.0))
+        .expect("teleports");
+    let player = space.player(id).expect("present");
+    // on the plateau: 2 + 1.5 * 10
+    assert_eq!(player.position(), Vec3::new(55.0, 17.0, 20.0));
+    assert_eq!(player.move_goal(), None, "a teleport stops the walk");
+    assert_eq!(
+        space.take_events(),
+        vec![DomainEvent::PlayerTeleported {
+            player: id,
+            position: Vec3::new(55.0, 17.0, 20.0),
+            tick: Tick::new(3),
+        }]
+    );
+}
+
+#[test]
+fn teleporting_is_denied_without_walkable_ground_or_outside_the_region() {
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    let cases = [
+        (
+            PlayerId::new(99),
+            Vec2::new(20.0, 20.0),
+            TeleportDenial::UnknownPlayer,
+        ),
+        (id, Vec2::new(90.0, 20.0), TeleportDenial::OutsideRegion),
+        (id, Vec2::new(f32::NAN, 20.0), TeleportDenial::OutsideRegion),
+        (id, Vec2::new(70.0, 20.0), TeleportDenial::NoGround),
+        (id, Vec2::new(45.0, 20.0), TeleportDenial::NotWalkable),
+    ];
+    for (player, to, denial) in cases {
+        assert_eq!(space.teleport(player, to), Err(denial), "{to}");
+    }
+    assert_eq!(space.take_events(), Vec::new());
+    assert_eq!(
+        space.player(id).map(Player::position),
+        Some(Vec3::new(9.0, 2.0, 13.0))
+    );
+}
+
+/// The operations between two ticks apply in arrival order: the last goal given is the one
+/// walked, and a teleport after a goal stops it.
+#[test]
+fn operations_apply_in_arrival_order() {
+    let mut space = space(4);
+    let a = entered(&mut space, "a");
+    let b = entered(&mut space, "b");
+    space.walk_to(a, Vec2::new(20.0, 13.0)).expect("walks");
+    space.walk_to(a, Vec2::new(9.0, 30.0)).expect("walks");
+    space.walk_to(b, Vec2::new(20.0, 13.0)).expect("walks");
+    space.teleport(b, Vec2::new(5.0, 5.0)).expect("teleports");
+    space.step();
+    assert_eq!(
+        space.player(a).map(Player::position),
+        Some(Vec3::new(9.0, 2.0, 13.25))
+    );
+    assert_eq!(
+        space.player(b).map(Player::position),
+        Some(Vec3::new(5.0, 2.0, 5.0))
+    );
+    assert_eq!(space.tick(), Tick::new(1));
+}
+
+/// A player in the space walks exactly as `rol-sim`'s `Movement` alone does on the same ground,
+/// tick after tick, bit for bit, up the flat ground and against the ramp.
+#[test]
+fn a_player_walks_as_the_walking_rule_does() {
+    let ground = test_ground();
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    let goal = Vec2::new(60.0, 30.0);
+    space.walk_to(id, goal).expect("walks");
+    let mut alone = Movement::standing(&ground, SPAWN, PLAYER_SPEED)
+        .expect("on the ground")
+        .walk_to(goal);
+    for tick in 1..=300 {
+        space.step();
+        alone = alone.step(&ground);
+        let player = space.player(id).expect("present");
+        assert_eq!(player.position(), alone.position(), "tick {tick}");
+        assert_eq!(player.move_goal(), alone.move_goal(), "tick {tick}");
+    }
+    // it stopped before the ramp, as the walking rule does
+    assert_eq!(space.player(id).and_then(Player::move_goal), None);
+    assert!(space.player(id).map(Player::position).expect("present").x < 40.0);
+}
+
+/// A seeded hash, the same sequence for the same seed.
+struct Hash(u32);
+
+impl Hash {
+    fn next(&mut self) -> u32 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9);
+        let mut x = self.0;
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x7FEB_352D);
+        x ^= x >> 15;
+        x = x.wrapping_mul(0x846C_A68B);
+        x ^ (x >> 16)
+    }
+
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 8) as f32 / (1u32 << 24) as f32
+    }
+}
+
+/// A player's id, position and goal, as bits, so a comparison is exact.
+type PlayerBits = (u64, [u32; 3], Option<[u32; 2]>);
+
+/// Seeded hills over 97 x 97 m and a seeded script of entries, goals, teleports and departures
+/// over 400 ticks, run on a fresh space; returns every player's final state, as bits, and every
+/// event.
+fn run_seeded(seed: u32) -> (Vec<PlayerBits>, Vec<DomainEvent>) {
+    let mut hills = Hash(seed);
+    let lattice: Vec<f32> = (0..14 * 14).map(|_| hills.unit() * 12.0).collect();
+    let ground = ground(97, |x, z| {
+        let (i, j) = ((x / 8.0) as usize, (z / 8.0) as usize);
+        let (fx, fz) = ((x % 8.0) / 8.0, (z % 8.0) / 8.0);
+        let at = |a: usize, b: usize| lattice[b * 14 + a];
+        let near = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
+        let far = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
+        near + (far - near) * fz
+    });
+    let region = Area {
+        min: Vec2::ZERO,
+        max: Vec2::splat(96.0),
+    };
+    let mut space =
+        Space::new(ground, region, 8, PlayerFactory::new(Vec2::new(48.0, 48.0))).expect("valid");
+    let mut script = Hash(seed ^ 0xA5A5);
+    let mut events = Vec::new();
+    for _ in 0..400 {
+        for _ in 0..script.next() % 3 {
+            let ids: Vec<PlayerId> = space.players().map(Player::id).collect();
+            let pick =
+                |script: &mut Hash| ids.get(script.next() as usize % ids.len().max(1)).copied();
+            let point = |script: &mut Hash| Vec2::new(script.unit() * 96.0, script.unit() * 96.0);
+            match script.next() % 20 {
+                0..=3 => {
+                    let name = format!("p{}", script.next() % 12);
+                    let _ = space.enter(&name);
+                }
+                4 => {
+                    if let Some(id) = pick(&mut script) {
+                        let _ = space.leave(id);
+                    }
+                }
+                5..=6 => {
+                    if let Some(id) = pick(&mut script) {
+                        let _ = space.teleport(id, point(&mut script));
+                    }
+                }
+                _ => {
+                    if let Some(id) = pick(&mut script) {
+                        let _ = space.walk_to(id, point(&mut script));
+                    }
+                }
+            }
+        }
+        space.step();
+        events.extend(space.take_events());
+    }
+    let players = space
+        .players()
+        .map(|player| {
+            let p = player.position();
+            (
+                player.id().number(),
+                [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+                player.move_goal().map(|g| [g.x.to_bits(), g.y.to_bits()]),
+            )
+        })
+        .collect();
+    (players, events)
+}
+
+/// The determinism test (docs/CONVENTIONS.md, section 6): the same commands at the same ticks
+/// give the same players and the same events, bit for bit; another seed gives another run.
+#[test]
+fn the_same_commands_give_the_same_space_bit_for_bit() {
+    let (players, events) = run_seeded(7);
+    assert!(
+        !players.is_empty(),
+        "the script leaves players in the space"
+    );
+    assert!(
+        events.len() > 100,
+        "the script does things: {} events",
+        events.len()
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, DomainEvent::PlayerTeleported { .. })),
+        "the script teleports"
+    );
+    assert_eq!(run_seeded(7), (players.clone(), events));
+    assert_ne!(run_seeded(8).0, players);
+}
+
+#[test]
+fn the_ground_answers_through_the_space() {
+    let space = space(1);
+    assert_eq!(space.ground().height(9.0, 13.0), Some(2.0));
+    assert_eq!(space.region(), REGION);
+    assert_eq!(space.capacity(), 1);
+}

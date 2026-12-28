@@ -16,6 +16,9 @@
 //! built in the release profile renders fixed views without a window and writes a report of
 //! what a frame costs under `target/stress/`.
 //!
+//! `cargo xtask deny` runs `cargo-deny`'s advisories (the RustSec database, over the network); its
+//! licenses, bans and sources run offline in `cargo xtask check` (milestone 13, D13 (c)).
+//!
 //! `cargo xtask worktree <branch>` prepares a working copy for one more agent, and
 //! `cargo xtask worktree --prune` removes the copies of merged pull requests (docs/CONVENTIONS.md,
 //! section 13).
@@ -36,8 +39,12 @@ usage: cargo xtask <command>
 
 commands:
   check          format, clippy (warnings = errors) for every target platform, tests,
-                 architecture rules and milestone spec rules
-  check --quick  format, clippy for this machine only, architecture and spec rules (no tests)
+                 cargo-deny's licenses, bans and sources (offline), architecture rules and
+                 milestone spec rules
+  check --quick  format, clippy for this machine only, cargo-deny (offline), architecture and
+                 spec rules (no tests)
+  deny           cargo-deny's advisories (the RustSec database, needs the network) and its
+                 offline checks again: at the end of every milestone and when adding a dependency
   accept         the GPU acceptance tests (acceptance_..., need a GPU): render offscreen and
                  check pixels
   specs          only the milestone spec rules (docs/milestones)
@@ -108,6 +115,7 @@ fn main() -> ExitCode {
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
         Some("accept") => accept(),
         Some("specs") => finish(&[("specs".to_string(), run_specs())]),
+        Some("deny") => finish(&[("deny".to_string(), run_deny(&DENY_ALL))]),
         Some("cook") => exit_with(run_cargo(&cook_args(&args[1..]))),
         Some("run") => exit_with(run_cargo(&cook_args(&[])) && run_cargo(&client_args(&args[1..]))),
         Some("stress") => {
@@ -159,9 +167,46 @@ fn check(quick: bool) -> ExitCode {
             cargo(&["test", "--workspace", "--quiet"]),
         ));
     }
+    results.push(("deny".to_string(), run_deny(&DENY_OFFLINE)));
     results.push(("architecture".to_string(), run_architecture()));
     results.push(("specs".to_string(), run_specs()));
     finish(&results)
+}
+
+/// `cargo-deny`'s checks that need no network (milestone 13, D13 (c)): what a commit can break,
+/// so the gate runs them every time. Only errors are printed: the duplicate versions the lock
+/// already holds are warnings (`deny.toml`), shown by `cargo xtask deny`.
+const DENY_OFFLINE: [&str; 8] = [
+    "deny",
+    "--offline",
+    "--log-level",
+    "error",
+    "check",
+    "licenses",
+    "bans",
+    "sources",
+];
+
+/// Every `cargo-deny` check, the advisories included (fetched from the RustSec database): what
+/// the world can break overnight, run when a milestone ends and when a dependency is added.
+const DENY_ALL: [&str; 3] = ["deny", "check", "all"];
+
+/// The command that installs the `cargo-deny` this project's `deny.toml` is written for.
+const DENY_INSTALL: &str = "cargo install cargo-deny --version 0.22.3 --locked";
+
+/// Runs `cargo <deny args>`, after checking that `cargo-deny` is installed: when it is not, the
+/// step fails naming the command that installs it (an external tool, not a "when installed" step).
+fn run_deny(args: &[&str]) -> bool {
+    let installed = Command::new(cargo_program())
+        .args(["deny", "--version"])
+        .current_dir(workspace_root())
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !installed {
+        eprintln!("cargo-deny is not installed; install it with: {DENY_INSTALL}");
+        return false;
+    }
+    cargo(args)
 }
 
 /// `cargo xtask accept`: the GPU acceptance tests. They are `#[ignore]`d (the normal check may run

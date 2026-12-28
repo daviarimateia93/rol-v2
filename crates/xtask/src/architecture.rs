@@ -117,6 +117,17 @@ pub const RULES: &[Rule] = &[
         reason: "the server executable never links the renderer",
     },
     Rule {
+        krate: "rol-bot",
+        forbidden: &[
+            RENDER[0],
+            RENDER[1],
+            RENDER[2],
+            "rol-server",
+            "rol-infrastructure",
+        ],
+        reason: "a bot is a client like any other (milestone 13, D12): it reaches the server only through the network, never its code, and draws nothing",
+    },
+    Rule {
         krate: "rol-client",
         // its tests cook through rol-assets as a dev-dependency, which this check (normal
         // and build dependencies only) does not see (milestone 9, D2)
@@ -127,14 +138,44 @@ pub const RULES: &[Rule] = &[
             // it reads cooked textures, never PNG, and never encodes them (milestone 10)
             "png",
             "block_compression",
+            // one connection on two plain threads: no async runtime in the game (milestone 13,
+            // D3 (a))
+            "tokio",
         ],
-        reason: "the client predicts with rol-sim but never contains server authority, and reads cooked data without linking the cooker or a decoder",
+        reason: "the client predicts with rol-sim but never contains server authority, reads cooked data without linking the cooker or a decoder, and runs no async runtime",
     },
 ];
+
+/// A crate whose **direct** dependencies are limited to a list: what it may depend on, rather
+/// than what it may not.
+pub struct DirectRule {
+    pub krate: &'static str,
+    pub allowed: &'static [&'static str],
+    pub reason: &'static str,
+}
+
+pub const DIRECT_RULES: &[DirectRule] = &[DirectRule {
+    krate: "rol-protocol",
+    allowed: &["serde", "postcard"],
+    reason: "the protocol is plain data and its codec (milestone 13, D2): anything else is a decision recorded in docs/PLAN.md",
+}];
 
 /// Checks every rule against the real dependency graph. Returns one message per violation.
 pub fn check(root: &Path) -> Vec<String> {
     let mut violations = Vec::new();
+    for rule in DIRECT_RULES {
+        match tree_names(root, rule.krate, Some(1)) {
+            Ok(Some(direct)) => violations.extend(direct_violations_of(rule, &direct)),
+            Ok(None) => println!(
+                "    {} does not exist yet (rule kept for when it does)",
+                rule.krate
+            ),
+            Err(error) => violations.push(format!(
+                "{}: could not read dependencies: {error}",
+                rule.krate
+            )),
+        }
+    }
     for rule in RULES {
         match dependency_names(root, rule.krate) {
             Ok(Some(dependencies)) => violations.extend(violations_of(rule, &dependencies)),
@@ -149,6 +190,21 @@ pub fn check(root: &Path) -> Vec<String> {
         }
     }
     violations
+}
+
+pub fn direct_violations_of(rule: &DirectRule, direct: &BTreeSet<String>) -> Vec<String> {
+    direct
+        .iter()
+        .filter(|name| !rule.allowed.contains(&name.as_str()))
+        .map(|name| {
+            format!(
+                "architecture: {} may depend only on {} ({}), but depends on {name}",
+                rule.krate,
+                rule.allowed.join(", "),
+                rule.reason
+            )
+        })
+        .collect()
 }
 
 pub fn violations_of(rule: &Rule, dependencies: &BTreeSet<String>) -> Vec<String> {
@@ -168,16 +224,31 @@ pub fn violations_of(rule: &Rule, dependencies: &BTreeSet<String>) -> Vec<String
 /// All crate names in `krate`'s normal and build dependency tree, or `None` if the crate
 /// is not part of the workspace yet.
 fn dependency_names(root: &Path, krate: &str) -> Result<Option<BTreeSet<String>>, String> {
+    tree_names(root, krate, None)
+}
+
+/// The crate names in `krate`'s normal and build dependency tree, down to `depth` if given (1:
+/// its direct dependencies), or `None` if the crate is not part of the workspace yet.
+fn tree_names(
+    root: &Path,
+    krate: &str,
+    depth: Option<u32>,
+) -> Result<Option<BTreeSet<String>>, String> {
+    let depth = depth.map(|depth| depth.to_string());
+    let mut args = vec![
+        "tree",
+        "--package",
+        krate,
+        "--edges",
+        "normal,build",
+        "--prefix",
+        "none",
+    ];
+    if let Some(depth) = &depth {
+        args.extend(["--depth", depth]);
+    }
     let output = Command::new(crate::cargo_program())
-        .args([
-            "tree",
-            "--package",
-            krate,
-            "--edges",
-            "normal,build",
-            "--prefix",
-            "none",
-        ])
+        .args(&args)
         .current_dir(root)
         .output()
         .map_err(|error| error.to_string())?;
@@ -269,6 +340,60 @@ naga v31.0.1 (*)
                 .any(|message| message.contains("must not depend on block_compression"))
         );
         assert!(violations_of(rule("rol-assets"), &tree).is_empty());
+    }
+
+    /// Milestone 13: no async runtime in the client (D3), no server code or renderer in a bot
+    /// (D12), and the protocol on its codec alone (D2).
+    #[test]
+    fn the_clients_and_the_protocol_keep_to_their_dependencies() {
+        let rule = |krate| {
+            RULES
+                .iter()
+                .find(|rule| rule.krate == krate)
+                .expect("a rule")
+        };
+        let tree = parse_tree(
+            "tokio v1.55.1
+rol-server v0.1.0
+wgpu v31.0.1
+rol-world v0.1.0
+",
+        );
+        let client = violations_of(rule("rol-client"), &tree);
+        assert!(
+            client
+                .iter()
+                .any(|message| message.contains("must not depend on tokio"))
+        );
+        let bot = violations_of(rule("rol-bot"), &tree);
+        assert_eq!(bot.len(), 2, "{bot:?}");
+        assert!(
+            violations_of(
+                rule("rol-infrastructure"),
+                &parse_tree(
+                    "tokio v1.55.1
+"
+                )
+            )
+            .is_empty()
+        );
+
+        let protocol = &DIRECT_RULES[0];
+        assert_eq!(protocol.krate, "rol-protocol");
+        let direct = parse_tree(
+            "serde v1.0.230
+postcard v1.2.0
+",
+        );
+        assert!(direct_violations_of(protocol, &direct).is_empty());
+        let direct = parse_tree(
+            "serde v1.0.230
+bincode v2.0.1
+",
+        );
+        let violations = direct_violations_of(protocol, &direct);
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].contains("depends on bincode"));
     }
 
     #[test]
