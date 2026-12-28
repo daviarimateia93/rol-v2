@@ -15,10 +15,10 @@ acceptance tests and the stress scene do not change.
 
 ## Scope
 
-This spec is written against `origin/main` at `1795924` (the milestone 12 spec merged) and milestone 12 as built
-(pull request #26, branch `m12-cascaded-shadows`, not merged when this draft was written: its `docs/PLAN.md`, where
-this milestone's roadmap entry and the notes for it live, was read at `0359eab`; milestone 12 changed the renderer
-only, and nothing this spec builds on). What exists:
+This spec was written against `origin/main` at `1795924` (the milestone 12 spec merged) and milestone 12 as built
+(pull request #26, its `docs/PLAN.md`, where this milestone's roadmap entry and the notes for it live, read at
+`0359eab`); milestone 12 has since been merged (`c0a2089`) and changed the renderer only, nothing this spec builds on.
+What exists:
 
 - **`rol-protocol`** is a skeleton: `serde` only, `PROTOCOL_VERSION = 1`, `ClientMessage::Hello { protocol_version,
   name }` and `MoveInput { sequence, direction_x, direction_z }` (a direction, not the plan's move goal),
@@ -31,8 +31,10 @@ only, and nothing this spec builds on). What exists:
   promises nothing across platforms).
 - **`rol-world`**: the `RegionManifest` (its `source` stamp a stable hash of the terrain generator's version, the
   scatter rules' version and the seed), `Cell::decode` with `Sections::GROUND` (no splat, no props: the server's
-  reading, milestone 9's note), `LoadedCells` answering the `Ground` queries over the cells in memory, the region's
-  grid. The cooked region lives in `target/cooked/region/` (32 x 32 cells, 8 km), written by `cargo xtask cook`.
+  reading, milestone 9's note), `Cell::heightmap` building a `Heightmap` with two copies of the heights (the 257 x 257
+  core and the 259 x 259 bordered heights, the border serving only `sample_normal`), `LoadedCells` answering the
+  `Ground` queries over the cells in memory, the region's grid, the cell and manifest encoders. The cooked region lives
+  in `target/cooked/region/` (32 x 32 cells, 8 km), written by `cargo xtask cook`.
 - **The client**: `scene::Character` owns a `rol_sim::Simulation` and runs it **as the authority of a single player**
   (its documentation: "the seed of milestone 13's mirror"), keeps its last two states and draws the capsule between
   them; `app::fixed_step` steps it at 20 ticks per second from an integer `Duration` accumulator, at most
@@ -46,145 +48,212 @@ only, and nothing this spec builds on). What exists:
   renderer); module layer rules for `rol-client` only; the cross-target clippy (`--workspace --all-targets --target`)
   lints Linux and Windows from the Mac, which **a build script compiling C or C++ breaks** (milestone 9, D4).
 - **The lock**: `tokio` 1.54.1 is listed only for WebAssembly (`wasm-bindgen-futures` under wgpu and winit) and never
-  compiled for our targets; `serde` 1.0.230, `log` 0.4.35, `env_logger` 0.11.13, `thiserror` 2.0.21, `tracing` 0.1.44
-  are there.
+  compiled for our targets; `serde` 1.0.230, `log` 0.4.35, `env_logger` 0.11.13, `thiserror` 2.0.21, `bytes` are there.
 
 The notes this milestone starts from (its roadmap entry): the server reads the same cell files with
 `Sections::GROUND`; **a missing or bad cell is a fatal error on the server**, never flat ground; a GM teleport waits for
-the destination's ring, as the client's startup does; `cargo-deny` comes with the server's dependencies (milestone 9,
-D15 (b)). The open questions of PLAN section 5 due at milestone 13 are decisions here: the codec and the transport (D1,
-D2), the async runtime (D3), whether the server loads a whole region (D4), structured logs and server metrics (D10), the
-layers of `rol-server`'s modules (D11) and `cargo-deny` (D13). Two topics the owner chose on 2026-12-24 to leave out of
-the plan until this spec are decisions too: **the server's tick when it overruns its 50 ms** and measuring its budget
-(D5), and **the client's `Character` owning a `Simulation`**, provisional until the client mirrors the server (D6).
+the destination's ring, as the client's startup does (with D4 the whole region is loaded at startup, so it never waits);
+`cargo-deny` comes with the server's dependencies (milestone 9, D15 (b)). The open questions of PLAN section 5 due at
+milestone 13 are answered here: the codec and the transport (D1, D2), the async runtime (D3), whether the server loads a
+whole region (D4), structured logs and server metrics (D10), the layers of `rol-server`'s modules (D11) and
+`cargo-deny` (D13). Two topics the owner chose on 2026-12-24 to leave out of the plan until this spec are answered too:
+**the server's tick when it overruns its 50 ms** and measuring its budget (D5), and **the client's `Character` owning a
+`Simulation`**, provisional until the client mirrors the server (D6).
 
 Where the code goes (CONVENTIONS 4 and 7.1):
 
-- **`rol-protocol`**: the messages (rewritten, version 2), their encoding and the framing as pure functions over bytes
-  (D2); no socket, no rule.
+- **`rol-protocol`**: the messages (rewritten, version 2), the preamble (D15), their encoding with `postcard` and their
+  length prefixes (D2), the accumulator turning received bytes into messages and the handshake's checks (D3), all as
+  pure functions over bytes, shared by the server, the bot and the client; no socket, no rule.
 - **`rol-server`** (new, a library): the domain (CONVENTIONS 5): the `Space`, the `Player` aggregate and its factory,
   domain events, denials, the GM operations; time injected as ticks; depends on `rol-sim` and `rol-world` only; its
   modules in layers (D11) checked by `cargo xtask arch`.
-- **`rol-infrastructure`** (new, the server executable): reading the cooked region (D4), the listener and the
-  connections (D1, D3), translating messages into commands and domain events and state into messages, the limits on
-  what a client sends (D8), the tick loop (D5), logs, metrics and configuration (D10), the GM channel (D9).
-- **The bot** (D12): a client without a window, a library for the end-to-end tests and a program for the owner.
-- **`rol-client`**: `net` (layer 1): the connection on its own thread, the only module that knows sockets; `scene`
-  (layer 3): the remote players' **mirrors** and the own character by D6; `app` (layer 4): `--connect`, the wiring,
-  the overlay's line; `debug::stats`: the connection's numbers.
+- **`rol-infrastructure`** (new, the server executable and a library for its tests): reading the cooked region (D4),
+  the listener and the connections on `tokio` (D1, D3), translating messages into commands and domain events and state
+  into messages, the limits on what a client sends (D8, D18), the tick loop (D5), logs, metrics and configuration
+  (D10), the GM console and the GM message (D9).
+- **`rol-bot`** (new, D12): a client without a window, on `tokio`, a library for the end-to-end tests and a program for
+  the owner; depends on `rol-protocol` and `rol-world` (the manifest's data hash), never on `rol-server`,
+  `rol-infrastructure` or the renderer.
+- **`rol-client`**: `net` (layer 1): the connection on two threads of its own (one reads, one writes; no `tokio`), the
+  only module that knows sockets, behind the seam of scope item 5; `scene` (layer 3): the remote players' **mirrors**
+  and the own character by D6; `app` (layer 4): `--connect` and `--name`, the wiring, the overlay's line;
+  `debug::stats`: the connection's numbers.
 - **`xtask`**: `cargo xtask server` (cooks what is stale, then starts the server, as `cargo xtask run` does for the
-  client), the new crates' architecture rules, `rol-server`'s module layers, `cargo-deny` by D13.
+  client), the new crates' architecture rules, `rol-server`'s module layers, `cargo-deny`'s licenses, bans and sources
+  in `cargo xtask check` and its advisories in `cargo xtask deny` (D13).
 
-Changed together (CONVENTIONS 15): CONVENTIONS 3 (the check's row, if D13 puts `cargo-deny` in it), 4 (the rows of
-`rol-protocol` by D2, the bot's crate by D12 with `rol-world` if it reads the manifest, `tokio` in `rol-client`'s
-"never"
-column by D3 and in `rol-infrastructure`'s dependencies), 5.1 (the graph by D11), 7 and 7.1 (`net` and the mirrors
-become real; the offline mode by D6), 10 (the logs, if D10 chooses `tracing`), 11 (the end-to-end test exists), 12 (by
-D2's version requirement) and 14 (the glossary, below); the checks in `crates/xtask`; `.github/workflows/check.yml`
-(installing `cargo-deny`, if D13 puts it in the check); `CLAUDE.md` where it summarizes them (planner review).
+Changed together (CONVENTIONS 15): CONVENTIONS 3 (`cargo-deny` in the check's row, `cargo xtask deny` a row of its
+own), 4 (`rol-protocol` may depend on `serde` and `postcard`; a row for `rol-bot`, depending on `rol-protocol`,
+`rol-world` and `tokio`, never on `rol-server`, `rol-infrastructure` or the renderer; `tokio` in `rol-client`'s "never"
+column and in `rol-infrastructure`'s dependencies), 5.1 (the layers' roles by D11), 7 and 7.1 (`net` and the mirrors
+become real; the offline mode as a deliberate exception by D6), 11 (the end-to-end test exists) and 14 (the glossary,
+below); the checks in `crates/xtask`; `deny.toml`; `.github/workflows/check.yml` (installing `cargo-deny`); `CLAUDE.md`
+where it summarizes them (planner review). CONVENTIONS 10 (logs through `log`) and 12 (`=` for a wire protocol, which
+`postcard` follows) stay as they are.
 
 **Names** (glossary and CONVENTIONS 7.1, rule 6): the client's `Session` is one run of its frame loop, so a server's
 link with one client is a **`Connection`**, never a session; the client's copy of a remote player is a **`Mirror`**; the
-domain's **`Space`**, **`Player`**, **domain event**, **denial**, **game master**, **command**, **tick** and
-**`move_goal`** are the glossary's. New entries, if the owner keeps them: **bot** (a client without a window driven by
-code, for tests and load) and **data hash** (what the handshake compares besides the protocol version, D8).
+offline stand-in for the server keeps a name of its own role (for example `OfflineCharacter`, D6), never `Mirror`; what
+travels on the network is a **message**, its length prefix part of the codec, and "frame" means only the render frame
+(D16); the domain's **`Space`**, **`Player`**, **domain event**, **denial**, **game master**, **command**, **tick** and
+**`move_goal`** are the glossary's. New glossary entries: **bot** (a client without a window driven by code, for tests
+and load), **data hash** (what the handshake compares besides the protocol version: the region manifest's `source`
+stamp, D8) and **preamble** (the fixed bytes before the first message, D15).
 
-1. **The protocol, version 2** (`rol-protocol`). Client to server: `Hello { protocol_version, data_hash, name }`;
-   `WalkTo { x, z }`, the `move_goal` (movement as intent, PLAN 2), applied by the server at its next tick (no tick tag:
-   milestone 14's prediction adds the client's); `GameMaster(...)` by D9; `KeepAlive`, sent when a client has sent
-   nothing for a while, for D8's idle limit (expert review: D8's keep-alive had no message). Server to client:
-   `Welcome { protocol_version,
-   player id, tick, the players present }`; `Rejected { reason }` (`ProtocolMismatch`, `DataMismatch`, `ServerFull`,
-   the name's reasons of D8); `PlayerEntered { id, name, position }`; `PlayerLeft { id }`; the state by D7 (`tick`,
-   each player's id and position); `Disconnected { reason }` before the server closes a connection it refuses (a kick,
-   a broken limit). Positions as `f32` meters (quantization is milestone 14's). `MoveInput` and `yaw` go (facing starts
-   with the character, milestone 16). Encoded by D2, each message in a **frame**: a length prefix and the encoded
-   bytes, a frame longer than D8's limit refused before it is read. Every message round-trips; the decoder is fuzzed
-   (D2's sub-choice).
+1. **The protocol, version 2** (`rol-protocol`, D2, D15, D16, D17). A connection opens with a **preamble** in a layout
+   that never changes: magic bytes and `PROTOCOL_VERSION` as a little-endian `u32`, from the client; the server answers
+   a mismatched version in a fixed layout too, and drops a connection whose magic bytes are wrong without answering.
+   Then messages. Client to server: `Hello { data_hash, name }`; `WalkTo { x, z }`, the `move_goal` (movement as intent,
+   PLAN 2), applied by the server at its next tick (no tick tag: milestone 14's prediction adds the client's);
+   `GameMaster(GameMasterOrder)` (D9: teleport oneself to a point); `KeepAlive`, sent when a client has sent nothing for
+   a while, for D8's idle limit. Server to client: `Welcome { player id, tick, the players present }`;
+   `Rejected { reason }` (`DataMismatch`, `ServerFull`, `NameTaken`, `InvalidName`); `PlayerEntered { id, name,
+   position }`; `PlayerLeft { id }`; `PlayerTeleported { id, position, tick }` (D17); the state (D7: `tick`, each
+   player's id and position); `Disconnected { reason }` before the server closes a connection it refuses (a kick, a
+   broken limit). Positions as `f32` meters (quantization is milestone 14's). `MoveInput` and `yaw` go (facing starts
+   with the character, milestone 16). Each message encoded by `postcard` 1.2.0 (`=1.2.0`, `default-features = false`
+   with `alloc`) behind a **length prefix**; a length over the limit of D8 is refused before the message is read, and
+   a message is decoded with `take_from_bytes`, refused if bytes remain. Every message round-trips; a few fixed
+   messages are compared with bytes recorded in the test (a `postcard` update that changes the format fails); the
+   decoder is fuzzed by a seeded generator in a normal test (D2 (i): random bytes and valid messages mutated, thousands
+   of cases, deterministic): it returns a message or an error, never panics, and a declared length larger than the bytes
+   left is refused. The accumulator (bytes in, whole messages out, across any split of the reads) and the handshake's
+   checks live here, shared by the server, the bot and the client (D3).
 2. **The domain** (`rol-server`, CONVENTIONS 5). A **`Space`** owns its players by id (a `BTreeMap`, so every walk over
    them has one order), its ground (D4, through `rol_world::Ground`) and its tick, and orchestrates every operation:
-   `enter` (a `Result<PlayerId, EnterDenial>`: the space full, the name by D8), `walk_to` (`WalkToDenial`: an unknown
-   player, a goal outside the region), `leave`, the GM operations of D9 (`teleport`: `TeleportDenial`, no ground or no
-   walkable ground there), and `step`, one tick: the commands received for it applied in arrival order, then every
-   player's `Movement` stepped by `rol-sim` on the ground. The **`Player`** aggregate holds its id, its name and its
-   `Movement`, its fields private, its operations meaningful (CONVENTIONS 5.2 and 5.3); a **`PlayerFactory`** is the
-   infrastructure's only way to make one (5.10), standing at the spawn point (D8). Operations record **domain events**
-   (`PlayerEntered`, `PlayerLeft`, `MoveGoalSet`, `PlayerTeleported`...), drained by the infrastructure after each tick;
-   the players' positions are read for the state (D7). No clock, no IO, no `HashMap` iteration where order matters, a
-   determinism test (CONVENTIONS 6). The modules by D11.
-3. **The server** (`rol-infrastructure`, an executable and a library for its tests). At startup, before taking any
-   connection: the configuration (D10), the cooked region's manifest and its cells by D4 (found as the client finds
-   them; missing or of another version, it fails naming `cargo xtask cook`; any bad cell fails the startup naming its
-   file). Then the listener (D1, D3) and the tick loop (D5) on a thread of its own, the only owner of the `Space`; the
-   network tasks never touch it and talk to it through channels. Each connection: a handshake (`Hello` within a time
-   limit, the protocol version and the data hash compared, `Rejected` then closed on a mismatch), then playing. **Every
-   frame is validated** (its size, its decoding, whether the message is allowed in the connection's state, D8's rate);
-   anything else disconnects with a log line naming the connection and the reason (CONVENTIONS 10). Translation, at the
-   boundary only (PLAN 2): messages become domain commands queued for the next tick; after each tick the domain events
-   and the state become messages, `Welcome` to the newcomer, `PlayerEntered` and `PlayerLeft` to everyone else, the
-   state
-   to everyone (no area of interest yet: milestone 14), the state encoded once per tick and its bytes shared by the
-   connections. Player ids come from a counter that only goes up and are never reused (as milestone 7's ids), so a late
-   `PlayerLeft` never reaches another player (expert review). A closed connection makes its player leave at the next
-   tick. The
-   tick loop takes its time from a clock passed in, so tests drive it tick by tick (CONVENTIONS 11: a test never sleeps
-   waiting for the clock).
-4. **The bot** (D12): connects, says `Hello` with a name, and walks to goals drawn by a seeded generator within a radius
-   of the spawn, a new one when it arrives or stops; it keeps what it was told (the players, their last positions, the
-   state's ticks) for the tests to assert on. A program for the owner: `--server <address>`, `--count <n>`, `--seed`.
-5. **The client online** (`net`, `scene`, `app`). With `--connect <address>` (D6) and `--name <name>` (required with
-   `--connect`, so two windows never collide on a name; expert review) the client connects before the first
-   frame (startup may block, CONVENTIONS 9), waits for `Welcome` or a refusal within a time limit (a refusal or a
-   silent server fails the startup naming the reason; planner review), and the spawn and the first ring of cells come
-   from the server's position. Then a network thread reads
-   frames into a channel and writes what the frame thread queues; the frame thread drains the channel in the input
-   phase and **never waits** for the network (a test, as `the_windows_frame_never_waits_for_a_load`). A click sends
-   `WalkTo`. Each remote player is a **mirror** (`scene::mirror`): a capsule drawn between the server's states by D7's
-   interpolation, at the ground's height where the client has the ground (as `Character::place` does), at the server's
-   height elsewhere; it appears with `PlayerEntered` and goes with `PlayerLeft`. The own character by D6. A lost
+   `enter` (a `Result<PlayerId, EnterDenial>`: the space full, the name invalid or taken regardless of case, D8),
+   `walk_to` (`WalkToDenial`: an unknown player, a goal outside the region), `leave`, the GM operation `teleport`
+   (`TeleportDenial`: an unknown player, no ground or no walkable ground there; D9), and `step`, one tick: the commands
+   received for it applied in arrival order, then every player's `Movement` stepped by `rol-sim` on the ground. The
+   **`Player`** aggregate holds its id, its name and its `Movement`, its fields private, its operations meaningful
+   (CONVENTIONS 5.2 and 5.3); a **`PlayerFactory`** is the infrastructure's only way to make one (5.10), standing at the
+   spawn point (D8 (α): every player at the same point, today's (9, 13), a constant of the domain until regions
+   describe it). A player's name: 1 to 24 bytes of ASCII letters, digits, `_` and `-` (D8). Operations record **domain
+   events** (`PlayerEntered`, `PlayerLeft`, `MoveGoalSet`, `PlayerTeleported`...), drained by the infrastructure after
+   each tick; the players' positions are read for the state (D7). Player ids come from a counter that only goes up and
+   are never reused (as milestone 7's ids), so a late `PlayerLeft` never reaches another player. No clock, no IO, no
+   `HashMap` iteration where order matters, a determinism test (CONVENTIONS 6). Its modules in layers (D11 (c)):
+   CONVENTIONS 5.1 describes the layers by role, bottom up (ids and value types, rule contexts, aggregates, the `Space`
+   on top), and the check holds the modules this milestone builds (for example `id`, `player`, `space`).
+3. **The server** (`rol-infrastructure`). At startup, before taking any connection: the configuration (D10 (α):
+   command-line options with defaults: the address, `127.0.0.1` by default (D18); the cooked root; the capacity, 500;
+   the game masters' names, none by default (D9); the limits of D8 and D18), then the cooked region's manifest and
+   **every cell** (D4 (a)), found as the client finds them, decoded with `Sections::GROUND` and kept as their **core
+   heights only** (a small function in `rol-world`, about 258 MiB for the 8 km region, the ground queries identical bit
+   for bit to the client's, a test); the region missing or of another version fails naming `cargo xtask cook`, and any
+   bad cell fails the startup naming its file. Then the listener and the connections as `tokio` tasks (the runtime built
+   with `Builder`, no `macros`; D3), and the tick loop (D5) on a `std::thread` of its own, the only owner of the
+   `Space`; the network tasks never touch it and talk to it through channels. Each connection: the preamble, then a
+   handshake (`Hello` within a time limit, the data hash compared, the name checked; `Rejected` then closed on a
+   refusal), then playing. **Every message is validated** (its length, its decoding, whether it is allowed in the
+   connection's state, D8's rate; a `GameMaster` message only from a name the configuration lists); anything else
+   disconnects with a log line naming the connection and the reason (CONVENTIONS 10). Translation, at the boundary only
+   (PLAN 2): messages become domain commands queued for the next tick; after each tick the domain events and the state
+   become messages: `Welcome` to the newcomer, `PlayerEntered`, `PlayerLeft` and `PlayerTeleported` to everyone else,
+   the state to everyone (no area of interest yet: milestone 14), the state encoded once per tick and its bytes shared
+   by the connections. Each connection sends through **a seam with two ways to send** (D1): reliable events, and the
+   state where the newest wins, both reliable over TCP (`set_nodelay`), so milestone 14 can move the state to another
+   channel without touching the call sites. The limits (D8, D18, each a configuration value with a default): the
+   space's capacity; a message's maximum length from a client (for example 1 KiB); a rate (for example 30 messages a
+   second averaged over a second, a burst allowed); the handshake's time limit (for example 5 s) and an idle limit (for
+   example 30 s without a message); **a bounded outgoing queue** per connection (in bytes, for example 64 KiB), a client
+   that does not drain it disconnected and logged; **a cap on open connections counting those still in the handshake**
+   (for example the capacity plus 32). A closed connection makes its player leave at the next tick. The tick loop
+   (D5 (b)): a **scheduler as a pure function** (given the instant from an injected monotonic clock, how many ticks to
+   run, at most 5 back to back, and how many to drop), the thread a thin wrapper over it, so tests drive it tick by tick
+   (CONVENTIONS 11: a test never sleeps waiting for the clock); in a catch-up the state goes out after every tick run.
+4. **The bot** (`rol-bot`, D12): connects, sends the preamble and `Hello` with a name and the data hash, and walks to
+   goals drawn by its own seeded generator (no `rand`) within a radius of the spawn, a new one when it arrives or
+   stops; it never checks the ground (the server's rule decides, and the spawn's flat area covers the radius); it sends
+   `KeepAlive` when idle; it keeps what it was told (the players, their last positions, the state's ticks, teleports)
+   for the tests to assert on. A program for the owner: `--server <address>`, `--count <n>`, `--seed`; it reads the
+   region manifest through `rol-world` for the data hash, found as the client finds the cooked region (the end-to-end
+   test passes the hash directly).
+5. **The client online** (`net`, `scene`, `app`, D6 (a) with (i)). With `--connect <address>` and `--name <name>`
+   (required with `--connect`, so two windows never collide on a name) the client connects before the first frame
+   (startup may block, CONVENTIONS 9), sends the preamble and `Hello`, waits for `Welcome` or a refusal within a time
+   limit (a refusal or a silent server fails the startup naming the reason), and the spawn and the first ring of cells
+   come from the server's position. Then **two threads**, one reading messages into a channel (through `rol-protocol`'s
+   accumulator) and one writing what the frame thread queues (`TcpStream::try_clone`); the frame thread drains the
+   channel in the input phase and **never waits** for the network (a test, as
+   `the_windows_frame_never_waits_for_a_load`). A click sends `WalkTo`; the `move_goal`'s marker comes from the local
+   click. **Every character online is a mirror** (`scene::mirror`), the own one included (D6 (a)): a capsule drawn
+   between the server's states **2 ticks (100 ms) behind the newest** (D7 (i)), held by the client's fixed step; when
+   the playback leaves a window around "newest minus 2 ticks" (a constant the tests pin, for example one tick either
+   way) it snaps back to it (D7 (1)); a `PlayerTeleported` drops the mirror's states before its tick and starts again
+   there, never interpolating across the jump (D17); state for an id not announced by `PlayerEntered` is ignored (D7).
+   A mirror stands at the ground's height where the client has the ground (as `Character::place` does), at the
+   server's height elsewhere; it appears with `PlayerEntered` and goes with `PlayerLeft`. The own character starts
+   moving about one tick plus the interpolation delay after the click: the latency milestone 14 removes. A lost
    connection is logged and shown in the overlay; the world stays drawn, the characters stand still, no reconnection.
    The network is reached through **a seam** in `net` (a connection the session reads messages from and writes to), so
    tests and captures can feed it scripted messages: the client may not start a real server (CONVENTIONS 4), and the
-   acceptance test of a remote player needs one (planner review).
-   The overlay's line: the server's address and the connection's state, the server's tick, the players, bytes in and out
-   per second. The streaming center and the chase camera follow the own character, as today.
+   acceptance test of a remote player needs one. **Without `--connect`** the client runs offline as today (D6 (i)): the
+   local `Simulation` stands in for the authority, its type renamed for that role (for example `OfflineCharacter`), so
+   captures, the acceptance tests and the stress scene do not change; the pull request records offline as a deliberate
+   exception to PLAN 2 and CONVENTIONS 7 ("the client does not decide rules"), for captures, the acceptance tests and
+   the stress scene only, ending when captures are fed through the seam. The `T` debug key (D9 (iii)) sends
+   `GameMaster` to teleport the own character to the ground under the mouse (within the loaded cells; a name not listed
+   is disconnected by the server, which logs it). The overlay's line: the server's address and the connection's state,
+   the server's tick, the players, bytes in and out per second. The streaming center and the chase camera follow the
+   own character, as today.
 6. **The end-to-end test** (`cargo xtask check`, no GPU): the server in the test's process on `127.0.0.1:0` with a
-   test clock and a small region, two bots: both welcomed and told about each other; one walks to a goal and, after
-   enough ticks, both see it **exactly** where `rol-sim` puts it (the same walk run alone, compared bit for bit), the
-   other having seen its positions tick by tick in order; one leaves and the other is told. Plus: a client of another
-   protocol version or data hash refused with the right reason, a malformed frame and an over-the-limit client
-   disconnected, the space full, a taken name, each GM command of D9. The test waits on conditions with a deadline,
-   never a fixed sleep.
-7. **Operations** (D5, D9, D10): the tick's duration measured every tick (the average and the worst over a window,
-   overruns and dropped ticks counted), the players and connections, bytes in and out; logged by D10; a tick over its
-   50 ms budget logged as a warning (PLAN 3: "an alert when the tick goes over budget"), at most once per window. The
-   GM commands by D9, each logged naming who, what and the target (the audit log is milestone 22's). The configuration
-   by D10.
-8. **Seeing it**: `cargo xtask server` (cooks what is stale, starts the server on a default local address it prints);
-   `cargo xtask run -- --connect 127.0.0.1:<port>` in two terminals; `cargo run -p <bot> -- --count 20`. The owner's
-   walk (the `[owner]` criteria).
+   test clock and a small region built in the test with `rol-world`'s encoder (no `target/cooked`, no `rol-assets`),
+   two bots: both welcomed and told about each other; one walks to a goal and, after enough ticks, both see it
+   **exactly** where `rol-sim` puts it (the same walk run alone, compared bit for bit), the other having seen its
+   positions tick by tick in order; one leaves and the other is told. Plus: a wrong preamble dropped, a client of
+   another protocol version (whose `Hello` may have changed shape) answered in the preamble's fixed layout, a client of
+   another data hash refused with `DataMismatch`; a malformed message, a message not allowed before the handshake, a
+   client over the rate, a client silent past the handshake's or the idle limit disconnected; the space full, a taken
+   name (another case included), an invalid name; a client that does not read disconnected once its outgoing queue is
+   full; connections beyond the cap, handshakes included, refused; each GM command of D9, the console's through its
+   parser and the client's through the protocol, refused to a name not listed. The test waits on conditions with a
+   deadline, never a fixed sleep.
+7. **Operations** (D5, D9, D10): the tick's duration measured every tick (the average and the worst over a window of
+   10 s, overruns and dropped ticks counted), the players and connections, bytes in and out; **one log line per
+   window** (D10 (i)), through `log` with the `kv` features of `log` and `env_logger` (D10 (a): no new crate; the
+   connection's and the player's ids as key-value fields on the lines that concern them); a tick over its 50 ms budget
+   logged as a warning (PLAN 3: "an alert when the tick goes over budget"), at most once per window. The GM commands
+   (D9 (iii)): on the **server's console** (its standard input): `teleport <name> <x> <z>`, `kick <name>` (told
+   `Disconnected` with the reason) and `list` (who is online with their positions), plus `metrics` (the window's line
+   now); in the game, the `GameMaster` message, teleporting oneself, accepted only from a name in the configuration's
+   list (empty by default; a development convenience until accounts and roles, milestone 22). Each GM command logged
+   naming who, what and the target (the audit log is milestone 22's); the console's answers go through the log (the
+   `print_stdout` lint). A teleport needs no waiting on the server (D4) and is sent as `PlayerTeleported` (D17).
+8. **Seeing it**: `cargo xtask server` (cooks what is stale, starts the server on `127.0.0.1` and a default port it
+   prints); `cargo xtask run -- --connect 127.0.0.1:<port> --name <name>` in two terminals; `cargo run -p rol-bot --
+   --count 20`. The owner's walk (the `[owner]` criteria).
 9. **Checks and tools**: the architecture rules for the new crates (`rol-server` and `rol-infrastructure` already
-   written; the bot's by D12; `rol-protocol`'s by D2); `rol-server`'s module layers (D11), the module rule taking a
-   library's root (`lib.rs`) as it takes the client's `main.rs`; `cargo-deny` by D13; a new rule: **`rol-client` may
-   not depend on `tokio`** if D3 keeps the runtime out of the client (it passes today and holds the decision; expert
-   review). Every new crate opts into the workspace lints.
-10. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the transport, the codec, the runtime and
-    threads, the region on the server, the tick loop, the client online and offline, replication in this milestone,
-    players without accounts and the handshake, GM commands, logs, metrics and configuration, the domain's layers, the
-    bot, `cargo-deny`), every new dependency with the versions checked (PLAN 2 and 7), section 3's crates and its MMO
+   written; `rol-bot` never on `rol-server`, `rol-infrastructure` or the renderer, D12; `rol-protocol` on `serde` and
+   `postcard` only, D2); **`rol-client` may not depend on `tokio`** (D3; it passes today and holds the decision);
+   `rol-server`'s module layers (D11), the module rule taking a library's root (`lib.rs`) as it takes the client's
+   `main.rs`. **`cargo-deny`** 0.22.3 (D13 (c)), installed with `cargo install` and configured by a `deny.toml`:
+   **licenses** (an allow list), **bans** (duplicate versions as `warn`, since the lock already holds several; `ring`,
+   `aws-lc-sys` and `openssl-sys` banned, the machine-readable form of "no C"), **sources** (crates.io only), with
+   `allow-wildcard-paths = true` and `[graph] targets` set to the three triples; these three run offline as a
+   **required step of `cargo xtask check`** (failing with the install command when the tool is missing), and the
+   **advisories** (the RustSec database, over the network) in **`cargo xtask deny`**, run by `finish-milestone` and
+   whenever a dependency is added; the manual CI workflow installs it. Every new crate opts into the workspace lints.
+10. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the transport and its seam, the codec and
+    its `=1.2.0` pair, the runtime and threads, the region on the server, the tick loop, the client online and the
+    offline exception, replication in this milestone, players without accounts and the handshake, the preamble, GM
+    commands, logs, metrics and configuration, the domain's layers, the bot, `cargo-deny`, back-pressure and the
+    default address), every new dependency with the versions checked (PLAN 2 and 7), section 3's crates and its MMO
     architecture where this milestone settles a proposal, removes the answered questions from section 5, adds the
-    commands to PLAN 7, records the bytes per second each client receives with 20 bots (milestone 14's baseline; expert
-    review), runs the stress scene (the renderer is unchanged: the numbers stay comparable, CONVENTIONS 9)
-    and moves this spec's notes into the later milestones' entries.
+    commands to PLAN 7, records the bytes per second each client receives with 20 bots (milestone 14's baseline), runs
+    the stress scene (the renderer is unchanged: the numbers stay comparable, CONVENTIONS 9) and moves this spec's
+    notes into the later milestones' entries.
 
 **Build order**, each step seen working:
 
-1. The protocol with its codec, and the domain with its tests: no network yet.
-2. The server: the region, the tick loop, the connections; the bot and the end-to-end test.
-3. **The client online**: `net` and its seam for scripted messages, the mirrors, the own character by D6; two windows
-   and the bots. This is the stopping
-   point of D14.
-4. The GM commands, the metrics and the configuration, `cargo-deny`, the stress run and the owner's walk.
+1. The protocol with its codec, the preamble and the accumulator, and the domain with its tests: no network yet.
+   `cargo-deny` comes with the first new dependency (D14), its `deny.toml` and the check's step.
+2. The server: the region, the tick loop, the connections and their limits; the bot and the end-to-end test.
+3. **The client online**: `net` and its seam for scripted messages, the mirrors (teleport included, on scripted
+   messages), the own character by D6; two windows and the bots. This is the **stopping point** of D14 (b): the agent
+   stops and asks the owner whether step 4 stays in this milestone or becomes one of its own.
+4. The GM commands (console and `T`), the metrics and their log line, the stress run and the owner's walk.
 
 ## Out of scope
 
@@ -196,7 +265,7 @@ code, for tests and load) and **data hash** (what the handshake compares besides
   region is accepted, and the walking rule stops the character at steep ground or where there is none, as it does
   today.
 - **Accounts**, passwords, sessions with tokens, persistence, checkpoints, the database, the economy's audit log, GM
-  roles: milestone 22. **Encryption** of the traffic by D1 (with accounts, milestone 22, unless D1 brings it now).
+  roles: milestone 22. **Encryption** of the traffic (D1: with accounts, milestone 22, TLS over TCP first).
 - Several spaces, the directory, transfers between spaces, services in separate processes: milestones 21 and 25.
 - Monsters, combat, health: milestone 15, with the GM commands that act on them (spawn, heal) and the game interface
   (chat, name tags over heads).
@@ -221,7 +290,7 @@ the facts marked so (D1 (d), D2's date and decoding, D4's memory, D9's `T`, D12'
 items marked "expert review". The recommendations of D1 to D14 are this draft's own, written before the review and not
 rewritten after it.
 
-- **D1. The transport** [open] (PLAN 5: "QUIC (`quinn`, which brings encryption and both reliable and unreliable
+- **D1. The transport** (answered 2026-12-28) (PLAN 5: "QUIC (`quinn`, which brings encryption and both reliable and unreliable
   messages) or TCP+UDP"). PLAN 3 asks for events reliable and positions possibly unreliable ("the next state replaces
   it"), which matters under loss: milestone 14 tests 150 ms of latency and 2% of loss. Every option keeps the transport
   behind one seam in `net` and `rol-infrastructure` (a connection carrying frames), so swapping it changes neither the
@@ -280,9 +349,17 @@ rewritten after it.
     right); it corrected (d) (`renet` has no netcode: `renet_netcode` is separate, applied above) and probed (d) and
     `rustls-graviola` (both pass the lint, applied above). To record: if milestone 14 chose (d), `renet` polls without
     `tokio`, so D3's `tokio` would shrink, cheaply since it is confined to the adapter.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a) TCP, with the seam's two ways
+    to send from the start** (reliable events, and state where the newest wins). The drafter and the expert agree on
+    (a); the reframing costs one more method on the seam now and spares milestone 14 a hunt through every call site, the
+    same split as roseonline-like's `StateEvent` and `CommandEvent`. It also suits learning: one socket per client,
+    readable with any tool, before datagrams and their losses. QUIC stays out for the fact the probe found (a C build
+    script breaking the three-platform lint), not for its merits.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) TCP with `set_nodelay`, behind a seam with two ways to send from
+    the start (reliable events; state where the newest wins), both reliable over TCP. The owner followed the synthesis
+    on every decision.
 
-- **D2. The codec, and how the decoder is fuzzed** [open] (PLAN 5: leaning `postcard`). How a message becomes bytes.
+- **D2. The codec, and how the decoder is fuzzed** (answered 2026-12-28) (PLAN 5: leaning `postcard`). How a message becomes bytes.
   CONVENTIONS 11 asks for a round-trip test of every message and fuzzing of the decoder; CONVENTIONS 4 lets
   `rol-protocol` depend on `serde` only, so any codec crate changes its row.
   - **(a) `postcard` 1.2.0** (published 2026-11-21, `rust_version` 1.88; corrected by the expert review),
@@ -329,9 +406,17 @@ rewritten after it.
     of passing the symmetric round trip (added to the tests); (4) CONVENTIONS 12 asks for `=` on a wire protocol, but
     the client and the server come from the same `Cargo.lock`, so a caret requirement is enough: the fixed-bytes test
     is the real protection.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both on (a) with (i) and the expert's four
+    corrections; on the requirement, follow the drafter: (x) `=1.2.0`.** The fixed-bytes test is the real guard, as the
+    expert says, but `=` costs nothing (the lock pins the version anyway), keeps CONVENTIONS 12 as written instead of
+    opening a rule change in an already large milestone, and makes the move to `postcard` 2.0, which is coming, the
+    deliberate edit it should be. `cargo-fuzz` by hand stays possible.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) `postcard` 1.2.0 with fuzzing by (i) and the expert's four
+    corrections (`take_from_bytes` refusing leftover bytes, the testable allocation criterion, the fixed-bytes test, the
+    release candidates of 2.0 noted), and (x) an exact `=1.2.0` requirement, the pair recorded in the plan. The owner
+    followed the synthesis on every decision.
 
-- **D3. The async runtime and the threads** [open] (PLAN 5: leaning `tokio`; PLAN 3: "each space simulates on a single
+- **D3. The async runtime and the threads** (answered 2026-12-28) (PLAN 5: leaning `tokio`; PLAN 3: "each space simulates on a single
   thread (deterministic, no locks in the domain); network and persistence are asynchronous"; the client: "network on
   its own thread").
   - **(a) `tokio` on the server and the bots, a plain thread in the client.** `tokio` 1.55.1 (`rust_version` 1.85), with
@@ -361,9 +446,17 @@ rewritten after it.
     messages, the handshake's validation) **shared in `rol-protocol`** by the server, the bot and the client: since the
     bot uses `tokio` and the client does not, the end-to-end test never runs the client's socket code, but it then at
     least runs the framing and the handshake the client uses.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a) with its adjustments**: the
+    runtime built with `Builder` (no `macros`), the rule that `rol-client` never depends on `tokio`, two threads in the
+    client (one reads, one writes), and the parts without IO (the byte accumulator, the preamble of D15, the handshake's
+    checks) in `rol-protocol` as pure functions over bytes. The last one matters most: the end-to-end test never runs
+    the client's sockets, so sharing the framing is how it still covers what the client reads.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) with the expert's adjustments: `tokio` built with `Builder` (no
+    `macros`), `rol-client` never depending on `tokio` (a rule), one reading and one writing thread in the client, and
+    the parts without IO (the accumulator, the preamble, the handshake's checks) in `rol-protocol`. The owner followed
+    the synthesis on every decision.
 
-- **D4. What the server holds of the region** [open] (PLAN 5, raised by milestone 7: "whether the server loads a whole
+- **D4. What the server holds of the region** (answered 2026-12-28) (PLAN 5, raised by milestone 7: "whether the server loads a whole
   region or only the cells near players"). Facts (corrected by the expert review): `Cell::heightmap` builds the
   `Heightmap` with `Heightmap::with_border`, which keeps **two copies**, the 257 x 257 core and the 259 x 259 bordered
   heights, about 520 KiB a cell, so the 1 024 cells of the 8 km test region about **520 MiB** as the client reads them;
@@ -391,9 +484,15 @@ rewritten after it.
     (b)
     cheap for when regions grow; (c)'s 16 bits would give the same bits but half the memory is not needed now. Note: the
     end-to-end test should generate a small region in the test itself, without depending on `target/cooked`.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a), keeping only the core
+    heights** (about 258 MiB; a small function in `rol-world`, walks identical bit for bit, with a test). Every bad cell
+    then fails at startup, as milestone 7's note asks, and a GM teleport never waits. The end-to-end test builds its
+    small region with `rol-world`'s encoder in the test itself, so it needs neither `target/cooked` nor `rol-assets`.
+  - **Owner's choice** (2026-12-28): the synthesis: (a), the whole region at startup keeping only the core heights
+    (about 258 MiB), the end-to-end test's small region built with `rol-world`'s encoder. The owner followed the
+    synthesis on every decision.
 
-- **D5. The server's tick when it overruns, and its budget** [open] (deferred by the owner on 2026-12-24 to this spec).
+- **D5. The server's tick when it overruns, and its budget** (answered 2026-12-28) (deferred by the owner on 2026-12-24 to this spec).
   The space ticks 20 times a second (50 ms each, PLAN 1). A tick can take longer (a burst of players, a slow log write,
   the machine swapping, a debugger), and the loop must decide what to do with the ticks that fell due meanwhile. The
   client already caps at 5 ticks a frame and drops the rest (`app::fixed_step`).
@@ -427,9 +526,14 @@ rewritten after it.
     clock. To decide: in a catch-up, whether the state goes out every tick or only after the last; it suggests every
     tick (simpler, and TCP delivers everything anyway). Note for milestone 22: game durations (buffs, cooldowns) count
     ticks; checkpoints count real time, since simulated time lags when ticks are dropped.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both: (b) with a cap of 5 and the state sent
+    after every tick run (1)**, the scheduler a pure function over an injected monotonic clock (the expert's shape; the
+    client's fixed step is the model). The owner deferred this topic on 2026-12-24 to exactly this spec; (b) keeps tick
+    numbers contiguous, which milestone 14's client clock needs, and (c) waits for load tests that would justify it.
+  - **Owner's choice** (2026-12-28): the synthesis: (b) with a cap of 5 ticks, the state sent after every tick run (1),
+    the scheduler a pure function over an injected monotonic clock. The owner followed the synthesis on every decision.
 
-- **D6. The own character, and the client without a server** [open] (deferred by the owner on 2026-12-24 to this
+- **D6. The own character, and the client without a server** (answered 2026-12-28) (deferred by the owner on 2026-12-24 to this
   spec: `scene::Character` owning a `rol_sim::Simulation` is provisional). With a server, the client mirrors the
   server's state; milestone 14 adds prediction of the own character. What the own character is until then:
   - **(a) A mirror like the others**: drawn from the server's states with D7's interpolation; a click sends `WalkTo`,
@@ -462,9 +566,16 @@ rewritten after it.
     captures
     fed by the "fake connection" the new acceptance test already uses, the local `Simulation` dropped once it stops
     being cheap.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both: (a) with (i)**, the pull request
+    recording offline as a deliberate exception in PLAN 2 and CONVENTIONS 7 (captures, the acceptance tests and the
+    stress scene only), ending when captures are fed through `net`'s seam. Also deferred by the owner on 2026-12-24 to
+    this spec. (a) shows the latency milestone 14 exists to remove, worth seeing before it disappears. The offline type
+    gets a name for its role (for example `OfflineCharacter`), so `Mirror` stays the only name for a copy of the
+    server's state.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) with (i), offline recorded as a deliberate exception in PLAN 2
+    and CONVENTIONS 7, the offline type named for its role. The owner followed the synthesis on every decision.
 
-- **D7. What this milestone replicates, and how remote players are drawn** [open]. PLAN 3's design (state 10 to 20 times
+- **D7. What this milestone replicates, and how remote players are drawn** (answered 2026-12-28). PLAN 3's design (state 10 to 20 times
   a second, inside the area of interest, quantized, as differences from an acknowledged state) and its open question
   (snapshots or walk events) are milestone 14's; this milestone needs the simplest replication that works for 2 to about
   20 players on a local network, rewritten by milestone 14.
@@ -495,9 +606,14 @@ rewritten after it.
     `PlayerEntered`; it never happens over TCP, but will over UDP (milestone 14), and doing it right now is free.
     Implementation: encode the state once per tick and share the bytes between the connections (applied in scope item
     3).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a) with (i), the snap window (1)
+    as a constant the tests pin, and unknown ids ignored.** The whole state every tick is the easiest thing to read in a
+    test and in a log, and milestone 14 replaces it anyway; the snap window turns the `[owner]` "no stutter" into
+    something a test holds.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) with (i), the snap window (1) as a constant the tests pin,
+    unknown ids ignored. The owner followed the synthesis on every decision.
 
-- **D8. Players without accounts: the handshake, names, the spawn and the limits** [open]. Accounts are milestone 22's;
+- **D8. Players without accounts: the handshake, names, the spawn and the limits** (answered 2026-12-28). Accounts are milestone 22's;
   until then a client says who it is with a name. PLAN 3: "the handshake checks the protocol version **and** the hash of
   the data tables"; there are no data tables before milestone 15.
   - **The data hash**: **(a)** the region manifest's `source` stamp (a `u64`: terrain generator, scatter rules, seed),
@@ -532,9 +648,16 @@ rewritten after it.
     memory without end), and **a cap on open connections that counts those still in the handshake**, not only the
     space's capacity (raised as D18). Inconsistency: D8's keep-alive had no message in scope item 1 (applied: a
     `KeepAlive` message, which the bot sends too).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a); names of ASCII letters,
+    digits, `_` and `-`, 1 to 24 bytes, unique regardless of case; (α); the limits as written plus D18's.** The stricter
+    names cost nothing while they are provisional (accounts replace them in milestone 22) and close the log-forging hole
+    of format characters; (α) is ROSE's way and the bots walk apart within seconds. The owner's two windows overlap
+    until the first click; if that bothers the owner in the walk, (β) is a few lines.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) the manifest's `source` stamp; names of ASCII letters, digits,
+    `_` and `-`, 1 to 24 bytes, unique regardless of case; (α) one spawn point; the limits as written plus D18's. The
+    owner followed the synthesis on every decision.
 
-- **D9. The GM commands** [open] (PLAN 3: "GM commands from milestone 13 (teleport, spawn, heal, kick); ban and inspect
+- **D9. The GM commands** (answered 2026-12-28) (PLAN 3: "GM commands from milestone 13 (teleport, spawn, heal, kick); ban and inspect
   later"; "GM permissions by role; every GM command goes to the audit log"; roles and the audit log need accounts,
   milestone 22; spawn and heal need monsters and health, milestone 15).
   - **Which**: teleport (a player, oneself included, to a point: refused without ground there, and in this draft without
@@ -561,9 +684,15 @@ rewritten after it.
     with D18); the teleport emits D7's discontinuity (D17); the console's answers go through the log, since the
     `print_stdout` lint forbids `println!`. Correction: `T` cannot cross 8 km, only jumps within the loaded cells (about
     500 m; applied above); crossing the region is the console's `teleport <name> <x> <z>`.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (iii) on its conditions**: no
+    game master listed by default (the owner starts the server with `--game-master <name>` to use `T`), the server on
+    `127.0.0.1` by default (D18), the teleport sent as D17's event, the console's answers through the log. The console
+    needs no input field in the client, and `T` is the tool the owner will use most.
+  - **Owner's choice** (2026-12-28): the synthesis: (iii) with the expert's conditions: no game master listed by default
+    (`--game-master <name>`), listening on `127.0.0.1` by default, the teleport sent as D17's event, the console's
+    answers through the log. The owner followed the synthesis on every decision.
 
-- **D10. Logs, metrics and configuration** [open] (PLAN 5: "`tracing` for logs; metrics to be discussed"; PLAN 3:
+- **D10. Logs, metrics and configuration** (answered 2026-12-28) (PLAN 5: "`tracing` for logs; metrics to be discussed"; PLAN 3:
   "structured logs with player and space ids", "metrics per space: tick duration (average and worst), players,
   entities, bandwidth per player, memory", "server configuration in a file, no recompiling").
   - **Logs**: **(a)** `log` and `env_logger`, as the client (no new crate), ids written into each message and the
@@ -594,9 +723,16 @@ rewritten after it.
     which is where it would put it. If the owner prefers (b) to learn spans now: no `env-filter` (its `Targets` filter
     reads `RUST_LOG`'s syntax, and `env-filter` would bring `matchers` and `regex-automata`), and **CONVENTIONS 10
     changes** ("Logs through the `log` crate"), which the draft's list of changes made together missed.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a) `log` with its `kv` fields,
+    (i) and (α).** The deciding facts: no new crate against six to eight and a second logging stack, few log points on
+    the server, and the largest milestone since 10; spans pay when there are several services (milestones 21 and 25),
+    and the move then is mechanical. CONVENTIONS 10 stays as it is. If the owner wants to learn spans now, (b) without
+    `env-filter` is the honest alternative.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) `log` and `env_logger` with their `kv` features (no new crate,
+    CONVENTIONS 10 unchanged), (i) metrics as a log line per window, (α) command-line options. The owner followed the
+    synthesis on every decision.
 
-- **D11. The layers of `rol-server`'s modules** [open] (PLAN 5: "start from the reference's graph, without the cycles
+- **D11. The layers of `rol-server`'s modules** (answered 2026-12-28) (PLAN 5: "start from the reference's graph, without the cycles
   (the `Space` orchestrates)"; CONVENTIONS 5.1: "documented here and checked by `cargo xtask arch` when the crate is
   created"). The reference's graph (roseonline-like, `docs/architecture/server.md`) has five layers, about twenty
   packages and seven accepted cycles, its `map` the cross-aggregate orchestrator; here aggregates refer to each other
@@ -616,9 +752,13 @@ rewritten after it.
     it would be design ahead of time, what (c) means to avoid. Extending the module rule to a `lib.rs` root is needed
     and
     small.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (c), the guide written as roles
+    of layers** (ids and value types, rule contexts, aggregates, the `Space` on top), the check holding only this
+    milestone's modules; the module rule reading a `lib.rs` root.
+  - **Owner's choice** (2026-12-28): the synthesis: (c), the guide in CONVENTIONS 5 written as roles of layers, the
+    check holding this milestone's modules. The owner followed the synthesis on every decision.
 
-- **D12. Where the bot lives** [open]. PLAN 3's tests: "bots (windowless clients) that connect, walk and attack";
+- **D12. Where the bot lives** (answered 2026-12-28). PLAN 3's tests: "bots (windowless clients) that connect, walk and attack";
   the load tests of milestone 25 need 300 to 500 of them.
   - **(a) A crate of its own** (for example `rol-bot`, a library and a program), depending on `rol-protocol` (and the
     runtime of D3; `rol-sim` when milestone 14's bots predict), and **never** on `rol-server`, `rol-infrastructure` or
@@ -639,9 +779,15 @@ rewritten after it.
     tests). Also: the architecture rules for the bot (no `rol-server`, `rol-infrastructure` or renderer);
     `rol-infrastructure` uses the bot only as a dev-dependency, which the check (normal and build edges) already
     allows; the seeded generator our own, as the tests' `Hash`, without the `rand` crate.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a) `rol-bot`, reading the
+    manifest through `rol-world`** for its data hash (found as the client finds the cooked region, so `cargo run -p
+    rol-bot -- --count 20` needs no hash typed), the end-to-end test passing the hash directly; goals without ground;
+    its own seeded generator, no `rand`.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) a crate `rol-bot`, its program reading the manifest through
+    `rol-world` for the data hash, the end-to-end test passing it directly; goals without ground; its own seeded
+    generator. The owner followed the synthesis on every decision.
 
-- **D13. `cargo-deny`** [open] (PLAN 5: due now, "an external tool, not a 'when installed' step of the single gate";
+- **D13. `cargo-deny`** (answered 2026-12-28) (PLAN 5: due now, "an external tool, not a 'when installed' step of the single gate";
   milestone 9, D15 (b): the cooker's licenses were checked by hand). `cargo-deny` 0.22.3 (`rust_version` 1.95, so it
   installs with the pinned toolchain), installed with `cargo install` like `puffin_viewer`, configured by a `deny.toml`:
   **licenses** (an allow list: MIT, Apache-2.0, Zlib, BSD, Unicode-3.0...), **bans** (duplicate versions, forbidden
@@ -664,9 +810,14 @@ rewritten after it.
     WebAssembly are not judged; **ban `ring`, `aws-lc-sys` and `openssl-sys` explicitly**, the machine-readable form of
     "no C" (banning `cc` is impossible: 1.13.0 is in the lock); **the CI workflow must install `cargo-deny`**, or the
     manual check breaks.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (c) with its configuration**:
+    duplicate versions as `warn`, wildcard paths allowed, the three targets in `[graph]`, `ring`, `aws-lc-sys` and
+    `openssl-sys` banned, the manual workflow installing `cargo-deny`.
+  - **Owner's choice** (2026-12-28): the synthesis: (c) with the expert's configuration (duplicates as `warn`, wildcard
+    paths allowed, the three targets, `ring`, `aws-lc-sys` and `openssl-sys` banned, the workflow installing it). The
+    owner followed the synthesis on every decision.
 
-- **D14. The size of the milestone** [open]. The roadmap's entry holds the protocol, two crates, a bot, the first
+- **D14. The size of the milestone** (answered 2026-12-28). The roadmap's entry holds the protocol, two crates, a bot, the first
   end-to-end test, metrics, GM commands, the handshake and the client online, the largest entry since milestone 10,
   which was split (its foliage became milestone 11).
   - **(a) One milestone**, in the build order above.
@@ -684,9 +835,14 @@ rewritten after it.
     to the server's dependencies, and `tokio` and `postcard` enter in those steps; leaving it in step 4, which may
     become
     another milestone, goes against the note. It is small.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (b), with `cargo-deny` moved to
+    step 1** (it enters with `postcard`, the first new dependency). The stopping point lets the owner judge step 4 with
+    the real size in front of them, as milestone 11 did; step 4 then holds the GM commands, the metrics and the
+    configuration, and D17's mirror test runs on scripted messages in step 3.
+  - **Owner's choice** (2026-12-28): the synthesis: (b), a stopping point after step 3, with `cargo-deny` moved to step
+    1. The owner followed the synthesis on every decision.
 
-- **D15. A fixed preamble before the handshake** [open] (raised by the expert review, which called it the most
+- **D15. A fixed preamble before the handshake** (answered 2026-12-28) (raised by the expert review, which called it the most
   important choice the draft missed). If version 3's `Hello` changes shape, a version 2 server cannot even decode it to
   answer `ProtocolMismatch`: with `postcard`, a message's layout is its type's, so the version inside it is readable
   only
@@ -700,9 +856,12 @@ rewritten after it.
     messages.
   - **Expert view** (`game-architect`, 2026-12-28): raised it; recommends (a), also because it turns away port scanners
     and HTTP.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both: (a)**: a few bytes under a fixed-bytes
+    test, and the server drops a port scanner or a browser at its first read.
+  - **Owner's choice** (2026-12-28): the synthesis: (a), magic bytes and the version as a little-endian `u32` before any
+    message, the refusal in a fixed layout. The owner followed the synthesis on every decision.
 
-- **D16. The name of the network's unit** [open] (raised by the expert review). "Frame" already means the render frame
+- **D16. The name of the network's unit** (answered 2026-12-28) (raised by the expert review). "Frame" already means the render frame
   in the client ("the frame thread drains frames"), and CONVENTIONS 7.1, rule 6, asks for names by role.
   - **(a) "message"** for what is carried, its length prefix part of the codec, with no word of its own; **(b)**
     another term (for example "packet" or "envelope"), written in the glossary.
@@ -710,9 +869,11 @@ rewritten after it.
     "frame" for the network becomes "message" when the scope is rewritten.
   - **Expert view** (`game-architect`, 2026-12-28): raised it; suggests "message" with a length prefix, or another term
     in the glossary.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both: (a) "message"**, the scope and the
+    criteria rewritten so "frame" means only the render frame.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) "message". The owner followed the synthesis on every decision.
 
-- **D17. A teleport in the protocol** [open] (raised by the expert review, from D7 and D9). Without a mark, a 4 km
+- **D17. A teleport in the protocol** (answered 2026-12-28) (raised by the expert review, from D7 and D9). Without a mark, a 4 km
   teleport is interpolated as a 50 ms flight across the map.
   - **(a) A reliable event, `PlayerTeleported { id, position, tick }`**: the mirror drops its buffered states before
     that tick and starts again there; it is one of the "reliable events" of D1's reframed seam.
@@ -721,9 +882,13 @@ rewritten after it.
   - **Recommendation: (a)**: a teleport is an event, and D1's seam already carries events reliably.
   - **Expert view** (`game-architect`, 2026-12-28): raised it, either a message or a mark in the state, without
     choosing between them.
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the drafter: (a) `PlayerTeleported { id,
+    position, tick }`** on D1's reliable path; its tick lets the mirror drop the states before it even when, from
+    milestone 14, states travel on another channel, and (b) would grow every state for a rare event.
+  - **Owner's choice** (2026-12-28): the synthesis: (a) a reliable `PlayerTeleported { id, position, tick }`. The owner
+    followed the synthesis on every decision.
 
-- **D18. Back-pressure, open connections and where the server listens** [open] (raised by the expert review, from D8
+- **D18. Back-pressure, open connections and where the server listens** (answered 2026-12-28) (raised by the expert review, from D8
   and D9).
   - **The outgoing queue**: each connection's queue bounded (for example one second of messages, or 64 KiB), a client
     that does not drain it disconnected and logged; or unbounded (a stalled client grows the server's memory without
@@ -738,39 +903,54 @@ rewritten after it.
     configuration (D10), the end-to-end test covering the first two.
   - **Expert view** (`game-architect`, 2026-12-28): raised them: the bounded queue with disconnection and the cap
     counting the handshake (D8), listening on `127.0.0.1` by default (D9).
-  - **Owner's choice**: pending.
+  - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both: the bounded queue, the cap counting
+    handshakes, and `127.0.0.1` by default**, each a configuration value with a default (the queue bounded in bytes, for
+    example 64 KiB, about ten seconds of the whole state with 20 players), the end-to-end test covering the first two.
+  - **Owner's choice** (2026-12-28): the synthesis: a bounded outgoing queue (in bytes, for example 64 KiB)
+    disconnecting a client that does not drain it, a cap on open connections counting handshakes, `127.0.0.1` by
+    default; each a configuration value with a default. The owner followed the synthesis on every decision.
 
 ## Acceptance criteria
 
 - Every client and server message encodes and decodes to itself, each variant at its limits (the longest name, the
   largest coordinates, tick 0 and the largest tick). `[check: rol-protocol every_message_round_trips]`
-- A few fixed messages encode to the bytes recorded in the test, so a codec update that changes the format fails
-  (expert review). `[check: rol-protocol messages_encode_to_their_recorded_bytes]`
-- The decoder never panics on random or mutated input: it returns a message or an error, and a frame over the limit is
-  refused before its body is read. `[check: rol-protocol decoding_arbitrary_bytes_never_panics and
-  an_oversized_frame_is_refused_unread]`
+- The preamble and a few fixed messages encode to the bytes recorded in the test, so a codec update that changes the
+  format fails (D2, D15). `[check: rol-protocol messages_encode_to_their_recorded_bytes]`
+- The decoder never panics on random or mutated input: it returns a message or an error; a length over the limit is
+  refused before the message is read, and bytes left after a message are refused. `[check: rol-protocol
+  decoding_arbitrary_bytes_never_panics and an_oversized_message_is_refused_unread]`
+- The accumulator gives the same whole messages whatever the split of the reads (one byte at a time, several messages
+  in one read). `[check: rol-protocol messages_come_out_whole_across_any_split]`
+- The server's ground keeps only the cells' core heights and answers every ground query bit for bit as the full cell
+  does (D4). `[check: rol-world core_heights_answer_as_the_full_cell]`
 - The space is deterministic: the same entries, goals and teleports at the same ticks give the same players, bit for
   bit, and a player walks exactly as `rol-sim`'s `Movement` alone does. `[check: rol-server
   the_same_commands_give_the_same_space_bit_for_bit and a_player_walks_as_the_walking_rule_does]`
-- Every operation's accepted and denied paths record the exact events: entering, a full space, a taken name, walking, a
-  goal outside the region, leaving, teleporting onto walkable ground and refused elsewhere. `[check: rol-server tests
+- Every operation's accepted and denied paths record the exact events: entering, a full space, a taken name (another
+  case included), an invalid name, walking, a goal outside the region, leaving, teleporting onto walkable ground and
+  refused elsewhere. `[check: rol-server tests
   named by operation and denial]`
 - The server refuses to start without the cooked region or with a bad cell, naming the file. `[check:
   rol-infrastructure a_bad_cell_stops_the_server_at_startup]`
 - Two bots on a real server see each other: both welcomed and told about each other, one walks and both see it end
   exactly where the walking rule puts it, the other having seen its positions tick after tick, in order; one leaves and
   the other is told. `[check: rol-infrastructure two_bots_see_each_other_walk]`
-- A client of another protocol version or data hash is refused with that reason; a full space and a taken name are
-  refused; a malformed frame, a message not allowed before the handshake and a client over the rate are disconnected
-  with a logged reason. `[check: rol-infrastructure handshake and misbehaving client tests]`
+- A client of another protocol version is answered in the preamble's fixed layout and one of another data hash refused
+  with `DataMismatch`; a full space and a taken name are refused; a malformed message, a message not allowed before the
+  handshake and a client over the rate are disconnected with a logged reason. `[check: rol-infrastructure handshake and misbehaving client tests]`
 - The tick loop follows D5's policy under a test clock: on time it runs one tick per 50 ms; after a stall it catches up
   as D5 says and counts what it dropped; the window's average and worst are what the ticks took. `[check:
   rol-infrastructure tick loop tests]`
-- Each GM command of D9 does what it says, and (if D9 brings commands into the game) is refused to a client not listed.
-  `[check: rol-infrastructure game master tests]`
+- Each GM command does what it says: the console's `teleport`, `kick`, `list` and `metrics` through its parser, the
+  `GameMaster` teleport through the protocol, which disconnects a name the configuration does not list; a teleport
+  sends `PlayerTeleported`. `[check: rol-infrastructure game master tests]`
 - The client's frame never waits for the network, and a mirror is drawn between the states around its delay, exactly
-  on a state when the delay falls on it. `[check: rol-client the_frame_never_waits_for_the_network and
-  a_mirror_is_drawn_between_the_states_around_its_delay]`
+  on a state when the delay falls on it; its playback snaps back to "newest minus 2 ticks" when it leaves the window,
+  and state for an id never announced is ignored (D7). `[check: rol-client the_frame_never_waits_for_the_network,
+  a_mirror_is_drawn_between_the_states_around_its_delay, a_drifting_playback_snaps_back and
+  state_of_an_unannounced_player_is_ignored]`
+- Online, the own character is a mirror: a click sends `WalkTo` and the capsule moves only with the server's states
+  (D6 (a)). `[check: rol-client the_own_character_follows_the_servers_states]`
 - A remote player is drawn where the server puts it: a capture fed scripted states by a fake connection shows the
   mirror's capsule at the projected position of the state interpolated for that frame.
   `[accept: acceptance_remote_player_is_drawn_where_the_server_puts_it]`
@@ -796,15 +976,17 @@ rewritten after it.
   `[accept: acceptance_foliage_casts_cut_shadows]`, `[accept: acceptance_shadows_hold_still_as_the_camera_moves]`,
   `[accept: acceptance_cascades_meet_without_seams]`, `[accept: acceptance_cascade_tint_matches_the_cpu_choice]`,
   `[accept: acceptance_shadows_fade_at_their_reach]`, `[accept: acceptance_sunlit_surfaces_show_no_acne]`
-- The architecture holds: `rol-server` depends on neither `rol-protocol`, the network nor the infrastructure; the bot on
-  neither the server's crates nor the renderer (D12); `rol-client` not on `tokio` (D3); `rol-server`'s modules respect
-  D11's layers. `[check: cargo xtask arch]`
-- The dependencies pass `cargo-deny`'s licenses, bans and sources in the gate, by D13 (rewritten once D13 is answered:
-  under (b) or (d) this is not a check, and advisories under (c) are a command `finish-milestone` runs).
-  `[check: cargo xtask check runs cargo-deny by D13]`
-- The handshake's edges (planner review): a wrong preamble (D15) is dropped, and a client whose `Hello` changed shape is
-  still answered `ProtocolMismatch`; a client silent past the handshake's or the idle time limit, and an invalid name,
-  are refused or disconnected (D8). `[check: rol-infrastructure handshake edge tests]`
+- The architecture holds: `rol-server` depends on neither `rol-protocol`, the network nor the infrastructure; `rol-bot`
+  on neither the server's crates nor the renderer (D12); `rol-protocol` on `serde` and `postcard` only (D2);
+  `rol-client` not on `tokio` (D3); `rol-server`'s modules respect D11's layers. `[check: cargo xtask arch]`
+- The dependencies pass `cargo-deny`'s licenses, bans (`ring`, `aws-lc-sys` and `openssl-sys` banned) and sources as a
+  required step of `cargo xtask check`, offline (D13 (c)). `[check: cargo xtask check runs cargo-deny's licenses, bans
+  and sources]`
+- `cargo xtask deny` checks the advisories and passes when the milestone ends, its result in the pull request.
+  `[owner]`
+- The handshake's edges: a wrong preamble (D15) is dropped without an answer, and a client of another version is
+  answered in the preamble's fixed layout whatever its messages look like; a client silent past the handshake's or the
+  idle time limit is disconnected, and an invalid name refused (D8). `[check: rol-infrastructure handshake edge tests]`
 - Back-pressure (D18): a client that does not read is disconnected once its outgoing queue is full, and connections
   beyond the cap, handshakes included, are refused. `[check: rol-infrastructure back-pressure tests]`
 - A teleport (D17) moves a mirror at once, without interpolating across the jump. `[check: rol-client
@@ -814,6 +996,8 @@ rewritten after it.
 - `cargo xtask check` passes on macOS, Windows and Linux lints, every new crate included. `[check]`
 - With the server running and two windows connected, a click in one walks its capsule in both, the other window's copy
   moving smoothly (no jumps, no stutter) after the expected delay. `[owner]`
+- With the owner's name listed as a game master, `T` teleports the own character to the ground under the mouse, seen
+  in both windows without flying across. `[owner]`
 - Twenty bots from the bot program wander around the spawn in the window, and the server's log shows its tick time,
   players and bytes once per window. `[owner]`
 - Stopping the server: each window keeps drawing, its overlay saying the connection is lost. `[owner]`
@@ -822,27 +1006,32 @@ rewritten after it.
 
 `cargo xtask check` (no GPU):
 
-- **`rol-protocol`**: a round trip of every message at its limits; fixed messages against recorded bytes (expert
-  review);
-  leftover bytes after a message refused; the framing (a frame split across reads, two frames in
-  one read, a length over the limit); the decoder's fuzzing by D2.
+- **`rol-protocol`**: a round trip of every message at its limits; the preamble and fixed messages against recorded
+  bytes; leftover bytes after a message refused; the accumulator (a message split across reads, two messages in one
+  read, a length over the limit); the handshake's checks (another version, another data hash, names); the decoder's
+  fuzzing by a seeded generator (D2 (i)).
+- **`rol-world`**: the core heights answering every ground query as the full cell (D4).
 - **`rol-server`**: every operation's accepted and denied paths with their exact events (CONVENTIONS 11); the tick
   applying commands in arrival order; a player walking exactly as `Movement` alone; the determinism test (seeded entries
   and goals over a seeded ground, run twice, compared bit for bit); the GM operations.
-- **`rol-infrastructure`**: startup failures (no region, a bad cell); the tick loop under a test clock (on time, after a
-  stall, the counts); the handshake's refusals; the limits; the end-to-end test with two bots; the GM commands through
-  the console's parser and, by D9, through the protocol; the metrics' arithmetic.
-- **The bot**: its goals from a seed stay within the radius (the server's rule decides the ground, and the spawn's flat
-  area covers the radius; expert review); what it records from scripted messages.
-- **`rol-client`**: the network thread against a fake stream (frames in, frames out, a lost connection); the frame never
-  waiting for it; a mirror's interpolation (between states, exact on a state, a gap, a player appearing and leaving);
-  the own character by D6, a teleported mirror, a lost connection; the command line (`--connect`, `--name`).
+- **`rol-infrastructure`**: startup failures (no region, a bad cell); the scheduler as a pure function (on time, after a
+  stall at most 5 ticks and the rest dropped, the counts) and the tick loop under a test clock, the state sent after
+  every tick run (D5); the handshake's refusals; the limits; the end-to-end test with two bots; the GM commands through
+  the console's parser and through the protocol (a name not listed disconnected); the metrics' arithmetic and their
+  log line; back-pressure and the cap on connections (D18); the default address `127.0.0.1`.
+- **`rol-bot`**: its goals from a seed stay within the radius (the server's rule decides the ground, and the spawn's
+  flat area covers the radius); what it records from scripted messages; its data hash read from a manifest.
+- **`rol-client`**: the reading and writing threads against a fake stream (messages in, messages out, a lost
+  connection); the frame never waiting for them; a mirror's interpolation (between states, exact on a state, a gap,
+  the snap back, an unannounced id, a player appearing and leaving); the own character as a mirror (D6), a teleported
+  mirror, a lost connection; `T` sending `GameMaster`; the command line (`--connect`, `--name` required with it).
 - **Changed by design** (CONVENTIONS 11; planner review): the tests of `scene/character.rs`, `app/session.rs`,
   `app/capture.rs`, `app/stress.rs` and the acceptance tests' code where D6 renames the offline character (their names
   and what they check unchanged); `rol-protocol`'s types `MoveInput` and `Snapshot` replaced (and the log of
   `PROTOCOL_VERSION` in `app/mod.rs`); the module rule's tests in `crates/xtask/src/module_layers.rs` when it reads a
   `lib.rs` root.
-- **`xtask`**: the new architecture rules and module layers (their violations reported), `cargo-deny`'s step by D13.
+- **`xtask`**: the new architecture rules and module layers (their violations reported), the module rule on a `lib.rs`
+  root, `cargo-deny`'s step in the check (a missing tool reported with its install command) and `cargo xtask deny`.
 
 `cargo xtask accept` (GPU): every existing acceptance test, offline and unchanged;
 `acceptance_remote_player_is_drawn_where_the_server_puts_it` (new).
@@ -855,10 +1044,12 @@ To explain to the owner in Portuguese in the pull request:
   position, and what that costs in latency before milestone 14's prediction.
 - **Sockets**: TCP (a reliable, ordered byte stream), UDP (datagrams that may be lost or reordered), QUIC (streams and
   datagrams over UDP, encrypted); **head-of-line blocking**; Nagle's algorithm and why games turn it off.
-- **Framing**: a byte stream has no messages, so each message gets a length; a maximum size as the first defense.
+- **Length prefixes**: a byte stream has no messages, so each message gets a length; a maximum length as the first
+  defense.
 - **Serialization**: a codec, `serde`'s derives, variable-length integers, a stable wire format, versioning the
   protocol.
-- **The handshake**: the protocol version and the data hash, and why both sides must agree on the ground.
+- **The handshake**: the preamble with the protocol version, the data hash, and why both sides must agree on the
+  ground.
 - **An async runtime**: tasks, an event loop over sockets that are ready, why a server with hundreds of connections uses
   one and a client with one connection does not; channels between the network and the simulation's thread.
 - **The server's fixed tick**, the overrun and its remedies (catching up, capping, time dilation), the tick budget and
@@ -869,12 +1060,12 @@ To explain to the owner in Portuguese in the pull request:
   meaningful operations, denials as types, domain events translated into messages at the boundary, the `Space` as the
   orchestrator, one factory per aggregate, time injected.
 - **Layers between a crate's modules** on the server, checked by a machine.
-- **Never trusting the client**: validating every frame, rate limits, disconnecting.
+- **Never trusting the client**: validating every message, rate limits, disconnecting.
 - **Bots and end-to-end tests**: real sockets, a test clock, waiting on conditions instead of sleeping.
-- **Fuzzing** a decoder; **structured logs** and spans; **metrics**.
+- **Fuzzing** a decoder; **structured logs** (key-value fields with `log`; spans, which `tracing` adds later);
+  **metrics**.
 - **A fixed preamble** and magic bytes (D15); **keep-alive** and idle limits (D8); **back-pressure** (D18); **an
-  injected
-  monotonic clock** (D5) (planner review).
+  injected monotonic clock** (D5); **a seam with two ways to send** (reliable events, state where the newest wins; D1).
 - **Supply-chain checks** (`cargo-deny`): licenses, advisories, duplicate versions, sources; and **why a C build script
   matters** to a project that lints three platforms from one machine.
 
