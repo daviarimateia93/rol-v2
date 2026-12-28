@@ -1,6 +1,6 @@
 # Milestone 11: Alpha-tested foliage and impostors
 
-Status: Approved (2026-12-25)
+Status: Done (2026-12-28, PR #24)
 
 ## Goal
 
@@ -804,7 +804,8 @@ Everything:
   `[accept: acceptance_stress_scene_reports_its_numbers]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
 - The stress numbers after the impostors (step 3, with D8's fifth view) and at the end, on the owner's machine and on the weakest one (an
-  integrated M1, warmed up long enough, thermal throttling noted), or the gap recorded. `[owner]`
+  integrated M1, warmed up long enough, thermal throttling noted), or the gap recorded. `[owner]` (2026-12-28: the
+  owner made their notebook, an Apple M1 Pro, the only performance reference; the integrated M1 is dropped)
 - At the stopping point (step 3), the owner saw the time spent and the stress numbers and answered whether the leaf
   cards stay in this milestone or move to the next (D9 (b)); with a move, the spec and the plan are rewritten as
   the build order lists. `[owner]`

@@ -1,5 +1,6 @@
 //! The cooker's program: `cargo xtask cook [--force]` runs it (milestone 9, D2 (c)).
-//! Cooks what is stale under `target/cooked/` (the textures, the props, then the region);
+//! Cooks what is stale under `target/cooked/` (the props, the textures for their use, the
+//! impostors, then the region);
 //! `--force` cooks everything again.
 
 use std::process::ExitCode;
@@ -21,7 +22,29 @@ fn main() -> ExitCode {
         }
     }
     let root = rol_assets::cooked_root();
-    match rol_assets::texture_cook::cook_textures(&rol_assets::asset_root(), &root, force) {
+    // the props first: their cooked materials say how their textures are used (D2)
+    let kinds = match rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &root, force) {
+        Ok((kinds, cooked)) => {
+            log::info!(
+                "props up to date in {}: {} kind(s), {cooked} cooked",
+                root.display(),
+                kinds.len()
+            );
+            kinds
+        }
+        Err(error) => {
+            log::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let uses = match rol_assets::texture_cook::plan_texture_uses(&root, &kinds) {
+        Ok(uses) => uses,
+        Err(error) => {
+            log::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rol_assets::texture_cook::cook_textures(&rol_assets::asset_root(), &root, &uses, force) {
         Ok((textures, cooked)) => log::info!(
             "textures up to date in {}: {} texture(s), {cooked} cooked",
             root.display(),
@@ -32,9 +55,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match rol_assets::prop_cook::cook_props(&rol_assets::asset_root(), &root, force) {
-        Ok((kinds, cooked)) => log::info!(
-            "props up to date in {}: {} kind(s), {cooked} cooked",
+    match rol_assets::impostor::cook_impostors(
+        &root,
+        &rol_assets::impostor::IMPOSTOR_SETTINGS,
+        force,
+    ) {
+        Ok((kinds, baked)) => log::info!(
+            "impostors up to date in {}: {} kind(s), {baked} baked",
             root.display(),
             kinds.len()
         ),

@@ -10,14 +10,21 @@
 //! Primitives sharing a material become one **submesh** (D18 (a)), in the order their
 //! materials first appear.
 //!
+//! Since milestone 11 (scope item 1, D1) a material's **alpha** is read too: `alphaMode`
+//! (`OPAQUE`; `MASK` with its `alphaCutoff`, 0.5 when absent; `BLEND` drawn as `MASK` at 0.5,
+//! logged: Blender exports a leaf whose texture's alpha is wired straight to the shader as
+//! `BLEND`), `doubleSided`, and the base color factor's alpha.
+//!
 //! What the game does not use yet is **skipped with a line in the log** (naming the
 //! animation, material or mesh) (other UV sets, vertex colors, skins, animations, cameras,
 //! metallic-roughness, normal, occlusion and emissive textures, a base color texture on
-//! another UV set, `alphaMode` and `doubleSided`); what it cannot read is **refused** with an
-//! error naming the file: a primitive that is not triangles, a primitive without normals
-//! (glTF asks a reader to compute flat ones: refusing is this cooker's deliberate subset,
-//! D3 (i)), a buffer outside the `.glb`, an image URI that is not a relative path inside the
-//! asset root, an embedded image that is not PNG.
+//! another UV set); what it cannot read is **refused** with an error naming the file: a
+//! primitive that is not triangles, a primitive without normals (glTF asks a reader to compute
+//! flat ones: refusing is this cooker's deliberate subset, D3 (i)), an alpha cutoff outside 0
+//! to 1 (glTF's schema allows one above 1, a fully transparent material: a content mistake far
+//! more often than an intent, so this cooker's subset refuses it, D1 (x)), a base color
+//! factor's alpha outside 0 to 1, a buffer outside the `.glb`, an image URI that is not a
+//! relative path inside the asset root, an embedded image that is not PNG.
 //!
 //! **A mirroring transform** (a negative determinant: an odd number of negative scales)
 //! turns triangles inside out: glTF says their winding is then reversed, so the importer
@@ -28,7 +35,7 @@ use std::fmt;
 
 use glam::{Mat3, Mat4, Vec3};
 use gltf::Semantic;
-use rol_cooked::MeshVertex;
+use rol_cooked::{MaterialAlpha, MeshVertex};
 
 /// A glTF file that cannot be imported, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +61,11 @@ pub struct ImportedMaterial {
     pub uv_scale: [f32; 2],
     /// Its base color texture's image (milestone 10).
     pub base_color_texture: Option<ImportedImage>,
+    /// The base color factor's alpha (milestone 11).
+    pub alpha_factor: f32,
+    /// How its alpha is drawn (milestone 11).
+    pub alpha: MaterialAlpha,
+    pub double_sided: bool,
 }
 
 /// A base color texture's image as imported (milestone 10).
@@ -273,8 +285,12 @@ fn read_material(
     blob: Option<&[u8]>,
     file: &str,
 ) -> Result<ImportedMaterial, ImportError> {
+    let refuse = |reason: String| ImportError {
+        file: file.to_owned(),
+        reason,
+    };
     let pbr = material.pbr_metallic_roughness();
-    let [r, g, b, _] = pbr.base_color_factor();
+    let [r, g, b, alpha_factor] = pbr.base_color_factor();
     let uv_scale = pbr
         .base_color_texture()
         .and_then(|texture| texture.texture_transform())
@@ -283,6 +299,32 @@ fn read_material(
         (Some(name), _) => key_part(name),
         (None, Some(index)) => format!("material-{index}"),
         (None, None) => "default".to_owned(),
+    };
+    if !(0.0..=1.0).contains(&alpha_factor) {
+        return Err(refuse(format!(
+            "material {name:?}'s base color factor has an alpha of {alpha_factor}, not 0 to 1"
+        )));
+    }
+    let alpha = match material.alpha_mode() {
+        gltf::material::AlphaMode::Opaque => MaterialAlpha::Opaque,
+        gltf::material::AlphaMode::Mask => {
+            // glTF's default; `gltf` does not validate it
+            let cutoff = material.alpha_cutoff().unwrap_or(0.5);
+            if !(0.0..=1.0).contains(&cutoff) {
+                return Err(refuse(format!(
+                    "material {name:?} has an alpha cutoff of {cutoff}: outside 0 to 1 it draws \
+                     everything or nothing (this cooker's subset of glTF refuses it)"
+                )));
+            }
+            MaterialAlpha::Mask { cutoff }
+        }
+        gltf::material::AlphaMode::Blend => {
+            log::warn!(
+                "{file}: material {name:?} is BLEND: drawn as MASK at a cutoff of 0.5 (the game \
+                 has no alpha blending for meshes)"
+            );
+            MaterialAlpha::Mask { cutoff: 0.5 }
+        }
     };
     let base_color_texture = match pbr.base_color_texture() {
         // on another UV set: skipped (the log says so)
@@ -296,6 +338,9 @@ fn read_material(
         tint: [r, g, b],
         uv_scale,
         base_color_texture,
+        alpha_factor,
+        alpha,
+        double_sided: material.double_sided(),
     })
 }
 
@@ -370,14 +415,6 @@ pub fn skipped(document: &gltf::Document) -> Vec<String> {
             ("normal texture", material.normal_texture().is_some()),
             ("occlusion texture", material.occlusion_texture().is_some()),
             ("emissive texture", material.emissive_texture().is_some()),
-            (
-                "alpha mode (drawn opaque)",
-                material.alpha_mode() != gltf::material::AlphaMode::Opaque,
-            ),
-            (
-                "double-sidedness (drawn single-sided)",
-                material.double_sided(),
-            ),
         ] {
             if present {
                 skipped.push(format!("material {name:?}'s {what}"));
@@ -423,11 +460,7 @@ mod tests {
     fn materials() -> Vec<GlbMaterial> {
         ["Bark Brown", "leaves"]
             .iter()
-            .map(|&name| GlbMaterial {
-                name: name.to_owned(),
-                base_color: [0.5, 0.25, 0.125, 1.0],
-                base_color_texture: None,
-            })
+            .map(|&name| GlbMaterial::opaque(name, [0.5, 0.25, 0.125, 1.0], None))
             .collect()
     }
 
@@ -573,7 +606,8 @@ mod tests {
         assert_eq!(*mesh.submeshes[0].1.iter().max().expect("indices"), 67_599);
     }
 
-    /// What the game does not use yet is listed for the log, not refused.
+    /// What the game does not use yet is listed for the log, not refused. Changed by design
+    /// (milestone 11): the alpha mode and the double-sidedness are read now, no longer listed.
     #[test]
     fn skipped_features_are_listed() {
         let bytes = with_json(
@@ -621,8 +655,6 @@ mod tests {
         assert_eq!(
             skipped,
             [
-                "material \"Bark Brown\"'s alpha mode (drawn opaque)",
-                "material \"Bark Brown\"'s double-sidedness (drawn single-sided)",
                 "material \"leaves\"'s base color texture on another UV set",
                 "mesh \"thing\"'s UV set 1",
             ]
@@ -726,5 +758,78 @@ mod tests {
         assert_eq!(key_part("  Leaves!! "), "leaves");
         assert_eq!(key_part("Écorce"), "corce");
         assert_eq!(key_part("***"), "unnamed");
+    }
+
+    /// `[check: gltf alpha import tests]` (milestone 11, D1): `MASK` with its cutoff and with
+    /// glTF's default of 0.5, `OPAQUE`, `BLEND` drawn as `MASK` at 0.5, `doubleSided` and the
+    /// base color factor's alpha are read; a cutoff above 1 or below 0, and a factor's alpha
+    /// outside 0 to 1, are refused naming the file.
+    #[test]
+    fn alpha_modes_cutoffs_and_sides_are_read() {
+        let bytes = scene(
+            vec![triangle(0), triangle(1)],
+            vec![GlbNode::of_mesh("n", 0)],
+        );
+        let edit = |edit: &dyn Fn(&mut json::Material)| {
+            with_json(&bytes, |root| edit(&mut root.materials[1]))
+        };
+        let mode = |mode| json::validation::Checked::Valid(mode);
+        let leaves = |bytes: &[u8]| {
+            import_glb(bytes, "props/thing.glb")
+                .expect("imports")
+                .submeshes[1]
+                .0
+                .clone()
+        };
+        let opaque = leaves(&bytes);
+        assert_eq!(
+            (opaque.alpha, opaque.double_sided, opaque.alpha_factor),
+            (MaterialAlpha::Opaque, false, 1.0)
+        );
+        let masked = leaves(&edit(&|material| {
+            material.alpha_mode = mode(json::material::AlphaMode::Mask);
+            material.alpha_cutoff = Some(json::material::AlphaCutoff(0.3));
+            material.double_sided = true;
+            material.pbr_metallic_roughness.base_color_factor.0[3] = 0.75;
+        }));
+        assert_eq!(masked.alpha, MaterialAlpha::Mask { cutoff: 0.3 });
+        assert!(masked.double_sided);
+        assert_eq!(masked.alpha_factor, 0.75);
+        let default = leaves(&edit(&|material| {
+            material.alpha_mode = mode(json::material::AlphaMode::Mask);
+        }));
+        assert_eq!(default.alpha, MaterialAlpha::Mask { cutoff: 0.5 });
+        let blend = leaves(&edit(&|material| {
+            material.alpha_mode = mode(json::material::AlphaMode::Blend);
+        }));
+        assert_eq!(blend.alpha, MaterialAlpha::Mask { cutoff: 0.5 });
+        let refused = |bytes: Vec<u8>, text: &str| {
+            let error = import_glb(&bytes, "props/thing.glb").expect_err(text);
+            let message = error.to_string();
+            assert!(
+                message.contains("props/thing.glb") && message.contains(text),
+                "{message}"
+            );
+        };
+        refused(
+            edit(&|material| {
+                material.alpha_mode = mode(json::material::AlphaMode::Mask);
+                material.alpha_cutoff = Some(json::material::AlphaCutoff(1.5));
+            }),
+            "alpha cutoff of 1.5",
+        );
+        refused(
+            edit(&|material| {
+                material.alpha_mode = mode(json::material::AlphaMode::Mask);
+                material.alpha_cutoff = Some(json::material::AlphaCutoff(-0.5));
+            }),
+            "alpha cutoff of -0.5",
+        );
+        refused(
+            edit(&|material| {
+                material.pbr_metallic_roughness.base_color_factor.0[3] = 2.0;
+            }),
+            "an alpha of 2",
+        );
     }
 }

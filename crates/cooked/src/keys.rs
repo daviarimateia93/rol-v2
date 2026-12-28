@@ -47,6 +47,11 @@ pub fn prop_material_key(kind: &str, material: &str) -> String {
     format!("{PROPS}/{kind}/{material}.material")
 }
 
+/// The key of a prop kind's cooked impostor (milestone 11), under the cooked root.
+pub fn prop_impostor_key(kind: &str) -> String {
+    format!("{PROPS}/{kind}.impostor")
+}
+
 /// The directory of the source textures under the asset root, and of their cooked files
 /// under the cooked root (milestone 10).
 pub const TEXTURES: &str = "textures";
@@ -179,6 +184,7 @@ mod tests {
             "textures/plain.texture"
         );
         assert_eq!(far_props_key(REGION), "region/region.farprops");
+        assert_eq!(prop_impostor_key("tree"), "props/tree.impostor");
         for key in [
             far_props_key(REGION),
             cooked_texture_key("textures/ground.png"),

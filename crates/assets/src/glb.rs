@@ -69,6 +69,22 @@ pub struct GlbMaterial {
     pub name: String,
     pub base_color: [f32; 4],
     pub base_color_texture: Option<GlbImage>,
+    /// glTF's `MASK` with this cutoff (milestone 11); `None`: `OPAQUE`.
+    pub alpha_cutoff: Option<f32>,
+    pub double_sided: bool,
+}
+
+impl GlbMaterial {
+    /// An opaque, single-sided material.
+    pub fn opaque(name: &str, base_color: [f32; 4], base_color_texture: Option<GlbImage>) -> Self {
+        Self {
+            name: name.to_owned(),
+            base_color,
+            base_color_texture,
+            alpha_cutoff: None,
+            double_sided: false,
+        }
+    }
 }
 
 /// A texture's image to write (milestone 10).
@@ -308,6 +324,13 @@ pub fn write_glb(scene: &GlbScene) -> Vec<u8> {
                     metallic_factor: json::material::StrengthFactor(0.0),
                     ..Default::default()
                 },
+                alpha_mode: json::validation::Checked::Valid(if material.alpha_cutoff.is_some() {
+                    json::material::AlphaMode::Mask
+                } else {
+                    json::material::AlphaMode::Opaque
+                }),
+                alpha_cutoff: material.alpha_cutoff.map(json::material::AlphaCutoff),
+                double_sided: material.double_sided,
                 ..Default::default()
             }
         })

@@ -20,7 +20,7 @@ the architecture in section 3, the roadmap in section 4, the open questions in s
 decision touches.
 
 **Read with these goals in mind** (as the plan states them; check that they still hold):
-- a large, continuous world streamed in cells, with a horizon, at 60 fps on the owner's weakest machine;
+- a large, continuous world streamed in cells, with a horizon, at 60 fps on the owner's notebook (an Apple M1 Pro, the stress scene's machine and the only performance reference);
 - level of detail in the spirit of Unreal (mesh LOD, HLOD, impostors), GPU culling and a measured memory budget;
 - an offline cooker producing the game's own formats; versioned packages and a launcher later;
 - an authoritative MMO server with many players (bandwidth, determinism, persistence);

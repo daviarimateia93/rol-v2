@@ -353,6 +353,26 @@ impl MeshData {
 
         Self::whole(vertices, indices)
     }
+
+    /// A **card** (milestone 11): one flat quad `width` x `height` meters, standing on its
+    /// bottom edge at the origin, facing +z, showing the whole texture once upright (its top
+    /// row at the top). What a leaf card is: a picture of leaves cut out by its alpha.
+    pub fn card(width: f32, height: f32) -> Self {
+        let half = width / 2.0;
+        let corner = |x: f32, y: f32, uv: [f32; 2]| Vertex {
+            position: [x, y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv,
+        };
+        let vertices = vec![
+            corner(-half, 0.0, [0.0, 1.0]),
+            corner(half, 0.0, [1.0, 1.0]),
+            corner(half, height, [1.0, 0.0]),
+            corner(-half, height, [0.0, 0.0]),
+        ];
+        // counter-clockwise seen from +z
+        Self::whole(vertices, vec![0, 1, 2, 0, 2, 3])
+    }
 }
 
 pub struct GpuMesh {
@@ -690,6 +710,31 @@ mod tests {
             assert!(
                 face_normal.dot(Vec3::from(a.normal)) > 0.0,
                 "triangle {triangle:?} is clockwise"
+            );
+        }
+    }
+
+    /// The leaf card's quad (milestone 11): two counter-clockwise triangles facing +z,
+    /// standing on the origin, the texture upright across it once.
+    #[test]
+    fn a_card_is_one_upright_quad_facing_z() {
+        let card = MeshData::card(2.0, 3.0);
+        assert_eq!(card.check(), Ok(()));
+        assert_eq!(card.indices.len(), 6);
+        assert_eq!(
+            card.bounds(),
+            (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 3.0, 0.0))
+        );
+        for triangle in card.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|i| Vec3::from(card.vertices[i as usize].position));
+            assert!((b - a).cross(c - a).z > 0.0, "counter-clockwise from +z");
+        }
+        for vertex in &card.vertices {
+            assert_eq!(vertex.normal, [0.0, 0.0, 1.0]);
+            // the texture's top row (v = 0) at the top
+            assert_eq!(
+                vertex.uv[1],
+                if vertex.position[1] > 0.0 { 0.0 } else { 1.0 }
             );
         }
     }

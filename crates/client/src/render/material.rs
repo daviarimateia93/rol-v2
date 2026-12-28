@@ -20,6 +20,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 
 use super::far_props::{FarPropInstance, FarRecordsId};
+use super::impostor::{ImpostorData, ImpostorId};
 use super::mesh::{Bounds, MeshData, MeshId};
 use super::terrain::{
     LayerArray, TerrainCellId, TerrainHorizonId, TerrainLayersId, TerrainSourceData,
@@ -54,6 +55,24 @@ impl TextureId {
     }
 }
 
+/// How a material treats its texture's alpha (milestone 11; glTF's `alphaMode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum AlphaMode {
+    /// Alpha is ignored: the surface covers whatever is behind it.
+    #[default]
+    Opaque,
+    /// The surface is cut where its alpha is below `cutoff` (0 to 1): a leaf drawn on a card.
+    /// Drawn by its own pipeline, after every opaque surface, writing to each pixel only the
+    /// samples its alpha covers (`fs_masked` in mesh.wgsl).
+    Mask { cutoff: f32 },
+}
+
+impl AlphaMode {
+    pub fn is_masked(self) -> bool {
+        matches!(self, Self::Mask { .. })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Material {
     /// `None`: the built-in white texture, so the tint alone is the color.
@@ -62,6 +81,13 @@ pub struct Material {
     pub tint: Vec3,
     /// How many times the texture repeats across a face, along u and v.
     pub uv_scale: Vec2,
+    /// Whether the texture's alpha cuts the surface (milestone 11).
+    pub alpha: AlphaMode,
+    /// The base color factor's alpha (milestone 11), multiplying the texture's.
+    pub alpha_factor: f32,
+    /// Whether its back faces are drawn too, lit with the normal reversed (milestone 11,
+    /// glTF's rule).
+    pub double_sided: bool,
 }
 
 /// Rust twin of `Material` in mesh.wgsl. Laid out in 16-byte blocks, so it can later
@@ -69,18 +95,26 @@ pub struct Material {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct MaterialUniform {
-    /// Linear RGB; w unused.
+    /// Linear RGB; w the base color factor's alpha (milestone 11).
     pub tint: [f32; 4],
     pub uv_scale: [f32; 2],
-    pub unused: [f32; 2],
+    /// Where a masked material's alpha cuts it (milestone 11); -1 for an opaque one, so the
+    /// masked pipeline (which draws a double-sided opaque material too) covers all of it.
+    pub alpha_cutoff: f32,
+    /// 1 for a double-sided material, 0 for one whose back faces are left out (milestone 11).
+    pub double_sided: f32,
 }
 
 impl MaterialUniform {
     pub fn new(material: &Material) -> Self {
         Self {
-            tint: material.tint.extend(1.0).to_array(),
+            tint: material.tint.extend(material.alpha_factor).to_array(),
             uv_scale: material.uv_scale.to_array(),
-            unused: [0.0; 2],
+            alpha_cutoff: match material.alpha {
+                AlphaMode::Opaque => -1.0,
+                AlphaMode::Mask { cutoff } => cutoff,
+            },
+            double_sided: f32::from(u8::from(material.double_sided)),
         }
     }
 }
@@ -105,6 +139,8 @@ pub struct MemoryUsage {
     pub compressed: u64,
     /// The region's far props' records (milestone 10), uploaded once.
     pub far_props: u64,
+    /// The impostors' atlases (milestone 11), every level, color and normal.
+    pub impostors: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
@@ -126,6 +162,8 @@ pub struct Registry {
     layer_sets: u32,
     horizons: u32,
     far_records: u32,
+    /// Each impostor's bytes, by id; `None` once removed (milestone 11).
+    impostors: Vec<Option<u64>>,
     /// The next terrain cell's id: only goes up.
     next_cell: u64,
     /// Each terrain cell registered and not removed: its bytes and layers.
@@ -145,6 +183,7 @@ impl Default for Registry {
             layer_sets: 0,
             horizons: 0,
             far_records: 0,
+            impostors: Vec::new(),
             next_cell: 0,
             cells: BTreeMap::new(),
             memory: MemoryUsage {
@@ -340,6 +379,31 @@ impl Registry {
         self.materials.len()
     }
 
+    /// Registers an impostor (milestone 11) and gives its id.
+    pub fn push_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId {
+        let id = ImpostorId(self.impostors.len() as u32);
+        let bytes = impostor.gpu_bytes();
+        self.impostors.push(Some(bytes));
+        self.memory.impostors += bytes;
+        id
+    }
+
+    /// Removes an impostor; `false` if the id names no registered impostor.
+    pub fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        match self.impostors.get_mut(id.index()).and_then(Option::take) {
+            Some(bytes) => {
+                self.memory.impostors -= bytes;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `id` names a registered impostor.
+    pub fn has_impostor(&self, id: ImpostorId) -> bool {
+        self.impostors.get(id.index()).is_some_and(Option::is_some)
+    }
+
     /// The texture a material's bind group samples: its own, or the white one.
     pub fn bound_texture(&self, material: &Material) -> TextureId {
         material.base_color.unwrap_or(self.white)
@@ -378,6 +442,10 @@ pub trait Registrar {
     fn remove_texture(&mut self, id: TextureId) -> bool;
     /// Far props' records, uploaded once (milestone 10).
     fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId;
+    /// A prop kind's impostor (milestone 11).
+    fn add_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId;
+    /// Frees an impostor; `false` if the id names no registered impostor.
+    fn remove_impostor(&mut self, id: ImpostorId) -> bool;
 }
 
 impl Registrar for Registry {
@@ -432,6 +500,14 @@ impl Registrar for Registry {
     fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId {
         self.push_far_records(records)
     }
+
+    fn add_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId {
+        self.push_impostor(impostor)
+    }
+
+    fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        Registry::remove_impostor(self, id)
+    }
 }
 
 #[cfg(test)]
@@ -443,6 +519,9 @@ mod tests {
             base_color: None,
             tint,
             uv_scale: Vec2::ONE,
+            alpha: AlphaMode::Opaque,
+            alpha_factor: 1.0,
+            double_sided: false,
         }
     }
 
@@ -452,10 +531,27 @@ mod tests {
             base_color: None,
             tint: Vec3::new(0.85, 0.25, 0.2),
             uv_scale: Vec2::new(20.0, 10.0),
+            alpha: AlphaMode::Opaque,
+            alpha_factor: 1.0,
+            double_sided: false,
         };
         let uniform = MaterialUniform::new(&material);
         assert_eq!(uniform.tint, [0.85, 0.25, 0.2, 1.0]);
         assert_eq!(uniform.uv_scale, [20.0, 10.0]);
+        assert_eq!((uniform.alpha_cutoff, uniform.double_sided), (-1.0, 0.0));
+        // milestone 11: a masked material carries its cutoff, its factor's alpha and its sides
+        let masked = Material {
+            alpha: AlphaMode::Mask { cutoff: 0.4 },
+            alpha_factor: 0.5,
+            double_sided: true,
+            ..material
+        };
+        let uniform = MaterialUniform::new(&masked);
+        assert_eq!(
+            (uniform.alpha_cutoff, uniform.tint[3], uniform.double_sided),
+            (0.4, 0.5, 1.0)
+        );
+        assert!(masked.alpha.is_masked() && !material.alpha.is_masked());
         // 16-byte blocks: a vec4, then a vec2 and its padding
         assert_eq!(size_of::<MaterialUniform>(), 32);
     }

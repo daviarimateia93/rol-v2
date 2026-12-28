@@ -17,7 +17,7 @@ use super::cooked::COOK_COMMAND;
 use super::streaming::{Loader, Streamer};
 use crate::render::{FarPropInstance, Registrar};
 use crate::scene::batch::MeshBatchBuilder;
-use crate::scene::far_props::{FarKind, FarKindCell, FarSelection, FarStats};
+use crate::scene::far_props::{FarKind, FarKindCell, FarSelection, FarStats, FixedImpostor};
 use crate::scene::props::{HandedOver, PropCell, PropReach, PropStats, PropView, select_props};
 
 /// The region's index of a cell (row by row), if the region has it.
@@ -141,7 +141,8 @@ pub struct PropSelection {
 
 impl PropSelection {
     /// Selects the frame's props from `streamer`'s cells and `far_kinds`, pushing the near
-    /// ones' copies to `meshes`; `tint` with `L`.
+    /// ones' copies to `meshes`; `tint` with `L`. `fixed` are copies drawn alone as their
+    /// impostor (a capture's).
     pub fn select<L: Loader>(
         &mut self,
         streamer: &Streamer<L>,
@@ -149,6 +150,7 @@ impl PropSelection {
         view: &PropView,
         tint: bool,
         meshes: &mut MeshBatchBuilder,
+        fixed: &[FixedImpostor],
     ) -> (PropStats, FarStats) {
         let grid = streamer.grid();
         let index_of = |corner: glam::Vec2| {
@@ -191,16 +193,19 @@ impl PropSelection {
             kind,
             |cell| near_drawn.get(cell).copied().unwrap_or(false),
             &self.handed_over,
+            fixed,
             view,
             tint,
         );
         (near, far)
     }
 
-    /// No props this frame (`--no-props`).
-    pub fn clear(&mut self, view: &PropView) {
+    /// No props of the region this frame (`--no-props`): only `fixed`, the copies drawn alone
+    /// as their impostor.
+    pub fn clear(&mut self, view: &PropView, fixed: &[FixedImpostor]) {
         self.handed_over.clear();
-        self.far.select(&[], |_| None, |_| false, &[], view, false);
+        self.far
+            .select(&[], |_| None, |_| false, &[], fixed, view, false);
     }
 
     /// The far props selected, as the renderer takes them.
