@@ -1,6 +1,6 @@
 # Milestone 13: Networking
 
-Status: Draft
+Status: Approved (2026-12-28)
 
 ## Goal
 
