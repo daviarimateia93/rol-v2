@@ -55,16 +55,20 @@ pub enum TextureFormat {
     /// BC7, colors sRGB-encoded (milestone 10, D3 (a)): 4 x 4 texels in 16 bytes, decoded by
     /// the GPU when sampled. Every cooked color texture.
     Bc7Srgb,
+    /// BC7 with values used as they are (milestone 11, D5 (α)): data that is not a color, the
+    /// impostors' normal atlases (three channels, so a normal in any direction).
+    Bc7Linear,
 }
 
 impl TextureFormat {
     /// Every format, in the order of their codes in a cooked file.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Rgba8Srgb,
         Self::Rgba8Linear,
         Self::R32Float,
         Self::Rg8Snorm,
         Self::Bc7Srgb,
+        Self::Bc7Linear,
     ];
 
     /// The format's code in a cooked texture file.
@@ -75,6 +79,7 @@ impl TextureFormat {
             Self::R32Float => 3,
             Self::Rg8Snorm => 4,
             Self::Bc7Srgb => 5,
+            Self::Bc7Linear => 6,
         }
     }
 
@@ -88,7 +93,7 @@ impl TextureFormat {
     pub fn block_size(self) -> u32 {
         match self {
             Self::Rgba8Srgb | Self::Rgba8Linear | Self::R32Float | Self::Rg8Snorm => 1,
-            Self::Bc7Srgb => 4,
+            Self::Bc7Srgb | Self::Bc7Linear => 4,
         }
     }
 
@@ -97,7 +102,7 @@ impl TextureFormat {
         match self {
             Self::Rgba8Srgb | Self::Rgba8Linear | Self::R32Float => 4,
             Self::Rg8Snorm => 2,
-            Self::Bc7Srgb => 16,
+            Self::Bc7Srgb | Self::Bc7Linear => 16,
         }
     }
 
@@ -130,7 +135,7 @@ impl TextureFormat {
     pub fn is_srgb(self) -> bool {
         match self {
             Self::Rgba8Srgb | Self::Bc7Srgb => true,
-            Self::Rgba8Linear | Self::R32Float | Self::Rg8Snorm => false,
+            Self::Rgba8Linear | Self::R32Float | Self::Rg8Snorm | Self::Bc7Linear => false,
         }
     }
 
@@ -147,6 +152,7 @@ impl TextureFormat {
             Self::R32Float => "R32F",
             Self::Rg8Snorm => "RG8 snorm",
             Self::Bc7Srgb => "BC7 sRGB",
+            Self::Bc7Linear => "BC7",
         }
     }
 }

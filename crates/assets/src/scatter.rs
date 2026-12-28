@@ -55,6 +55,9 @@ pub struct KindRule {
     /// How far its far representation reaches (milestone 10, D10): `None` ends it at its draw
     /// distance.
     pub far_distance: Option<f32>,
+    /// From how far its props are drawn as its impostor (milestone 11, D7 (a)): `None` for a
+    /// kind without one. Data of the manifest, not of the cells: changing it cooks no cell.
+    pub impostor_distance: Option<f32>,
     pub densities: [f32; SPLAT_CHANNELS],
     pub on_steep_ground: bool,
 }
@@ -62,12 +65,14 @@ pub struct KindRule {
 /// The test region's kinds, in prop table order (a cell's props name them by index). Trees
 /// and rocks are drawn from their cells within 600 m (the ring), bushes within 150 m; since
 /// milestone 10 trees reach 3 km and rocks 1.5 km from the region's far props (a 5 m tree is
-/// about 1.5 pixels tall at 3 km on 720 lines, a 1.6 m rock about 1 at 1.5 km).
+/// about 1.5 pixels tall at 3 km on 720 lines, a 1.6 m rock about 1 at 1.5 km); since milestone
+/// 11 trees are drawn as their impostor from 200 m (about 22 pixels tall on 720 lines).
 pub const KINDS: [KindRule; 3] = [
     KindRule {
         name: "rock",
         draw_distance: 600.0,
         far_distance: Some(1500.0),
+        impostor_distance: None,
         densities: layers(0.0, 20.0, 20.0, 0.0),
         on_steep_ground: true,
     },
@@ -75,6 +80,7 @@ pub const KINDS: [KindRule; 3] = [
         name: "tree",
         draw_distance: 600.0,
         far_distance: Some(3000.0),
+        impostor_distance: Some(200.0),
         densities: layers(15.0, 0.0, 0.0, 5.0),
         on_steep_ground: false,
     },
@@ -82,6 +88,7 @@ pub const KINDS: [KindRule; 3] = [
         name: "bush",
         draw_distance: 150.0,
         far_distance: None,
+        impostor_distance: None,
         densities: layers(30.0, 0.0, 0.0, 30.0),
         on_steep_ground: false,
     },
@@ -105,6 +112,7 @@ pub fn prop_table() -> Vec<PropKind> {
             name: kind.name.to_owned(),
             draw_distance: kind.draw_distance,
             far_distance: kind.far_distance,
+            impostor_distance: kind.impostor_distance,
         })
         .collect()
 }

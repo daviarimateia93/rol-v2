@@ -35,7 +35,9 @@
 //! shader. **Fading** copies (a prop at the end of its distance) are drawn after every opaque
 //! surface, writing only the samples their fade covers (`@builtin(sample_mask)`): on a
 //! tile-based GPU (Apple's) a draw that may leave samples unwritten keeps the hardware from
-//! skipping hidden surfaces, so they come last.
+//! skipping hidden surfaces, so they come last. **Masked** materials (milestone 11, a leaf on
+//! a card) leave samples unwritten too, where their alpha is cut: they come after the fading
+//! copies, with a pipeline of their own (`fs_masked`), whatever their fade ([`DrawPipeline`]).
 //!
 //! Anti-aliasing (MSAA): the pass draws into a color texture with [`SAMPLE_COUNT`]
 //! samples per pixel. Coverage and depth are tested at every sample, but the
@@ -53,11 +55,12 @@ use glam::{Mat4, Vec3, Vec4};
 
 use wgpu::util::DeviceExt;
 
-use super::far_props::{FarFrame, FarPropInstance, FarPropsGpu, FarRecordsId};
+use super::far_props::{FarDraw, FarFrame, FarPropInstance, FarPropsGpu, FarRecordsId};
 use super::gpu_sky::SkyRenderer;
 use super::gpu_terrain::TerrainRenderer;
 use super::gpu_texture::GpuTexture;
 use super::gpu_timer::GpuTimer;
+use super::impostor::{GpuImpostor, ImpostorData, ImpostorId, impostor_layout, impostor_sampler};
 use super::lines::{LineRenderer, LineVertex};
 use super::material::{
     Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
@@ -185,6 +188,36 @@ pub struct MeshDraw {
     pub instances: Range<u32>,
 }
 
+/// Which pipeline draws a mesh draw, from its material and its fade, in the order they are
+/// drawn: opaque surfaces first, then those that may leave some of a pixel's samples
+/// unwritten (on a tile-based GPU such a draw keeps the hardware from skipping what it hides),
+/// the fading copies, then the masked ones (milestone 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawPipeline {
+    /// `fs_main`: every sample of the pixels it covers.
+    Opaque,
+    /// `fs_faded`: the share of each pixel its fade keeps (milestone 10).
+    Faded,
+    /// `fs_masked`: the samples its alpha covers, and of those the ones its fade keeps.
+    Masked,
+}
+
+impl DrawPipeline {
+    /// The pipelines in the order the pass draws them.
+    pub const ORDER: [Self; 3] = [Self::Opaque, Self::Faded, Self::Masked];
+
+    /// The pipeline of a draw of `material`, fading (`faded`) or not: a masked or a
+    /// double-sided material by the masked pipeline (no culling, the back faces' normal
+    /// reversed), whatever its fade.
+    pub fn of(faded: bool, material: &Material) -> Self {
+        match (material.alpha.is_masked() || material.double_sided, faded) {
+            (true, _) => Self::Masked,
+            (false, true) => Self::Faded,
+            (false, false) => Self::Opaque,
+        }
+    }
+}
+
 /// The meshes a frame draws: every copy's placement, and the draws grouped over them. The
 /// layers above group the copies (the scene's `MeshBatchBuilder`); the renderer only
 /// uploads and draws.
@@ -273,13 +306,15 @@ pub struct DrawCounts {
     pub props: KindCounts,
     /// The region's far props (milestone 10).
     pub far_props: KindCounts,
+    /// The impostors (milestone 11): two triangles a copy.
+    pub impostors: KindCounts,
     /// The sky, the debug lines and the text.
     pub other: KindCounts,
 }
 
 impl DrawCounts {
     pub fn total(&self) -> KindCounts {
-        self.terrain + self.objects + self.props + self.far_props + self.other
+        self.terrain + self.objects + self.props + self.far_props + self.impostors + self.other
     }
 }
 
@@ -343,8 +378,17 @@ pub struct Renderer {
     mesh_pipeline: wgpu::RenderPipeline,
     /// The same, for copies fading out (milestone 10): writes only their samples.
     mesh_faded_pipeline: wgpu::RenderPipeline,
+    /// The same, for masked materials (milestone 11): writes only the samples their alpha
+    /// covers.
+    mesh_masked_pipeline: wgpu::RenderPipeline,
     /// The region's far props (milestone 10).
     far: FarPropsGpu,
+    /// The impostors (milestone 11): their pipeline, bind group layout and sampler, and each
+    /// one's bind group by id (`None` once removed).
+    impostor_pipeline: wgpu::RenderPipeline,
+    impostor_layout: wgpu::BindGroupLayout,
+    impostor_sampler: wgpu::Sampler,
+    impostors: Vec<Option<GpuImpostor>>,
     globals_buffer: wgpu::Buffer,
     /// The globals with the normal sampler, and with the mipmaps-off debug sampler.
     globals_bind_group: wgpu::BindGroup,
@@ -445,6 +489,13 @@ impl Renderer {
             MeshInstanceGpu::LAYOUT,
             "fs_faded",
         );
+        let mesh_masked_pipeline = pipeline(
+            &pipeline_layout,
+            "masked mesh pipeline",
+            "vs_main",
+            MeshInstanceGpu::LAYOUT,
+            "fs_masked",
+        );
         let far = FarPropsGpu::new(
             device,
             |layout, fragment| {
@@ -460,6 +511,14 @@ impl Renderer {
             &material_layout,
         );
 
+        let impostor_layout = impostor_layout(device);
+        let impostor_pipeline = impostor_pipeline(
+            device,
+            &shader,
+            color_format,
+            &[&globals_layout, &impostor_layout, &far.draw_layout],
+        );
+
         let terrain =
             TerrainRenderer::new(device, color_format, &globals_layout, filtering.anisotropy);
         let registry = Registry::default();
@@ -472,7 +531,12 @@ impl Renderer {
             targets: RenderTargets::new(device, color_format, width, height),
             mesh_pipeline,
             mesh_faded_pipeline,
+            mesh_masked_pipeline,
             far,
+            impostor_pipeline,
+            impostor_layout,
+            impostor_sampler: impostor_sampler(device),
+            impostors: Vec::new(),
             globals_buffer,
             globals_bind_group,
             globals_bind_group_without_mipmaps,
@@ -519,6 +583,36 @@ impl Renderer {
         let removed = self.registry.remove_texture(id);
         if removed {
             self.textures[id.index()] = None;
+        }
+        removed
+    }
+
+    /// Uploads an impostor's atlases and creates its bind group (milestone 11), and gives its id.
+    pub fn add_impostor(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        impostor: &ImpostorData,
+    ) -> ImpostorId {
+        let id = self.registry.push_impostor(impostor);
+        let label = format!("impostor {}", id.index());
+        self.impostors.push(Some(GpuImpostor::upload(
+            device,
+            queue,
+            &label,
+            impostor,
+            &self.impostor_layout,
+            &self.impostor_sampler,
+        )));
+        debug_assert_eq!(self.impostors.len() - 1, id.index());
+        id
+    }
+
+    /// Frees an impostor; `false` if the id names no registered impostor.
+    pub fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        let removed = self.registry.remove_impostor(id);
+        if removed {
+            self.impostors[id.index()] = None;
         }
         removed
     }
@@ -755,6 +849,12 @@ impl Renderer {
                 "far prop draw with an unregistered mesh or material: {draw:?}"
             );
         }
+        for draw in frame.far.impostors {
+            assert!(
+                self.registry.has_impostor(draw.impostor),
+                "impostor draw of an unregistered impostor: {draw:?}"
+            );
+        }
         self.far.prepare(device, queue, &frame.far, origin);
         self.lines.prepare(device, queue, frame.lines, origin);
         self.text.prepare(
@@ -816,17 +916,22 @@ impl Renderer {
         let (terrain_draws, terrain_triangles) = self.terrain.draw(&mut pass, globals);
         counts.terrain.add(terrain_draws, terrain_triangles);
 
-        // the opaque copies first, then the fading ones (after every opaque surface)
-        for faded in [false, true] {
-            pass.set_pipeline(if faded {
-                &self.mesh_faded_pipeline
-            } else {
-                &self.mesh_pipeline
+        // the opaque copies first, then the fading ones, then the masked ones (after every
+        // opaque surface)
+        for pipeline in DrawPipeline::ORDER {
+            pass.set_pipeline(match pipeline {
+                DrawPipeline::Opaque => &self.mesh_pipeline,
+                DrawPipeline::Faded => &self.mesh_faded_pipeline,
+                DrawPipeline::Masked => &self.mesh_masked_pipeline,
             });
             pass.set_bind_group(0, globals, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.buffer().slice(..));
             let (mut bound_mesh, mut bound_material) = (None, None);
-            for draw in self.draws.iter().filter(|draw| draw.faded == faded) {
+            for draw in self
+                .draws
+                .iter()
+                .filter(|draw| self.pipeline_of(draw.faded, draw.material) == pipeline)
+            {
                 if draw.instances.is_empty() {
                     continue;
                 }
@@ -857,8 +962,10 @@ impl Renderer {
                 };
                 kind.add(1, triangles * (draw.instances.end - draw.instances.start));
             }
-            self.draw_far_props(&mut pass, globals, faded, &mut counts.far_props);
+            self.draw_far_props(&mut pass, globals, pipeline, &mut counts.far_props);
         }
+        // the impostors last: they are masked (milestone 11)
+        self.draw_impostors(&mut pass, globals, &mut counts.impostors);
 
         // the sky where nothing opaque is: after the meshes and the terrain (it tests their
         // depth), before the lines, which write no depth and would be painted over
@@ -880,24 +987,38 @@ impl Renderer {
         counts
     }
 
-    /// Records the far props' draws that fade (`faded`) or do not.
+    /// The pipeline of a draw of `material` (registered: checked in prepare), fading or not.
+    fn pipeline_of(&self, faded: bool, material: MaterialId) -> DrawPipeline {
+        let material = self
+            .registry
+            .material(material)
+            .expect("checked in prepare");
+        DrawPipeline::of(faded, material)
+    }
+
+    /// Records the far props' draws of `pipeline`.
     fn draw_far_props(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         globals: &wgpu::BindGroup,
-        faded: bool,
+        pipeline: DrawPipeline,
         counts: &mut KindCounts,
     ) {
         let far = &self.far;
-        if !far.draws.iter().any(|draw| draw.faded == faded) {
+        let drawn = |draw: &FarDraw| self.pipeline_of(draw.faded, draw.material) == pipeline;
+        if !far.draws.iter().any(drawn) {
             return;
         }
-        pass.set_pipeline(if faded { &far.faded } else { &far.opaque });
+        pass.set_pipeline(match pipeline {
+            DrawPipeline::Opaque => &far.opaque,
+            DrawPipeline::Faded => &far.faded,
+            DrawPipeline::Masked => &far.masked,
+        });
         pass.set_bind_group(0, globals, &[]);
         pass.set_vertex_buffer(1, far.instances().slice(..));
         let mut bound_mesh = None;
         for (index, draw) in far.draws.iter().enumerate() {
-            if draw.faded != faded || draw.instances.is_empty() {
+            if !drawn(draw) || draw.instances.is_empty() {
                 continue;
             }
             let mesh = self.meshes[draw.mesh.index()]
@@ -917,6 +1038,40 @@ impl Renderer {
             let triangles = (part.end - part.start) / 3;
             pass.draw_indexed(part, 0, draw.instances.clone());
             counts.add(1, triangles * (draw.instances.end - draw.instances.start));
+        }
+    }
+
+    /// Records the impostors' draws: one quad (6 vertices) per copy, from the far instances.
+    fn draw_impostors(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        globals: &wgpu::BindGroup,
+        counts: &mut KindCounts,
+    ) {
+        let far = &self.far;
+        if far.impostors.iter().all(|draw| draw.instances.is_empty()) {
+            return;
+        }
+        pass.set_pipeline(&self.impostor_pipeline);
+        pass.set_bind_group(0, globals, &[]);
+        pass.set_vertex_buffer(0, far.instances().slice(..));
+        // their uniforms follow the far props' draws'
+        let first = far.draws.len();
+        for (index, draw) in far.impostors.iter().enumerate() {
+            if draw.instances.is_empty() {
+                continue;
+            }
+            let impostor = self.impostors[draw.impostor.index()]
+                .as_ref()
+                .expect("checked in prepare");
+            pass.set_bind_group(1, &impostor.bind_group, &[]);
+            pass.set_bind_group(
+                2,
+                &far.uniform_bind_group,
+                &[(first + index) as u32 * far.stride],
+            );
+            pass.draw(0..6, draw.instances.clone());
+            counts.add(1, 2 * (draw.instances.end - draw.instances.start));
         }
     }
 
@@ -948,6 +1103,52 @@ impl Renderer {
         timer.collect();
         timer.last_frame()
     }
+}
+
+/// The impostors' pipeline (milestone 11): `vs_impostor` over far records alone (no mesh: the
+/// quad's corners come from the vertex index), `fs_impostor` writing its sample mask; no
+/// culling (the quad always faces the camera), depth tested and written like a mesh.
+fn impostor_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    layouts: &[&wgpu::BindGroupLayout; 3],
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("impostor pipeline layout"),
+        bind_group_layouts: &layouts.map(Some),
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("impostor pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_impostor"),
+            buffers: &[Some(FarPropInstance::LAYOUT)],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_impostor"),
+            compilation_options: Default::default(),
+            targets: &[Some(color_format.into())],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: SAMPLE_COUNT,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// What a mesh-like pipeline is made of: the mesh shader's entries, the instances' layout,
@@ -984,8 +1185,10 @@ fn mesh_like_pipeline(device: &wgpu::Device, pipeline: MeshPipeline) -> wgpu::Re
         primitive: wgpu::PrimitiveState {
             front_face: wgpu::FrontFace::Ccw,
             // skip triangles facing away from the camera: on a closed mesh they are always
-            // hidden, so this halves the pixel work for free
-            cull_mode: Some(wgpu::Face::Back),
+            // hidden, so this halves the pixel work for free. The masked pipeline keeps them
+            // (milestone 11): a double-sided material shows its back faces, and the shader
+            // leaves out a single-sided one's
+            cull_mode: (pipeline.fragment != "fs_masked").then_some(wgpu::Face::Back),
             ..Default::default()
         },
         // Depth test: each sample remembers the depth of the closest thing drawn so far; a
@@ -1208,6 +1411,15 @@ impl Registrar for RendererRegistrar<'_> {
     fn add_far_records(&mut self, records: &[FarPropInstance]) -> FarRecordsId {
         self.renderer.add_far_records(self.device, records)
     }
+
+    fn add_impostor(&mut self, impostor: &ImpostorData) -> ImpostorId {
+        self.renderer
+            .add_impostor(self.device, self.queue, impostor)
+    }
+
+    fn remove_impostor(&mut self, id: ImpostorId) -> bool {
+        self.renderer.remove_impostor(id)
+    }
 }
 
 /// Checks that a WGSL struct and its Rust twin have the same size and the same
@@ -1386,6 +1598,45 @@ mod tests {
         }
     }
 
+    /// `[check: coverage mask tests]` (milestone 11, scope item 3): a draw's pipeline follows
+    /// its material: masked ones by the masked pipeline whatever their fade, after the fading
+    /// ones, after the opaque ones.
+    #[test]
+    fn a_draws_pipeline_follows_its_material_and_masked_draws_come_last() {
+        use crate::render::AlphaMode;
+
+        let opaque = Material {
+            base_color: None,
+            tint: Vec3::ONE,
+            uv_scale: glam::Vec2::ONE,
+            alpha: AlphaMode::Opaque,
+            alpha_factor: 1.0,
+            double_sided: false,
+        };
+        let masked = Material {
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            ..opaque
+        };
+        let double_sided = Material {
+            double_sided: true,
+            ..opaque
+        };
+        assert_eq!(DrawPipeline::of(false, &opaque), DrawPipeline::Opaque);
+        assert_eq!(DrawPipeline::of(true, &opaque), DrawPipeline::Faded);
+        assert_eq!(DrawPipeline::of(false, &masked), DrawPipeline::Masked);
+        assert_eq!(DrawPipeline::of(true, &masked), DrawPipeline::Masked);
+        // milestone 11: a double-sided opaque material too (no culling there)
+        assert_eq!(DrawPipeline::of(false, &double_sided), DrawPipeline::Masked);
+        assert_eq!(
+            DrawPipeline::ORDER,
+            [
+                DrawPipeline::Opaque,
+                DrawPipeline::Faded,
+                DrawPipeline::Masked
+            ]
+        );
+    }
+
     #[test]
     fn material_layout_matches_wgsl() {
         assert_layout_matches(
@@ -1396,7 +1647,8 @@ mod tests {
             &[
                 ("tint", offset_of!(MaterialUniform, tint)),
                 ("uv_scale", offset_of!(MaterialUniform, uv_scale)),
-                ("unused", offset_of!(MaterialUniform, unused)),
+                ("alpha_cutoff", offset_of!(MaterialUniform, alpha_cutoff)),
+                ("double_sided", offset_of!(MaterialUniform, double_sided)),
             ],
         );
     }

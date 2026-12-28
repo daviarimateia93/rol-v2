@@ -16,18 +16,19 @@
 use std::path::Path;
 
 use rol_cooked::keys::{PROPS, cooked_texture_key, prop_material_key, prop_mesh_key, resolve};
-use rol_cooked::{CookedMaterial, CookedMesh, MeshLevel};
+use rol_cooked::{CookedMaterial, CookedMesh, MaterialAlpha, MeshLevel};
 
 use super::cook::{CookError, write_atomically};
 use super::import::{ImportedImage, ImportedMesh, import_glb};
 use super::simplify::{PROP_SETTINGS, lod_chain};
 use super::stable_hash::StableHasher;
-use super::texture_cook::{cook_color_texture, texture_stamp};
+use super::texture_cook::{TextureUse, cook_color_texture, cook_masked_texture, texture_stamp};
 
 /// The props cooker's version: part of every cooked prop's stamp. Raise it whenever what it
 /// writes for the same source changes (2: the levels of detail, `super::simplify`; 3: the
-/// base color textures, milestone 10).
-pub const PROP_COOKER_VERSION: u32 = 3;
+/// base color textures, milestone 10; 4: the materials' alpha and sides, `ROLMATL` version 2,
+/// milestone 11).
+pub const PROP_COOKER_VERSION: u32 = 4;
 
 /// The source key of an image embedded in kind `kind`'s `.glb`, named `image`: under the
 /// kind's own folder, as if a file (`props/tree/leaf-cluster.png`), cooked to
@@ -135,6 +136,9 @@ pub fn cooked_prop(kind: &str, imported: &ImportedMesh, source: u64) -> CookedPr
                 tint: material.tint,
                 uv_scale: material.uv_scale,
                 base_color,
+                alpha_factor: material.alpha_factor,
+                alpha: material.alpha,
+                double_sided: material.double_sided,
                 source,
             },
         ));
@@ -242,8 +246,24 @@ pub fn cook_props(
             }
         }
         for (key, png) in &embedded {
-            let cooked = cook_color_texture(png, texture_stamp(png))
-                .map_err(|e| error("embedded texture", key, Some(&source_path), e.to_string()))?;
+            // cooked for its use: masked if a masked material names it (milestone 11)
+            let cutoff = materials
+                .iter()
+                .find_map(|(_, material)| match material.alpha {
+                    MaterialAlpha::Mask { cutoff } if material.base_color.as_ref() == Some(key) => {
+                        Some(cutoff)
+                    }
+                    _ => None,
+                });
+            let cooked = match cutoff {
+                Some(cutoff) => cook_masked_texture(
+                    png,
+                    cutoff,
+                    texture_stamp(png, TextureUse::Masked { cutoff }),
+                ),
+                None => cook_color_texture(png, texture_stamp(png, TextureUse::Opaque)),
+            }
+            .map_err(|e| error("embedded texture", key, Some(&source_path), e.to_string()))?;
             let cooked_key = cooked_texture_key(key);
             let path = resolve(cooked_root, &cooked_key)
                 .map_err(|e| error("cooked texture", &cooked_key, None, e.to_string()))?;
@@ -305,19 +325,26 @@ mod tests {
                 prop_material_key("tree", "leaves")
             ]
         );
-        assert!(tree.levels.len() >= 4, "{} levels", tree.levels.len());
+        // changed by design (milestone 11, D4 (b)): the leaf cards cannot be reduced, so the
+        // chain is short (its real last level is the impostor)
+        assert!(tree.levels.len() >= 2, "{} levels", tree.levels.len());
         assert_eq!(tree.levels[0].error, 0.0);
         assert!(
             tree.levels
                 .windows(2)
                 .all(|pair| pair[1].error >= pair[0].error)
         );
-        // changed by design (milestone 10): the leaves name their texture, the tint is white
+        // changed by design (milestone 10): the leaves name their texture, the tint is white;
+        // changed by design (milestone 11): the leaf texture, masked at 0.5 and double-sided
         let leaves = CookedMaterial::decode(&read(&tree.submeshes[1])).expect("a material");
         assert_eq!(leaves.tint, [1.0, 1.0, 1.0]);
+        assert_eq!(leaves.base_color.as_deref(), Some("textures/leaves.png"));
+        assert_eq!(leaves.alpha, MaterialAlpha::Mask { cutoff: 0.5 });
+        assert!(leaves.double_sided);
+        let bark = CookedMaterial::decode(&read(&tree.submeshes[0])).expect("a material");
         assert_eq!(
-            leaves.base_color.as_deref(),
-            Some("textures/prop-foliage.png")
+            (bark.alpha, bark.double_sided),
+            (MaterialAlpha::Opaque, false)
         );
         assert_eq!(cook_props(&assets, &cooked, false).expect("cooks").1, 0);
         assert_eq!(cook_props(&assets, &cooked, true).expect("cooks").1, 3);
@@ -418,5 +445,46 @@ mod tests {
         let (mesh, ..) = cooked_prop("tree", &large, 1);
         assert_eq!(mesh.index_width(), 4);
         assert_eq!(CookedMesh::decode(&mesh.encode()), Ok(mesh));
+    }
+
+    /// `[check: foliage levels tests]` (D4 (b)): the tree's leaf cards stay in every level of
+    /// its chain, only the trunk is simplified, and each level's error is measured (growing).
+    #[test]
+    fn the_leaf_cards_stay_in_every_level() {
+        let (key, bytes) = &crate::props::test_props()[1];
+        let imported = import_glb(bytes, key).expect("imports");
+        let cards = imported.submeshes[1].1.len() as u32;
+        assert_eq!(cards / 6, crate::props::TREE_CARDS, "two triangles a card");
+        let (mesh, ..) = cooked_prop("tree", &imported, 1);
+        assert!(mesh.levels.len() >= 2, "{} levels", mesh.levels.len());
+        let trunk0 = mesh.levels[0].ranges[0].len();
+        for (index, level) in mesh.levels.iter().enumerate() {
+            assert_eq!(
+                level.ranges[1].len() as u32,
+                cards,
+                "level {index} keeps every card"
+            );
+            if index > 0 {
+                assert!(
+                    level.ranges[0].len() < trunk0,
+                    "level {index}: the trunk is simplified"
+                );
+            }
+        }
+        assert_eq!(mesh.levels[0].error, 0.0);
+        assert!(
+            mesh.levels
+                .windows(2)
+                .all(|pair| pair[1].error >= pair[0].error)
+        );
+        // the bush: its cards alone, whatever its chain
+        let (key, bytes) = &crate::props::test_props()[2];
+        let bush = import_glb(bytes, key).expect("imports");
+        let (mesh, ..) = cooked_prop("bush", &bush, 1);
+        assert!(
+            mesh.levels
+                .iter()
+                .all(|level| level.ranges[0].len() as u32 == crate::props::BUSH_CARDS * 6)
+        );
     }
 }
