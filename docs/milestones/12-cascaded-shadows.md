@@ -1,6 +1,6 @@
 # Milestone 12: Cascaded shadows
 
-Status: Draft
+Status: Approved (2026-12-28)
 
 ## Goal
 
