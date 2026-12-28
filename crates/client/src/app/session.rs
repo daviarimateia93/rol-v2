@@ -54,7 +54,9 @@ use crate::debug::stats::{
     CellStats, FarOverlay, FrameReport, FrameTimes, PropOverlay, ShadowOverlay, write_overlay,
 };
 use crate::debug::{DebugLines, DebugText};
-use crate::render::shadow::{Cascade, MAX_CASCADES, ShadowView, fit_cascades, sun_at_elevation};
+use crate::render::shadow::{
+    Cascade, MAX_CASCADES, ShadowUniform, ShadowView, fit_cascades, sun_at_elevation,
+};
 use crate::render::{
     DrawCounts, FarPropInstance, GpuContext, GpuTimes, MemoryUsage, MeshId, Registrar, RenderFrame,
     Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TerrainHorizonId, TextureFiltering,
@@ -65,6 +67,7 @@ use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{
     CasterView, Casting, PropKindDrawn, PropStats, PropView, pixels_per_meter,
+    with_impostor_distance,
 };
 use crate::scene::shadows::{shadow_reach, smallest};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
@@ -128,6 +131,9 @@ pub struct Session {
     reach_asked: Option<f32>,
     /// The last reach warning logged, so it is logged once.
     reach_warned: Option<String>,
+    /// What the last frame's lookup read (the renderer's uniform, built the same way): the
+    /// acceptance tests' CPU twins read it.
+    shadow_uniform: ShadowUniform,
     /// Streams the region's cells around the character.
     streamer: Streamer<ThreadedLoader>,
     /// The horizon map, registered, and its min/max pyramid (milestone 8).
@@ -176,14 +182,25 @@ impl Session {
     /// Loads everything before the first frame (see the module's documentation). Fails when
     /// the region cannot be cooked, its horizon map cannot be read (milestone 8, D15) or the
     /// spawn point's cell has no ground (milestone 7, D14).
+    /// spawn point's cell has no ground (milestone 7, D14), or an impostor distance asked for on
+    /// the command line does not suit a prop kind (milestone 12).
     pub fn new(
         context: &GpuContext,
         color_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
         text_scale: u32,
+        world: &WorldOptions,
     ) -> Result<Self, String> {
-        Self::new_at(context, color_format, width, height, text_scale, SPAWN)
+        Self::new_at(
+            context,
+            color_format,
+            width,
+            height,
+            text_scale,
+            SPAWN,
+            world,
+        )
     }
 
     /// [`Self::new`] with the character standing at `start` (x, z) instead of the spawn point,
@@ -195,6 +212,7 @@ impl Session {
         height: u32,
         text_scale: u32,
         start: Vec2,
+        world: &WorldOptions,
     ) -> Result<Self, String> {
         let (device, queue) = (&context.device, &context.queue);
         let mut renderer = Renderer::new(
@@ -260,7 +278,15 @@ impl Session {
             layers.first().height,
             layers.first().levels.len()
         );
-        let prop_kinds = manifest.prop_kinds.clone();
+        // the impostor distance asked for on the command line (milestone 12), the manifest's
+        // otherwise
+        let prop_kinds = match world.impostor_distance {
+            Some(distance) => {
+                log::info!("prop kinds with an impostor turn into it at {distance} m");
+                with_impostor_distance(&manifest.prop_kinds, distance)?
+            }
+            None => manifest.prop_kinds.clone(),
+        };
         // the reach of the shadows follows the impostors (milestone 12, D1)
         let impostor_reach = prop_kinds
             .iter()
@@ -311,7 +337,7 @@ impl Session {
                 grid.cell_of(start.x, start.y)
             )
         })?;
-        Ok(Self {
+        let mut session = Self {
             renderer,
             scene,
             cameras: Cameras::default(),
@@ -334,6 +360,7 @@ impl Session {
             impostor_reach,
             reach_asked: None,
             reach_warned: None,
+            shadow_uniform: ShadowUniform::none(),
             streamer,
             horizon: horizon_id,
             horizon_pyramid,
@@ -356,7 +383,9 @@ impl Session {
             report: FrameReport::default(),
             counts: DrawCounts::default(),
             overlay: String::with_capacity(512),
-        })
+        };
+        session.apply_world_options(world);
+        Ok(session)
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -440,8 +469,9 @@ impl Session {
     }
 
     /// Applies the world's options from the command line (milestone 12): the sun's elevation,
-    /// its horizontal direction kept (D8), and the shadows' reach (D1).
-    pub fn apply_world_options(&mut self, world: &WorldOptions) {
+    /// its horizontal direction kept (D8), and the shadows' reach (D1); the impostor distance
+    /// is the prop kinds', set when they are read.
+    fn apply_world_options(&mut self, world: &WorldOptions) {
         if let Some(degrees) = world.sun_elevation {
             let lighting = &mut self.scene.lighting;
             lighting.direction_to_sun = sun_at_elevation(lighting.direction_to_sun, degrees);
@@ -791,6 +821,16 @@ impl Session {
                 meshes: batch.batch(),
             };
         }
+        let shadows = ShadowFrame {
+            settings: &self.scene.shadows,
+            cascades: &self.cascades,
+            casters,
+            fade_start,
+            reach,
+            tint: self.show_cascades,
+        };
+        // what the lookup reads, as the renderer builds it
+        self.shadow_uniform = shadows.uniform(viewpoint.render_origin());
         self.renderer.prepare(
             device,
             queue,
@@ -807,14 +847,7 @@ impl Session {
                 },
                 meshes: self.meshes.batch(),
                 far: self.props.far_frame(),
-                shadows: ShadowFrame {
-                    settings: &self.scene.shadows,
-                    cascades: &self.cascades,
-                    casters,
-                    fade_start,
-                    reach,
-                    tint: self.show_cascades,
-                },
+                shadows,
                 lines: self.lines.vertices(),
                 glyphs: self.text.instances(),
                 mipmaps: self.mipmaps,
@@ -829,6 +862,12 @@ impl Session {
         self.report.draw_calls = counts.total().draw_calls;
         self.report.triangles = counts.total().triangles;
         encoder.finish()
+    }
+
+    /// What the last frame's shadow lookup read (milestone 12): its cascades, from the render
+    /// origin.
+    pub fn shadow_uniform(&self) -> ShadowUniform {
+        self.shadow_uniform
     }
 
     /// What the last frame recorded drew, by kind.

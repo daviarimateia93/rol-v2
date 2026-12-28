@@ -88,6 +88,9 @@ pub struct ShadowSettings {
     /// The share of the reach over which the shadows fade out (D1: the props' 10%, so they end
     /// over the trees' cross-fade).
     pub fade_share: f32,
+    /// The stable fit (D2 (i)): each box snapped to whole texels of the light's space. `false`
+    /// only to show what it prevents (`acceptance_shadows_hold_still_as_the_camera_moves`).
+    pub stable: bool,
 }
 
 impl ShadowSettings {
@@ -281,10 +284,14 @@ pub fn fit_cascades(view: &ShadowView, settings: &ShadowSettings, out: &mut Vec<
         let half_size = texel * resolution / 2.0;
         let center = eye + forward * along;
         let light = basis.of(center);
-        let light_center = DVec2::new(
-            (light.x / texel).floor() * texel,
-            (light.y / texel).floor() * texel,
-        );
+        let light_center = if settings.stable {
+            DVec2::new(
+                (light.x / texel).floor() * texel,
+                (light.y / texel).floor() * texel,
+            )
+        } else {
+            DVec2::new(light.x, light.y)
+        };
         // toward the sun: as far as a caster at the highest point over the box can be. A
         // world point a x + b y + c z has the height a x.y + b y.y + c z.y (x is horizontal)
         let far_end = light.z - half_size;

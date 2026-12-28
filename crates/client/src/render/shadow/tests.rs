@@ -21,6 +21,7 @@ fn settings() -> ShadowSettings {
         },
         reach: None,
         fade_share: 0.1,
+        stable: true,
     }
 }
 

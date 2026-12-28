@@ -35,7 +35,7 @@ use rol_world::RegionManifest;
 
 use super::assets::cooked_root;
 use super::capture::FRAME_STEP;
-use super::cli::StressOptions;
+use super::cli::{StressOptions, WorldOptions};
 use super::cooked::{REGION, read_cell_props, read_horizon_map, read_manifest};
 use super::session::Session;
 use super::streaming::RING;
@@ -492,6 +492,7 @@ fn measure_view(
         height,
         TEXT_SCALE,
         view.start,
+        &WorldOptions::default(),
     )?;
     view.configure(&mut session.cameras);
     // every frame waits for the cells in flight, so a view is measured with its ring loaded

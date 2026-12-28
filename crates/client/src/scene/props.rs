@@ -91,6 +91,32 @@ impl PropReach {
     }
 }
 
+/// The region's prop kinds with `distance` as the impostor distance of every kind that has one
+/// (`--impostor-distance`, milestone 12, the owner's addition to D1): a value for trying where
+/// trees become impostors, the manifest left as cooked. Refused, naming the kind, beyond a
+/// kind's draw distance (the manifest's own rule: the near path cross-fades to the impostor,
+/// and every far cell lies beyond it) or when not positive.
+pub fn with_impostor_distance(
+    kinds: &[rol_world::format::PropKind],
+    distance: f32,
+) -> Result<Vec<rol_world::format::PropKind>, String> {
+    kinds
+        .iter()
+        .map(|kind| match kind.impostor_distance {
+            Some(_) if !(distance > 0.0 && distance <= kind.draw_distance) => Err(format!(
+                "an impostor distance of {distance} m does not suit prop kind {:?}: it must be \
+                 above 0 and at most its draw distance, {} m",
+                kind.name, kind.draw_distance
+            )),
+            Some(_) => Ok(rol_world::format::PropKind {
+                impostor_distance: Some(distance),
+                ..kind.clone()
+            }),
+            None => Ok(kind.clone()),
+        })
+        .collect()
+}
+
 /// A prop the near path hands over to the far props (milestone 10): its kind, its cell (the
 /// region's index of it) and the prop as a far record.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -785,6 +811,48 @@ mod tests {
         let (stats, _, handed) = select(&kind);
         assert_eq!((stats.impostors, stats.drawn()), (0, 3));
         assert!(handed.iter().all(|h| !h.instance.has_fade()));
+    }
+
+    /// `[check: shadow reach tests]` (milestone 12, the owner's addition to D1):
+    /// `--impostor-distance` replaces the impostor distance of every kind that has one, and
+    /// leaves the others; a distance beyond a kind's draw distance, or not positive, is refused
+    /// naming the kind. The cross-fade's band follows it (`PropReach::impostor_band`).
+    #[test]
+    fn the_impostor_distance_can_be_replaced_within_the_draw_distance() {
+        use rol_world::format::PropKind;
+        let kind = |name: &str, impostor| PropKind {
+            name: name.to_owned(),
+            draw_distance: 600.0,
+            far_distance: Some(3000.0),
+            impostor_distance: impostor,
+        };
+        let kinds = [kind("tree", Some(200.0)), kind("rock", None)];
+        let replaced = with_impostor_distance(&kinds, 150.0).expect("within the draw distance");
+        assert_eq!(replaced[0].impostor_distance, Some(150.0));
+        assert_eq!(replaced[1], kinds[1]);
+        let reach = PropReach {
+            near: replaced[0].draw_distance,
+            far: replaced[0].far_distance,
+            impostor: replaced[0].impostor_distance,
+        };
+        assert_eq!(reach.impostor_band(), Some((135.0, 150.0)));
+        assert_eq!(
+            with_impostor_distance(&kinds, 600.0).expect("at the draw distance")[0]
+                .impostor_distance,
+            Some(600.0)
+        );
+        for refused in [601.0, 0.0, -5.0] {
+            let error = with_impostor_distance(&kinds, refused).expect_err("refused");
+            assert!(
+                error.contains("\"tree\"") && error.contains("600"),
+                "{error}"
+            );
+        }
+        // a kind without an impostor keeps none, whatever the distance
+        assert_eq!(
+            with_impostor_distance(&kinds[1..], 5000.0).expect("no impostor to replace"),
+            kinds[1..]
+        );
     }
 
     /// `[check: shadow caster tests]` (milestone 12, D5 (b) with (1), D1 (b)): in the same walk

@@ -55,6 +55,8 @@ use crate::scene::{
 use rol_assets::region::{GRASS_LAYER, ROCK_LAYER};
 use rol_assets::textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 
+mod shadows;
+
 /// One second in, at the fixed step of 1/60 s.
 const FRAMES: u32 = 61;
 
@@ -92,6 +94,7 @@ fn plain(view: ViewMode) -> Setup {
         shadows: true,
         cascade_tint: false,
         world: WorldOptions::default(),
+        shadow_settings: None,
     }
 }
 
@@ -1207,6 +1210,7 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         shadows: true,
         cascade_tint: false,
         world: WorldOptions::default(),
+        shadow_settings: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }

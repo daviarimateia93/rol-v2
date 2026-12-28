@@ -650,6 +650,7 @@ fn cascades_of(viewpoint: Viewpoint, elevation: f32) -> Vec<crate::render::shado
         },
         reach: None,
         fade_share: 0.1,
+        stable: true,
     };
     let view = ShadowView {
         viewpoint,

@@ -275,6 +275,29 @@ pub struct ShadowFrame<'a> {
     pub tint: bool,
 }
 
+impl ShadowFrame<'_> {
+    /// The shadow passes the frame records: one per cascade (none without shadows,
+    /// `--no-shadows`), at most [`MAX_CASCADES`].
+    pub fn passes(&self) -> usize {
+        self.cascades.len().min(MAX_CASCADES)
+    }
+
+    /// What the lookup reads (`K`'s tint included), from the render `origin`.
+    pub fn uniform(&self, origin: Vec3) -> ShadowUniform {
+        if self.passes() == 0 {
+            return ShadowUniform::none();
+        }
+        ShadowUniform::new(
+            self.cascades,
+            origin,
+            self.settings,
+            self.fade_start,
+            self.reach,
+            self.tint,
+        )
+    }
+}
+
 /// Everything one frame draws, extracted from the game's state by the layers
 /// above. Plain data: the renderer needs nothing else.
 pub struct RenderFrame<'a> {
@@ -1002,15 +1025,12 @@ impl Renderer {
         origin: Vec3,
     ) {
         let settings = shadows.settings;
-        self.shadow_cascades = shadows.cascades.len().min(MAX_CASCADES);
+        self.shadow_cascades = shadows.passes();
         self.shadow_instances.clear();
         self.shadow_draws.clear();
+        let uniform = shadows.uniform(origin);
+        queue.write_buffer(&self.shadow_uniform, 0, bytemuck::bytes_of(&uniform));
         if self.shadow_cascades == 0 {
-            queue.write_buffer(
-                &self.shadow_uniform,
-                0,
-                bytemuck::bytes_of(&ShadowUniform::none()),
-            );
             return;
         }
         let (count, resolution) = (self.shadow_cascades as u32, settings.resolution);
@@ -1018,15 +1038,6 @@ impl Renderer {
             self.shadow_maps = ShadowMaps::new(device, count, resolution);
             self.rebuild_globals_bind_groups(device);
         }
-        let uniform = ShadowUniform::new(
-            shadows.cascades,
-            origin,
-            settings,
-            shadows.fade_start,
-            shadows.reach,
-            shadows.tint,
-        );
-        queue.write_buffer(&self.shadow_uniform, 0, bytemuck::bytes_of(&uniform));
         for (cascade, pass_globals) in shadows.cascades.iter().zip(&self.cascade_globals) {
             let globals = GlobalsUniform {
                 view_proj: cascade.view_proj_from(origin).to_cols_array_2d(),
@@ -2065,6 +2076,77 @@ mod tests {
                 ("counts", offset_of!(ShadowUniform, counts)),
                 ("reach", offset_of!(ShadowUniform, reach)),
             ],
+        );
+    }
+
+    /// `[check: shadow overlay and key tests]` (milestone 12): `K` and `--cascade-tint` reach the
+    /// lookup's uniform; a frame without cascades (`--no-shadows`) records no shadow pass and
+    /// reads no shadow (its draws are counted by `acceptance_objects_cast_shadows_on_the_ground`).
+    #[test]
+    fn the_cascade_tint_and_no_shadows_reach_the_frames_data() {
+        use crate::render::shadow::{DepthBias, ShadowSettings, ShadowView, fit_cascades};
+        let settings = ShadowSettings {
+            cascades: 3,
+            resolution: 2048,
+            split_lambda: 0.75,
+            filter_size: 5,
+            blend_share: 0.1,
+            normal_offset: 0.6,
+            depth_bias: DepthBias {
+                constant: 0,
+                slope_scale: 1.5,
+                clamp: 0.002,
+            },
+            reach: None,
+            fade_share: 0.1,
+            stable: true,
+        };
+        let viewpoint = super::super::Viewpoint {
+            eye: Vec3::new(9.0, 3.0, 25.0),
+            forward: Vec3::new(0.2, -0.4, -0.9).normalize(),
+            vertical_fov: 45_f32.to_radians(),
+        };
+        let mut cascades = Vec::new();
+        fit_cascades(
+            &ShadowView {
+                viewpoint,
+                aspect_ratio: 16.0 / 9.0,
+                direction_to_sun: Vec3::new(0.5, 1.0, 0.35).normalize(),
+                reach: 200.0,
+                highest_caster: 40.0,
+            },
+            &settings,
+            &mut cascades,
+        );
+        fn frame<'a>(
+            settings: &'a ShadowSettings,
+            cascades: &'a [Cascade],
+            tint: bool,
+        ) -> ShadowFrame<'a> {
+            ShadowFrame {
+                settings,
+                cascades,
+                casters: Default::default(),
+                fade_start: 180.0,
+                reach: 200.0,
+                tint,
+            }
+        }
+        let origin = viewpoint.render_origin();
+        let tinted = frame(&settings, &cascades, true);
+        assert_eq!(tinted.passes(), 3);
+        assert_eq!(tinted.uniform(origin).counts, [3, 5, 2048, 1]);
+        assert_eq!(
+            frame(&settings, &cascades, false).uniform(origin).counts[3],
+            0
+        );
+        let none = frame(&settings, &[], true);
+        assert_eq!(none.passes(), 0);
+        assert_eq!(none.uniform(origin), ShadowUniform::none());
+        assert_eq!(
+            none.uniform(origin).counts[0],
+            0,
+            "the lookup reads nothing"
         );
     }
 

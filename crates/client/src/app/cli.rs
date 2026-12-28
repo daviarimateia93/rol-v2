@@ -38,6 +38,8 @@ usage: rol-client [world options]                  open the window
                                                    (above 0, at most 90; today's direction)
                       --shadow-reach <meters>      how far shadows reach (at most the
                                                    smallest impostor distance)
+                      --impostor-distance <meters> where trees become impostors (at most
+                                                   their draw distance)
        rol-client --stress <report.md> [--commit <text>]
                                                    the world stress scene: renders its views
                                                    offscreen, measures each frame and writes
@@ -70,6 +72,9 @@ pub struct WorldOptions {
     /// `--shadow-reach <meters>` (D1): how far shadows reach, at most the smallest impostor
     /// distance.
     pub shadow_reach: Option<f32>,
+    /// `--impostor-distance <meters>` (the owner's addition to D1): the impostor distance of
+    /// every prop kind that has one, instead of the region's manifest's.
+    pub impostor_distance: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -283,6 +288,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                     return Err(CliError::Repeated("--shadow-reach"));
                 }
             }
+            "--impostor-distance" => {
+                let meters = parse_number("--impostor-distance", args.next(), 0.0, f32::MAX)?;
+                if world.impostor_distance.replace(meters).is_some() {
+                    return Err(CliError::Repeated("--impostor-distance"));
+                }
+            }
             "--stress" => {
                 let value = PathBuf::from(args.next().ok_or(CliError::MissingValue("--stress"))?);
                 if stress.replace(value).is_some() {
@@ -398,14 +409,16 @@ mod tests {
         let world = WorldOptions {
             sun_elevation: Some(35.0),
             shadow_reach: Some(150.0),
+            impostor_distance: Some(170.0),
         };
         assert_eq!(
-            parse_str("--sun-elevation 35 --shadow-reach 150"),
+            parse_str("--sun-elevation 35 --shadow-reach 150 --impostor-distance 170"),
             Ok(Mode::Window(world))
         );
-        let Ok(Mode::Capture(options)) =
-            parse_str("--frames 1 --capture a.bmp --shadow-reach 150 --sun-elevation 35")
-        else {
+        let Ok(Mode::Capture(options)) = parse_str(
+            "--frames 1 --capture a.bmp --impostor-distance 170 --shadow-reach 150 \
+             --sun-elevation 35",
+        ) else {
             panic!("expected a capture");
         };
         assert_eq!(options.world, world);
@@ -419,6 +432,8 @@ mod tests {
             ("--shadow-reach -5", "--shadow-reach", "-5"),
             ("--shadow-reach inf", "--shadow-reach", "inf"),
             ("--shadow-reach NaN", "--shadow-reach", "NaN"),
+            ("--impostor-distance 0", "--impostor-distance", "0"),
+            ("--impostor-distance -1", "--impostor-distance", "-1"),
         ] {
             assert_eq!(
                 parse_str(args),
@@ -434,10 +449,10 @@ mod tests {
         assert_eq!(parse_str("--sun-elevation 90"), {
             Ok(Mode::Window(WorldOptions {
                 sun_elevation: Some(90.0),
-                shadow_reach: None,
+                ..WorldOptions::default()
             }))
         });
-        for option in ["--sun-elevation", "--shadow-reach"] {
+        for option in ["--sun-elevation", "--shadow-reach", "--impostor-distance"] {
             assert_eq!(
                 parse_str(&format!("{option} 30 {option} 40")),
                 Err(CliError::Repeated(option))

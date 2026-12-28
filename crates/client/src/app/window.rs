@@ -67,14 +67,14 @@ impl Running {
         world: &WorldOptions,
     ) -> Result<Self, String> {
         let (width, height) = surface.size();
-        let mut session = Session::new(
+        let session = Session::new(
             &context,
             surface.color_format(),
             width,
             height,
             text_scale(surface.scale_factor()),
+            world,
         )?;
-        session.apply_world_options(world);
         let scale_factor = surface.scale_factor();
         Ok(Self {
             surface,

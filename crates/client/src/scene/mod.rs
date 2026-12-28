@@ -286,6 +286,7 @@ impl Default for Scene {
                 },
                 reach: None,
                 fade_share: props::FADE_SHARE,
+                stable: true,
             },
         };
         scene.set_time(0.0);
