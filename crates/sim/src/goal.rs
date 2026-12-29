@@ -4,7 +4,7 @@
 //!
 //! A goal must be a point with ground under it, no farther than [`MAX_GOAL_DISTANCE`] from where
 //! the character stands. A goal on ground too steep is **accepted**: the walk goes as near as it
-//! can and stops at the foot of the slope (docs/DESIGN.md, section 4), which says "I cannot climb
+//! can and stops at the foot of the slope (docs/DESIGN.md, section 3), which says "I cannot climb
 //! that" better than a click doing nothing.
 
 use glam::Vec2;

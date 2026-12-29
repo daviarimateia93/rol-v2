@@ -204,8 +204,10 @@ impl Online {
             ServerMessage::PlayerTeleported { id, position, tick } => {
                 self.mirrors.teleported(id, vec3(position), tick);
                 if id == self.own_id() {
-                    // never predicted: the prediction restarts where the server put it
+                    // never predicted: the prediction restarts where the server put it, and the
+                    // commands tagged after it are replayed on it at the next update
                     self.own.teleported(vec3(position), tick);
+                    self.heard = true;
                     self.requested = None;
                 }
             }

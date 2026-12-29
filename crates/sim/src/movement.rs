@@ -4,7 +4,7 @@
 //! jumping (docs/PLAN.md, section 2: from BotW only the world, ROSE-style movement).
 //!
 //! It stops on ground steeper than [`WALKABLE_SLOPE`] and at the edge of the ground, at most
-//! one tick's move before them (docs/DESIGN.md, section 4).
+//! one tick's move before them (docs/DESIGN.md, section 3).
 
 use glam::{Vec2, Vec3};
 use rol_world::Ground;

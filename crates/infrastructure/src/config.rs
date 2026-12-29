@@ -51,12 +51,12 @@ impl Default for Limits {
 /// `hysteresis`, so a player walking along the edge does not come and go every tick. Data,
 /// provisional (docs/PLAN.md, section 1: ~150 m).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct View {
+pub struct AreaOfInterest {
     pub radius: f32,
     pub hysteresis: f32,
 }
 
-impl Default for View {
+impl Default for AreaOfInterest {
     fn default() -> Self {
         Self {
             radius: 150.0,
@@ -77,7 +77,7 @@ pub struct Config {
     pub game_masters: Vec<String>,
     pub limits: Limits,
     /// Each client's area of interest.
-    pub view: View,
+    pub area_of_interest: AreaOfInterest,
 }
 
 impl Config {
@@ -88,7 +88,7 @@ impl Config {
             cooked_root,
             game_masters: Vec::new(),
             limits: Limits::default(),
-            view: View::default(),
+            area_of_interest: AreaOfInterest::default(),
         }
     }
 

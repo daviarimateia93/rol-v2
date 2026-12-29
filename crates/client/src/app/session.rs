@@ -67,13 +67,14 @@ use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::draw_walk_debug;
 use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
-use crate::scene::mirror::draw_area_of_interest;
 use crate::scene::props::{
     PropKindDrawn, PropStats, PropView, ShadowCasterView, ShadowCasting, pixels_per_meter,
     with_impostor_distance,
 };
 use crate::scene::shadows::{shadow_reach, smallest};
-use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
+use crate::scene::terrain::{
+    MARKER_COLOR, draw_area_of_interest, draw_cell_outlines, draw_ground_marker, horizon_source,
+};
 use crate::scene::{
     Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
 };

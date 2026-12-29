@@ -127,7 +127,7 @@ impl Server {
             Arc::clone(&traffic),
             Arc::clone(&open),
             Arc::clone(&signal),
-            config.view,
+            config.area_of_interest,
         );
         let tick_thread = std::thread::Builder::new()
             .name("rol-tick".into())

@@ -15,7 +15,7 @@ pub type Now = Box<dyn Fn() -> Duration + Send>;
 
 /// A link behind a conditioner, each way.
 pub struct ConditionedLink {
-    inner: Box<dyn Link>,
+    inner: Box<dyn Link + Send>,
     now: Now,
     up: Conditioner<ClientMessage>,
     down: Conditioner<NetEvent>,
@@ -26,7 +26,7 @@ pub struct ConditionedLink {
 
 impl ConditionedLink {
     /// `inner` behind `conditions` each way (the way down seeded apart), on the clock `now`.
-    pub fn new(inner: Box<dyn Link>, conditions: Conditions, now: Now) -> Self {
+    pub fn new(inner: Box<dyn Link + Send>, conditions: Conditions, now: Now) -> Self {
         Self {
             inner,
             now,

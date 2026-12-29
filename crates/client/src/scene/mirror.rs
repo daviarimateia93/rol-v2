@@ -133,8 +133,20 @@ impl Mirror {
 
     /// A walk told: it takes its place among the others by its start, replacing one of the same
     /// start (the newer word on the same tick).
-    fn told(&mut self, walk: Walk, jump: bool) {
-        let segment = Segment { walk, jump };
+    /// Returns whether the walk begins with a jump (a teleport's own walk).
+    fn told(&mut self, walk: Walk, mut jump: bool) -> bool {
+        // a walk from where a teleport put the player, starting no later than the teleport's
+        // standing: the server applied a walk right after the teleport (in the same tick, or the
+        // next). It is the teleport's own walk, so it takes its place and keeps its jump
+        let teleport = self.segments.iter().position(|other| {
+            other.jump
+                && other.walk.start >= walk.start
+                && horizontal(other.walk.from) == horizontal(walk.from)
+        });
+        if let (false, Some(index)) = (jump, teleport) {
+            self.segments.remove(index);
+            jump = true;
+        }
         let at = self
             .segments
             .partition_point(|other| other.walk.start < walk.start);
@@ -143,14 +155,17 @@ impl Mirror {
             .get(at)
             .is_some_and(|other| other.walk.start == walk.start)
         {
-            self.segments[at] = segment;
+            jump |= self.segments[at].jump;
+            self.segments[at] = Segment { walk, jump };
         } else {
+            let segment = Segment { walk, jump };
             self.segments.insert(at, segment);
         }
         if self.segments.len() > MAX_WALKS {
             self.segments.pop_front();
         }
         self.cursor = None;
+        jump
     }
 
     /// Where the walks put it now (x, z), at the time last drawn: the newest word, before the
@@ -273,10 +288,11 @@ impl Mirrors {
         let time = self.time;
         if let Some(mirror) = self.mirrors.get_mut(&id) {
             let before = horizontal(mirror.at(time)) + mirror.offset;
-            mirror.told(walk, false);
+            let jump = mirror.told(walk, false);
             let after = horizontal(mirror.at(time));
             let correction = before - after;
-            mirror.offset = if correction.length() > SNAP_DISTANCE {
+            // a teleport's walk is never smoothed, as the teleport itself
+            mirror.offset = if jump || correction.length() > SNAP_DISTANCE {
                 Vec2::ZERO
             } else {
                 correction
@@ -289,7 +305,7 @@ impl Mirrors {
     pub fn teleported(&mut self, id: u64, position: Vec3, tick: u64) {
         if let Some(mirror) = self.mirrors.get_mut(&id) {
             let speed = mirror.walk().speed;
-            mirror.told(Walk::standing(Tick::new(tick + 1), position, speed), true);
+            let _ = mirror.told(Walk::standing(Tick::new(tick + 1), position, speed), true);
             mirror.offset = Vec2::ZERO;
         }
     }
@@ -316,33 +332,6 @@ impl Mirrors {
     pub fn horizontal_at(&self, id: u64, time: f64) -> Option<Vec2> {
         let mut mirror = self.mirrors.get(&id)?.clone();
         Some(horizontal(mirror.at(time)))
-    }
-}
-
-/// The color of the area of interest's circle (`I`).
-pub const AREA_OF_INTEREST_COLOR: Vec3 = Vec3::new(0.2, 0.8, 1.0);
-/// The pieces the circle is drawn in, each following the ground.
-const CIRCLE_PIECES: usize = 180;
-
-/// Draws the area of interest (`I`, milestone 14, D2): a circle of `radius` around `center` lying
-/// on the ground (lifted a little, in pieces that follow the heights), the edge where the other
-/// players come into view. Where there is no ground the pieces lie at `fallback_height`.
-pub fn draw_area_of_interest(
-    lines: &mut crate::debug::DebugLines,
-    ground: &(impl Ground + ?Sized),
-    center: Vec2,
-    radius: f32,
-    fallback_height: f32,
-) {
-    const LIFT: f32 = 0.3;
-    let point = |k: usize| {
-        let angle = std::f32::consts::TAU * k as f32 / CIRCLE_PIECES as f32;
-        let at = center + Vec2::new(angle.cos(), angle.sin()) * radius;
-        let height = ground.height(at.x, at.y).unwrap_or(fallback_height);
-        Vec3::new(at.x, height + LIFT, at.y)
-    };
-    for k in 0..CIRCLE_PIECES {
-        lines.line(point(k), point(k + 1), AREA_OF_INTEREST_COLOR);
     }
 }
 

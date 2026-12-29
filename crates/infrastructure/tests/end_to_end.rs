@@ -807,7 +807,8 @@ fn a_late_command_applies_at_the_next_tick() {
     for _ in 0..10 {
         test.step();
     }
-    let tagged = test.server.tick() - 5;
+    let now = test.server.tick();
+    let tagged = now - 5;
     test.send(
         &alice,
         ClientMessage::WalkTo {
@@ -817,16 +818,14 @@ fn a_late_command_applies_at_the_next_tick() {
         },
     );
     test.settle(&[&alice]);
-    let CommandOutcome::Applied { tick } = answer(&test, &alice, tagged) else {
-        panic!("applied");
-    };
-    assert!(
-        tick > tagged + 5,
-        "applied at {tick}, after the tick it was sent at"
+    // settled before the next tick: it applies exactly there
+    assert_eq!(
+        answer(&test, &alice, tagged),
+        CommandOutcome::Applied { tick: now + 1 }
     );
     assert_eq!(
         alice.observed().own_walk().map(|walk| walk.start.number()),
-        Some(tick)
+        Some(now + 1)
     );
 }
 
@@ -850,10 +849,10 @@ fn a_command_too_far_ahead_is_refused() {
         answer(&test, &alice, tagged),
         CommandOutcome::Refused(rol_protocol::CommandRefusal::TickTooFarAhead)
     );
-    // still connected: a walk in time is applied (its tag may be the refused one's, ticks
-    // later: only the answers after the refusal count)
+    // still connected: a walk exactly at the window's edge waits for its tick (its tag may be
+    // the refused one's, ticks later: only the answers after the refusal count)
     let answers = alice.observed().acknowledged.len();
-    let next = test.server.tick() + 2;
+    let next = test.server.tick() + 1 + rol_infrastructure::tick_loop::MAX_TICKS_AHEAD;
     test.send(
         &alice,
         ClientMessage::WalkTo {
@@ -1117,7 +1116,7 @@ fn predicting_bots_converge_under_latency_and_loss() {
     let first = run();
     assert!(first.walks >= 40, "the bots walked: {first:?}");
     assert!(
-        first.corrections <= 2 * first.late_commands,
+        first.corrections <= first.late_commands,
         "every correction explained by a late command: {first:?}"
     );
     assert_eq!(run(), first, "the same seed, the same run");
@@ -1135,7 +1134,7 @@ fn predicting_bots_converge_at_a_long_round_trip() {
         11,
     );
     assert!(run.walks >= 30, "the bots walked: {run:?}");
-    assert!(run.corrections <= 2 * run.late_commands, "{run:?}");
+    assert!(run.corrections <= run.late_commands, "{run:?}");
 }
 
 /// D6's measure, reported for the pull request: over two minutes at 150 ms and 2% of loss, the
@@ -1172,7 +1171,7 @@ fn the_test_under_loss_reports_lateness_and_corrections() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
     std::fs::create_dir_all(&dir).expect("the report's directory");
     std::fs::write(dir.join("under-loss.txt"), &report).expect("the report is written");
-    assert!(run.corrections <= 2 * run.late_commands, "{run:?}");
+    assert!(run.corrections <= run.late_commands, "{run:?}");
 }
 
 /// A game master's teleport of `bot` to (x, z), settled and run at one tick.
@@ -1460,4 +1459,28 @@ fn far_groups_are_not_sent() {
             bot.name()
         );
     }
+}
+
+/// A goal the domain refuses is answered with its named reason (D7; scope item 1): outside the
+/// region, or farther than the rules allow; the player goes on as before.
+#[test]
+fn a_goal_the_domain_refuses_is_answered_with_its_reason() {
+    let test = TestServer::start_wide("refused-goals", |_| {});
+    let alice = test.join("alice");
+    for (x, z, reason) in [
+        (-5.0, 13.0, rol_protocol::CommandRefusal::GoalOutsideRegion),
+        (1250.0, 1250.0, rol_protocol::CommandRefusal::GoalTooFar),
+    ] {
+        let answers = alice.observed().acknowledged.len();
+        let tagged = test.server.tick() + 2;
+        test.send(&alice, ClientMessage::WalkTo { tick: tagged, x, z });
+        test.settle(&[&alice]);
+        assert_eq!(
+            answer_after(&test, &alice, tagged, answers),
+            CommandOutcome::Refused(reason),
+            "({x}, {z})"
+        );
+    }
+    let walk = alice.observed().own_walk().expect("its walk");
+    assert_eq!(walk.move_goal, None, "still standing");
 }

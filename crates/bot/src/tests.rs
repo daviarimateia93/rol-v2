@@ -114,3 +114,62 @@ fn the_data_hash_is_read_from_the_manifest() {
     let missing = read_data_hash(&root.join("nowhere")).expect_err("no manifest");
     assert!(missing.contains("cargo xtask cook"), "{missing}");
 }
+
+/// The bot program's ground (D14 (a)): every cell of the cooked region read once, its heights
+/// answering as written; a missing cell fails naming its file.
+#[test]
+fn the_ground_is_loaded_from_the_cooked_region() {
+    use rol_cooked::keys::{REGION, cell_key, manifest_key, resolve};
+    use rol_world::{Cell, CellCoord, CellRect, HeightStep, RegionManifest};
+    let root = std::env::temp_dir().join(format!("rol-bot-ground-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let manifest = RegionManifest {
+        extent: CellRect::new(CellCoord::new(0, 0), 2, 1),
+        samples_per_side: 9,
+        spacing: 1.0,
+        step: HeightStep::new(-8).expect("a step"),
+        source: 0xB07,
+        layers: Vec::new(),
+        horizon_stride: 8,
+        prop_kinds: Vec::new(),
+    };
+    let write = |key: &str, bytes: &[u8]| {
+        let path = resolve(&root, key).expect("a key");
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("created");
+        std::fs::write(path, bytes).expect("written");
+    };
+    write(&manifest_key(REGION), &manifest.encode());
+    let missing = load_ground(&root).expect_err("no cell yet");
+    assert!(missing.contains("cargo xtask cook"), "{missing}");
+    for coord in manifest.extent.cells() {
+        // heights 0.5 m per meter along x, in steps of 1/256 m, with the one-sample border
+        let corner = manifest.grid().corner(coord);
+        let steps: Vec<i32> = (0..11 * 11)
+            .map(|index| ((corner.x + (index % 11) as f32 - 1.0) * 0.5 * 256.0).round() as i32)
+            .collect();
+        let cell = Cell::from_steps(coord, 9, manifest.step, manifest.source, &steps, None)
+            .expect("a valid cell");
+        write(&cell_key(REGION, coord.x, coord.z), &cell.encode());
+    }
+    let ground = load_ground(&root).expect("the ground loads");
+    assert_eq!(ground.height(3.0, 4.0), Some(1.5));
+    assert_eq!(ground.height(12.0, 4.0), Some(6.0), "the second cell");
+    assert_eq!(ground.height(20.0, 4.0), None, "outside the region");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A restless wanderer (D10's crowd) waits a seeded number of ticks within its pace between
+/// goals; a plain one has no pace.
+#[test]
+fn a_restless_wanderer_keeps_its_pace() {
+    let mut restless = Wanderer::restless(5, (0.0, 0.0), 10.0, (10, 20));
+    let waits: Vec<u32> = (0..200).filter_map(|_| restless.next_wait()).collect();
+    assert_eq!(waits.len(), 200);
+    assert!(waits.iter().all(|wait| (10..=20).contains(wait)));
+    assert!(
+        waits.contains(&10) && waits.contains(&20),
+        "the whole range"
+    );
+    assert_eq!(Wanderer::new(5, (0.0, 0.0), 10.0).next_wait(), None);
+    assert_eq!(restless.center(), (0.0, 0.0));
+}

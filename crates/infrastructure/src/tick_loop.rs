@@ -31,7 +31,7 @@ use rol_sim::Walk;
 use rol_world::LoadedCells;
 
 use crate::clock::Clock;
-use crate::config::View;
+use crate::config::AreaOfInterest;
 use crate::connection::{ConnectionId, Inbound};
 use crate::console::{CONSOLE_HELP, ConsoleCommand};
 use crate::metrics::{ClientBytes, TickMetrics, TickSignal, Traffic, WindowReport, metrics_line};
@@ -84,7 +84,7 @@ pub struct TickLoop<C> {
     /// This tick's answers to `WalkTo`, sent after its events.
     acknowledgements: Vec<(ConnectionId, ServerMessage)>,
     /// Each client's area of interest (D2).
-    view: View,
+    area_of_interest: AreaOfInterest,
     /// The **jitter buffer** (D3 (a), D13 (a)): walks held until the tick they are tagged with,
     /// by tick, each tick's in the order they arrived. The domain never sees a tag: the tick
     /// loop calls the space's operation when the tick comes.
@@ -135,7 +135,7 @@ impl<C: Clock> TickLoop<C> {
         traffic: Arc<Traffic>,
         open: Arc<AtomicUsize>,
         signal: Arc<TickSignal>,
-        view: View,
+        area_of_interest: AreaOfInterest,
     ) -> Self {
         Self {
             space,
@@ -151,7 +151,7 @@ impl<C: Clock> TickLoop<C> {
             tick_started: Duration::ZERO,
             acknowledgements: Vec::new(),
             waiting: BTreeMap::new(),
-            view,
+            area_of_interest,
         }
     }
 
@@ -534,7 +534,7 @@ impl<C: Clock> TickLoop<C> {
                 let welcome = ServerMessage::Welcome {
                     player: self.connections[&connection].player.number(),
                     tick,
-                    area_of_interest: self.view.radius,
+                    area_of_interest: self.area_of_interest.radius,
                     players,
                 };
                 if outbox.send_event(bytes(&welcome)).is_err() {
@@ -574,7 +574,7 @@ impl<C: Clock> TickLoop<C> {
     /// those within the radius, and those it already saw within the radius plus the hysteresis;
     /// its own player always.
     fn view_of(&self, known: &Registered, here: Vec2) -> BTreeSet<PlayerId> {
-        let View { radius, hysteresis } = self.view;
+        let AreaOfInterest { radius, hysteresis } = self.area_of_interest;
         self.space
             .players_within(here, radius + hysteresis)
             .into_iter()

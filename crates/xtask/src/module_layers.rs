@@ -736,6 +736,19 @@ mod tests {
         );
         assert_eq!(check("player", "use crate::space::Space;").len(), 1);
         assert_eq!(check("id", "use crate::name::PlayerName;").len(), 1);
+        // milestone 14: the value type `area` beside the ids, the rule context `spatial` above
+        // them and below the aggregates
+        assert!(check("spatial", "use crate::id::PlayerId;").is_empty());
+        assert!(
+            check(
+                "space",
+                "use crate::spatial::SpatialIndex; use crate::area::Area;"
+            )
+            .is_empty()
+        );
+        assert_eq!(check("spatial", "use crate::player::Player;").len(), 1);
+        assert_eq!(check("area", "use crate::spatial::SpatialIndex;").len(), 1);
+        assert_eq!(check("id", "use crate::area::Area;").len(), 1);
     }
 
     #[test]

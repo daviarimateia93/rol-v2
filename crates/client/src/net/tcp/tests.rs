@@ -155,16 +155,39 @@ fn a_silent_server_fails_the_join_in_time() {
 
 /// CONVENTIONS 9 for the network: with a server that welcomes the client and then neither
 /// sends nor reads anything, thirty frames' worth of receiving and sending return at once (if
-/// a frame waited, they would never return).
+/// a frame waited, they would never return); through the network conditioner too (milestone 14,
+/// D9), which holds messages for its time without ever waiting.
 #[test]
 fn the_frame_never_waits_for_the_network() {
+    for conditioned in [false, true] {
+        frames_never_wait(conditioned);
+    }
+}
+
+fn frames_never_wait(conditioned: bool) {
     let (hold, held) = mpsc::channel::<()>();
     let (addr, server) = fake_server(Preamble::ours(), vec![welcome()], move |stream| {
         // silent until the test is over
         let _ = held.recv();
         drop(stream);
     });
-    let (mut link, _) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
+    let (tcp, _) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
+    let mut link: Box<dyn Link + Send> = if conditioned {
+        let start = Instant::now();
+        let conditions = rol_protocol::Conditions::new(
+            Duration::from_millis(150),
+            Duration::from_millis(20),
+            0.02,
+            1,
+        );
+        Box::new(crate::net::ConditionedLink::new(
+            Box::new(tcp),
+            conditions,
+            Box::new(move || start.elapsed()),
+        ))
+    } else {
+        Box::new(tcp)
+    };
     let (done, finished) = mpsc::channel();
     let frames = std::thread::spawn(move || {
         let mut events = Vec::new();

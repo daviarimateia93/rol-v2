@@ -187,6 +187,47 @@ fn a_teleported_mirror_does_not_fly() {
     }
 }
 
+/// A teleport followed by a walk from where it landed, told in the same tick (the walk starting
+/// at the teleport's tick) or the next (the same start as the teleport's standing): the mirror
+/// walks the walk from where the teleport put it, never flying across the jump nor standing still
+/// while the server walks it (the review of milestone 14).
+#[test]
+fn a_teleport_and_a_walk_after_it_never_fly() {
+    let ground = flat();
+    let far = Vec3::new(100.0, 0.0, 13.0);
+    let from_far = |start: u64| Walk {
+        move_goal: Some(Vec2::new(110.0, 13.0)),
+        ..Walk::standing(Tick::new(start), far, PLAYER_SPEED)
+    };
+    for walk_start in [14, 15] {
+        let mut mirrors = welcomed();
+        mirrors.walked(2, walking(12, 20.0, 60.0));
+        mirrors.place(12.5, &ground);
+        mirrors.teleported(2, far, 14);
+        mirrors.walked(2, from_far(walk_start));
+        let mut time = 12.5;
+        while time < 13.0 {
+            mirrors.place(time, &ground);
+            let x = drawn(&mirrors, 2).x;
+            assert!(
+                x < 21.0,
+                "walk at {walk_start}, time {time}: never flying ({x})"
+            );
+            time += 0.1;
+        }
+        // from the teleport on, the walk from where it landed, stride by stride
+        for tick in walk_start..walk_start + 8 {
+            mirrors.place(tick as f64, &ground);
+            let strides = (tick + 1 - walk_start) as f32;
+            assert_eq!(
+                drawn(&mirrors, 2),
+                Vec3::new(100.0 + 0.25 * strides, 0.0, 13.0),
+                "walk at {walk_start}, tick {tick}"
+            );
+        }
+    }
+}
+
 /// A walk of a player never announced is ignored (milestone 13, D7); a player who came into
 /// view appears walking its walk, and one who went out of view goes.
 #[test]
@@ -216,24 +257,4 @@ fn the_own_mirror_aims_the_camera_and_draws_its_capsule() {
     assert_eq!(own.drawn(), at(10.0));
     assert_eq!(own.aim_point(), own.drawn() + Vec3::Y * AIM_HEIGHT);
     assert_eq!(own.instance().model.w_axis.truncate(), own.drawn());
-}
-
-/// `I` draws the area of interest: a closed circle of its radius around the own character,
-/// lying on the ground.
-#[test]
-fn the_debug_key_draws_the_area_of_interest() {
-    let ground = Heightmap::flat(129, 1.0, Vec2::ZERO, 2.0).expect("valid");
-    let mut lines = crate::debug::DebugLines::default();
-    draw_area_of_interest(&mut lines, &ground, Vec2::new(64.0, 64.0), 50.0, 0.0);
-    let vertices = lines.vertices();
-    assert_eq!(vertices.len(), 2 * 180);
-    for vertex in vertices {
-        let at = Vec3::from(vertex.position);
-        let gap = Vec2::new(at.x, at.z).distance(Vec2::new(64.0, 64.0));
-        assert!((gap - 50.0).abs() < 1e-3, "{at}");
-        assert!((at.y - 2.3).abs() < 1e-5, "on the ground, lifted: {at}");
-    }
-    let first = Vec3::from(vertices[0].position);
-    let last = Vec3::from(vertices[vertices.len() - 1].position);
-    assert!(first.distance(last) < 1e-3, "closed");
 }

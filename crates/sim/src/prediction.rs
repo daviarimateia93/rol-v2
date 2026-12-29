@@ -437,6 +437,26 @@ mod tests {
         assert_eq!(prediction.corrections(), 1);
     }
 
+    /// A goal the server refused (where the client's ground differs) is corrected: the refusal
+    /// acknowledges the command, the replay walks without it, and the prediction stands where the
+    /// server's word has it.
+    #[test]
+    fn a_refused_goal_is_corrected() {
+        let ground = from_function(65, Vec2::ZERO, |_, _| 0.0);
+        let walk = Walk::standing(Tick::new(5), Vec3::new(10.0, 0.0, 10.0), PLAYER_SPEED);
+        let mut prediction = Prediction::new(walk);
+        prediction.command(6, Vec2::new(30.0, 10.0));
+        prediction.advance_to(12, &ground, &everywhere);
+        assert_ne!(prediction.movement().position(), walk.from);
+        // refused: no walk from the server, the command acknowledged
+        prediction.acknowledged(6);
+        let reconciled = prediction.reconcile(&ground, &everywhere);
+        assert!(reconciled.corrected);
+        assert_eq!(reconciled.after, walk.from);
+        assert_eq!(prediction.movement().move_goal(), None);
+        assert_eq!(prediction.corrections(), 1);
+    }
+
     /// A teleport is never predicted: it drops the commands tagged before it and puts the
     /// prediction where the server says, standing; a command after it is kept.
     #[test]

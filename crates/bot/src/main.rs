@@ -225,3 +225,52 @@ fn main() -> ExitCode {
     });
     ExitCode::SUCCESS
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The program's options (milestone 14): groups, their spread and center, the restless pace
+    /// and the simulated network; bad values named.
+    #[test]
+    fn the_options_are_read() {
+        let options = parse(&arguments(
+            "--count 8 --groups 3 --spread 200 --center 10,20 --restless --simulate-latency 150 \
+             --simulate-jitter 20 --simulate-loss 2",
+        ))
+        .expect("valid");
+        assert_eq!((options.count, options.groups), (8, 3));
+        assert_eq!((options.spread, options.center), (200.0, (10.0, 20.0)));
+        assert!(options.restless);
+        assert_eq!(
+            (options.latency, options.jitter, options.loss),
+            (150, 20, 0.02)
+        );
+        assert!(parse(&arguments("--simulate-loss 150")).is_err());
+        assert!(parse(&arguments("--center 10")).is_err());
+        assert!(parse(&arguments("--groups")).is_err());
+    }
+
+    /// Bots go round the groups: the first around the center, the others evenly on a circle of
+    /// the spread around it.
+    #[test]
+    fn bots_are_spread_over_their_groups() {
+        let options = parse(&arguments("--groups 5 --spread 400 --center 9,13")).expect("valid");
+        assert_eq!(options.group_center(1), (9.0, 13.0));
+        assert_eq!(options.group_center(6), (9.0, 13.0), "round and round");
+        let others: Vec<(f32, f32)> = (2..=5).map(|index| options.group_center(index)).collect();
+        for &(x, z) in &others {
+            let distance = ((x - 9.0).powi(2) + (z - 13.0).powi(2)).sqrt();
+            assert!((distance - 400.0).abs() < 1e-3, "({x}, {z})");
+        }
+        // four groups a quarter turn apart
+        assert!((others[0].0 - 409.0).abs() < 1e-3 && (others[0].1 - 13.0).abs() < 1e-3);
+        assert!((others[2].0 + 391.0).abs() < 1e-3);
+        let single = parse(&[]).expect("defaults");
+        assert_eq!(single.group_center(7), single.center);
+    }
+}

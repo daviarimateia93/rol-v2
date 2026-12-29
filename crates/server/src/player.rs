@@ -72,9 +72,21 @@ impl Player {
         self.movement = self.movement.walk_to(goal);
     }
 
-    /// One tick of walking on `ground`, by the walking rule (`rol-sim`).
-    pub(crate) fn step(&mut self, ground: &(impl Ground + ?Sized)) {
+    /// One tick of walking on `ground`, by the walking rule (`rol-sim`): the tick `tick`. Returns
+    /// the walk it now stands in if the ground stopped it short of its goal (steep ground, or no
+    /// ground: a walk without a goal, from where it stopped, which is where it stood before this
+    /// tick), so the space records it; nothing when it walked on, arrived or stood.
+    pub(crate) fn step(&mut self, ground: &(impl Ground + ?Sized), tick: Tick) -> Option<Walk> {
+        let before = self.walk(tick);
         self.movement = self.movement.step(ground);
+        let at = self.movement.position();
+        let stopped_short = before.move_goal.is_some_and(|goal| {
+            self.movement.move_goal().is_none() && Vec2::new(at.x, at.z) != goal
+        });
+        stopped_short.then_some(Walk {
+            move_goal: None,
+            ..before
+        })
     }
 
     /// Moved at once to the ground at `to` (x, z), standing still, if there is walkable ground

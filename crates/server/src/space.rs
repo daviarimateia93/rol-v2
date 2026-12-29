@@ -64,7 +64,7 @@ pub enum EnterDenial {
 }
 
 /// Why a walk was refused (milestone 14, D7 (b) with (i)). A goal on ground too steep is not
-/// refused: the walking rule stops the player at its foot (docs/DESIGN.md, section 4).
+/// refused: the walking rule stops the player at its foot (docs/DESIGN.md, section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalkToDenial {
     UnknownPlayer,
@@ -282,27 +282,14 @@ impl<G: Ground> Space<G> {
     pub fn step(&mut self) {
         let tick = self.tick.next();
         for player in self.players.values_mut() {
-            let before = player.walk(tick);
-            player.step(&self.ground);
-            let stopped_short = before.move_goal.is_some_and(|goal| {
-                let at = player.position();
-                player.move_goal().is_none() && Vec2::new(at.x, at.z) != goal
-            });
             let id = player.id();
+            // the walk it was told this tick, from where it stands before the step
+            let told = self.walked.contains(&id).then(|| player.walk(tick));
+            let stopped = player.step(&self.ground, tick);
             self.spatial.place(id, horizontal(player.position()));
-            if stopped_short {
-                self.events.push(DomainEvent::WalkChanged {
-                    player: id,
-                    walk: Walk {
-                        move_goal: None,
-                        ..before
-                    },
-                });
-            } else if self.walked.contains(&id) {
-                self.events.push(DomainEvent::WalkChanged {
-                    player: id,
-                    walk: before,
-                });
+            if let Some(walk) = stopped.or(told) {
+                self.events
+                    .push(DomainEvent::WalkChanged { player: id, walk });
             }
         }
         self.walked.clear();

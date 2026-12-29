@@ -57,7 +57,7 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 |---|---|---|---|---|
 | `rol-protocol` | network messages, versioned; the preamble, their encoding and the reading of a byte stream into messages, as pure functions over bytes; a model of a connection's conditions (latency, jitter, loss: the network conditioner, milestone 14) | plain data, only primitives and ids; no socket, no clock | `serde`, `postcard` only (a direct-dependency rule) | renderer, rules, server |
 | `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
-| `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
+| `rol-sim` | deterministic rules shared by the client (prediction) and the server, and the predicting side's pure core (milestone 14: a client's estimate of the server's clock, `ServerClock`, and its prediction, `Prediction`, shared by the game client and the bots, never used by the server) | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
 | `rol-cooked` | the cooked data's formats (meshes, materials, textures, the region's far props) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | nothing (at most `glam`, `bytemuck`) | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`), the texture encoder (`block_compression`) |
 | `rol-assets` | cooker: sources (glTF, the region's generator) in, the game format with LODs and HLOD out; a program, `cargo xtask cook` | pure offline functions | `rol-world`, `rol-cooked` | renderer, server |
 | `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world`, `glam` | renderer, protocol, infrastructure, network (`tokio`), database |
@@ -203,7 +203,9 @@ Rules that go with the layers:
 6. **Names by role**, so a type's job is clear from its name: `Renderer` (draws data that is already decided),
    `Viewpoint`, `RenderFrame` and `*Instance`/`*Vertex` (render data), `Scene` (what is shown), `Mirror` (the
    client's visual copy of a server entity, following the walks the server tells; milestones 13 and 14),
-   `PredictedCharacter` (the own character online, predicted and reconciled; milestone 14), `OfflineCharacter`
+   `PredictedCharacter` (the own character online, predicted and reconciled; milestone 14), `ServerClock` (the
+   client's clock: its estimate of the server's tick, which the own character runs ahead of and the mirrors
+   behind; milestone 14), `OfflineCharacter`
    (the offline stand-in for the server, never a mirror), `View` and `ViewModel` (UI, MVVM: views draw,
    view models hold presentation state and never import wgpu or winit; game rules never live in the UI),
    `Session` (one run of the frame loop).
@@ -385,7 +387,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | prop kind | `PropKind` | what a prop is an instance of: its cooked mesh and materials, named in the region's prop table (milestone 9) |
 | ring | `Ring` | the cells within a distance of a center, loaded and kept as a unit of streaming |
 | horizon map | `HorizonMap` | the whole region's heights and splat at a low resolution, always loaded, drawn where the full-resolution cells are not |
-| area of interest | `View` (AoI) | the players a client is told about: those within a radius of its own (~150 m), kept until beyond the radius plus a hysteresis; found through the domain's spatial index, a finer grid than the cells (milestone 14, D2) |
+| area of interest | `AreaOfInterest` (AoI) | the players a client is told about: those within a radius of its own (~150 m), kept until beyond the radius plus a hysteresis; found through the domain's spatial index, a finer grid than the cells (milestone 14, D2) |
 | walk | `Walk` | what the server tells of a character's movement instead of its position every tick: from a tick, from where it stands to its move goal at its speed; every client follows it with `rol-sim`'s arithmetic (milestone 14) |
 | prediction | `Prediction` | the client's own character stepped by the walking rule at once on a click, ahead of the server by its lead, before the server's word arrives |
 | reconciliation | `reconcile` | taking the server's word about a past tick and replaying the commands not yet acknowledged from it; a difference beyond a tolerance is a correction |

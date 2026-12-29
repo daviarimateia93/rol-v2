@@ -32,6 +32,9 @@ pub const WINDOW: usize = 16;
 pub const MAX_DRIFT: f64 = 0.05;
 /// How far, in ticks, the clock may be from the estimate before it snaps to it.
 pub const SNAP_WINDOW: f64 = 2.0;
+/// How far, in ticks, the estimate may be outside where a new pong says the server can be before
+/// the older samples are forgotten (their microseconds round; a tick never does).
+const TOLERANCE: f64 = 0.25;
 /// The ticks a drift corrects an error in, so a small error is met in about a second.
 const DRIFT_TICKS: f64 = 20.0;
 /// The margin, in ticks, a command keeps on top of the one-way latency to arrive before its tick.
@@ -82,6 +85,17 @@ impl ServerClock {
     /// before it left the server.
     pub fn pong(&mut self, sent: Duration, received: Duration, tick: u64, into: Duration) {
         let round_trip = received.saturating_sub(sent);
+        // where the server can be when the pong arrives: it left at `tick + into` and travelled
+        // between nothing and the whole round trip
+        let earliest = tick as f64 + ticks(into);
+        let latest = earliest + ticks(round_trip);
+        // an estimate this pong cannot be true of means the server's clock moved under the old
+        // samples (it dropped ticks after a stall, or its rate differs): they are forgotten
+        if let Some(estimate) = self.estimate(received)
+            && !(earliest - TOLERANCE..=latest + TOLERANCE).contains(&estimate)
+        {
+            self.samples.clear();
+        }
         if self.samples.len() == WINDOW {
             self.samples.pop_front();
         }
@@ -262,6 +276,35 @@ mod tests {
         ping(&mut clock, local, -111.0, Duration::ZERO);
         assert!(clock.update(local));
         assert!((clock.now(local) - clock.estimate(local).expect("pongs")).abs() < 1e-9);
+    }
+
+    /// A server that drops ticks after a stall (its scheduler's cap) puts its tick numbers behind
+    /// real time for good: the first pong that cannot agree with the old samples drops them, so
+    /// the estimate follows at once instead of for the window's eight seconds (the review of
+    /// milestone 14: the client's commands would be too far ahead meanwhile).
+    #[test]
+    fn a_server_that_drops_ticks_is_followed_at_once() {
+        let mut clock = ServerClock::new(Duration::ZERO, 0);
+        // a good round trip first, then a jittery network
+        ping(&mut clock, MS * 1000, 0.0, MS * 40);
+        for k in 1..=5 {
+            ping(&mut clock, MS * (1000 + 500 * k), 0.0, MS * 70);
+        }
+        let local = MS * 4000;
+        assert!((clock.estimate(local).expect("pongs") - ticks(local)).abs() < 0.1);
+        // the server stalls and drops 20 ticks: its tick 0 now ran a second later
+        ping(&mut clock, MS * 4000, 20.0, MS * 70);
+        let local = MS * 4200;
+        let estimate = clock.estimate(local).expect("pongs");
+        assert!(
+            (estimate - (ticks(local) - 20.0)).abs() < 1.0,
+            "followed at once: {estimate}"
+        );
+        assert_eq!(
+            clock.round_trip(),
+            Some(MS * 140),
+            "the old samples forgotten"
+        );
     }
 
     /// The window keeps the latest pongs only: a better round trip long gone stops counting.
