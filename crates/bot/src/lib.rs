@@ -10,6 +10,7 @@
 //! so it can only do what the protocol lets any client do.
 
 mod client;
+mod fighter;
 mod ground;
 mod wanderer;
 
@@ -149,6 +150,10 @@ pub struct Observed {
     pub monsters: BTreeMap<u64, u16>,
     pub health: BTreeMap<u64, u32>,
     pub strikes: Vec<Hit>,
+    /// Arrival relative to each fight event's drawn time, in ticks (negative is early).
+    pub fight_lateness: Vec<f64>,
+    /// When each confirmed approach would first be drawn by the online client.
+    pub visible_approaches: Vec<Duration>,
     pub deaths: Vec<(u64, u64)>,
     pub drops: BTreeMap<u64, Position>,
     pub money: u64,
@@ -595,6 +600,13 @@ impl Bot {
     pub fn set_wanderer(&self, wanderer: Option<Wanderer>) {
         if let Some(client) = &mut self.shared.link().client {
             client.set_wanderer(wanderer);
+        }
+    }
+
+    /// Fight the nearest visible monster and try to collect the drop from its death.
+    pub fn fight(&self) {
+        if let Some(client) = &mut self.shared.link().client {
+            client.fight();
         }
     }
 

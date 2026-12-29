@@ -776,3 +776,99 @@ fn changing_targets_cancels_an_attack_still_in_flight() {
         ClientMessage::CancelApproach { tick: cancel },
     ] if cancel > attack));
 }
+
+#[test]
+fn at_most_one_command_a_tick() {
+    let (mut online, script) = joined();
+    online.apply(ServerMessage::ActorAppeared(ActorPresent {
+        id: 3,
+        what: ActorKind::Monster { kind: 1 },
+        walk: standing(11, 16.0),
+        health: 60,
+    }));
+    online.walk_to(Vec2::new(30.0, 13.0), &flat());
+    online.click_entity(3);
+    online.click_entity(3);
+    frame(&mut online, MS * 10);
+    assert_eq!(walks_sent(&script), []);
+    assert_eq!(
+        script
+            .sent()
+            .into_iter()
+            .filter(|message| matches!(message, ClientMessage::Attack { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn the_own_character_during_a_chase_follows_the_rule() {
+    let (mut online, script) = joined();
+    script.push(ServerMessage::ApproachChanged {
+        active: true,
+        tick: 10,
+    });
+    script.push(ServerMessage::ActorWalked {
+        id: 1,
+        walk: walking(11, 9.0, 25.0),
+    });
+    script.push(ServerMessage::ActorWalked {
+        id: 2,
+        walk: walking(11, 20.0, 30.0),
+    });
+    for _ in 0..16 {
+        frame(&mut online, MS * 50);
+    }
+    assert_eq!(online.own_drawn(), online.mirrors.own().unwrap().drawn());
+    assert!(online.own_now().x > online.own_drawn().x);
+    let mirror_time = online.mirrors.time();
+    let expected = 20.0 + (mirror_time as f32 - 10.0) * 0.25;
+    assert!((online.mirrors.get(2).unwrap().drawn().x - expected).abs() < 1e-4);
+    online.walk_to(Vec2::new(4.0, 13.0), &flat());
+    frame(&mut online, MS * 50);
+    assert!(!online.following);
+    assert_eq!(
+        online.predicted().prediction().movement().move_goal(),
+        Some(Vec2::new(4.0, 13.0))
+    );
+}
+
+#[test]
+fn the_hud_texts_come_from_the_language() {
+    let (mut online, _) = joined();
+    let root = crate::app::assets::asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .unwrap();
+    let catalogs = Catalogs::parse(
+        &std::fs::read_to_string(root.join("text/en.ftl")).unwrap(),
+        &std::fs::read_to_string(root.join("text/pt-BR.ftl")).unwrap(),
+    )
+    .unwrap();
+    for (language, health, money, drop) in [
+        (Language::English, "Health", "Coins", "Coin drop"),
+        (
+            Language::BrazilianPortuguese,
+            "Vida",
+            "Moedas",
+            "Moedas no chão",
+        ),
+    ] {
+        online
+            .set_combat_presentation(&tables, &catalogs, language)
+            .unwrap();
+        online.drops.insert(3, vec3(at(12.0)));
+        online.select(Some(3));
+        assert_eq!(online.selected_target().unwrap().name, drop);
+        let status = online.player_status();
+        assert_eq!(
+            (
+                status.vitality.name,
+                status.vitality.health,
+                status.coins_label
+            ),
+            (health, 100, money)
+        );
+    }
+}

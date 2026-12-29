@@ -44,7 +44,7 @@ use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
 use super::cli::WorldOptions;
-use super::click::ClickTarget;
+use super::click::{ClickTarget, pick_target};
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
 use super::online::Online;
@@ -559,23 +559,26 @@ impl Session {
 
     /// Resolve a press against the frame that the cursor is over.
     pub fn click_target(&self, cursor: Vec2) -> Option<ClickTarget> {
-        if let Some(online) = &self.online {
-            if player_panel_contains(cursor, self.image_size)
+        let on_hud = self.online.as_ref().is_some_and(|online| {
+            player_panel_contains(cursor, self.image_size)
                 || (online.selected_target().is_some()
                     && target_panel_contains(cursor, self.image_size))
-            {
-                return None;
-            }
+        });
+        pick_target(on_hud, || {
             let view = self.cameras.active().viewpoint();
             let ray = view.ray_through_pixel(cursor, self.image_size);
-            let limit = self
-                .pointed
-                .map_or(f32::INFINITY, |hit| view.eye.distance(hit));
-            if let Some(id) = online.pointed_entity(view.eye, ray, limit) {
-                return Some(ClickTarget::Entity(id));
-            }
-        }
-        self.pointed.map(ClickTarget::Ground)
+            let ground = self
+                .scene
+                .ground
+                .raycast(view.eye, ray, 0.0, f32::INFINITY)
+                .map(|hit| hit.position);
+            let limit = ground.map_or(f32::INFINITY, |hit| view.eye.distance(hit));
+            let entity = self
+                .online
+                .as_ref()
+                .and_then(|online| online.pointed_entity(view.eye, ray, limit));
+            (ground, entity)
+        })
     }
 
     pub fn click(&mut self, target: ClickTarget) {
@@ -728,7 +731,7 @@ impl Session {
         self.report.average = self.frame_times.average();
         self.report.worst = self.frame_times.worst();
         let gpu = self.renderer.gpu_time(device);
-        self.report.gpu = gpu.map(|times| times.frame);
+        self.report.gpu = gpu.and_then(|times| times.frame);
         self.report.gpu_shadows = gpu.and_then(|times| times.shadows);
         self.report.mipmaps = self.mipmaps;
         self.report.ground = self.pointed;

@@ -23,7 +23,14 @@ pub struct Chase {
 }
 
 impl Chase {
-    pub fn approach(&mut self, tick: Tick, from: Vec2, target: Vec2, range: f32) -> ChaseWalk {
+    pub fn approach(
+        &mut self,
+        tick: Tick,
+        from: Vec2,
+        target: Vec2,
+        range: f32,
+        route_active: bool,
+    ) -> ChaseWalk {
         let offset = target - from;
         let distance = offset.length();
         if distance <= range {
@@ -39,9 +46,10 @@ impl Chase {
             self.reached_range = false;
         }
         if tick < self.next_repath
-            || self
-                .aim
-                .is_some_and(|aim| aim.distance_squared(target) < HYSTERESIS * HYSTERESIS)
+            || (route_active
+                && self
+                    .aim
+                    .is_some_and(|aim| aim.distance_squared(target) < HYSTERESIS * HYSTERESIS))
         {
             return ChaseWalk::Hold;
         }
@@ -64,15 +72,15 @@ mod tests {
         let mut chase = Chase::default();
         let target = Vec2::new(2.2, 0.0);
         assert_eq!(
-            chase.approach(Tick::ZERO, Vec2::ZERO, Vec2::X, 2.0),
+            chase.approach(Tick::ZERO, Vec2::ZERO, Vec2::X, 2.0, true),
             ChaseWalk::Stop
         );
         assert_eq!(
-            chase.approach(Tick::new(1), Vec2::ZERO, target, 2.0),
+            chase.approach(Tick::new(1), Vec2::ZERO, target, 2.0, true),
             ChaseWalk::Hold
         );
         assert!(matches!(
-            chase.approach(Tick::new(2), Vec2::ZERO, Vec2::new(2.6, 0.0), 2.0),
+            chase.approach(Tick::new(2), Vec2::ZERO, Vec2::new(2.6, 0.0), 2.0, true),
             ChaseWalk::MoveTo(_)
         ));
     }
@@ -81,19 +89,37 @@ mod tests {
     fn a_chase_repaths_at_most_at_its_rate() {
         let mut chase = Chase::default();
         assert!(matches!(
-            chase.approach(Tick::ZERO, Vec2::ZERO, Vec2::X * 10.0, 2.0),
+            chase.approach(Tick::ZERO, Vec2::ZERO, Vec2::X * 10.0, 2.0, true),
             ChaseWalk::MoveTo(_)
         ));
         assert_eq!(
-            chase.approach(Tick::new(4), Vec2::ZERO, Vec2::X * 11.0, 2.0),
+            chase.approach(Tick::new(4), Vec2::ZERO, Vec2::X * 11.0, 2.0, true),
             ChaseWalk::Hold
         );
         assert_eq!(
-            chase.approach(Tick::new(5), Vec2::ZERO, Vec2::X * 10.25, 2.0),
+            chase.approach(Tick::new(5), Vec2::ZERO, Vec2::X * 10.25, 2.0, true),
             ChaseWalk::Hold
         );
         assert!(matches!(
-            chase.approach(Tick::new(5), Vec2::ZERO, Vec2::X * 11.0, 2.0),
+            chase.approach(Tick::new(5), Vec2::ZERO, Vec2::X * 11.0, 2.0, true),
+            ChaseWalk::MoveTo(_)
+        ));
+    }
+    #[test]
+    fn a_finished_route_can_reaim_before_the_target_moves_half_a_meter() {
+        let mut chase = Chase::default();
+        let ChaseWalk::MoveTo(goal) =
+            chase.approach(Tick::ZERO, Vec2::ZERO, Vec2::X * 5.0, 2.0, false)
+        else {
+            panic!("the chase starts");
+        };
+        let target = Vec2::X * 5.25;
+        assert_eq!(
+            chase.approach(Tick::new(4), goal, target, 2.0, false),
+            ChaseWalk::Hold
+        );
+        assert!(matches!(
+            chase.approach(Tick::new(5), goal, target, 2.0, false),
             ChaseWalk::MoveTo(_)
         ));
     }

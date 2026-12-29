@@ -264,3 +264,260 @@ fn a_dead_actor_does_not_strike() {
         }]
     );
 }
+
+#[test]
+fn a_monster_walks_around_a_cliff_to_its_target() {
+    let cliff = ground(65, |x, z| {
+        if x == 29.0 && (11.0..=21.0).contains(&z) {
+            4.0
+        } else {
+            0.0
+        }
+    });
+    let mut space = Space::new(
+        cliff,
+        REGION,
+        2,
+        PlayerFactory::new(Vec2::new(36.0, 16.0), combat(100)),
+    )
+    .unwrap();
+    let player = entered(&mut space, "fighter");
+    let monster = spawn_near(&mut space, Vec2::new(23.0, 16.0), Some(15.0), 60);
+    let mut legs = Vec::new();
+    let mut hit = None;
+    for _ in 0..200 {
+        space.step();
+        for event in space.take_events() {
+            match event {
+                DomainEvent::MonsterWalkChanged { monster: id, walk } if id == monster => {
+                    legs.push(walk);
+                }
+                DomainEvent::Strike {
+                    attacker, defender, ..
+                } if attacker.number() == monster.number()
+                    && defender.number() == player.number() =>
+                {
+                    hit = Some(event);
+                }
+                _ => {}
+            }
+        }
+        if hit.is_some() {
+            break;
+        }
+    }
+    assert!(hit.is_some(), "monster never reached melee range: {legs:?}");
+    assert!(legs.len() >= 2, "{legs:?}");
+    assert!(
+        legs.iter()
+            .filter_map(|walk| walk.move_goal)
+            .any(|goal| goal.y < 10.0 || goal.y >= 22.0)
+    );
+    assert!(space.monster(monster).unwrap().position().x > 29.0);
+}
+
+#[test]
+fn attacking_a_target_too_far_is_denied() {
+    let area = Area {
+        min: Vec2::ZERO,
+        max: Vec2::splat(256.0),
+    };
+    let mut space = Space::new(
+        ground(257, |_, _| 0.0),
+        area,
+        2,
+        PlayerFactory::new(SPAWN, combat(100)),
+    )
+    .unwrap();
+    let player = entered(&mut space, "fighter");
+    let monster = spawn_near(&mut space, SPAWN + Vec2::Y * 175.0, None, 60);
+    assert_eq!(
+        space.attack(player, ActorId::new(monster.number())),
+        Err(AttackDenial::TargetTooFar)
+    );
+    assert_eq!(space.player(player).unwrap().melee_target(), None);
+}
+
+#[test]
+fn a_chase_stopped_by_the_ground_ends() {
+    let mut space = space(2);
+    let player = entered(&mut space, "fighter");
+    space.teleport(player, Vec2::new(39.0, 15.0)).unwrap();
+    let monster = spawn_near(&mut space, Vec2::new(52.0, 15.0), None, 60);
+    space
+        .attack(player, ActorId::new(monster.number()))
+        .unwrap();
+    let mut stopped = None;
+    for _ in 0..40 {
+        space.step();
+        let events = space.take_events();
+        let event = DomainEvent::ApproachChanged {
+            player,
+            active: false,
+            tick: space.tick(),
+        };
+        if events.contains(&event) {
+            stopped = Some(space.tick());
+            break;
+        }
+    }
+    assert!(stopped.is_some());
+    assert_eq!(space.player(player).unwrap().melee_target(), None);
+    assert_eq!(space.player(player).unwrap().move_goal(), None);
+    for _ in 0..8 {
+        space.step();
+    }
+    assert!(space.take_events().is_empty());
+}
+
+#[test]
+fn a_monster_gives_up_when_its_target_cannot_be_reached() {
+    let cliff = ground(65, |x, _| if x == 29.0 { 4.0 } else { 0.0 });
+    let mut space = Space::new(
+        cliff,
+        REGION,
+        2,
+        PlayerFactory::new(Vec2::new(36.0, 16.0), combat(100)),
+    )
+    .unwrap();
+    let player = entered(&mut space, "fighter");
+    let monster = spawn_near(&mut space, Vec2::new(23.0, 16.0), Some(15.0), 60);
+    let home = space.monster(monster).unwrap().position();
+    for _ in 0..10 {
+        space.step();
+        let monster = space.monster(monster).unwrap();
+        assert_eq!(monster.position(), home);
+        assert_eq!(monster.melee_target(), None);
+        assert_eq!(space.player(player).unwrap().health(), 100);
+    }
+}
+
+#[test]
+fn a_game_masters_monster_follows_its_rule() {
+    let mut space = space(2);
+    let player = entered(&mut space, "fighter");
+    let at = SPAWN + Vec2::X;
+    let mut kind = test_monster();
+    kind.combat.health = 1;
+    assert_eq!(
+        space.spawn_monster(kind, Vec2::new(45.0, 13.0)),
+        Err(SpawnMonsterDenial::NoWalkablePoint)
+    );
+    let id = space.spawn_monster(kind, at).unwrap();
+    let monster = space.monster(id).unwrap();
+    assert_eq!(horizontal(monster.position()), at);
+    assert_eq!(monster.home().center, at);
+    assert!(monster.within_leash(at + Vec2::X * 30.0));
+    assert!(!monster.within_leash(at - Vec2::X * 30.1));
+    space.attack(player, ActorId::new(id.number())).unwrap();
+    for _ in 0..320 {
+        space.step();
+    }
+    assert!(
+        space.monsters.is_empty(),
+        "a console monster has only one life"
+    );
+}
+
+#[test]
+fn combat_is_deterministic() {
+    let run = |seed| {
+        let mut space = space(2);
+        let fighter = entered(&mut space, "fighter");
+        let mut kind = test_monster();
+        kind.center = SPAWN + Vec2::X * 5.0;
+        kind.radius = 0.1;
+        space.populate_monsters([(kind, 1)], seed).unwrap();
+        space.attack(fighter, ActorId::new(2)).unwrap();
+        let mut history = Vec::new();
+        for time in 0..180 {
+            space.step();
+            if let Some(&drop) = space.drops.keys().next() {
+                space.pick_up(fighter, drop).unwrap();
+            }
+            if time == 155 {
+                space.walk_to(fighter, SPAWN + Vec2::Y).unwrap();
+            }
+            history.extend(space.take_events());
+        }
+        let player = space.player(fighter).unwrap();
+        (
+            history,
+            player.position().to_array().map(f32::to_bits),
+            player.money(),
+        )
+    };
+    let recorded = run(7);
+    assert_eq!(run(7), recorded);
+    assert_ne!(run(8), recorded);
+    let credits: u64 = recorded
+        .0
+        .iter()
+        .filter_map(|event| match event {
+            DomainEvent::CoinsPickedUp { coins, .. } => Some(*coins),
+            _ => None,
+        })
+        .sum();
+    assert!((1..=5).contains(&credits));
+    assert_eq!(credits, recorded.2);
+}
+
+#[test]
+fn actions_resolve_in_their_order() {
+    let mut space = space(2);
+    let first = entered(&mut space, "first");
+    let enemy = spawn_near(&mut space, SPAWN + Vec2::X, Some(5.0), 60);
+    let last = entered(&mut space, "last");
+    let target = ActorId::new(enemy.number());
+    space.attack(last, target).unwrap();
+    space.attack(first, target).unwrap();
+    space.step();
+    let attackers: Vec<_> = space
+        .take_events()
+        .iter()
+        .filter_map(|event| match event {
+            DomainEvent::Strike { attacker, .. } => Some(attacker.number()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attackers, [first.number(), enemy.number(), last.number()]);
+}
+
+#[test]
+fn switching_targets_and_walking_preserve_the_next_strike_tick() {
+    let mut space = space(2);
+    let fighter = entered(&mut space, "fighter");
+    let first = ActorId::new(spawn_near(&mut space, SPAWN + Vec2::X, None, 60).number());
+    let second = ActorId::new(spawn_near(&mut space, SPAWN + Vec2::Y, None, 60).number());
+    let strikes = |space: &mut Space<Heightmap>| {
+        space
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                DomainEvent::Strike {
+                    attacker,
+                    defender,
+                    tick,
+                    ..
+                } if attacker.number() == fighter.number() => Some((defender, tick.number())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    space.attack(fighter, first).unwrap();
+    space.step();
+    assert_eq!(strikes(&mut space), [(first, 1)]);
+    space.attack(fighter, second).unwrap();
+    space.step();
+    assert!(strikes(&mut space).is_empty());
+    space.walk_to(fighter, SPAWN + Vec2::X).unwrap();
+    space.step();
+    assert_eq!(space.player(fighter).unwrap().melee_target(), None);
+    for _ in 4..=20 {
+        space.attack(fighter, second).unwrap();
+        space.step();
+    }
+    assert!(strikes(&mut space).is_empty());
+    space.step();
+    assert_eq!(strikes(&mut space), [(second, 21)]);
+}

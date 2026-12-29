@@ -47,6 +47,12 @@ pub enum TeleportDenial {
     Dead,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealDenial {
+    UnknownPlayer,
+    Dead,
+}
+
 impl Player {
     pub fn id(&self) -> PlayerId {
         self.id
@@ -94,6 +100,14 @@ impl Player {
             self.respawn_at = Some(Tick::new(tick.number() + RESPAWN_TICKS));
         }
         applied
+    }
+
+    pub(crate) fn heal(&mut self) -> Result<u32, HealDenial> {
+        if self.health() == 0 {
+            return Err(HealDenial::Dead);
+        }
+        self.combat.restore();
+        Ok(self.health())
     }
 
     pub(crate) fn respawn_if_due(
@@ -147,7 +161,13 @@ impl Player {
         let Some((_, chase)) = self.attack.as_mut() else {
             return false;
         };
-        let goal = match chase.approach(tick, from, at, self.combat.reach(defender_radius)) {
+        let goal = match chase.approach(
+            tick,
+            from,
+            at,
+            self.combat.reach(defender_radius),
+            self.movement.is_walking(),
+        ) {
             ChaseWalk::Hold => return false,
             ChaseWalk::Stop => from,
             ChaseWalk::MoveTo(goal) => goal,
@@ -163,7 +183,7 @@ impl Player {
         let Some((_, chase)) = self.pickup.as_mut() else {
             return false;
         };
-        let goal = match chase.approach(tick, from, at, range) {
+        let goal = match chase.approach(tick, from, at, range, self.movement.is_walking()) {
             ChaseWalk::Hold => return false,
             ChaseWalk::Stop => from,
             ChaseWalk::MoveTo(goal) => goal,

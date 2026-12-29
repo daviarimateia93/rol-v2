@@ -13,6 +13,10 @@ use std::fmt;
 pub enum ConsoleCommand {
     /// `teleport <name> <x> <z>`: the player stands at once on the walkable ground there.
     Teleport { name: String, x: f32, z: f32 },
+    /// `spawn <kind> <x> <z>`: one monster of the table's numeric kind.
+    Spawn { kind: u16, x: f32, z: f32 },
+    /// `heal <name>`: restore a living player's health.
+    Heal { name: String },
     /// `kick <name>`: the player is told `Disconnected` (kicked) and leaves.
     Kick { name: String },
     /// `list`: who is online, with their positions.
@@ -28,6 +32,8 @@ impl fmt::Display for ConsoleCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Teleport { name, x, z } => write!(f, "teleport {name} {x} {z}"),
+            Self::Spawn { kind, x, z } => write!(f, "spawn {kind} {x} {z}"),
+            Self::Heal { name } => write!(f, "heal {name}"),
             Self::Kick { name } => write!(f, "kick {name}"),
             Self::List => write!(f, "list"),
             Self::Metrics => write!(f, "metrics"),
@@ -37,7 +43,7 @@ impl fmt::Display for ConsoleCommand {
 }
 
 /// What the console says about its commands.
-pub const CONSOLE_HELP: &str = "console commands: teleport <name> <x> <z> | kick <name> | list | \
+pub const CONSOLE_HELP: &str = "console commands: teleport <name> <x> <z> | spawn <kind> <x> <z> | heal <name> | kick <name> | list | \
                                 metrics | help";
 
 /// Reads a typed line: a command, or why it is not one. An empty line is `None`.
@@ -50,6 +56,16 @@ pub fn parse(line: &str) -> Option<Result<ConsoleCommand, String>> {
             .filter(|value| value.is_finite())
             .ok_or_else(|| format!("{word:?} is not a number of meters"))
     };
+    let spawn = |kind: &str, x: &str, z: &str| {
+        let kind = kind
+            .parse::<u16>()
+            .map_err(|_| format!("{kind:?} is not a numeric monster kind"))?;
+        Ok(ConsoleCommand::Spawn {
+            kind,
+            x: number(x)?,
+            z: number(z)?,
+        })
+    };
     Some(match (verb, arguments) {
         ("teleport", [name, x, z]) => number(x).and_then(|x| {
             number(z).map(|z| ConsoleCommand::Teleport {
@@ -57,6 +73,10 @@ pub fn parse(line: &str) -> Option<Result<ConsoleCommand, String>> {
                 x,
                 z,
             })
+        }),
+        ("spawn", [kind, x, z]) => spawn(kind, x, z),
+        ("heal", [name]) => Ok(ConsoleCommand::Heal {
+            name: (*name).to_owned(),
         }),
         ("kick", [name]) => Ok(ConsoleCommand::Kick {
             name: (*name).to_owned(),

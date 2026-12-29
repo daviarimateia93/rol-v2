@@ -2694,8 +2694,9 @@ fn acceptance_stress_scene_reports_its_numbers() {
     cooked_test_region();
     crate::app::props::tests::cooked_props();
     let views = stress_views(&cooked_root()).expect("the views are found");
-    // changed by design (milestone 11, D8 (a)): a fifth view, under a tree's crown
-    assert_eq!(views.len(), 5);
+    // Milestone 15 keeps the five world views and adds a combat view with the HUD.
+    assert_eq!(views.len(), 6);
+    assert_eq!(views[5].name, "combat with HUD");
     let report = measure(&views, STRESS_WIDTH, STRESS_HEIGHT, 5, 10, "test")
         .expect("the acceptance tests need a GPU");
     let timestamps = crate::render::GpuContext::headless()
@@ -2715,13 +2716,23 @@ fn acceptance_stress_scene_reports_its_numbers() {
             "{name}: {:?}",
             numbers.cpu
         );
-        assert_eq!(numbers.gpu.is_some(), timestamps, "{name}: gpu time");
+        // An adapter may support timestamps and still return invalid pairs for a pass.
         assert_eq!(
             numbers.gpu_shadows.is_some(),
             timestamps,
             "{name}: shadow time"
         );
-        assert_eq!(numbers.gpu_without_shadows.is_some(), timestamps, "{name}");
+        for timing in [numbers.gpu, numbers.gpu_without_shadows]
+            .into_iter()
+            .flatten()
+        {
+            assert!(timestamps, "{name}: timestamps were unavailable");
+            assert!((1..=10).contains(&timing.samples), "{name}: {timing:?}");
+            assert!(
+                timing.median <= timing.p95 && timing.p95 <= timing.longest,
+                "{name}: {timing:?}"
+            );
+        }
         assert!(numbers.cpu_without_shadows.median > std::time::Duration::ZERO);
         assert!(
             numbers.counts.shadow_casters().triangles > 0
@@ -2758,6 +2769,7 @@ fn acceptance_stress_scene_reports_its_numbers() {
         "resolution: 1920 x 1080",
         "## Frame times (ms)",
         "## Draws / triangles",
+        "Valid GPU timestamp samples (of 10 frames per series)",
         "## Shadow casters",
         "Without shadows",
         "## GPU memory (MiB)",
@@ -2766,7 +2778,7 @@ fn acceptance_stress_scene_reports_its_numbers() {
         assert!(text.contains(heading), "missing {heading:?} in\n{text}");
     }
     for numbers in &report.views {
-        assert_eq!(text.matches(numbers.view.name).count(), 6, "{text}");
+        assert_eq!(text.matches(numbers.view.name).count(), 7, "{text}");
     }
 }
 

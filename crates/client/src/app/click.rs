@@ -35,6 +35,33 @@ pub enum ClickTarget {
     Entity(u64),
 }
 
+pub(super) fn pick_target(
+    on_hud: bool,
+    probe: impl FnOnce() -> (Option<Vec3>, Option<u64>),
+) -> Option<ClickTarget> {
+    if on_hud {
+        return None;
+    }
+    let (ground, entity) = probe();
+    entity
+        .map(ClickTarget::Entity)
+        .or_else(|| ground.map(ClickTarget::Ground))
+}
+
+#[test]
+fn picking_prefers_the_interface_then_actors_then_the_ground() {
+    let ground = Some(Vec3::X);
+    assert_eq!(pick_target(true, || panic!("HUD consumes the click")), None);
+    assert_eq!(
+        pick_target(false, || (ground, Some(7))),
+        Some(ClickTarget::Entity(7))
+    );
+    assert_eq!(
+        pick_target(false, || (ground, None)),
+        Some(ClickTarget::Ground(Vec3::X))
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Press<T> {
     /// Where the button went down, in physical pixels.

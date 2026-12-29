@@ -388,7 +388,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | prop kind | `PropKind` | what a prop is an instance of: its cooked mesh and materials, named in the region's prop table (milestone 9) |
 | ring | `Ring` | the cells within a distance of a center, loaded and kept as a unit of streaming |
 | horizon map | `HorizonMap` | the whole region's heights and splat at a low resolution, always loaded, drawn where the full-resolution cells are not |
-| area of interest | `AreaOfInterest` (AoI) | the players a client is told about: those within a radius of its own (~150 m), kept until beyond the radius plus a hysteresis; found through the domain's spatial index, a finer grid than the cells (milestone 14, D2) |
+| area of interest | `AreaOfInterest` (AoI) | the actors and drops a client is told about: those within a radius of its own (~150 m), kept until beyond the radius plus a hysteresis; found through the domain's spatial index, a finer grid than the cells (milestone 14, D2) |
 | walk | `Walk` | what the server tells of a character's movement instead of its position every tick: from a tick, from where it stands to its move goal at its speed; every client follows it with `rol-sim`'s arithmetic (milestone 14) |
 | prediction | `Prediction` | the client's own character stepped by the walking rule at once on a click, ahead of the server by its lead, before the server's word arrives |
 | reconciliation | `reconcile` | taking the server's word about a past tick and replaying the commands not yet acknowledged from it; a difference beyond a tolerance is a correction |
@@ -397,7 +397,17 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | network conditioner | `Conditioner` | a model of a connection's latency, jitter and loss put around a link, for the tests and the owner's window |
 | player | `Player` | the aggregate of a player's character |
 | monster | `Monster` | the aggregate of an enemy controlled by the server |
-| actor | `Actor` | what players and monsters have in common (the reference's `Animate`) |
+| actor | `ActorId` | the shared identity space of players and monsters (the reference's `Animate`) |
+| health | `health` | how much damage an actor can take before dying |
+| target | `selected` | the actor or drop locally selected for inspection or an action |
+| auto-attack | `attack` | a server-managed melee action repeated at its strike interval |
+| chase | `Chase` | the approach towards melee range |
+| temperament | `Temperament` | what makes a monster notice a target |
+| leash | `leash` | the distance from home beyond which a monster gives up the chase |
+| evade | `returning` | the immune state while returning home |
+| respawn | `respawn_if_due` | returning to play after the death timer, at full health |
+| drop | `GroundDrop` | loot visible on the ground until collected or expired |
+| pathfinding grid | `Grid` | the local view of terrain squares that monster routes can cross |
 | denial | `Denial` | a named reason why the domain refused an operation |
 | domain event | `DomainEvent` | something that happened in the domain, later translated into a network message |
 | caster | `caster` | whoever performs a skill |
@@ -415,11 +425,12 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | space transfer | `SpaceTransfer` | moving a player from one space to another, with a single-use token |
 | game master | `GameMaster` | a game operator with audited administrative commands |
 | bot | `rol-bot` | a client without a window driven by code, for the end-to-end tests and load tests |
-| data hash | `data_hash` | what the handshake compares besides the protocol version: the cooked region's `source` stamp (later the data tables' hash too), so both sides walk on the same ground |
+| data hash | `data_hash` | what the handshake compares besides the protocol version: the cooked region's `source` stamp, so both sides walk on the same ground |
+| tables hash | `tables_hash` | a digest of the versioned shared combat tables, checked separately during the handshake |
 | preamble | `Preamble` | the fixed bytes each side sends before any message (magic bytes and the protocol version), readable by every version |
 | message | `ClientMessage`, `ServerMessage` | what travels on a connection, behind a length prefix; never called a "frame", which is the render frame |
 | connection | `Connection` | the server's link with one client (never a session: the client's `Session` is one run of its frame loop) |
-| text key | `TextKey` | the identifier of a visible text, translated per language |
+| text key | `TextKey` | the identifier of a visible text, written as a Fluent message id and translated per language |
 
 ## 15. Changing a rule
 

@@ -25,7 +25,7 @@ use crate::area::Area;
 use crate::id::{ActorId, DropId, MonsterId, PlayerId};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
-use crate::player::{Player, PlayerFactory, TeleportDenial};
+use crate::player::{HealDenial, Player, PlayerFactory, TeleportDenial};
 use crate::spatial::SpatialIndex;
 
 mod drop;
@@ -281,17 +281,54 @@ impl<G: Ground> Space<G> {
         self.next_id += monsters.len() as u64;
         self.seed = seed;
         for monster in monsters {
-            let id = monster.id();
-            self.monster_positions
-                .place(id, horizontal(monster.position()));
-            self.events.push(DomainEvent::MonsterSpawned {
-                monster: id,
-                kind: monster.kind(),
-                position: monster.position(),
-            });
-            self.monsters.insert(id, monster);
+            self.register_monster(monster);
         }
         Ok(())
+    }
+
+    /// A game master's monster starts at the requested point and has one life.
+    pub fn spawn_monster(
+        &mut self,
+        mut kind: MonsterFactory,
+        at: Vec2,
+    ) -> Result<MonsterId, SpawnMonsterDenial> {
+        kind.center = at;
+        kind.respawn_ticks = None;
+        let id = MonsterId::new(self.next_id);
+        let monster = kind.create_at(id, &self.ground, self.region, at, self.seed, self.tick)?;
+        self.next_id += 1;
+        self.register_monster(monster);
+        Ok(id)
+    }
+
+    fn register_monster(&mut self, monster: Monster) {
+        let id = monster.id();
+        self.monster_positions
+            .place(id, horizontal(monster.position()));
+        self.events.push(DomainEvent::MonsterSpawned {
+            monster: id,
+            kind: monster.kind(),
+            position: monster.position(),
+        });
+        self.monsters.insert(id, monster);
+    }
+
+    /// Restore a living player's health using the console's game master authority.
+    pub fn heal_player(&mut self, player: PlayerId) -> Result<u32, HealDenial> {
+        let player = self
+            .players
+            .get_mut(&player)
+            .ok_or(HealDenial::UnknownPlayer)?;
+        let before = player.health();
+        let health = player.heal()?;
+        if health != before {
+            self.events.push(DomainEvent::HealthRestored {
+                actor: ActorId::new(player.id().number()),
+                health,
+                tick: self.tick.next(),
+            });
+        }
+        Ok(health)
     }
 
     pub fn monster(&self, id: MonsterId) -> Option<&Monster> {
@@ -474,6 +511,7 @@ impl<G: Ground> Space<G> {
             });
             let live = |id| self.players.get(&id).filter(|player| player.health() > 0);
             monster.notice(
+                tick,
                 |id| live(id).map(|player| horizontal(player.position())),
                 nearby.into_iter().map(|(id, _)| id),
             );

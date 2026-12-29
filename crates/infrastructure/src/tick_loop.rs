@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{Vec2, Vec3};
 use log::{debug, info, warn};
@@ -27,7 +27,8 @@ use rol_protocol::{
     RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
 use rol_server::{
-    AttackDenial, DomainEvent, DropId, EnterDenial, PickupDenial, PlayerId, Space, WalkToDenial,
+    AttackDenial, DomainEvent, DropId, EnterDenial, MonsterFactory, PickupDenial, PlayerId, Space,
+    WalkToDenial,
 };
 use rol_sim::Walk;
 use rol_world::LoadedCells;
@@ -87,6 +88,7 @@ enum Audience {
 /// The loop's state: the space and who is connected to it.
 pub struct TickLoop<C> {
     space: Space<LoadedCells>,
+    monster_kinds: BTreeMap<u16, MonsterFactory>,
     connections: BTreeMap<ConnectionId, Registered>,
     by_player: BTreeMap<PlayerId, ConnectionId>,
     inbox: mpsc::Receiver<Inbound>,
@@ -179,6 +181,7 @@ impl<C: Clock> TickLoop<C> {
     ) -> Self {
         Self {
             space,
+            monster_kinds: BTreeMap::new(),
             connections: BTreeMap::new(),
             by_player: BTreeMap::new(),
             inbox,
@@ -195,6 +198,11 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
+    pub fn with_monster_kinds(mut self, kinds: BTreeMap<u16, MonsterFactory>) -> Self {
+        self.monster_kinds = kinds;
+        self
+    }
+
     /// Runs ticks as the scheduler says until `stop` is set.
     pub fn run(mut self, stop: &AtomicBool) {
         let mut scheduler = Scheduler::new(self.clock.now());
@@ -209,10 +217,10 @@ impl<C: Clock> TickLoop<C> {
                 self.metrics.record_dropped(plan.dropped);
             }
             for _ in 0..plan.run {
-                let start = self.clock.now();
-                self.tick_started = start;
+                self.tick_started = self.clock.now();
+                let start = Instant::now();
                 self.tick();
-                let took = self.clock.now().saturating_sub(start);
+                let took = start.elapsed();
                 if self.metrics.record_tick(took) {
                     warn!(
                         tick = self.space.tick().number();
@@ -288,6 +296,27 @@ impl<C: Clock> TickLoop<C> {
                 match self.space.teleport(player, Vec2::new(*x, *z)) {
                     Ok(()) => answer(format!("teleported {name} to ({x}, {z})")),
                     Err(denial) => answer(format!("teleport {name} refused: {denial:?}")),
+                }
+            }
+            ConsoleCommand::Spawn { kind, x, z } => {
+                let Some(&factory) = self.monster_kinds.get(kind) else {
+                    return answer(format!("spawn {kind}: no such monster kind"));
+                };
+                match self.space.spawn_monster(factory, Vec2::new(*x, *z)) {
+                    Ok(id) => answer(format!(
+                        "spawned monster {} of kind {kind} at ({x}, {z})",
+                        id.number()
+                    )),
+                    Err(denial) => answer(format!("spawn {kind} refused: {denial:?}")),
+                }
+            }
+            ConsoleCommand::Heal { name } => {
+                let Some(player) = self.space.player_named(name).map(|found| found.id()) else {
+                    return answer(format!("heal {name}: no such player online"));
+                };
+                match self.space.heal_player(player) {
+                    Ok(health) => answer(format!("healed {name} to {health} health")),
+                    Err(denial) => answer(format!("heal {name} refused: {denial:?}")),
                 }
             }
             ConsoleCommand::Kick { name } => {

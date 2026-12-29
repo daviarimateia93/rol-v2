@@ -25,7 +25,7 @@ pub use combat::CombatProfile;
 pub use id::{ActorId, DropId, MonsterId, PlayerId};
 pub use monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};
-pub use player::{Player, PlayerFactory, SPAWN_POINT, TeleportDenial};
+pub use player::{HealDenial, Player, PlayerFactory, SPAWN_POINT, TeleportDenial};
 pub use space::{
     AttackDenial, DomainEvent, EnterDenial, GroundDrop, LeaveDenial, PickupDenial, Space,
     SpaceError, WalkToDenial,

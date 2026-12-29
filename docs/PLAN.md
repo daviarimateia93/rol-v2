@@ -1,7 +1,10 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-29 (milestone 14 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 14 done** (the click answers at once and the network gets its shape: `rol-protocol`
+Last updated: 2026-12-29 (milestone 15 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 15 done** (the first fight: click to select, click again to attack or
+pick up, server-timed strikes, monster temperaments and bounded A* pathfinding, health, respawn and
+reserved coin drops. Versioned RON tables, protocol 4, an English and Brazilian Portuguese HUD,
+and game master commands for spawning and healing), on top of **milestone 14** (the click answers at once and the network gets its shape: `rol-protocol`
 version 3 tells **walks** instead of every position every tick (from tick T, from here to there at this speed),
 every client following them with `rol-sim`'s arithmetic, bit for bit on one platform; the client keeps an estimate
 of the server's **clock** from pings, **predicts** its own character ahead of the server by its lead and
@@ -84,7 +87,7 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 15** (combat against a monster; its spec is being drafted).
+Next: **milestone 16** (character skinning, animation and equipment sockets).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -189,7 +192,7 @@ a loading screen, connected to the world through portals.
 | **Replication of this milestone**: the whole state every tick (each player's id and `f32` position, 20 times a second; measured 5.4 KB/s to each client with 20 players), mirrors drawn **2 ticks (100 ms) behind** the newest state, the playback clock driven by the client's fixed step and snapped back when it leaves a window of 1 tick; state of an unannounced id ignored (D7 (a), (i), (1)) | the simplest to read and test on a local network; milestone 14 rewrites it (area of interest, quantization, deltas, snapshots or walk events) |
 | **Players without accounts**: the handshake compares the protocol version (preamble) and the **data hash**, the cooked manifest's `source` stamp; names of 1 to 24 ASCII letters, digits, `_` and `-`, unique regardless of case; every player enters at one spawn point, (9, 13); limits as options with defaults: capacity 500, messages of at most 1 KiB, 30 a second with bursts of 30 (a token bucket), 5 s for the handshake, 30 s idle (the client sends `KeepAlive`) (D8 (a), (i), (α)) | the stamp is exactly what both sides must agree on; stricter names close the log-forging hole of format characters until accounts (milestone 22); ROSE's single spawn; every intent and every message validated (CONVENTIONS 10) |
 | **Back-pressure and exposure**: each connection's outgoing queue bounded (64 KiB by default) and a client that does not drain it disconnected; a cap on open connections that counts handshakes (capacity + 32); the server listens on **127.0.0.1** by default (D18) | the whole state every tick would grow a stalled client's queue without end; half-open connections cannot exhaust the server before the space is full; a game master by name without a password must not be reachable from the network |
-| **Game master commands**: the server's **console** (standard input: `teleport <name> <x> <z>`, `kick <name>`, `list`, `metrics`, `help`), and in the game a `GameMaster` message (teleport oneself to the ground under the cursor, the `T` key), accepted only from names the server lists (`--game-master`, none by default; another name is disconnected); every command logged naming who, what and the target; a teleport is the reliable event `PlayerTeleported { id, position, tick }`, so a mirror never flies across the jump (D9 (iii), D17 (a)) | the console needs no text input in the client (milestone 15); `T` is the tool the owner uses most (within the loaded cells, about 500 m); roles and the audit log come with accounts (milestone 22); spawn and heal with monsters (milestone 15) |
+| **Game master commands**: the server's **console** (standard input: `teleport <name> <x> <z>`, `kick <name>`, `list`, `metrics`, `help`, `spawn <kind> <x> <z>` and `heal <name>`), and in the game a `GameMaster` message (teleport oneself to the ground under the cursor, the `T` key), accepted only from names the server lists (`--game-master`, none by default; another name is disconnected); every command logged naming who, what and the target; a teleport is the reliable event `PlayerTeleported { id, position, tick }`, so a mirror never flies across the jump (D9 (iii), D17 (a)) | the console needs no text input in the client (milestone 15); `T` is the tool the owner uses most (within the loaded cells, about 500 m); roles and the audit log come with accounts (milestone 22) |
 | **Logs, metrics and configuration**: `log` and `env_logger` with their `kv` features (no new crate; `conn=` and `player=` fields), metrics computed in the server and logged as **one line per 10 s window** (the tick's average and worst, overruns, dropped ticks, players, connections, bytes in and out per second), a tick over 50 ms a warning at most once per window; the configuration as command-line options (D10 (a), (i), (α)) | the server's log points are few; `tracing` pays with several services and tracing across them (milestones 21 and 25), where the move is mechanical; metrics need somewhere to go before an exporter (milestone 25); a file comes with the database or deployment |
 | **The domain's layers** (D11 (c)): CONVENTIONS 5.1 describes them by role (ids and value types < rule contexts < aggregates < the `Space`), and `cargo xtask arch` holds the modules that exist (`id`, `name` < `player` < `space`), reading `lib.rs` as the crate root | the direction written where agents read it, without placing future contexts (`skill`, `item`) before their milestones; no cycles: the `Space` orchestrates |
 | **`rol-bot`**, a crate of its own (a library and a program), on `rol-protocol`, `rol-world` and `rol-cooked` (the manifest's data hash) and `tokio`, never on the server's crates or the renderer (an architecture rule); its goals from its own seeded generator (D12 (a)) | the compiler keeps the bot honest, a client like any other; one process holds hundreds |
@@ -708,34 +711,38 @@ and gets networking in phase 3.
       with 20 players. The domain has no `Command` type yet: the infrastructure's inbox queues what clients ask and
       the tick loop calls the `Space`'s operations in arrival order (milestone 13's review); with ticks on `WalkTo`
       and replays, a domain command (the glossary's, what a replay runs again) may take the inbox's place
-- [ ] 15. **Combat against a monster**: click to target, auto-attack, health, death, a simple drop, basic AI with
-      pathfinding (A* on a grid over the heightmap); a HUD with texts as localization keys, damage numbers and a
-      selection circle (decal).
-      *Note from milestone 5*: line of sight can use `rol-world`'s raycast (a segment: `[t_min, t_max]`)
-      *Notes from milestone 6*: the A* grid marks blocked squares with `rol-sim`'s slope rule (`is_walkable` on the
-      triangle's gradient), so monsters and players agree; a square is blocked if either of its triangles is
-      steep, more conservative than the player, which is acceptable. Monsters walk with the same function at
-      their own speed (`Movement` carries it). The game interface must take a click before it becomes a walk.
-      Whether players get pathfinding: an open question (section 5).
-      *Note from milestone 9*: props are not obstacles yet; the A* grid may mark the squares under props (trees,
-      rocks) as blocked, and the walking rule may need them too, both read from the cells' `PROP` section; props
-      then need a stable identity (an index per cell; expert review)
-      *Notes from milestone 13*: the game master commands spawn and heal come with monsters and health; text input
-      in the game interface could replace the `T` key and the console's typing; the offline mode cannot run the real
-      `Space` (the client may not depend on `rol-server`), so from combat on it diverges from the game: the captures
-      move to the scripted link (`net::ScriptedLink`, as `acceptance_remote_player_is_drawn_where_the_server_puts_it`)
-      and `OfflineCharacter` goes once it stops being cheap; a rule context (the damage calculation) takes the second
-      layer of the domain (CONVENTIONS 5.1)
-      *Notes from milestone 14*: monsters walk with the walks' messages (a walk retold when a chase re-paths, the
-      rate bounded by the server; closing to range becomes a walk to a point); the spatial index answers who a
-      monster notices and whom an area skill reaches; **lag compensation** (judging a hit against where the attacker
-      saw the target; the client's clock gives the ticks) and targeting a remote mirror drawn in the past; D6 (TCP)
-      reopens if combat's events show head-of-line blocking beyond milestone 14's measure; the area of interest came
-      before combat as asked (monsters without one would flood every client)
+- [x] 15. **Combat against a monster** ([spec](milestones/15-combat-against-monster.md)).
+      Click to select a monster, player or coin drop. Click the same monster again to approach and auto-attack,
+      or the same drop to approach and pick it up. The server owns range, strike intervals, damage, death and
+      respawn. Two monster kinds, one retaliating and one aggressive, wander, chase and return home at their leash.
+      Coins go to the highest damage contributor within pickup range and expire after 60 s. The console supports
+      `spawn <kind> <x> <z>` and `heal <name>`.
+      *Pathfinding (D7, D19)*: monster chases use the 1 m terrain squares and check both triangles' slopes.
+      The search uses eight neighbors, an octile estimate, a box around the endpoints with 24 m of margin,
+      and at most 4096 expansions. A straight leg checks every square it touches, including shared edges
+      and vertices. The server sends each leg as a walk. Ordinary clicks still walk straight and props
+      remain outside the collision rules. A synthetic cliff test exercises the actual server chase.
+      *Presentation and networking (D6, D8–D12, D18, D20)*: RON 0.12.3 tables under `assets/tables`, and
+      English and Brazilian Portuguese Fluent-subset messages under `assets/text`. Protocol 4 compares a
+      separate tables hash and sends actors and drops through the area of interest. Fight events carry ticks
+      and follow their subject's drawn time. The own character follows the server's delayed walk during an
+      approach. There is no lag compensation in melee. The HUD uses the current glyph renderer and draws the
+      selection ring in the terrain shader. Click and drag retain their existing meanings.
+      *Measurements*: 100 bots in view with 100 monsters over 20 s stayed below **4.3 KB/s per client**,
+      beside milestone 14's 4.4 KB/s with frequent walk clicks. At 150 ms RTT, 20 ms jitter and 2% loss the
+      conditioned test measured 0 of 18 combat events late and about 384 ms to the drawn approach. The direct
+      and conditioned tests produced the same strikes, death and pickup with matching command ticks. The
+      one-fight server fixture averaged about 0.01 ms per tick (milestone 14: 0.04 ms with ten predicting bots).
+      On Apple M4, the release stress run kept the five original views and added one scripted combat view
+      with the HUD. Combat CPU medians stayed below 1 ms. Metal produced reversed or invalid frame timestamps
+      on most frames, so the report counts valid samples and its frame GPU percentiles are exploratory.
+      This run uses a different adapter from the M1 Pro baseline.
 
 ### Phase 4: looking like a game
 
 - [ ] 16. **Character** with GPU skinning, animation with events, equipment in sockets.
+      *Note from milestone 15*: give monsters skinned meshes and attack animations. Show damage at the
+      clip's hit event and face the melee target. Approach slots can keep attackers apart (milestone 16 or 23).
       *Note from milestone 13*: facing (`yaw`) returns to the protocol with the skinned character (the state carries
       positions only); remote characters' names over their heads come with the game interface
       *Note from milestone 14*: with walks, a remote character's facing follows its walk's direction for free; `yaw`
@@ -760,6 +767,8 @@ and gets networking in phase 3.
       animations it skips today; vertex colors (`COLOR_0`) may be a likelier need of a stylized look than normal maps
       (a new vertex layout value in the cooked mesh); the client's ECS question is revisited here
 - [ ] 17. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals.
+      *Note from milestone 15*: reuse the selection circle technique for ground AoE, add hit effects, and
+      consider projected decals with a depth prepass.
       *Note from milestone 14*: effects as compact reliable events (PLAN 3), counted against the ~10 KB/s budget
       (the payload per client, which the server's metrics line reports)
       *Note from milestone 8*: a physically based sky and aerial perspective (milestone 8, D9 (c), D10 (c)) need HDR
@@ -771,6 +780,9 @@ and gets networking in phase 3.
       look settles after this milestone
 - [ ] 18. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
       instanced items (unique id), equipping changes the visuals.
+      *Note from milestone 15*: drops gain item instances, and the approach state gains casting and cooldowns.
+      Revisit a window toolkit and a TrueType font when the inventory and skill book need them. Evaluate
+      predicting an approach and lag compensation for skills and ranged combat when those rules exist.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking the slope
       along the tick's segment (the raycast's DDA, stopping exactly at the border) instead of only at its end
       point, which lets a move cut across a steep triangle's corner
@@ -780,6 +792,9 @@ and gets networking in phase 3.
 
 - [ ] 20. **Editor and procedural generation** (`egui`): terrain and biomes generated by rules, automatic scattering
       of vegetation and rocks; sculpt, paint and touch up; place spawns; export cells.
+      *Note from milestone 15*: author spawn areas and obstacles with stable identities. Consider a per-cell
+      walkability bitset if repeated terrain queries become costly. Revisit routes for ordinary player clicks
+      when authored content can exercise them.
       *Note from milestone 5*: the test generator (`app::generated_terrain`: fBm hills and splat rules on slope
       and height) is the seed of the rule-based generation; gradient (Perlin) noise gives less blocky hills at the
       same cost; a layer index map (milestone 5, D6 (b)) if four layers per cell are not enough.
@@ -817,6 +832,8 @@ and gets networking in phase 3.
       around players through `rol_world::Ground`)
 - [ ] 22. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
       transactions and the audit log
+      *Note from milestone 15*: persist health and balances, with a pickup credit in the economy's transaction
+      and audit trail.
       *Notes from milestone 13*: encryption (D1: TLS over TCP with a pure-Rust provider first; `rustls-graviola`
       passes the three-platform lint but needs x86_64 CPUs from about 2014, with `adx`, `bmi2`, `avx2`, so a
       RustCrypto provider is the alternative to weigh, not verified); game durations (buffs, cooldowns) count ticks
@@ -829,10 +846,15 @@ and gets networking in phase 3.
       ask for one (`renet` with `renet_netcode`'s connect tokens fit a login service); TCP stays until then
 - [ ] 23. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
       classes (jobs), refining and gems, elements, clan; the social service across spaces
+      *Note from milestone 15*: replace the provisional damage rule with attribute-based formulas and decide
+      party drop sharing, PvP, regeneration and what health each observer sees.
 - [ ] 24. **Second region** and the transition between regions.
       *Note from milestone 8*: a region's edge seen from afar is designed (a pass, PLAN 3), not only fogged
 - [ ] 25. **Operations**: deploying the services, a launcher that updates assets, monitoring, a load test with
       500 bots and a closed play session with real people.
+      *Note from milestone 15*: use monsters in the load test, measure AI with hundreds active, and consider
+      sleeping monsters outside every view and staggering AI by id. Revisit server-only tables and cooking
+      data packages.
       *Notes from milestone 13*: `rol-bot`'s program is the seed of the load tests (one process holds hundreds of
       bots); metrics exported (D10 (ii): the `metrics` crate with an exporter, today one log line per window); time
       dilation (D5 (c)) if sustained overload shows; the server's region streamed (D4 (b)) if regions grow; a
@@ -903,19 +925,13 @@ and gets networking in phase 3.
 |---|---|---|
 | GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
 | How materials are bound for GPU-driven rendering | when the stress scene shows the draws or the selection costing about a tenth of the frame on the owner's notebook (milestone 10, D12 (a); "Research and polish") | a bind group per material until then; texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
-| Mirrors in the present or in the past, and whether lag compensation is needed (milestone 14's expert review) | milestone 15 | the mirrors' delay is data: at 0 they stand at the server's estimated tick, and with exact walks that may spare most of lag compensation in a click-to-target game |
-| Holding the button to walk (milestone 14's expert review) | before milestone 15 (DESIGN) | not designed (DESIGN 4 says nothing); it would change how often a walk is told (D12) and the bandwidth |
 | The area of interest's cadence and the query's cost with 500 players (milestone 14's expert review) | milestone 25 | recomputed every tick today; every 4 or 5 ticks is enough with 20 m of hysteresis, teleports at once |
-| Pathfinding for players (milestone 6) | milestone 15 | players walk straight and stop at steep ground today; with the A* grid of monsters, clicking behind a cliff could walk around it |
-| Format of the data tables (items, skills, monsters, drops) | milestone 15 | versioned RON or CSV, validated by tests, with its hash in the handshake |
-| Localization format and first languages | milestone 15 | key → text files per language (for example Fluent); first languages to be decided (Portuguese and English are the natural candidates) |
 | Audio crate | milestone 19 | `kira` or `rodio`, to be discussed |
 | Authentication | milestone 22 | argon2 for passwords, session tokens with expiry |
 | Hosting and deployment of the servers | milestone 25 | to be discussed (server on Linux) |
 | Golden images (milestone 12, D6 (b)) | after milestones 16 and 17, when the look settles | on a synthetic scene (the test cubes, the leaf card, the character on the flat area), small captures compared with a tolerance, rewritten by an ignored test, run by `cargo xtask accept` on the owner's notebook |
 | Renderer tests in CI, without a GPU | when there are golden images | Lavapipe (software Vulkan) on Linux |
 | ECS for the client's scene (the server is decided: no ECS) | milestone 16 (milestone 9: props are plain arrays per loaded cell, D13 (a)) | only if it measurably helps; standalone `bevy_ecs` or `hecs` |
-| Game interface technology | before milestone 15 | `egui` for the game too at first (draggable windows are its strength), once `egui-wgpu` supports our wgpu; reassess later |
 | Server database | milestone 22 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
 | Repository license | now (the repository is public) | without a license the code is visible but all rights reserved; choose one (permissive such as MIT/Apache-2.0, or keep all rights reserved) |
 | Art style and source of assets | before milestone 16 | original content; Blender pipeline to glTF |

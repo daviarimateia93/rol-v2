@@ -7,6 +7,7 @@
 //! run there: it ticks on a plain thread of its own, deterministic and without locks, and talks
 //! to the tasks through channels (PLAN 3).
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -102,13 +103,10 @@ impl Server {
             PlayerFactory::new(SPAWN_POINT, combat(&tables.player().combat)),
         )
         .map_err(StartError::Space)?;
-        let spawns = tables.spawns().iter().flat_map(|area| {
-            area.groups.iter().map(|group| {
-                let kind = tables
-                    .monsters()
-                    .iter()
-                    .find(|kind| kind.id == group.kind)
-                    .expect("validated spawn groups reference an existing monster kind");
+        let kinds: BTreeMap<_, _> = tables
+            .monsters()
+            .iter()
+            .map(|kind| {
                 let factory = MonsterFactory {
                     kind: kind.id,
                     combat: combat(&kind.combat),
@@ -126,8 +124,18 @@ impl Server {
                         .find(|drop| drop.id == kind.drop_table)
                         .map(|drop| [drop.coins_min, drop.coins_max])
                         .expect("validated kinds reference an existing drop table"),
+                    center: glam::Vec2::ZERO,
+                    radius: kind.leash_distance,
+                };
+                (kind.id, factory)
+            })
+            .collect();
+        let spawns = tables.spawns().iter().flat_map(|area| {
+            area.groups.iter().map(|group| {
+                let factory = MonsterFactory {
                     center: glam::Vec2::from_array(area.center),
                     radius: area.radius,
+                    ..kinds[&group.kind]
                 };
                 (factory, group.count)
             })
@@ -175,7 +183,8 @@ impl Server {
             Arc::clone(&open),
             Arc::clone(&signal),
             config.area_of_interest,
-        );
+        )
+        .with_monster_kinds(kinds);
         let tick_thread = std::thread::Builder::new()
             .name("rol-tick".into())
             .spawn({

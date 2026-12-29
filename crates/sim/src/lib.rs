@@ -23,6 +23,7 @@ mod chase;
 mod clock;
 mod goal;
 mod movement;
+mod path;
 mod prediction;
 mod rules;
 mod simulation;
@@ -35,6 +36,7 @@ pub use goal::{GoalRefusal, MAX_GOAL_DISTANCE, check_goal};
 pub use movement::{
     Movement, PLAYER_SPEED, StandRefusal, WALKABLE_SLOPE, is_walkable, stride_toward,
 };
+pub use path::monster_path;
 pub use prediction::{Prediction, Reconciled, TOLERANCE};
 pub use rules::RULES_VERSION;
 pub use simulation::{Command, Order, Simulation};

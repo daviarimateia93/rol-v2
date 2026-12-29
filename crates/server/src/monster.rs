@@ -1,10 +1,12 @@
 //! The monster aggregate owns its position, wander timing and spawn area (milestone 15, D3).
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use glam::{Vec2, Vec3};
-use rol_sim::{Chase, ChaseWalk, Movement, TICKS_PER_SECOND, Tick, Walk, is_walkable};
+use rol_sim::{
+    Chase, ChaseWalk, Movement, TICKS_PER_SECOND, Tick, Walk, is_walkable, monster_path,
+};
 use rol_world::Ground;
 
 use crate::area::Area;
@@ -41,6 +43,7 @@ pub enum SpawnMonsterDenial {
     InvalidArea,
     InvalidSpeed,
     NoWalkablePoint,
+    OutsideRegion,
 }
 
 /// A monster's state. The space advances it at the server's tick.
@@ -59,6 +62,9 @@ pub struct Monster {
     melee: Option<(PlayerId, Chase)>,
     /// While evading, true once the return walk has been issued.
     returning: Option<bool>,
+    legs: VecDeque<Vec2>,
+    retry_chase_at: Tick,
+    retry_return_at: Tick,
 }
 
 impl MonsterFactory {
@@ -73,15 +79,33 @@ impl MonsterFactory {
         if !self.center.is_finite() || !self.radius.is_finite() || self.radius <= 0.0 {
             return Err(SpawnMonsterDenial::InvalidArea);
         }
+        let point = self
+            .walkable_point(ground, region, seed, id, tick, SPAWN_POSITION)
+            .ok_or(SpawnMonsterDenial::NoWalkablePoint)?;
+        self.create_at(id, ground, region, point, seed, tick)
+    }
+
+    pub(crate) fn create_at(
+        self,
+        id: MonsterId,
+        ground: &(impl Ground + ?Sized),
+        region: Area,
+        point: Vec2,
+        seed: u64,
+        tick: Tick,
+    ) -> Result<Monster, SpawnMonsterDenial> {
+        if !region.contains(point) {
+            return Err(SpawnMonsterDenial::OutsideRegion);
+        }
+        if !ground.gradient(point.x, point.y).is_some_and(is_walkable) {
+            return Err(SpawnMonsterDenial::NoWalkablePoint);
+        }
         if [self.walking_speed, self.chasing_speed]
             .into_iter()
             .any(|speed| !speed.is_finite() || speed <= 0.0)
         {
             return Err(SpawnMonsterDenial::InvalidSpeed);
         }
-        let point = self
-            .walkable_point(ground, region, seed, id, tick, SPAWN_POSITION)
-            .ok_or(SpawnMonsterDenial::NoWalkablePoint)?;
         let movement = Movement::standing(ground, point, self.walking_speed)
             .map_err(|_| SpawnMonsterDenial::NoWalkablePoint)?;
         Ok(Monster {
@@ -97,6 +121,9 @@ impl MonsterFactory {
             damage_by: BTreeMap::new(),
             melee: None,
             returning: None,
+            legs: VecDeque::new(),
+            retry_chase_at: Tick::ZERO,
+            retry_return_at: Tick::ZERO,
         })
     }
 
@@ -192,6 +219,7 @@ impl Monster {
 
     fn return_home(&mut self) {
         self.melee = None;
+        self.legs.clear();
         self.returning = Some(false);
     }
 
@@ -199,6 +227,7 @@ impl Monster {
     /// someone else. The space supplies positions; the monster decides whom to fight.
     pub(crate) fn notice(
         &mut self,
+        tick: Tick,
         player_position: impl Fn(PlayerId) -> Option<Vec2>,
         nearby: impl IntoIterator<Item = PlayerId>,
     ) {
@@ -207,7 +236,12 @@ impl Monster {
         }
         let at = self.position();
         if !self.within_leash(Vec2::new(at.x, at.z)) {
-            self.return_home();
+            if tick >= self.retry_return_at {
+                self.return_home();
+            }
+            return;
+        }
+        if tick < self.retry_chase_at {
             return;
         }
         let can_fight =
@@ -223,6 +257,7 @@ impl Monster {
             .map(|(&id, _)| id);
         let target = fallback.or_else(|| nearby.into_iter().find(|&id| can_fight(id)));
         if let Some(target) = target {
+            self.legs.clear();
             self.melee = Some((target, Chase::default()));
         } else if self.melee.is_some() {
             self.return_home();
@@ -266,7 +301,9 @@ impl Monster {
         }
         let dealt = self.combat.take_damage(damage);
         *self.damage_by.entry(attacker).or_default() += dealt;
-        self.melee.get_or_insert((attacker, Chase::default()));
+        if tick >= self.retry_return_at && tick >= self.retry_chase_at {
+            self.melee.get_or_insert((attacker, Chase::default()));
+        }
         if !self.combat.alive() {
             let at = self.position();
             self.movement = self.movement.walk_to(Vec2::new(at.x, at.z));
@@ -289,6 +326,35 @@ impl Monster {
         }
     }
 
+    fn return_path(&self, ground: &(impl Ground + ?Sized), here: Vec2) -> Option<Vec<Vec2>> {
+        monster_path(ground, here, self.home_point, 0.0).or_else(|| {
+            // A spawn on the map's border can be walkable even when the supercover touches
+            // unloaded squares beside it. Prove the direct return with ordinary walking.
+            let mut walk = Movement::described(
+                self.position(),
+                Some(self.home_point),
+                self.home.walking_speed,
+            );
+            for _ in 0..1024 {
+                walk = walk.step(ground);
+                if !walk.is_walking() {
+                    let at = walk.position();
+                    return (Vec2::new(at.x, at.z) == self.home_point)
+                        .then(|| vec![self.home_point]);
+                }
+            }
+            None
+        })
+    }
+
+    fn end_failed_return(&mut self, tick: Tick) {
+        self.returning = None;
+        self.legs.clear();
+        self.damage_by.clear();
+        self.retry_return_at = Tick::new(tick.number() + MIN_WANDER_TICKS);
+        self.wander_at = self.retry_return_at;
+    }
+
     pub(crate) fn step(
         &mut self,
         ground: &(impl Ground + ?Sized),
@@ -300,23 +366,49 @@ impl Monster {
             return None;
         }
         let prior = self.walk(tick);
-        if self.returning == Some(false) {
-            self.returning = Some(true);
-            self.movement = Movement::described(
-                self.position(),
-                Some(self.home_point),
-                self.home.walking_speed,
-            );
-        } else if let (Some((_, chase)), Some((target, radius))) = (&mut self.melee, target) {
-            let from = self.movement.position();
-            let from_xz = Vec2::new(from.x, from.z);
-            let goal = match chase.approach(tick, from_xz, target, self.combat.reach(radius)) {
-                ChaseWalk::MoveTo(goal) => Some(goal),
-                ChaseWalk::Stop => None,
-                ChaseWalk::Hold => self.movement.move_goal(),
+        let from = self.position();
+        let here = Vec2::new(from.x, from.z);
+        if let (Some((_, chase)), Some((target, radius))) = (&mut self.melee, target) {
+            let range = self.combat.reach(radius);
+            let route_active = self.movement.is_walking() || !self.legs.is_empty();
+            let goal = match chase.approach(tick, here, target, range, route_active) {
+                ChaseWalk::MoveTo(_) => match monster_path(ground, here, target, range) {
+                    Some(path) => {
+                        self.legs = path.into();
+                        self.legs.pop_front()
+                    }
+                    None => {
+                        self.retry_chase_at = Tick::new(tick.number() + MIN_WANDER_TICKS);
+                        self.return_home();
+                        None
+                    }
+                },
+                ChaseWalk::Stop => {
+                    self.legs.clear();
+                    None
+                }
+                ChaseWalk::Hold => self.movement.move_goal().or_else(|| self.legs.pop_front()),
             };
             self.movement = Movement::described(from, goal, self.home.chasing_speed);
-        } else if self.returning.is_none() && tick >= self.wander_at {
+        }
+        if let Some(issued) = self.returning {
+            let goal = if issued {
+                self.movement.move_goal().or_else(|| self.legs.pop_front())
+            } else {
+                match self.return_path(ground, here) {
+                    Some(route) => {
+                        self.returning = Some(true);
+                        self.legs = route.into();
+                        self.legs.pop_front()
+                    }
+                    None => {
+                        self.end_failed_return(tick);
+                        None
+                    }
+                }
+            };
+            self.movement = Movement::described(from, goal, self.home.walking_speed);
+        } else if self.melee.is_none() && tick >= self.wander_at {
             self.wander_at = next_wander(self.seed, self.id, tick);
             if let Some(goal) =
                 self.home
@@ -338,7 +430,11 @@ impl Monster {
             self.movement.move_goal().is_none() && goal != Vec2::new(at.x, at.z)
         });
         if stopped {
+            if self.returning.is_some() {
+                self.end_failed_return(tick);
+            }
             if self.melee.is_some() {
+                self.retry_chase_at = Tick::new(tick.number() + MIN_WANDER_TICKS);
                 self.return_home();
             }
             return Some(Walk {
@@ -348,4 +444,45 @@ impl Monster {
         }
         (prior != walk).then_some(walk)
     }
+}
+
+#[test]
+fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
+    let ground = rol_world::Heightmap::flat(33, 1.0, Vec2::ZERO, 0.0).unwrap();
+    let region = Area {
+        min: Vec2::ZERO,
+        max: Vec2::splat(32.0),
+    };
+    let home = Vec2::new(0.0, 16.0);
+    let factory = MonsterFactory {
+        kind: 1,
+        combat: CombatProfile {
+            health: 60,
+            damage: [3, 6],
+            interval_ticks: 30,
+            range: 2.0,
+            radius: 0.25,
+        },
+        walking_speed: 2.0,
+        chasing_speed: 4.5,
+        notice_distance: None,
+        leash: 30.0,
+        respawn_ticks: None,
+        coins: [1, 5],
+        center: home,
+        radius: 20.0,
+    };
+    let mut monster = factory
+        .create_at(MonsterId::new(1), &ground, region, home, 1, Tick::ZERO)
+        .unwrap();
+    monster.movement =
+        Movement::standing(&ground, Vec2::new(2.0, 16.0), factory.walking_speed).unwrap();
+    monster.take_damage(PlayerId::new(2), 8, Tick::ZERO);
+    monster.return_home();
+    for tick in 1..=21 {
+        monster.step(&ground, region, Tick::new(tick), None);
+    }
+    assert_eq!(monster.position(), Vec3::new(home.x, 0.0, home.y));
+    assert_eq!(monster.health(), 60);
+    assert!(monster.is_vulnerable());
 }
