@@ -204,6 +204,33 @@ pub fn draw_cell_outlines(
     }
 }
 
+/// The color of the area of interest's circle (`I`).
+pub const AREA_OF_INTEREST_COLOR: Vec3 = Vec3::new(0.2, 0.8, 1.0);
+/// The pieces the circle is drawn in, each following the ground.
+const CIRCLE_PIECES: usize = 180;
+
+/// Draws the area of interest (`I`, milestone 14, D2): a circle of `radius` around `center` lying
+/// on the ground (lifted a little, in pieces that follow the heights), the edge where the other
+/// players come into view. Where there is no ground the pieces lie at `fallback_height`.
+pub fn draw_area_of_interest(
+    lines: &mut DebugLines,
+    ground: &(impl Ground + ?Sized),
+    center: Vec2,
+    radius: f32,
+    fallback_height: f32,
+) {
+    const LIFT: f32 = 0.3;
+    let point = |k: usize| {
+        let angle = std::f32::consts::TAU * k as f32 / CIRCLE_PIECES as f32;
+        let at = center + Vec2::new(angle.cos(), angle.sin()) * radius;
+        let height = ground.height(at.x, at.y).unwrap_or(fallback_height);
+        Vec3::new(at.x, height + LIFT, at.y)
+    };
+    for k in 0..CIRCLE_PIECES {
+        lines.line(point(k), point(k + 1), AREA_OF_INTEREST_COLOR);
+    }
+}
+
 /// Draws the marker of the ground point under the mouse: a cross lying on the ground
 /// (its arms follow the heights, lifted a little, since straight lines over uneven ground
 /// would sink under the mesh between vertices) and a short vertical line. Sized by its
@@ -483,5 +510,25 @@ mod tests {
         let up = &vertices[vertices.len() - 2..];
         assert_eq!(Vec3::from(up[0].position), point);
         assert!(Vec3::from(up[1].position).y > point.y);
+    }
+
+    /// `I` draws the area of interest: a closed circle of its radius around the own character,
+    /// lying on the ground.
+    #[test]
+    fn the_debug_key_draws_the_area_of_interest() {
+        let ground = Heightmap::flat(129, 1.0, Vec2::ZERO, 2.0).expect("valid");
+        let mut lines = DebugLines::default();
+        draw_area_of_interest(&mut lines, &ground, Vec2::new(64.0, 64.0), 50.0, 0.0);
+        let vertices = lines.vertices();
+        assert_eq!(vertices.len(), 2 * 180);
+        for vertex in vertices {
+            let at = Vec3::from(vertex.position);
+            let gap = Vec2::new(at.x, at.z).distance(Vec2::new(64.0, 64.0));
+            assert!((gap - 50.0).abs() < 1e-3, "{at}");
+            assert!((at.y - 2.3).abs() < 1e-5, "on the ground, lifted: {at}");
+        }
+        let first = Vec3::from(vertices[0].position);
+        let last = Vec3::from(vertices[vertices.len() - 1].position);
+        assert!(first.distance(last) < 1e-3, "closed");
     }
 }

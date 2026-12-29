@@ -1,13 +1,18 @@
 //! The bot program (milestone 13, D12): `cargo run -p rol-bot -- --count 20` connects twenty bots
-//! that wander around the spawn, for the owner to watch in a window.
+//! that wander around the spawn, for the owner to watch in a window. Since milestone 14 they
+//! predict their own walks as the game client does, on the region's ground loaded once and
+//! shared (D14 (a)), optionally behind a simulated bad connection (D9).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use log::{error, info, warn};
-use rol_bot::{Bot, Wanderer, read_data_hash};
+use rol_bot::{Bot, Setup, SharedGround, SystemClock, Wanderer, load_ground, read_data_hash};
+use rol_protocol::Conditions;
 
 const USAGE: &str = "\
 usage: cargo run -p rol-bot -- [options]
@@ -18,7 +23,18 @@ options:
   --seed <n>               the seed of their goals (default 1)
   --name <prefix>          their names: <prefix>-1, <prefix>-2... (default bot)
   --radius <meters>        how far from the spawn they wander (default 30)
-  --cooked <dir>           the cooked root, for the data hash (default target/cooked)";
+  --cooked <dir>           the cooked root, for the data hash and the ground (default
+                           target/cooked)
+  --groups <n>             groups the bots wander in, one around the center and the others on
+                           a circle around it (default 1)
+  --spread <meters>        how far the groups are from the center (default 400: beyond the
+                           area of interest, 150 m and 20 m of hysteresis)
+  --center <x>,<z>         the first group's center (default the spawn, 9,13)
+  --restless               a new goal every 0.5 to 1 s instead of once arrived (a crowd
+                           clicking at a player's pace)
+  --simulate-latency <ms>  a simulated round trip, half each way (default 0: none)
+  --simulate-jitter <ms>   a simulated jitter each way (default 0)
+  --simulate-loss <%>      a simulated share of lost segments each way (default 0)";
 
 struct Options {
     server: SocketAddr,
@@ -27,6 +43,30 @@ struct Options {
     name: String,
     radius: f32,
     cooked: PathBuf,
+    latency: u64,
+    jitter: u64,
+    loss: f64,
+    groups: u32,
+    spread: f32,
+    center: (f32, f32),
+    restless: bool,
+}
+
+impl Options {
+    /// The center of the group of bot `index` (from 1): the first group around the center, the
+    /// others evenly on a circle of `spread` around it.
+    fn group_center(&self, index: u32) -> (f32, f32) {
+        let group = (index - 1) % self.groups.max(1);
+        if group == 0 {
+            return self.center;
+        }
+        let others = self.groups - 1;
+        let angle = std::f32::consts::TAU * (group - 1) as f32 / others as f32;
+        (
+            self.center.0 + self.spread * angle.cos(),
+            self.center.1 + self.spread * angle.sin(),
+        )
+    }
 }
 
 fn parse(arguments: &[String]) -> Result<Options, String> {
@@ -42,9 +82,20 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             .expect("crates/bot is two levels below the workspace root")
             .join("target")
             .join("cooked"),
+        latency: 0,
+        jitter: 0,
+        loss: 0.0,
+        groups: 1,
+        spread: 400.0,
+        center: (9.0, 13.0),
+        restless: false,
     };
     let mut arguments = arguments.iter();
     while let Some(option) = arguments.next() {
+        if option == "--restless" {
+            options.restless = true;
+            continue;
+        }
         let value = arguments
             .next()
             .ok_or_else(|| format!("{option} needs a value\n{USAGE}"))?;
@@ -56,6 +107,24 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             "--name" => options.name = value.clone(),
             "--radius" => options.radius = value.parse().map_err(|_| bad())?,
             "--cooked" => options.cooked = PathBuf::from(value),
+            "--groups" => options.groups = value.parse().map_err(|_| bad())?,
+            "--spread" => options.spread = value.parse().map_err(|_| bad())?,
+            "--center" => {
+                let (x, z) = value.split_once(',').ok_or_else(bad)?;
+                options.center = (
+                    x.trim().parse().map_err(|_| bad())?,
+                    z.trim().parse().map_err(|_| bad())?,
+                );
+            }
+            "--simulate-latency" => options.latency = value.parse().map_err(|_| bad())?,
+            "--simulate-jitter" => options.jitter = value.parse().map_err(|_| bad())?,
+            "--simulate-loss" => {
+                let percent: f64 = value.parse().map_err(|_| bad())?;
+                if !(0.0..=100.0).contains(&percent) {
+                    return Err(bad());
+                }
+                options.loss = percent / 100.0;
+            }
             other => return Err(format!("unknown option {other}\n{USAGE}")),
         }
     }
@@ -90,26 +159,62 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    info!(
+        "loading the region's ground from {}",
+        options.cooked.display()
+    );
+    let ground: SharedGround = match load_ground(&options.cooked) {
+        Ok(cells) => Arc::new(cells),
+        Err(reason) => {
+            error!("cannot load the ground: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let conditions = (options.latency > 0 || options.jitter > 0 || options.loss > 0.0).then(|| {
+        Conditions::new(
+            Duration::from_millis(options.latency),
+            Duration::from_millis(options.jitter),
+            options.loss,
+            u64::from(options.seed),
+        )
+    });
+    let clock = Arc::new(SystemClock::new());
     let options = Arc::new(options);
     runtime.block_on(async {
         let bots: Vec<_> = (1..=options.count)
             .map(|index| {
                 let options = Arc::clone(&options);
+                let setup = Setup {
+                    conditions: conditions
+                        .map(|conditions| conditions.with_seed(conditions.seed ^ u64::from(index))),
+                    ground: Some(Arc::clone(&ground)),
+                    clock: Arc::clone(&clock) as Arc<dyn rol_bot::Clock>,
+                    ..Setup::direct()
+                };
                 tokio::spawn(async move {
                     let name = format!("{}-{index}", options.name);
-                    let bot = match Bot::join(options.server, &name, data_hash, false).await {
+                    let bot = match Bot::join_with(options.server, &name, data_hash, setup).await {
                         Ok(bot) => bot,
                         Err(reason) => {
                             warn!("{name} could not join: {reason}");
                             return;
                         }
                     };
-                    let spawn = bot.observed().own_position();
-                    let center = spawn.map_or((9.0, 13.0), |at| (at.x, at.z));
-                    info!("{name} joined as player {}", bot.id());
+                    let center = options.group_center(index);
+                    info!(
+                        "{name} joined as player {}, wandering around ({:.0}, {:.0})",
+                        bot.id(),
+                        center.0,
+                        center.1
+                    );
                     let seed = options.seed.wrapping_mul(1000).wrapping_add(index);
-                    bot.wander(&mut Wanderer::new(seed, center, options.radius))
-                        .await;
+                    let wanderer = if options.restless {
+                        Wanderer::restless(seed, center, options.radius, (10, 20))
+                    } else {
+                        Wanderer::new(seed, center, options.radius)
+                    };
+                    bot.set_wanderer(Some(wanderer));
+                    bot.drive().await;
                     info!("{name}: the connection closed");
                 })
             })
@@ -119,4 +224,53 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The program's options (milestone 14): groups, their spread and center, the restless pace
+    /// and the simulated network; bad values named.
+    #[test]
+    fn the_options_are_read() {
+        let options = parse(&arguments(
+            "--count 8 --groups 3 --spread 200 --center 10,20 --restless --simulate-latency 150 \
+             --simulate-jitter 20 --simulate-loss 2",
+        ))
+        .expect("valid");
+        assert_eq!((options.count, options.groups), (8, 3));
+        assert_eq!((options.spread, options.center), (200.0, (10.0, 20.0)));
+        assert!(options.restless);
+        assert_eq!(
+            (options.latency, options.jitter, options.loss),
+            (150, 20, 0.02)
+        );
+        assert!(parse(&arguments("--simulate-loss 150")).is_err());
+        assert!(parse(&arguments("--center 10")).is_err());
+        assert!(parse(&arguments("--groups")).is_err());
+    }
+
+    /// Bots go round the groups: the first around the center, the others evenly on a circle of
+    /// the spread around it.
+    #[test]
+    fn bots_are_spread_over_their_groups() {
+        let options = parse(&arguments("--groups 5 --spread 400 --center 9,13")).expect("valid");
+        assert_eq!(options.group_center(1), (9.0, 13.0));
+        assert_eq!(options.group_center(6), (9.0, 13.0), "round and round");
+        let others: Vec<(f32, f32)> = (2..=5).map(|index| options.group_center(index)).collect();
+        for &(x, z) in &others {
+            let distance = ((x - 9.0).powi(2) + (z - 13.0).powi(2)).sqrt();
+            assert!((distance - 400.0).abs() < 1e-3, "({x}, {z})");
+        }
+        // four groups a quarter turn apart
+        assert!((others[0].0 - 409.0).abs() < 1e-3 && (others[0].1 - 13.0).abs() < 1e-3);
+        assert!((others[2].0 + 391.0).abs() < 1e-3);
+        let single = parse(&[]).expect("defaults");
+        assert_eq!(single.group_center(7), single.center);
+    }
 }

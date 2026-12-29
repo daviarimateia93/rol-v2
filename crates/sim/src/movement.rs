@@ -4,7 +4,7 @@
 //! jumping (docs/PLAN.md, section 2: from BotW only the world, ROSE-style movement).
 //!
 //! It stops on ground steeper than [`WALKABLE_SLOPE`] and at the edge of the ground, at most
-//! one tick's move before them (docs/DESIGN.md, section 4).
+//! one tick's move before them (docs/DESIGN.md, section 3).
 
 use glam::{Vec2, Vec3};
 use rol_world::Ground;
@@ -59,6 +59,24 @@ fn ground_at(ground: &(impl Ground + ?Sized), point: Vec2) -> Option<GroundPoint
     })
 }
 
+/// One tick's move seen from above, the walking rule's arithmetic without the ground: from
+/// `here` towards `goal` at `speed` meters per second, a straight line of speed times the tick,
+/// landing exactly on the goal when it is no further than that. Returns where the tick ends and
+/// whether it arrives. [`Movement::step`] runs it and then asks the ground whether the tick may
+/// end there; a mirror following a walk the server told (milestone 14, D1 (b)) runs it alone,
+/// so on one platform it computes the same bits as the server.
+pub fn stride_toward(here: Vec2, goal: Vec2, speed: f32) -> (Vec2, bool) {
+    let to_goal = goal - here;
+    let distance = to_goal.length();
+    // speed / 20 instead of speed * 0.05: 0.05 is not exact in binary, 20 is
+    let stride = speed / TICKS_PER_SECOND as f32;
+    if distance <= stride {
+        (goal, true)
+    } else {
+        (here + to_goal / distance * stride, false)
+    }
+}
+
 /// Whether a tick may end at `to`, starting at `from`. Walkable ground may always be
 /// entered. Steep ground may not be entered from walkable ground: a cliff is a wall both
 /// ways. A character already on steep ground (a spawn, a teleport, a knockback, an edited
@@ -94,6 +112,17 @@ impl Movement {
             move_goal: None,
             speed,
         })
+    }
+
+    /// A character as the server describes it (milestone 14: a walk's start, which a client
+    /// predicts or replays from): standing at `position`, walking to `move_goal` (none: standing)
+    /// at `speed`. The server's word, so no check: the server is the authority.
+    pub fn described(position: Vec3, move_goal: Option<Vec2>, speed: f32) -> Self {
+        Self {
+            position,
+            move_goal,
+            speed,
+        }
     }
 
     /// Where it stands, on the ground.
@@ -139,15 +168,7 @@ impl Movement {
             return self;
         };
         let here = self.here();
-        let to_goal = goal - here;
-        let distance = to_goal.length();
-        // speed / 20 instead of speed * 0.05: 0.05 is not exact in binary, 20 is
-        let stride = self.speed / TICKS_PER_SECOND as f32;
-        let (next, arrives) = if distance <= stride {
-            (goal, true)
-        } else {
-            (here + to_goal / distance * stride, false)
-        };
+        let (next, arrives) = stride_toward(here, goal, self.speed);
         let enters = match (ground_at(ground, here), ground_at(ground, next)) {
             (Some(from), Some(to)) => may_enter(from, to).then_some(to),
             _ => None,

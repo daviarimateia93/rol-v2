@@ -1,6 +1,8 @@
 //! The game's deterministic rules, shared by the client (which predicts with them,
-//! milestone 14) and the server (which is the authority, milestone 13). Today: walking on
-//! the ground, one tick at a time.
+//! milestone 14) and the server (which is the authority, milestone 13): walking on the ground,
+//! one tick at a time; the walks the server tells and the clients follow; what a move goal may
+//! be; the rules' version both sides compare; and a client's estimate of the server's clock,
+//! which its predictions run on.
 //!
 //! A **functional core** (docs/CONVENTIONS.md, section 4): plain data and pure functions,
 //! the next state computed from the previous one. No IO, threads, clock or global state
@@ -17,13 +19,23 @@
 //! docs/CONVENTIONS.md, section 6, still promises nothing across platforms (the server is
 //! the authority and corrects the client).
 
+mod clock;
+mod goal;
 mod movement;
+mod prediction;
+mod rules;
 mod simulation;
 mod tick;
+mod walk;
 
-pub use movement::{Movement, PLAYER_SPEED, WALKABLE_SLOPE, is_walkable};
+pub use clock::{LEAD_MARGIN, MIRROR_MARGIN, ServerClock};
+pub use goal::{GoalRefusal, MAX_GOAL_DISTANCE, check_goal};
+pub use movement::{Movement, PLAYER_SPEED, WALKABLE_SLOPE, is_walkable, stride_toward};
+pub use prediction::{Prediction, Reconciled, TOLERANCE};
+pub use rules::RULES_VERSION;
 pub use simulation::{Command, Order, Simulation};
 pub use tick::{TICK, TICKS_PER_SECOND, Tick};
+pub use walk::{Walk, WalkCursor};
 
 #[cfg(test)]
 mod test_ground;

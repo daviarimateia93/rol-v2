@@ -1,95 +1,178 @@
 //! Mirrors (milestone 13): the client's visual copies of the server's players (glossary;
 //! docs/CONVENTIONS.md, section 7.1, rule 6). Presentation only: a mirror never decides where a
-//! player is, it shows where the server said it was.
+//! player is, it shows where the server said it would be.
 //!
-//! **Snapshot interpolation** (D7 (a), (i)): the server sends every player's position after
-//! each tick, 20 times a second. Drawing the newest would make a capsule jump 25 cm three times
-//! a second and stall whenever a state arrives late; instead mirrors are drawn **in the past**,
-//! a fixed [`INTERPOLATION_DELAY`] of 2 ticks (100 ms) behind the newest state, between the two
-//! states around that time. A state arriving a little late is then still in time.
+//! **Walks followed** (milestone 14, D1 (b)): the server tells a player's walk once (from tick T,
+//! from here to there at this speed) instead of its position every tick, and a mirror computes
+//! the walk itself, tick by tick, with `rol-sim`'s arithmetic (`rol_sim::WalkCursor`): on one
+//! platform exactly where the server walks it. Between two ticks it is drawn on the straight line
+//! between them; its height is the ground's where the client has the ground.
 //!
-//! **The playback clock** (D7 (1)): the time drawn, in ticks, advances with the client's own
-//! fixed step. If it drifts out of a window of [`SNAP_WINDOW`] around "newest minus the delay"
-//! (states stopped coming and resumed, or the client's clock runs a little fast or slow), it
-//! snaps back to it, so the delay never grows or shrinks for good.
+//! **Drawn in the past, from the client's clock** (D1 (ii)): a walk starting at tick T is sent
+//! once the server has run T and arrives the one-way latency later, so mirrors are drawn at the
+//! client's estimate of the server's tick minus a delay (`rol_sim::ServerClock::mirror_delay`)
+//! where the walks have arrived. The time drawn is given from outside: a mirror has no clock. When
+//! the server stalls, the mirrors keep following the walks they know.
 //!
-//! A **teleport** (D17) is a discontinuity: the mirror drops the states before it and starts
-//! again there, so it never flies across the map. State about a player never announced is
-//! ignored (D7): it cannot happen over TCP, but will over a channel that may reorder.
+//! **Corrections are smoothed** (D4 (ii)): a walk that arrives late (a stop the mirror had
+//! already walked past) moves where the walks put the mirror; the drawn capsule keeps the
+//! difference as an offset that fades in about [`CORRECTION_TIME`], so it slides back instead of
+//! jumping; one larger than [`SNAP_DISTANCE`] snaps. A **teleport** (milestone 13, D17) is a jump:
+//! never drawn in between, never smoothed. A walk of a player never announced is ignored.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 
 use glam::{Mat4, Vec2, Vec3};
+use rol_sim::{TICK, Tick, Walk, WalkCursor};
 use rol_world::Ground;
 
+#[cfg(test)]
 use super::character::AIM_HEIGHT;
 use super::{CAPSULE_MESH, CHARACTER_MATERIAL, material_id};
 use crate::render::MeshInstance;
 
-/// How far behind the newest state mirrors are drawn, in ticks: 100 ms.
-pub const INTERPOLATION_DELAY: f64 = 2.0;
-/// How far, in ticks, the playback may drift from where it should be before it snaps back.
-pub const SNAP_WINDOW: f64 = 1.0;
-/// The most states a mirror keeps.
-const MAX_STATES: usize = 32;
+/// A correction larger than this, in meters, snaps instead of sliding (D4 (ii)).
+pub const SNAP_DISTANCE: f32 = 2.0;
+/// The time constant of a correction's fading: after three of them (150 ms) 5% is left.
+pub const CORRECTION_TIME: Duration = Duration::from_millis(50);
+/// The most walks a mirror keeps.
+const MAX_WALKS: usize = 16;
 
-/// One player as the server last described it: its states, oldest first, and where the last
-/// frame drew it.
+/// A walk the mirror follows, and whether it begins with a jump (a teleport).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Segment {
+    walk: Walk,
+    jump: bool,
+}
+
+impl Segment {
+    /// The first tick the walk describes: it stands at its `from` the tick before its start.
+    fn first_tick(&self) -> u64 {
+        self.walk.start.number().saturating_sub(1)
+    }
+}
+
+/// One player as the server described it: the walks it was told, oldest first, and where the
+/// last frame drew it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mirror {
-    states: VecDeque<(u64, Vec3)>,
+    segments: VecDeque<Segment>,
+    /// The walk under way at the time drawn, followed up to the tick drawn.
+    cursor: Option<WalkCursor>,
+    /// Where the walks put it at the time last drawn, before the correction.
+    placed: Vec3,
+    /// The correction still to fade (x, z).
+    offset: Vec2,
     drawn: Vec3,
 }
 
+/// Fades `offset` over `elapsed`: what is left after it.
+pub(super) fn fade(offset: Vec2, elapsed: Duration) -> Vec2 {
+    let left = (-elapsed.as_secs_f32() / CORRECTION_TIME.as_secs_f32()).exp();
+    let faded = offset * left;
+    if faded.length_squared() < 1e-8 {
+        Vec2::ZERO
+    } else {
+        faded
+    }
+}
+
 impl Mirror {
-    fn new(tick: u64, position: Vec3) -> Self {
+    fn new(walk: Walk) -> Self {
         Self {
-            states: VecDeque::from([(tick, position)]),
-            drawn: position,
+            segments: VecDeque::from([Segment { walk, jump: false }]),
+            cursor: None,
+            placed: walk.from,
+            offset: Vec2::ZERO,
+            drawn: walk.from,
         }
     }
 
-    /// A state; an older or repeated tick is ignored.
-    fn push(&mut self, tick: u64, position: Vec3) {
-        if self.states.back().is_some_and(|&(last, _)| tick <= last) {
-            return;
-        }
-        if self.states.len() == MAX_STATES {
-            self.states.pop_front();
-        }
-        self.states.push_back((tick, position));
+    /// The segment that describes `tick`: the newest that has begun by then, or the oldest.
+    fn segment_at(&self, tick: u64) -> usize {
+        self.segments
+            .iter()
+            .rposition(|segment| segment.first_tick() <= tick)
+            .unwrap_or(0)
     }
 
-    /// A teleport: the states before `tick` are dropped, so nothing is interpolated across it.
-    fn teleport(&mut self, tick: u64, position: Vec3) {
-        self.states.retain(|&(state, _)| state > tick);
-        self.states.push_front((tick, position));
+    /// Where the walks put it at `tick` (x, z), following the walk under way with the cursor.
+    fn horizontal_at(&mut self, segment: usize, tick: u64) -> Vec2 {
+        let walk = self.segments[segment].walk;
+        let cursor = match &mut self.cursor {
+            Some(cursor) if cursor.walk() == walk && cursor.tick() <= tick => cursor,
+            _ => self.cursor.insert(walk.follow()),
+        };
+        cursor.advance_to(tick);
+        cursor.here()
     }
 
-    /// The position at `time` (in ticks): between the two states around it, the oldest before
-    /// them and the newest after them (a mirror holds still when states stop, never guesses).
-    fn at(&self, time: f64) -> Vec3 {
-        let after = self
-            .states
-            .partition_point(|&(tick, _)| (tick as f64) <= time);
-        match (
-            after.checked_sub(1).map(|index| self.states[index]),
-            self.states.get(after),
-        ) {
-            (Some((t0, p0)), Some(&(t1, p1))) => {
-                let fraction = ((time - t0 as f64) / (t1 - t0) as f64) as f32;
-                p0 + (p1 - p0) * fraction
-            }
-            (Some((_, position)), None) | (None, Some(&(_, position))) => position,
-            (None, None) => self.drawn,
+    /// Where the walks put it at `time` (in ticks): between the ticks around it, on the straight
+    /// line of the walk, never across a jump. Its height is the walk's start's (the server's
+    /// ground), for where the client has no ground.
+    fn at(&mut self, time: f64) -> Vec3 {
+        let time = time.max(0.0);
+        let tick = time.floor() as u64;
+        let fraction = (time - tick as f64) as f32;
+        let (first, next) = (self.segment_at(tick), self.segment_at(tick + 1));
+        let here = self.horizontal_at(first, tick);
+        let there = if next == first {
+            let mut ahead = self.cursor.expect("the cursor follows the walk under way");
+            ahead.advance_to(tick + 1);
+            ahead.here()
+        } else if self.segments[next].jump {
+            // never drawn between the two ends of a teleport
+            here
+        } else {
+            self.segments[next].walk.horizontal_at(tick + 1)
+        };
+        let at = here.lerp(there, fraction);
+        Vec3::new(at.x, self.segments[first].walk.from.y, at.y)
+    }
+
+    /// A walk told: it takes its place among the others by its start, replacing one of the same
+    /// start (the newer word on the same tick).
+    /// Returns whether the walk begins with a jump (a teleport's own walk).
+    fn told(&mut self, walk: Walk, mut jump: bool) -> bool {
+        // a walk from where a teleport put the player, starting no later than the teleport's
+        // standing: the server applied a walk right after the teleport (in the same tick, or the
+        // next). It is the teleport's own walk, so it takes its place and keeps its jump
+        let teleport = self.segments.iter().position(|other| {
+            other.jump
+                && other.walk.start >= walk.start
+                && horizontal(other.walk.from) == horizontal(walk.from)
+        });
+        if let (false, Some(index)) = (jump, teleport) {
+            self.segments.remove(index);
+            jump = true;
         }
+        let at = self
+            .segments
+            .partition_point(|other| other.walk.start < walk.start);
+        if self
+            .segments
+            .get(at)
+            .is_some_and(|other| other.walk.start == walk.start)
+        {
+            jump |= self.segments[at].jump;
+            self.segments[at] = Segment { walk, jump };
+        } else {
+            let segment = Segment { walk, jump };
+            self.segments.insert(at, segment);
+        }
+        if self.segments.len() > MAX_WALKS {
+            self.segments.pop_front();
+        }
+        self.cursor = None;
+        jump
     }
 
-    /// The newest state's position: where the server has the player now.
-    pub fn newest(&self) -> Vec3 {
-        self.states
-            .back()
-            .map_or(self.drawn, |&(_, position)| position)
+    /// Where the walks put it now (x, z), at the time last drawn: the newest word, before the
+    /// correction's fading.
+    #[cfg(test)]
+    pub fn placed(&self) -> Vec3 {
+        self.placed
     }
 
     /// Where the last frame drew it, on the ground where the client has the ground.
@@ -97,7 +180,16 @@ impl Mirror {
         self.drawn
     }
 
+    /// Its newest walk.
+    pub fn walk(&self) -> Walk {
+        self.segments
+            .back()
+            .expect("a mirror always has a walk")
+            .walk
+    }
+
     /// The point the chase camera aims at: its head.
+    #[cfg(test)]
     pub fn aim_point(&self) -> Vec3 {
         self.drawn + Vec3::Y * AIM_HEIGHT
     }
@@ -110,31 +202,45 @@ impl Mirror {
             material: material_id(CHARACTER_MATERIAL),
         }
     }
+
+    /// Drops the walks no longer needed: those before the one under way at `tick`.
+    fn forget_before(&mut self, tick: u64) {
+        while self.segments.len() > 1 && self.segments[1].first_tick() <= tick {
+            self.segments.pop_front();
+        }
+    }
 }
 
-/// Every player the client knows, the client's own included, and the playback clock.
+/// Every player the client knows, the client's own included, and the time they were last drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mirrors {
     own: u64,
     mirrors: BTreeMap<u64, Mirror>,
-    /// The time drawn, in ticks (fractions of a tick come from the fixed step's alpha).
-    playback: f64,
-    /// The newest state's tick.
-    newest: u64,
+    /// The time last drawn, in ticks.
+    time: f64,
+}
+
+fn horizontal(at: Vec3) -> Vec2 {
+    Vec2::new(at.x, at.z)
 }
 
 impl Mirrors {
-    /// The players of a welcome: `own` is the client's, `tick` the server's.
-    pub fn welcome(own: u64, tick: u64, players: impl IntoIterator<Item = (u64, Vec3)>) -> Self {
-        Self {
+    /// The players of a welcome, each with its walk: `own` is the client's, `time` the time the
+    /// mirrors will first be drawn at.
+    pub fn welcome(own: u64, time: f64, players: impl IntoIterator<Item = (u64, Walk)>) -> Self {
+        let mut mirrors = Self {
             own,
             mirrors: players
                 .into_iter()
-                .map(|(id, position)| (id, Mirror::new(tick, position)))
+                .map(|(id, walk)| (id, Mirror::new(walk)))
                 .collect(),
-            playback: tick as f64 - INTERPOLATION_DELAY,
-            newest: tick,
+            time,
+        };
+        for mirror in mirrors.mirrors.values_mut() {
+            mirror.placed = mirror.at(time);
+            mirror.drawn = mirror.placed;
         }
+        mirrors
     }
 
     /// The client's own player's mirror.
@@ -142,7 +248,7 @@ impl Mirrors {
         self.mirrors.get(&self.own)
     }
 
-    #[cfg(test)]
+    /// The client's own player's id.
     pub fn own_id(&self) -> u64 {
         self.own
     }
@@ -157,86 +263,75 @@ impl Mirrors {
         self.mirrors.iter().map(|(&id, mirror)| (id, mirror))
     }
 
-    /// The newest state's tick.
-    pub fn newest_tick(&self) -> u64 {
-        self.newest
-    }
-
-    /// The time drawn, in ticks, before the frame's fraction.
+    /// The time last drawn, in ticks.
     #[cfg(test)]
-    pub fn playback(&self) -> f64 {
-        self.playback
+    pub fn time(&self) -> f64 {
+        self.time
     }
 
-    /// A player entered: its mirror appears where it stands.
-    pub fn entered(&mut self, id: u64, position: Vec3) {
-        self.mirrors.insert(id, Mirror::new(self.newest, position));
+    /// A player came into view, walking its walk.
+    pub fn appeared(&mut self, id: u64, walk: Walk) {
+        let mut mirror = Mirror::new(walk);
+        mirror.placed = mirror.at(self.time);
+        mirror.drawn = mirror.placed;
+        self.mirrors.insert(id, mirror);
     }
 
-    /// A player left: its mirror goes.
-    pub fn left(&mut self, id: u64) {
+    /// A player went out of view: its mirror goes.
+    pub fn disappeared(&mut self, id: u64) {
         self.mirrors.remove(&id);
     }
 
-    /// A player was teleported (D17).
+    /// A player's walk changed (D1 (b)). If it changes where the mirror is at the time drawn (a
+    /// walk that arrived late), the difference fades instead of jumping (D4 (ii)).
+    pub fn walked(&mut self, id: u64, walk: Walk) {
+        let time = self.time;
+        if let Some(mirror) = self.mirrors.get_mut(&id) {
+            let before = horizontal(mirror.at(time)) + mirror.offset;
+            let jump = mirror.told(walk, false);
+            let after = horizontal(mirror.at(time));
+            let correction = before - after;
+            // a teleport's walk is never smoothed, as the teleport itself
+            mirror.offset = if jump || correction.length() > SNAP_DISTANCE {
+                Vec2::ZERO
+            } else {
+                correction
+            };
+        }
+    }
+
+    /// A player was teleported (milestone 13, D17): it stands at `position` from `tick` on, never
+    /// drawn in between nor smoothed.
     pub fn teleported(&mut self, id: u64, position: Vec3, tick: u64) {
         if let Some(mirror) = self.mirrors.get_mut(&id) {
-            mirror.teleport(tick, position);
+            let speed = mirror.walk().speed;
+            let _ = mirror.told(Walk::standing(Tick::new(tick + 1), position, speed), true);
+            mirror.offset = Vec2::ZERO;
         }
     }
 
-    /// A state: every known player's position at `tick`; unknown ids are ignored.
-    pub fn state(&mut self, tick: u64, players: impl IntoIterator<Item = (u64, Vec3)>) {
-        self.newest = self.newest.max(tick);
-        for (id, position) in players {
-            if let Some(mirror) = self.mirrors.get_mut(&id) {
-                mirror.push(tick, position);
-            }
-        }
-    }
-
-    /// The fixed step ran `ticks` ticks: the playback advances, and snaps back to "newest minus
-    /// the delay" when it has drifted out of the window around it.
-    pub fn advance(&mut self, ticks: u32) {
-        self.playback += f64::from(ticks);
-        let target = self.newest as f64 - INTERPOLATION_DELAY;
-        if (self.playback - target).abs() > SNAP_WINDOW {
-            log::debug!(
-                "the playback drifted to tick {:.2}, {:.2} from tick {target}: snapped back",
-                self.playback,
-                self.playback - target
-            );
-            self.playback = target;
-        }
-    }
-
-    /// Places every mirror for this frame, `alpha` (0 to 1) of a tick past the playback: x and
-    /// z interpolated, the height the ground's where the client has the ground, the server's
-    /// elsewhere.
-    pub fn place(&mut self, alpha: f32, ground: &(impl Ground + ?Sized)) {
-        let time = self.playback + f64::from(alpha.clamp(0.0, 1.0));
+    /// Places every mirror for this frame at `time` (in ticks): where its walks put it, the
+    /// height the ground's where the client has the ground, with what is left of its correction.
+    pub fn place(&mut self, time: f64, ground: &(impl Ground + ?Sized)) {
+        let elapsed = TICK.mul_f64((time - self.time).max(0.0));
+        self.time = time;
+        let tick = time.max(0.0).floor() as u64;
         for mirror in self.mirrors.values_mut() {
             let at = mirror.at(time);
-            let height = ground.height(at.x, at.z).unwrap_or(at.y);
-            mirror.drawn = Vec3::new(at.x, height, at.z);
-            // states before the one just before the time drawn are no longer needed
-            while mirror.states.len() > 2
-                && mirror
-                    .states
-                    .get(1)
-                    .is_some_and(|&(tick, _)| (tick as f64) <= time)
-            {
-                mirror.states.pop_front();
-            }
+            let height = |x: f32, z: f32| ground.height(x, z).unwrap_or(at.y);
+            mirror.placed = Vec3::new(at.x, height(at.x, at.z), at.z);
+            mirror.offset = fade(mirror.offset, elapsed);
+            let drawn = horizontal(at) + mirror.offset;
+            mirror.drawn = Vec3::new(drawn.x, height(drawn.x, drawn.y), drawn.y);
+            mirror.forget_before(tick);
         }
     }
 
-    /// Where the server has the client's own player now (x, z): the streaming's center.
-    pub fn own_newest(&self) -> Option<Vec2> {
-        self.own().map(|mirror| {
-            let position = mirror.newest();
-            Vec2::new(position.x, position.z)
-        })
+    /// Where the walks put player `id` at `time` (x, z), without drawing it.
+    #[cfg(test)]
+    pub fn horizontal_at(&self, id: u64, time: f64) -> Option<Vec2> {
+        let mut mirror = self.mirrors.get(&id)?.clone();
+        Some(horizontal(mirror.at(time)))
     }
 }
 

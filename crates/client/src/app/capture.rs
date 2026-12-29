@@ -14,9 +14,7 @@ use super::cli::{CaptureOptions, WorldOptions};
 use super::online::Online;
 use super::session::Session;
 use super::streaming::StreamingReport;
-use crate::net::{
-    PlayerPresent, PlayerState, Position, Script, ScriptedLink, ServerMessage, Welcomed,
-};
+use crate::net::{PlayerPresent, Position, ScriptedLink, WalkState, Welcomed};
 use crate::render::shadow::{ShadowSettings, ShadowUniform};
 use crate::render::{DrawCounts, Fog, GpuContext, Image, OffscreenTarget, Sky};
 use crate::scene::{ChaseCamera, Mirrors, OrbitCamera, Scene, ViewMode};
@@ -55,18 +53,22 @@ pub struct Capture {
     pub counts: DrawCounts,
     /// Online (milestone 13), the mirrors as the last frame placed them.
     pub mirrors: Option<Mirrors>,
+    /// Online (milestone 14), where the own predicted character was drawn.
+    pub own: Option<glam::Vec3>,
 }
 
 /// A capture online, fed by a script instead of a server (milestone 13, scope item 5): the own
-/// player stands at the start, and a remote player walks in a straight line from `from` to
-/// `to` (x, z) in `ticks` of the server's ticks, its height the ground's. The script sends the
-/// server's state of tick `t` when the capture's own fixed step reaches it, so the mirrors are
-/// drawn exactly the interpolation delay behind.
+/// player stands at the start, and a remote player walks from `from` to `to` (x, z) at `speed`
+/// from the tick after the welcome. The welcome tells the walk (milestone 14, D1 (b)) and
+/// nothing else is ever sent: the mirror follows the walk on its own, drawn at the client's
+/// clock (the welcome's tick plus the capture's fixed time, no pong ever arriving) minus the
+/// mirrors' delay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RemoteWalk {
     pub from: Vec2,
     pub to: Vec2,
-    pub ticks: u64,
+    /// Meters per second.
+    pub speed: f32,
 }
 
 /// The server's tick when a scripted capture is welcomed.
@@ -76,10 +78,14 @@ pub const SCRIPTED_OWN: u64 = 1;
 pub const SCRIPTED_REMOTE: u64 = 2;
 
 impl RemoteWalk {
-    /// Where the remote player stands at the server's tick `tick` (x, z).
-    pub fn at(&self, tick: f64) -> Vec2 {
-        let walked = (tick - SCRIPTED_WELCOME_TICK as f64) / self.ticks as f64;
-        self.from + (self.to - self.from) * walked.clamp(0.0, 1.0) as f32
+    /// The walk the scripted server tells, standing at `height` on its start.
+    pub fn walk(&self, height: f32) -> rol_sim::Walk {
+        rol_sim::Walk {
+            start: rol_sim::Tick::new(SCRIPTED_WELCOME_TICK + 1),
+            from: glam::Vec3::new(self.from.x, height, self.from.y),
+            move_goal: Some(self.to),
+            speed: self.speed,
+        }
     }
 }
 
@@ -208,7 +214,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     session.show_shadows = setup.shadows;
     session.show_cascades = setup.cascade_tint;
     session.make_reproducible();
-    if let Some(goal) = setup.walk_to {
+    if let (Some(goal), None) = (setup.walk_to, setup.online) {
         session.scene.character.walk_to(goal);
     }
     if let Some(pitch) = setup.pitch {
@@ -255,10 +261,14 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
             prop.impostor,
         )?;
     }
-    let script = setup
-        .online
-        .map(|walk| go_online_scripted(&mut session, walk));
-    let mut sent_up_to = SCRIPTED_WELCOME_TICK;
+    // the scripted server says nothing after its welcome: the walks are in it
+    if let Some(walk) = setup.online {
+        go_online_scripted(&mut session, walk);
+        // online, the walk is a click: predicted at once, the scripted server never answering
+        if let Some(goal) = setup.walk_to {
+            session.walk_to(glam::Vec3::new(goal.x, 0.0, goal.y));
+        }
+    }
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
         let frame_time = if frame == 0 {
@@ -266,15 +276,6 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         } else {
             FRAME_STEP
         };
-        if let (Some(script), Some(walk)) = (&script, setup.online) {
-            // the server's states up to the tick the capture's fixed step reaches this frame
-            let ticks = (FRAME_STEP * frame).as_nanos() / rol_sim::TICK.as_nanos();
-            let reached = SCRIPTED_WELCOME_TICK + ticks as u64;
-            while sent_up_to < reached {
-                sent_up_to += 1;
-                script.push(scripted_state(&session.scene, walk, sent_up_to));
-            }
-        }
         session.record_frame_time(FRAME_STEP);
         session.update(frame_time);
         let cpu_start = Instant::now();
@@ -294,6 +295,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         shadows: session.shadow_uniform(),
         counts: session.draw_counts(),
         mirrors: session.online().map(|online| online.mirrors.clone()),
+        own: session.online().map(super::online::Online::own_drawn),
     })
 }
 
@@ -306,46 +308,43 @@ fn position(scene: &Scene, at: Vec2) -> Position {
 }
 
 /// Puts the session online through a scripted link: welcomed at [`SCRIPTED_WELCOME_TICK`] with
-/// the own player where the character stands and the remote player at the walk's start.
-fn go_online_scripted(session: &mut Session, walk: RemoteWalk) -> Script {
-    let (link, script) = ScriptedLink::new();
+/// the own player standing where the character stands and the remote player walking its walk.
+fn go_online_scripted(session: &mut Session, walk: RemoteWalk) {
+    let (link, _script) = ScriptedLink::new();
     let own = session.scene.character.simulation().character().position();
+    let own_at = position(&session.scene, Vec2::new(own.x, own.z));
+    let remote = walk.walk(position(&session.scene, walk.from).y);
     let welcomed = Welcomed {
         player: SCRIPTED_OWN,
         tick: SCRIPTED_WELCOME_TICK,
+        area_of_interest: 150.0,
         players: vec![
             PlayerPresent {
                 id: SCRIPTED_OWN,
                 name: "capture".into(),
-                position: position(&session.scene, Vec2::new(own.x, own.z)),
+                walk: WalkState {
+                    tick: SCRIPTED_WELCOME_TICK + 1,
+                    from: own_at,
+                    goal: None,
+                    speed: rol_sim::PLAYER_SPEED,
+                },
             },
             PlayerPresent {
                 id: SCRIPTED_REMOTE,
                 name: "remote".into(),
-                position: position(&session.scene, walk.from),
+                walk: WalkState {
+                    tick: remote.start.number(),
+                    from: position(&session.scene, walk.from),
+                    goal: Some(crate::net::Point {
+                        x: walk.to.x,
+                        z: walk.to.y,
+                    }),
+                    speed: walk.speed,
+                },
             },
         ],
     };
     session.go_online(Online::new(Box::new(link), "script".into(), &welcomed));
-    script
-}
-
-/// The scripted server's state of `tick`.
-fn scripted_state(scene: &Scene, walk: RemoteWalk, tick: u64) -> ServerMessage {
-    let own = scene.character.simulation().character().position();
-    ServerMessage::State {
-        tick,
-        players: vec![
-            PlayerState {
-                id: SCRIPTED_OWN,
-                position: position(scene, Vec2::new(own.x, own.z)),
-            },
-            PlayerState {
-                id: SCRIPTED_REMOTE,
-                position: position(scene, walk.at(tick as f64)),
-            },
-        ],
-    }
 }
 
 /// The verification mode: renders, writes the BMP, reports the result.

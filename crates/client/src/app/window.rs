@@ -110,7 +110,7 @@ impl Running {
                     .find(|present| present.id == welcomed.player)
             })
             .map_or(crate::scene::character::SPAWN, |own| {
-                Vec2::new(own.position.x, own.position.z)
+                Vec2::new(own.walk.from.x, own.walk.from.z)
             });
         let mut session = Session::new_at(
             &context,
@@ -122,11 +122,31 @@ impl Running {
             world,
         )?;
         if let (Some((link, welcomed)), Some(options)) = (joined, online) {
-            session.go_online(Online::new(
-                Box::new(link),
-                options.server.to_string(),
-                &welcomed,
-            ));
+            let link: Box<dyn crate::net::Link> = match options.simulate {
+                Some(network) => {
+                    log::info!(
+                        "simulating a bad connection: {} ms of round trip, {} ms of jitter, {}% \
+                         of loss, each way",
+                        network.round_trip.as_millis(),
+                        network.jitter.as_millis(),
+                        network.loss * 100.0
+                    );
+                    let conditions = rol_protocol::Conditions::new(
+                        network.round_trip,
+                        network.jitter,
+                        network.loss,
+                        u64::from(std::process::id()),
+                    );
+                    let start = Instant::now();
+                    Box::new(crate::net::ConditionedLink::new(
+                        Box::new(link),
+                        conditions,
+                        Box::new(move || start.elapsed()),
+                    ))
+                }
+                None => Box::new(link),
+            };
+            session.go_online(Online::new(link, options.server.to_string(), &welcomed));
         }
         let scale_factor = surface.scale_factor();
         Ok(Self {
@@ -198,6 +218,11 @@ impl Running {
             KeyCode::KeyC => {
                 self.session.show_cells = !self.session.show_cells;
                 log::info!("cells outlined: {}", self.session.show_cells);
+            }
+            // debug, online: the area of interest around the own character (milestone 14, D2)
+            KeyCode::KeyI => {
+                self.session.show_interest = !self.session.show_interest;
+                log::info!("area of interest drawn: {}", self.session.show_interest);
             }
             // game master (milestone 13, D9 (iii)): teleport to the ground under the cursor
             KeyCode::KeyT => self.session.teleport_to_pointed(),

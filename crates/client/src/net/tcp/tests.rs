@@ -4,7 +4,7 @@
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
-use rol_protocol::{PlayerPresent, PlayerState, Position, Preamble, RejectReason, encode};
+use rol_protocol::{PlayerPresent, Position, Preamble, RejectReason, WalkState, encode};
 
 use super::*;
 
@@ -18,10 +18,16 @@ fn welcome() -> ServerMessage {
     ServerMessage::Welcome {
         player: 3,
         tick: 40,
+        area_of_interest: 150.0,
         players: vec![PlayerPresent {
             id: 3,
             name: "me".into(),
-            position: at(9.0),
+            walk: WalkState {
+                tick: 41,
+                from: at(9.0),
+                goal: None,
+                speed: 5.0,
+            },
         }],
     }
 }
@@ -86,19 +92,17 @@ fn wait_for(link: &mut TcpLink, mut done: impl FnMut(&[NetEvent]) -> bool) -> Ve
 
 #[test]
 fn the_client_joins_and_reads_what_the_server_sends() {
-    let state = ServerMessage::State {
+    let state = ServerMessage::Pong {
+        id: 0,
         tick: 41,
-        players: vec![PlayerState {
-            id: 3,
-            position: at(9.25),
-        }],
+        into_tick: 1_000,
     };
     let (addr, server) = fake_server(Preamble::ours(), vec![welcome(), state.clone()], |_| {});
     let (mut link, welcomed) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
     assert_eq!((welcomed.player, welcomed.tick), (3, 40));
     let events = wait_for(&mut link, |events| !events.is_empty());
     assert_eq!(events[0], NetEvent::Message(state));
-    // what the client said: its preamble, then Hello with its name and data hash
+    // what the client said: its preamble, then Hello with its name, data hash and rules
     let mut reader = MessageReader::new(1024);
     reader.push(&server.join().expect("the fake server"));
     assert_eq!(reader.read_preamble(), Ok(Some(Preamble::ours())));
@@ -106,6 +110,7 @@ fn the_client_joins_and_reads_what_the_server_sends() {
         reader.read_message::<ClientMessage>(),
         Ok(Some(ClientMessage::Hello {
             data_hash: 7,
+            rules_version: rol_sim::RULES_VERSION,
             name: "me".into()
         }))
     );
@@ -150,16 +155,39 @@ fn a_silent_server_fails_the_join_in_time() {
 
 /// CONVENTIONS 9 for the network: with a server that welcomes the client and then neither
 /// sends nor reads anything, thirty frames' worth of receiving and sending return at once (if
-/// a frame waited, they would never return).
+/// a frame waited, they would never return); through the network conditioner too (milestone 14,
+/// D9), which holds messages for its time without ever waiting.
 #[test]
 fn the_frame_never_waits_for_the_network() {
+    for conditioned in [false, true] {
+        frames_never_wait(conditioned);
+    }
+}
+
+fn frames_never_wait(conditioned: bool) {
     let (hold, held) = mpsc::channel::<()>();
     let (addr, server) = fake_server(Preamble::ours(), vec![welcome()], move |stream| {
         // silent until the test is over
         let _ = held.recv();
         drop(stream);
     });
-    let (mut link, _) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
+    let (tcp, _) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
+    let mut link: Box<dyn Link + Send> = if conditioned {
+        let start = Instant::now();
+        let conditions = rol_protocol::Conditions::new(
+            Duration::from_millis(150),
+            Duration::from_millis(20),
+            0.02,
+            1,
+        );
+        Box::new(crate::net::ConditionedLink::new(
+            Box::new(tcp),
+            conditions,
+            Box::new(move || start.elapsed()),
+        ))
+    } else {
+        Box::new(tcp)
+    };
     let (done, finished) = mpsc::channel();
     let frames = std::thread::spawn(move || {
         let mut events = Vec::new();
@@ -167,6 +195,7 @@ fn the_frame_never_waits_for_the_network() {
             link.receive(&mut events);
             for _ in 0..200 {
                 link.send(&ClientMessage::WalkTo {
+                    tick: frame,
                     x: frame as f32,
                     z: 1.0,
                 });
