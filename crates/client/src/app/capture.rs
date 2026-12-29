@@ -53,6 +53,8 @@ pub struct Capture {
     pub counts: DrawCounts,
     /// Online (milestone 13), the mirrors as the last frame placed them.
     pub mirrors: Option<Mirrors>,
+    /// Online (milestone 14), where the own predicted character was drawn.
+    pub own: Option<glam::Vec3>,
 }
 
 /// A capture online, fed by a script instead of a server (milestone 13, scope item 5): the own
@@ -212,7 +214,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     session.show_shadows = setup.shadows;
     session.show_cascades = setup.cascade_tint;
     session.make_reproducible();
-    if let Some(goal) = setup.walk_to {
+    if let (Some(goal), None) = (setup.walk_to, setup.online) {
         session.scene.character.walk_to(goal);
     }
     if let Some(pitch) = setup.pitch {
@@ -262,6 +264,10 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
     // the scripted server says nothing after its welcome: the walks are in it
     if let Some(walk) = setup.online {
         go_online_scripted(&mut session, walk);
+        // online, the walk is a click: predicted at once, the scripted server never answering
+        if let Some(goal) = setup.walk_to {
+            session.walk_to(glam::Vec3::new(goal.x, 0.0, goal.y));
+        }
     }
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
@@ -289,6 +295,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         shadows: session.shadow_uniform(),
         counts: session.draw_counts(),
         mirrors: session.online().map(|online| online.mirrors.clone()),
+        own: session.online().map(super::online::Online::own_drawn),
     })
 }
 

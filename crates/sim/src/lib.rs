@@ -22,6 +22,7 @@
 mod clock;
 mod goal;
 mod movement;
+mod prediction;
 mod rules;
 mod simulation;
 mod tick;
@@ -30,6 +31,7 @@ mod walk;
 pub use clock::{LEAD_MARGIN, MIRROR_MARGIN, ServerClock};
 pub use goal::{GoalRefusal, MAX_GOAL_DISTANCE, check_goal};
 pub use movement::{Movement, PLAYER_SPEED, WALKABLE_SLOPE, is_walkable, stride_toward};
+pub use prediction::{Prediction, Reconciled, TOLERANCE};
 pub use rules::RULES_VERSION;
 pub use simulation::{Command, Order, Simulation};
 pub use tick::{TICK, TICKS_PER_SECOND, Tick};

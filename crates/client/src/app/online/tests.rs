@@ -59,7 +59,7 @@ fn joined() -> (Online, Script) {
 /// One frame of `time`: what arrived is applied, then the update.
 fn frame(online: &mut Online, time: Duration) {
     online.receive(time);
-    online.update(time, &flat());
+    online.update(time, &flat(), &|_| true);
 }
 
 /// The walks the client sent, pings left out.
@@ -71,47 +71,77 @@ fn walks_sent(script: &Script) -> Vec<ClientMessage> {
         .collect()
 }
 
-/// Online, the own character is still a mirror in build step 1: a click sends `WalkTo` tagged
-/// with the next tick, at the tick's boundary, and the capsule follows the server's walk once it
-/// is told, drawn on the client's clock minus the mirrors' delay (D1 (ii)).
+/// A click moves the own character at once (milestone 14, D4): within two ticks of the click,
+/// whatever the latency (no answer from the server at all here), tagged with the tick the
+/// prediction applies it at; when the server's word agrees, nothing is corrected.
 #[test]
-fn the_own_character_follows_the_servers_walks() {
+fn a_click_moves_the_own_character_at_once() {
     let (mut online, script) = joined();
+    frame(&mut online, MS * 10);
+    let start = online.own_drawn();
     online.walk_to(Vec2::new(20.0, 13.0), &flat());
-    assert_eq!(walks_sent(&script), [], "it waits for the tick's boundary");
-    assert_eq!(online.move_goal(), None);
-    // 50 ms: the clock reaches tick 11, and the click goes tagged for tick 12
-    frame(&mut online, MS * 50);
-    assert_eq!(
-        walks_sent(&script),
-        [ClientMessage::WalkTo {
-            tick: 12,
-            x: 20.0,
-            z: 13.0
-        }]
+    // two ticks of frames at 60 Hz
+    for _ in 0..6 {
+        frame(&mut online, MS * 50 / 3);
+    }
+    let drawn = online.own_drawn();
+    assert!(
+        drawn.x > start.x,
+        "moved within two ticks: {start} to {drawn}"
     );
+    let Some(ClientMessage::WalkTo { tick, x, z }) = walks_sent(&script).first().cloned() else {
+        panic!("a walk sent");
+    };
+    assert_eq!((x, z), (20.0, 13.0));
     assert_eq!(online.move_goal(), Some(Vec2::new(20.0, 13.0)));
-    // the server applies it at tick 12 and tells the walk
+    // the server applies it at its tick: the same walk, nothing corrected
     script.push(ServerMessage::PlayerWalked {
         id: 1,
-        walk: walking(12, 9.0, 20.0),
+        walk: walking(tick, 9.0, 20.0),
     });
-    // drawn 1.5 ticks behind the clock (no pong yet: no latency measured): at 1 s, tick 30,
-    // drawn at 28.5, 17.5 strides from tick 11
-    for _ in 0..19 {
-        frame(&mut online, MS * 50);
+    script.push(ServerMessage::Acknowledged {
+        tagged: tick,
+        outcome: CommandOutcome::Applied { tick },
+    });
+    for _ in 0..30 {
+        frame(&mut online, MS * 50 / 3);
     }
-    assert_eq!(online.server_tick(), 30);
-    let drawn = online.own().expect("own").drawn();
-    assert!((drawn.x - (9.0 + 17.5 * 0.25)).abs() < 1e-4, "{drawn}");
-    // the streaming's center is where the server has it now: tick 30, 19 strides
-    assert_eq!(online.own_now(), Some(Vec2::new(9.0 + 19.0 * 0.25, 13.0)));
-    let overlay = online.overlay();
-    assert_eq!((overlay.tick, overlay.players, overlay.lost), (30, 2, None));
+    assert_eq!(online.overlay().corrections, 0);
+    // the streaming's center is the prediction, ahead of what is drawn
+    assert!(online.own_now().x >= online.own_drawn().x);
 }
 
-/// At most one `WalkTo` leaves the client a tick, the last click of the tick (D12 (a)); clicks
-/// in two ticks are two walks with consecutive tags.
+/// A walk the server applied late is corrected: the prediction replays the server's word, the
+/// correction is counted and shown.
+#[test]
+fn a_late_walk_is_corrected_and_counted() {
+    let (mut online, script) = joined();
+    frame(&mut online, MS * 10);
+    online.walk_to(Vec2::new(20.0, 13.0), &flat());
+    for _ in 0..3 {
+        frame(&mut online, MS * 50);
+    }
+    let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).first().cloned() else {
+        panic!("a walk sent");
+    };
+    script.push(ServerMessage::PlayerWalked {
+        id: 1,
+        walk: walking(tick + 3, 9.0, 20.0),
+    });
+    script.push(ServerMessage::Acknowledged {
+        tagged: tick,
+        outcome: CommandOutcome::Applied { tick: tick + 3 },
+    });
+    frame(&mut online, MS * 50);
+    assert_eq!(online.overlay().corrections, 1);
+    let predicted = online.predicted().prediction();
+    let expected = (predicted.tick() + 1 - (tick + 3)) as f32 * 0.25;
+    assert_eq!(online.own_now(), Vec2::new(9.0 + expected, 13.0));
+}
+
+/// At most one `WalkTo` leaves the client a tick, the last click of the tick (D12 (a)), tagged
+/// with the tick the prediction applies it at; clicks in successive ticks are walks with
+/// consecutive tags.
 #[test]
 fn at_most_one_walk_to_a_tick() {
     let (mut online, script) = joined();
@@ -119,7 +149,8 @@ fn at_most_one_walk_to_a_tick() {
         online.walk_to(Vec2::new(x, 13.0), &flat());
         frame(&mut online, MS * 10);
     }
-    assert_eq!(walks_sent(&script), []);
+    // the first click of the first frame went at once; the next two wait for the next tick
+    assert_eq!(walks_sent(&script).len(), 1);
     frame(&mut online, MS * 20);
     online.walk_to(Vec2::new(18.0, 13.0), &flat());
     frame(&mut online, MS * 50);
@@ -133,7 +164,9 @@ fn at_most_one_walk_to_a_tick() {
             _ => unreachable!("only walks"),
         })
         .collect();
-    assert_eq!(tags, [(12, 16.0), (13, 18.0), (14, 19.0)]);
+    // the first click goes at once (the prediction is a tick behind its target: the lead), each
+    // later one at the next tick's boundary, the last click of its tick
+    assert_eq!(tags, [(11, 12.0), (12, 16.0), (13, 18.0), (14, 19.0)]);
 }
 
 /// The client checks a goal with the rule the server checks (D7), on its own ground, before
@@ -338,5 +371,245 @@ fn a_lost_connection_is_logged_and_shown() {
     assert_eq!(
         kicked.overlay().lost.as_deref(),
         Some("disconnected: Kicked")
+    );
+}
+
+/// A server that only answers pings: its tick 0 ran at `offset` on the client's clock, its clock
+/// runs `rate` times as fast, and each pong arrives a `round_trip` after its ping.
+struct PingServer {
+    round_trip: Duration,
+    offset: Duration,
+    rate: f64,
+    answered: usize,
+    in_flight: Vec<(Duration, ServerMessage)>,
+}
+
+impl PingServer {
+    fn new(round_trip: Duration, offset: Duration, rate: f64) -> Self {
+        Self {
+            round_trip,
+            offset,
+            rate,
+            answered: 0,
+            in_flight: Vec::new(),
+        }
+    }
+
+    /// The server's time at `local`, in ticks.
+    fn ticks(&self, local: Duration) -> f64 {
+        local.saturating_sub(self.offset).as_secs_f64() * self.rate / rol_sim::TICK.as_secs_f64()
+    }
+
+    /// After a frame ending at `local`: answers the new pings (sent at `local`), and hands the
+    /// script the pongs arriving by then.
+    fn serve(&mut self, script: &Script, local: Duration) {
+        let sent = script.sent();
+        for message in &sent[self.answered..] {
+            if let ClientMessage::Ping { id } = message {
+                let at_server = self.ticks(local + self.round_trip / 2);
+                let tick = at_server.floor();
+                let into = rol_sim::TICK.mul_f64(at_server - tick);
+                self.in_flight.push((
+                    local + self.round_trip,
+                    ServerMessage::Pong {
+                        id: *id,
+                        tick: tick as u64,
+                        into_tick: into.as_micros() as u32,
+                    },
+                ));
+            }
+        }
+        self.answered = sent.len();
+        let (arrived, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.in_flight)
+            .into_iter()
+            .partition(|(arrives, _)| *arrives <= local);
+        self.in_flight = waiting;
+        for (_, pong) in arrived {
+            script.push(pong);
+        }
+    }
+}
+
+/// Runs `frames` frames of `frame_time` against `server`, from `local`; returns the new local.
+fn run(
+    online: &mut Online,
+    script: &Script,
+    server: &mut PingServer,
+    mut local: Duration,
+    frames: u32,
+    frame_time: Duration,
+    mut each: impl FnMut(&Online, Duration),
+) -> Duration {
+    for _ in 0..frames {
+        local += frame_time;
+        frame(online, frame_time);
+        server.serve(script, local);
+        each(online, local);
+    }
+    local
+}
+
+/// The client's clock converges on the server's tick through 150 ms of round trip, and its own
+/// character is predicted ahead of it by its lead (D3): the one-way latency and a margin.
+#[test]
+fn the_clock_runs_ahead_of_the_server_by_its_lead() {
+    let (mut online, script) = joined();
+    // the server's tick 0 ran at the client's start: tick 10, the welcome's, is 0.5 s away
+    let mut server = PingServer::new(MS * 150, Duration::ZERO, 1.0);
+    let local = run(
+        &mut online,
+        &script,
+        &mut server,
+        Duration::ZERO,
+        300,
+        MS * 10,
+        |_, _| {},
+    );
+    let now = server.ticks(local);
+    let estimate = online.server_tick() as f64;
+    assert!(
+        (estimate - now.floor()).abs() <= 1.0,
+        "{estimate} for {now}"
+    );
+    let lead = online.overlay().lead;
+    assert!((2.4..=3.5).contains(&lead), "the lead: {lead}");
+    let predicted = online.predicted().prediction().tick() as f64;
+    assert!(
+        predicted >= now + lead - 1.5 && predicted <= now + lead + 0.5,
+        "predicted tick {predicted}, the server at {now}, lead {lead}"
+    );
+}
+
+/// A server whose clock runs 2% fast: the client's clock follows it by running a little fast
+/// itself, never jumping once it has settled (D3 (iii)).
+#[test]
+fn the_clock_follows_a_drift() {
+    let (mut online, script) = joined();
+    let mut server = PingServer::new(MS * 100, Duration::ZERO, 1.02);
+    let local = run(
+        &mut online,
+        &script,
+        &mut server,
+        Duration::ZERO,
+        300,
+        MS * 10,
+        |_, _| {},
+    );
+    let mut previous = online.server_tick();
+    let local = run(
+        &mut online,
+        &script,
+        &mut server,
+        local,
+        2000,
+        MS * 10,
+        |online, _| {
+            let tick = online.server_tick();
+            assert!(tick - previous <= 1, "a jump from {previous} to {tick}");
+            previous = tick;
+        },
+    );
+    // following a drift keeps a steady error of a fraction of a tick (the clock runs fast in
+    // proportion to it, and the best pong ages between pings)
+    let error = online.clock_now() - server.ticks(local);
+    assert!(error.abs() <= 1.0, "{error} ticks off after 20 s");
+}
+
+/// A frame stalled for two seconds, far beyond the fixed step's cap of 5 ticks a frame: the clock
+/// is where the server is right after it, and the prediction steps all the ticks at once
+/// (milestone 6's note: dropping time becomes resynchronizing with the server's tick).
+#[test]
+fn a_stall_resynchronizes_the_clock() {
+    let (mut online, script) = joined();
+    let mut server = PingServer::new(MS * 100, Duration::ZERO, 1.0);
+    let local = run(
+        &mut online,
+        &script,
+        &mut server,
+        Duration::ZERO,
+        200,
+        MS * 10,
+        |_, _| {},
+    );
+    let before = online.predicted().prediction().tick();
+    let local = run(
+        &mut online,
+        &script,
+        &mut server,
+        local,
+        1,
+        MS * 2000,
+        |_, _| {},
+    );
+    let after = online.predicted().prediction().tick();
+    assert!(after - before >= 39, "stepped {} ticks", after - before);
+    let error = online.clock_now() - server.ticks(local);
+    assert!(error.abs() <= 1.0, "{error} ticks off");
+}
+
+/// Prediction never steps onto ground the client has not loaded (D4 (α)): it holds there, and the
+/// capsule is drawn where the own mirror follows the server's walk.
+#[test]
+fn prediction_holds_at_unloaded_ground() {
+    let (mut online, script) = joined();
+    let loaded = |at: Vec2| at.x < 15.0;
+    let frame = |online: &mut Online, time: Duration| {
+        online.receive(time);
+        online.update(time, &flat(), &loaded);
+    };
+    frame(&mut online, MS * 10);
+    online.walk_to(Vec2::new(30.0, 13.0), &flat());
+    frame(&mut online, MS * 50);
+    let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).first().cloned() else {
+        panic!("a walk sent");
+    };
+    script.push(ServerMessage::PlayerWalked {
+        id: 1,
+        walk: walking(tick, 9.0, 30.0),
+    });
+    for _ in 0..80 {
+        frame(&mut online, MS * 50);
+    }
+    let predicted = online.predicted();
+    assert!(predicted.prediction().held());
+    assert!(online.own_now().x < 15.0, "{}", online.own_now());
+    let mirror = online.mirrors.get(1).expect("the own mirror").drawn();
+    assert!(mirror.x > 15.0, "the server walked on: {mirror}");
+    assert_eq!(online.own_drawn(), mirror);
+}
+
+/// A teleport of the own player is never predicted (D4): the prediction restarts where the
+/// server put it, drawn there at once without flying, the walk before it dropped.
+#[test]
+fn a_teleport_of_the_own_player_resets_the_prediction() {
+    let (mut online, script) = joined();
+    frame(&mut online, MS * 10);
+    online.walk_to(Vec2::new(30.0, 13.0), &flat());
+    for _ in 0..5 {
+        frame(&mut online, MS * 50);
+    }
+    assert!(online.own_now().x > 9.0);
+    let tick = online.predicted().prediction().tick();
+    script.push(ServerMessage::PlayerTeleported {
+        id: 1,
+        position: Position {
+            x: 100.0,
+            y: 0.0,
+            z: 100.0,
+        },
+        tick,
+    });
+    frame(&mut online, MS * 10);
+    assert_eq!(online.own_now(), Vec2::new(100.0, 100.0));
+    assert_eq!(online.own_drawn(), Vec3::new(100.0, 0.0, 100.0));
+    assert_eq!(online.move_goal(), None);
+    assert_eq!(online.predicted().prediction().pending().len(), 0);
+    for _ in 0..10 {
+        frame(&mut online, MS * 50);
+    }
+    assert_eq!(
+        online.own_drawn(),
+        Vec3::new(100.0, 0.0, 100.0),
+        "it stands there"
     );
 }

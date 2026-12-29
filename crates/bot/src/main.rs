@@ -1,13 +1,18 @@
 //! The bot program (milestone 13, D12): `cargo run -p rol-bot -- --count 20` connects twenty bots
-//! that wander around the spawn, for the owner to watch in a window.
+//! that wander around the spawn, for the owner to watch in a window. Since milestone 14 they
+//! predict their own walks as the game client does, on the region's ground loaded once and
+//! shared (D14 (a)), optionally behind a simulated bad connection (D9).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use log::{error, info, warn};
-use rol_bot::{Bot, Wanderer, read_data_hash};
+use rol_bot::{Bot, Setup, SharedGround, SystemClock, Wanderer, load_ground, read_data_hash};
+use rol_protocol::Conditions;
 
 const USAGE: &str = "\
 usage: cargo run -p rol-bot -- [options]
@@ -18,7 +23,11 @@ options:
   --seed <n>               the seed of their goals (default 1)
   --name <prefix>          their names: <prefix>-1, <prefix>-2... (default bot)
   --radius <meters>        how far from the spawn they wander (default 30)
-  --cooked <dir>           the cooked root, for the data hash (default target/cooked)";
+  --cooked <dir>           the cooked root, for the data hash and the ground (default
+                           target/cooked)
+  --simulate-latency <ms>  a simulated round trip, half each way (default 0: none)
+  --simulate-jitter <ms>   a simulated jitter each way (default 0)
+  --simulate-loss <%>      a simulated share of lost segments each way (default 0)";
 
 struct Options {
     server: SocketAddr,
@@ -27,6 +36,9 @@ struct Options {
     name: String,
     radius: f32,
     cooked: PathBuf,
+    latency: u64,
+    jitter: u64,
+    loss: f64,
 }
 
 fn parse(arguments: &[String]) -> Result<Options, String> {
@@ -42,6 +54,9 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             .expect("crates/bot is two levels below the workspace root")
             .join("target")
             .join("cooked"),
+        latency: 0,
+        jitter: 0,
+        loss: 0.0,
     };
     let mut arguments = arguments.iter();
     while let Some(option) = arguments.next() {
@@ -56,6 +71,15 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             "--name" => options.name = value.clone(),
             "--radius" => options.radius = value.parse().map_err(|_| bad())?,
             "--cooked" => options.cooked = PathBuf::from(value),
+            "--simulate-latency" => options.latency = value.parse().map_err(|_| bad())?,
+            "--simulate-jitter" => options.jitter = value.parse().map_err(|_| bad())?,
+            "--simulate-loss" => {
+                let percent: f64 = value.parse().map_err(|_| bad())?;
+                if !(0.0..=100.0).contains(&percent) {
+                    return Err(bad());
+                }
+                options.loss = percent / 100.0;
+            }
             other => return Err(format!("unknown option {other}\n{USAGE}")),
         }
     }
@@ -90,14 +114,41 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    info!(
+        "loading the region's ground from {}",
+        options.cooked.display()
+    );
+    let ground: SharedGround = match load_ground(&options.cooked) {
+        Ok(cells) => Arc::new(cells),
+        Err(reason) => {
+            error!("cannot load the ground: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let conditions = (options.latency > 0 || options.jitter > 0 || options.loss > 0.0).then(|| {
+        Conditions::new(
+            Duration::from_millis(options.latency),
+            Duration::from_millis(options.jitter),
+            options.loss,
+            u64::from(options.seed),
+        )
+    });
+    let clock = Arc::new(SystemClock::new());
     let options = Arc::new(options);
     runtime.block_on(async {
         let bots: Vec<_> = (1..=options.count)
             .map(|index| {
                 let options = Arc::clone(&options);
+                let setup = Setup {
+                    conditions: conditions
+                        .map(|conditions| conditions.with_seed(conditions.seed ^ u64::from(index))),
+                    ground: Some(Arc::clone(&ground)),
+                    clock: Arc::clone(&clock) as Arc<dyn rol_bot::Clock>,
+                    ..Setup::direct()
+                };
                 tokio::spawn(async move {
                     let name = format!("{}-{index}", options.name);
-                    let bot = match Bot::join(options.server, &name, data_hash).await {
+                    let bot = match Bot::join_with(options.server, &name, data_hash, setup).await {
                         Ok(bot) => bot,
                         Err(reason) => {
                             warn!("{name} could not join: {reason}");
@@ -108,8 +159,8 @@ fn main() -> ExitCode {
                     let center = spawn.map_or((9.0, 13.0), |walk| (walk.from.x, walk.from.z));
                     info!("{name} joined as player {}", bot.id());
                     let seed = options.seed.wrapping_mul(1000).wrapping_add(index);
-                    bot.wander(&mut Wanderer::new(seed, center, options.radius))
-                        .await;
+                    bot.set_wanderer(Some(Wanderer::new(seed, center, options.radius)));
+                    bot.drive().await;
                     info!("{name}: the connection closed");
                 })
             })

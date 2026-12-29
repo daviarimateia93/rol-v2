@@ -31,6 +31,7 @@ pub mod character;
 pub mod far_props;
 pub mod lod;
 pub mod mirror;
+pub mod predicted;
 pub mod props;
 pub mod shadows;
 pub mod terrain;

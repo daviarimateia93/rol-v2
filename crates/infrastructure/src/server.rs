@@ -68,6 +68,7 @@ pub struct Server {
     /// The tick loop's inbox, for the console's commands.
     inbox: mpsc::Sender<Inbound>,
     signal: Arc<TickSignal>,
+    traffic: Arc<Traffic>,
     stop: Arc<AtomicBool>,
     tick_thread: Option<JoinHandle<()>>,
     runtime: Option<Runtime>,
@@ -123,7 +124,7 @@ impl Server {
             space,
             received,
             clock,
-            traffic,
+            Arc::clone(&traffic),
             Arc::clone(&open),
             Arc::clone(&signal),
         );
@@ -140,6 +141,7 @@ impl Server {
             local_addr,
             inbox,
             signal,
+            traffic,
             stop,
             tick_thread: Some(tick_thread),
             runtime: Some(runtime),
@@ -169,6 +171,12 @@ impl Server {
     /// The last tick run.
     pub fn tick(&self) -> u64 {
         self.signal.tick()
+    }
+
+    /// (bytes read and passed on, bytes queued to be written) since the server started: a test
+    /// compares them with what its clients sent and received to know nothing is in flight.
+    pub fn traffic_totals(&self) -> (u64, u64) {
+        self.traffic.totals()
     }
 
     /// Waits until tick `tick` has run, for at most `timeout`: whether it has.
@@ -217,7 +225,10 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
         }
         let open = Open::count(&shared.open);
         let connection = next.fetch_add(1, Ordering::Relaxed);
-        let outbox = Outbox::new(shared.limits.outgoing_queue_bytes);
+        let outbox = Outbox::counted(
+            shared.limits.outgoing_queue_bytes,
+            Some(Arc::clone(&shared.traffic)),
+        );
         let task = tokio::spawn(connection::run(
             stream,
             connection,

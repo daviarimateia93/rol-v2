@@ -9,25 +9,90 @@
 //! A bot is a client like any other: it never links the server's code (an architecture rule),
 //! so it can only do what the protocol lets any client do.
 
+mod client;
+mod ground;
 mod wanderer;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rol_protocol::{
-    ClientMessage, CommandOutcome, DisconnectReason, HandshakeError, MessageReader, Position,
-    RejectReason, ServerMessage, WalkState, encode_to_vec,
+    ClientMessage, CommandOutcome, Conditioner, Conditions, DisconnectReason, HandshakeError,
+    MessageReader, Position, RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
-use rol_sim::{RULES_VERSION, TICK, Tick, Walk};
+use rol_sim::{Movement, RULES_VERSION, Tick, Walk};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use client::Client;
+pub use client::{PING_INTERVAL, STILL_TICKS, SharedGround};
+pub use ground::load_ground;
 pub use wanderer::Wanderer;
+
+/// A bot's clock (milestone 14, D14 (i)): its time since some start, never going back. The
+/// program runs on the system's; the end-to-end tests on their manual clock, so the bots, the
+/// conditioner and the server share one time and a run under latency and loss is
+/// deterministic.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> Duration;
+}
+
+/// The system's monotonic clock, from when it was made.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemClock {
+    start: std::time::Instant,
+}
+
+impl SystemClock {
+    pub fn new() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for SystemClock {
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
+/// How a bot joins: its rules, the conditions of its connection, the ground it predicts on, and
+/// its clock.
+#[derive(Clone)]
+pub struct Setup {
+    /// The rules' version it says in `Hello` (another one, for the test of a refusal).
+    pub rules_version: u64,
+    /// The conditions of its connection, each way (D9): none, a direct connection.
+    pub conditions: Option<Conditions>,
+    /// The ground it predicts its own walks on (D4 (x)); without, it predicts nothing.
+    pub ground: Option<SharedGround>,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl Setup {
+    /// A direct connection, this build's rules, no prediction, the system's clock.
+    pub fn direct() -> Self {
+        Self {
+            rules_version: RULES_VERSION,
+            conditions: None,
+            ground: None,
+            clock: Arc::new(SystemClock::new()),
+        }
+    }
+}
 
 /// The data hash a client says in its `Hello`: the `source` stamp of the region's manifest under
 /// the cooked root `cooked_root` (milestone 13, D8 (a)), read as the client finds it.
@@ -84,6 +149,13 @@ pub struct Observed {
     pub acknowledged: Vec<(u64, CommandOutcome)>,
     /// Pongs: (id, tick, microseconds into it).
     pub pongs: Vec<(u32, u64, u32)>,
+    /// Its walks the server applied after their tick (late commands).
+    pub late_commands: u64,
+    /// The corrections of its prediction.
+    pub corrections: u64,
+    /// How late, in ticks, each walk of another player arrived for a mirror drawn the delay
+    /// behind the server (0: in time): D6's measure.
+    pub lateness: Vec<f64>,
     /// Why the server closed the connection, if it said so.
     pub disconnected: Option<DisconnectReason>,
     /// The connection is closed.
@@ -209,19 +281,64 @@ impl std::error::Error for JoinError {}
 /// How long a bot waits for the server to answer its `Hello`.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Default)]
+/// A bot's connection between its tasks and its driver: the conditioner each way, and its
+/// client when it predicts.
+struct Link {
+    clock: Arc<dyn Clock>,
+    /// The server's messages on their way (D9), when conditioned.
+    down: Option<Conditioner<ServerMessage>>,
+    /// The bot's messages on their way, when conditioned.
+    up: Option<Conditioner<Vec<u8>>>,
+    client: Option<Client>,
+}
+
+impl Link {
+    /// A message of the server arrived at `now`: recorded, and heard by the client.
+    fn deliver(&mut self, message: ServerMessage, now: Duration, observed: &mut Observed) {
+        let heard = message.clone();
+        observed.apply(message);
+        if let Some(client) = &mut self.client {
+            client.hear(&heard, now, observed);
+        }
+    }
+}
+
 struct Shared {
     observed: Mutex<Observed>,
     changed: Notify,
+    link: Mutex<Link>,
+    /// Bytes written to the server, and bytes read from it and passed on (for a deterministic
+    /// test's quiescence).
+    written: AtomicU64,
+    read: AtomicU64,
+}
+
+impl Shared {
+    fn observed(&self) -> MutexGuard<'_, Observed> {
+        self.observed
+            .lock()
+            .expect("a bot's lock is never poisoned")
+    }
+
+    fn link(&self) -> MutexGuard<'_, Link> {
+        self.link.lock().expect("a bot's lock is never poisoned")
+    }
 }
 
 /// A connected bot.
-#[derive(Debug)]
 pub struct Bot {
     name: String,
     write: tokio::sync::Mutex<OwnedWriteHalf>,
     shared: Arc<Shared>,
     reader: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for Bot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bot")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for Bot {
@@ -231,10 +348,10 @@ impl Drop for Bot {
 }
 
 impl Bot {
-    /// Connects to `server` as `name` with this `data_hash` and the rules' version of this build
-    /// and waits for the welcome.
+    /// Connects to `server` as `name` with this `data_hash`, directly (no conditions, no
+    /// prediction), and waits for the welcome.
     pub async fn join(server: SocketAddr, name: &str, data_hash: u64) -> Result<Self, JoinError> {
-        Self::join_with_rules(server, name, data_hash, RULES_VERSION).await
+        Self::join_with(server, name, data_hash, Setup::direct()).await
     }
 
     /// [`Self::join`] with another rules' version: for the test of a client of other rules.
@@ -244,22 +361,36 @@ impl Bot {
         data_hash: u64,
         rules_version: u64,
     ) -> Result<Self, JoinError> {
+        let setup = Setup {
+            rules_version,
+            ..Setup::direct()
+        };
+        Self::join_with(server, name, data_hash, setup).await
+    }
+
+    /// Connects as `setup` says and waits for the welcome (the handshake is never conditioned).
+    /// A conditioned or predicting bot must then be driven: [`Self::pump`] at its clock's times.
+    pub async fn join_with(
+        server: SocketAddr,
+        name: &str,
+        data_hash: u64,
+        setup: Setup,
+    ) -> Result<Self, JoinError> {
         let io = |error: std::io::Error| JoinError::Io(error.to_string());
         let stream = TcpStream::connect(server).await.map_err(io)?;
         stream.set_nodelay(true).map_err(io)?;
         let (mut read, mut write) = stream.into_split();
-        write
-            .write_all(&rol_protocol::hello(name, data_hash, rules_version))
-            .await
-            .map_err(io)?;
+        let hello = rol_protocol::hello(name, data_hash, setup.rules_version);
+        write.write_all(&hello).await.map_err(io)?;
 
         let mut reader = MessageReader::new(MAX_SERVER_MESSAGE);
         let deadline = Instant::now() + JOIN_TIMEOUT;
         let mut preamble_read = false;
+        let mut filled = 0;
         let welcome = loop {
             match rol_protocol::read_answer(&mut reader, &mut preamble_read) {
                 Ok(Some(welcome)) => break welcome,
-                Ok(None) => fill(&mut read, &mut reader, deadline).await?,
+                Ok(None) => filled += fill(&mut read, &mut reader, deadline).await?,
                 Err(error) => return Err(JoinError::Handshake(error)),
             }
         };
@@ -274,11 +405,26 @@ impl Bot {
             observed.names.insert(present.id, present.name);
             observed.walked(present.id, walk_of(present.walk));
         }
+        let now = setup.clock.now();
+        let client = setup
+            .ground
+            .map(|ground| Client::new(welcome.player, welcome.tick, &observed, ground, now));
+        let link = Link {
+            clock: Arc::clone(&setup.clock),
+            down: setup
+                .conditions
+                .map(|conditions| Conditioner::new(conditions.with_seed(conditions.seed ^ 0xD0))),
+            up: setup.conditions.map(Conditioner::new),
+            client,
+        };
         let shared = Arc::new(Shared {
             observed: Mutex::new(observed),
             changed: Notify::new(),
+            link: Mutex::new(link),
+            written: AtomicU64::new(hello.len() as u64),
+            read: AtomicU64::new(0),
         });
-        let reader = tokio::spawn(read_messages(read, reader, Arc::clone(&shared)));
+        let reader = tokio::spawn(read_messages(read, reader, filled, Arc::clone(&shared)));
         Ok(Self {
             name: name.to_owned(),
             write: tokio::sync::Mutex::new(write),
@@ -298,27 +444,126 @@ impl Bot {
 
     /// What it was told so far.
     pub fn observed(&self) -> MutexGuard<'_, Observed> {
-        self.shared
-            .observed
-            .lock()
-            .expect("a bot's lock is never poisoned")
+        self.shared.observed()
     }
 
-    /// Sends a message.
+    /// (bytes written to the server, bytes read from it and passed on) so far.
+    pub fn traffic(&self) -> (u64, u64) {
+        (
+            self.shared.written.load(Ordering::Relaxed),
+            self.shared.read.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Its predicted tick and own character, when it predicts.
+    pub fn predicted(&self) -> Option<(u64, Movement)> {
+        self.shared
+            .link()
+            .client
+            .as_ref()
+            .map(|client| (client.prediction().tick(), client.prediction().movement()))
+    }
+
+    /// Its estimate of the server's tick at its clock's now, and its lead, when it predicts.
+    pub fn clock_estimate(&self) -> Option<(f64, f64)> {
+        let link = self.shared.link();
+        let now = link.clock.now();
+        link.client
+            .as_ref()
+            .map(|client| (client.clock().now(now), client.clock().lead()))
+    }
+
+    /// Sets it wandering by `wanderer`'s goals, or still (`None`), when it predicts.
+    pub fn set_wanderer(&self, wanderer: Option<Wanderer>) {
+        if let Some(client) = &mut self.shared.link().client {
+            client.set_wanderer(wanderer);
+        }
+    }
+
+    /// Writes bytes to the server, counting them.
+    async fn write_now(&self, bytes: &[u8]) -> std::io::Result<()> {
+        self.write.lock().await.write_all(bytes).await?;
+        self.shared
+            .written
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Sends a message: at once, or through the conditioner (released by [`Self::pump`]).
     pub async fn send(&self, message: &ClientMessage) -> std::io::Result<()> {
         self.send_bytes(&encode_to_vec(message)).await
     }
 
     /// Sends raw bytes: for the tests of a misbehaving client.
     pub async fn send_bytes(&self, bytes: &[u8]) -> std::io::Result<()> {
-        self.write.lock().await.write_all(bytes).await
+        {
+            let mut link = self.shared.link();
+            let now = link.clock.now();
+            if let Some(up) = &mut link.up {
+                up.send(now, bytes.to_vec());
+                return Ok(());
+            }
+        }
+        self.write_now(bytes).await
     }
 
-    /// Walks to (x, z), tagged with the tick after the newest it heard of; returns the tag.
+    /// Walks to (x, z), tagged with the tick after the newest it heard of; returns the tag. (A
+    /// predicting bot walks by its wanderer instead, tagging with its own tick.)
     pub async fn walk_to(&self, x: f32, z: f32) -> std::io::Result<u64> {
         let tick = self.observed().last_tick + 1;
         self.send(&ClientMessage::WalkTo { tick, x, z }).await?;
         Ok(tick)
+    }
+
+    /// The bot at its clock's now: the server's messages that have arrived are delivered, its
+    /// client (when it predicts) reconciles, moves its clock, wanders, predicts and pings, and
+    /// its messages that have arrived at the server are written.
+    pub async fn pump(&self) -> std::io::Result<()> {
+        let mut to_write = Vec::new();
+        {
+            let mut link = self.shared.link();
+            let now = link.clock.now();
+            let mut observed = self.shared.observed();
+            let mut arrived = Vec::new();
+            if let Some(down) = &mut link.down {
+                down.receive(now, &mut arrived);
+            }
+            for message in arrived {
+                link.deliver(message, now, &mut observed);
+            }
+            let outgoing = link
+                .client
+                .as_mut()
+                .map(|client| client.pump(now, &mut observed))
+                .unwrap_or_default();
+            for message in outgoing {
+                let bytes = encode_to_vec(&message);
+                match &mut link.up {
+                    Some(up) => up.send(now, bytes),
+                    None => to_write.push(bytes),
+                }
+            }
+            if let Some(up) = &mut link.up {
+                up.receive(now, &mut to_write);
+            }
+        }
+        self.shared.changed.notify_waiters();
+        for bytes in to_write {
+            self.write_now(&bytes).await?;
+        }
+        Ok(())
+    }
+
+    /// Drives the bot on its clock until the connection closes: a pump every few milliseconds
+    /// (the program's loop; the tests pump by hand).
+    pub async fn drive(&self) {
+        const EVERY: Duration = Duration::from_millis(5);
+        while !self.observed().closed {
+            if self.pump().await.is_err() {
+                return;
+            }
+            tokio::time::sleep(EVERY).await;
+        }
     }
 
     /// Waits until `condition` holds on what it was told, for at most `timeout`: whether it
@@ -341,61 +586,14 @@ impl Bot {
             }
         }
     }
-
-    /// Wanders around where it stands: walks to a goal drawn by `wanderer`, waits for the server
-    /// to answer, then for about as long as the walk takes and a little more, and walks again;
-    /// sends a keep-alive when it has said nothing for a while. Until the connection closes.
-    pub async fn wander(&self, wanderer: &mut Wanderer) {
-        const PAUSE_TICKS: u32 = 3;
-        const KEEP_ALIVE: Duration = Duration::from_secs(10);
-        loop {
-            let (x, z) = wanderer.next_goal();
-            let answers = self.observed().acknowledged.len();
-            let Ok(tagged) = self.walk_to(x, z).await else {
-                return;
-            };
-            let answered = self
-                .wait_until(KEEP_ALIVE, |observed| {
-                    observed.closed || observed.acknowledged.len() > answers
-                })
-                .await;
-            let (closed, walk) = {
-                let observed = self.observed();
-                (observed.closed, observed.own_walk())
-            };
-            if closed {
-                return;
-            }
-            // as many ticks as the walk takes to arrive, by its own arithmetic
-            let ticks = match (answered, walk) {
-                (true, Some(walk)) if walk.move_goal.is_some() => {
-                    let mut cursor = walk.follow();
-                    let start = cursor.tick();
-                    while !cursor.arrived() && cursor.tick() < start + 20_000 {
-                        cursor.advance_to(cursor.tick() + 1);
-                    }
-                    (cursor.tick() - start) as u32
-                }
-                _ => 0,
-            };
-            log::debug!(
-                "{} walks to ({x:.1}, {z:.1}) [{tagged}]: {ticks} ticks",
-                self.name
-            );
-            tokio::time::sleep(TICK * (ticks + PAUSE_TICKS)).await;
-            if self.observed().closed {
-                return;
-            }
-        }
-    }
 }
 
-/// Reads more bytes before `deadline`.
+/// Reads more bytes before `deadline`: how many.
 async fn fill(
     read: &mut OwnedReadHalf,
     reader: &mut MessageReader,
     deadline: Instant,
-) -> Result<(), JoinError> {
+) -> Result<u64, JoinError> {
     let mut buffer = [0; 4096];
     match tokio::time::timeout_at(deadline, read.read(&mut buffer)).await {
         Err(_) => Err(JoinError::TimedOut),
@@ -403,29 +601,42 @@ async fn fill(
         Ok(Err(error)) => Err(JoinError::Io(error.to_string())),
         Ok(Ok(count)) => {
             reader.push(&buffer[..count]);
-            Ok(())
+            Ok(count as u64)
         }
     }
 }
 
-/// The reading task: every message into what the bot observed, until the connection closes.
-async fn read_messages(mut read: OwnedReadHalf, mut reader: MessageReader, shared: Arc<Shared>) {
+/// The reading task: every message to the bot, at its clock's now (through the conditioner when
+/// conditioned), until the connection closes.
+async fn read_messages(
+    mut read: OwnedReadHalf,
+    mut reader: MessageReader,
+    filled: u64,
+    shared: Arc<Shared>,
+) {
     let mut buffer = vec![0; 16 * 1024];
+    // what the handshake read, the welcome and whatever came with it
+    let mut pushed = filled;
     loop {
         let mut ended = false;
-        loop {
-            match reader.read_message::<ServerMessage>() {
-                Ok(Some(message)) => shared
-                    .observed
-                    .lock()
-                    .expect("a bot's lock is never poisoned")
-                    .apply(message),
-                Ok(None) => break,
-                Err(_) => {
-                    ended = true;
-                    break;
+        {
+            let mut link = shared.link();
+            let now = link.clock.now();
+            loop {
+                match reader.read_message::<ServerMessage>() {
+                    Ok(Some(message)) => match &mut link.down {
+                        Some(down) => down.send(now, message),
+                        None => link.deliver(message, now, &mut shared.observed()),
+                    },
+                    Ok(None) => break,
+                    Err(_) => {
+                        ended = true;
+                        break;
+                    }
                 }
             }
+            let handled = pushed - reader.buffered() as u64;
+            shared.read.store(handled, Ordering::Relaxed);
         }
         shared.changed.notify_waiters();
         if ended {
@@ -433,14 +644,13 @@ async fn read_messages(mut read: OwnedReadHalf, mut reader: MessageReader, share
         }
         match read.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
-            Ok(count) => reader.push(&buffer[..count]),
+            Ok(count) => {
+                reader.push(&buffer[..count]);
+                pushed += count as u64;
+            }
         }
     }
-    shared
-        .observed
-        .lock()
-        .expect("a bot's lock is never poisoned")
-        .closed = true;
+    shared.observed().closed = true;
     shared.changed.notify_waiters();
 }
 

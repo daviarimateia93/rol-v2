@@ -141,15 +141,20 @@ impl ServerClock {
         self.best().map(|best| best.round_trip)
     }
 
-    /// How much the round trip varies over the window, in ticks: the highest minus the lowest.
+    /// How much the round trip varies over the window, in ticks: the median minus the lowest.
+    /// Not the highest: a round trip held by a lost segment (D6) is a stall no lead can cover,
+    /// and taking it would push the client's commands too far ahead for a while.
     fn jitter(&self) -> f64 {
-        let (low, high) = self
+        let mut round_trips: Vec<Duration> = self
             .samples
             .iter()
-            .fold((Duration::MAX, Duration::ZERO), |(low, high), sample| {
-                (low.min(sample.round_trip), high.max(sample.round_trip))
-            });
-        ticks(high.saturating_sub(low))
+            .map(|sample| sample.round_trip)
+            .collect();
+        if round_trips.is_empty() {
+            return 0.0;
+        }
+        round_trips.sort_unstable();
+        ticks(round_trips[round_trips.len() / 2] - round_trips[0])
     }
 
     /// The one-way latency, in ticks: half the lowest round trip.
@@ -210,7 +215,8 @@ mod tests {
     }
 
     /// Lead and delay follow the network: on a perfect one only the margins; at 150 ms of round
-    /// trip and no jitter, 1.5 ticks more each.
+    /// trip and no jitter, 1.5 ticks more each; the jitter is the median round trip's excess, so
+    /// one stalled pong does not move it.
     #[test]
     fn the_lead_and_the_delay_follow_the_latency() {
         let mut clock = ServerClock::new(Duration::ZERO, 0);
@@ -220,9 +226,15 @@ mod tests {
         ping(&mut clock, MS * 1500, 0.0, MS * 75);
         assert!((clock.lead() - (1.5 + LEAD_MARGIN)).abs() < 1e-9);
         assert!((clock.mirror_delay() - (2.5 + MIRROR_MARGIN)).abs() < 1e-9);
-        // 50 ms more on one round trip: one tick of jitter on both
-        ping(&mut clock, MS * 2000, 0.0, MS * 100);
+        // a pong held 300 ms by a stall: no jitter
+        ping(&mut clock, MS * 2000, 0.0, MS * 225);
+        assert!((clock.lead() - (1.5 + LEAD_MARGIN)).abs() < 1e-9);
+        // most round trips 50 ms longer than the lowest: one tick of jitter on both
+        for k in 0..3 {
+            ping(&mut clock, MS * (2500 + 500 * k), 0.0, MS * 100);
+        }
         assert!((clock.lead() - (2.5 + LEAD_MARGIN)).abs() < 1e-9);
+        assert!((clock.mirror_delay() - (3.5 + MIRROR_MARGIN)).abs() < 1e-9);
     }
 
     /// A small error is met by running a little fast, never by a jump; a large one snaps.

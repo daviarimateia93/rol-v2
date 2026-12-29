@@ -527,7 +527,7 @@ impl Session {
     /// detail's center.
     fn own_position(&self) -> Vec3 {
         let offline = self.scene.character.simulation().character().position();
-        match self.online.as_ref().and_then(Online::own_now) {
+        match self.online.as_ref().map(Online::own_now) {
             Some(own) => Vec3::new(
                 own.x,
                 self.scene.ground.height(own.x, own.y).unwrap_or(offline.y),
@@ -539,8 +539,8 @@ impl Session {
 
     /// The point the chase camera aims at: the own character's head, as drawn.
     fn own_aim_point(&self) -> Vec3 {
-        match self.online.as_ref().and_then(Online::own) {
-            Some(own) => own.aim_point(),
+        match &self.online {
+            Some(online) => online.own_aim_point(),
             None => self.scene.character.aim_point(),
         }
     }
@@ -578,7 +578,13 @@ impl Session {
             .update(Vec2::new(position.x, position.z), &mut self.scene.ground);
         let alpha = self.fixed_step.alpha();
         match &mut self.online {
-            Some(online) => online.update(frame_time, &self.scene.ground),
+            Some(online) => {
+                let ground = &self.scene.ground;
+                // a point is on loaded ground, or outside the region where no ground is the truth
+                let loaded =
+                    |at: Vec2| !matches!(ground.locate(at.x, at.y), CellLookup::NotLoaded(_));
+                online.update(frame_time, ground, &loaded);
+            }
             None => self.scene.character.place(alpha, &self.scene.ground),
         }
         self.cameras
@@ -774,7 +780,7 @@ impl Session {
                 &self.scene.ground,
                 viewpoint.eye,
                 online.move_goal(),
-                online.own().map_or(position, |own| own.drawn()),
+                online.own_drawn(),
                 self.show_unwalkable,
             ),
             None => self.scene.character.draw_debug(

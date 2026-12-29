@@ -15,16 +15,21 @@
 //!    `postcard` (D2): [`encode`] writes one, a [`MessageReader`] takes the bytes as they arrive
 //!    and gives whole messages back, whatever the split of the reads.
 //!
+//! It also holds a **network conditioner** (milestone 14, D9): a pure model of a connection's
+//! latency, jitter and loss, which the client, the bots and the tests put around their links.
+//!
 //! The server never trusts what it reads (docs/CONVENTIONS.md, section 10): a length over the
 //! reader's limit is refused before the message is read, a message that does not decode, or
 //! leaves bytes over, is an error, never a panic.
 
 mod codec;
+mod conditioner;
 mod handshake;
 mod messages;
 mod preamble;
 
 pub use codec::{LENGTH_PREFIX_SIZE, MessageReader, ReadError, encode, encode_to_vec};
+pub use conditioner::{Conditioner, Conditions};
 pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
     ClientMessage, CommandOutcome, CommandRefusal, DisconnectReason, GameMasterOrder, PlayerId,

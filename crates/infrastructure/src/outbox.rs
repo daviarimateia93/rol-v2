@@ -47,11 +47,19 @@ pub struct Outbox {
     tasks: Mutex<Vec<AbortHandle>>,
     /// Bytes written to the connection so far: what this client received (milestone 14, D10).
     written: AtomicU64,
+    /// Where every byte queued is counted, if anywhere (the server's traffic).
+    traffic: Option<Arc<crate::metrics::Traffic>>,
 }
 
 impl Outbox {
     /// An empty outbox holding at most `limit` bytes waiting.
     pub fn new(limit: usize) -> Arc<Self> {
+        Self::counted(limit, None)
+    }
+
+    /// An empty outbox holding at most `limit` bytes waiting, counting the bytes queued in
+    /// `traffic`.
+    pub fn counted(limit: usize, traffic: Option<Arc<crate::metrics::Traffic>>) -> Arc<Self> {
         Arc::new(Self {
             queue: Mutex::new(Queue::default()),
             limit,
@@ -59,6 +67,7 @@ impl Outbox {
             aborted: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
             written: AtomicU64::new(0),
+            traffic,
         })
     }
 
@@ -79,6 +88,9 @@ impl Outbox {
             return Err(Overflow);
         }
         queue.bytes += bytes.len();
+        if let Some(traffic) = &self.traffic {
+            traffic.add_queued(bytes.len());
+        }
         queue.items.push_back(bytes);
         drop(queue);
         self.wake.notify_one();

@@ -55,7 +55,7 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 
 | Crate | Role | Style | May depend on | Never depends on |
 |---|---|---|---|---|
-| `rol-protocol` | network messages, versioned; the preamble, their encoding and the reading of a byte stream into messages, as pure functions over bytes | plain data, only primitives and ids; no socket | `serde`, `postcard` only (a direct-dependency rule) | renderer, rules, server |
+| `rol-protocol` | network messages, versioned; the preamble, their encoding and the reading of a byte stream into messages, as pure functions over bytes; a model of a connection's conditions (latency, jitter, loss: the network conditioner, milestone 14) | plain data, only primitives and ids; no socket, no clock | `serde`, `postcard` only (a direct-dependency rule) | renderer, rules, server |
 | `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
 | `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
 | `rol-cooked` | the cooked data's formats (meshes, materials, textures, the region's far props) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | nothing (at most `glam`, `bytemuck`) | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`), the texture encoder (`block_compression`) |
@@ -131,15 +131,17 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 
 ## 7. Client and renderer
 
-- **The client does not decide rules.** It projects the state authorized by the server, predicts its own
-  movement with `rol-sim` (from milestone 14) and accepts the server's correction. **One deliberate
+- **The client does not decide rules.** It projects the state authorized by the server, **predicts** its own
+  movement with `rol-sim` (milestone 14: a click applied at once, stepped ahead of the server by its lead)
+  and **reconciles** with the server's word, replaying its commands not yet acknowledged; it checks a goal
+  with the rule the server checks before sending it, never instead of the server. **One deliberate
   exception** (milestone 13, D6 (i)): without `--connect` the client runs **offline**, its
   `OfflineCharacter` running `rol-sim` as the authority of a single player, so the captures, the GPU
   acceptance tests and the stress scene work without a server; never online. It ends when the captures
   are fed through `net`'s seam (a scripted link, as `acceptance_remote_player_is_drawn_where_the_server_puts_it`
   already is).
-- Client entities are **visual mirrors** of the server's (interpolated position, animation, effects), not
-  domain contexts. Client types never use DDD vocabulary (aggregate, domain event, repository).
+- Client entities are **visual mirrors** of the server's (a walk followed with `rol-sim`'s arithmetic since
+  milestone 14, animation, effects), not domain contexts. Client types never use DDD vocabulary (aggregate, domain event, repository).
 - **Before writing `wgpu` or `winit` code, read the official example for the pinned version** (the API changes
   a lot between versions; old tutorials are wrong).
 - Every shader lives in `crates/client/shaders/*.wgsl` and is validated by the shader test. Every struct sent to
@@ -199,7 +201,8 @@ Rules that go with the layers:
    they cost nothing when nothing is drawn.
 6. **Names by role**, so a type's job is clear from its name: `Renderer` (draws data that is already decided),
    `Viewpoint`, `RenderFrame` and `*Instance`/`*Vertex` (render data), `Scene` (what is shown), `Mirror` (the
-   client's visual copy of a server entity, drawn between the server's states; milestone 13), `OfflineCharacter`
+   client's visual copy of a server entity, following the walks the server tells; milestones 13 and 14),
+   `PredictedCharacter` (the own character online, predicted and reconciled; milestone 14), `OfflineCharacter`
    (the offline stand-in for the server, never a mirror), `View` and `ViewModel` (UI, MVVM: views draw,
    view models hold presentation state and never import wgpu or winit; game rules never live in the UI),
    `Session` (one run of the frame loop).
@@ -237,6 +240,9 @@ Rules that go with the layers:
 - Logs through the `log` crate (filterable with `RUST_LOG`), with no sensitive data (passwords, tokens).
 - **The server never trusts the client:** every message is validated (format, limits, frequency) and every
   intent is validated by the domain (range, cooldown, ownership, speed). An invalid message disconnects.
+  **One exception** (milestone 14, D3 (2)): a command tagged for a tick beyond the server's jitter buffer is
+  refused with its reason and the connection kept (a client's clock that ran ahead for a moment, not an
+  attack); one tagged absurdly far (more than a minute ahead) still disconnects.
 - No secret (password, key, token) enters the repository; sensitive configuration comes from the environment.
 - Passwords only with a strong hash (argon2); every GM command is recorded in the audit log.
 

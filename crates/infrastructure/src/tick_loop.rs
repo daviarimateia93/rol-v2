@@ -51,6 +51,21 @@ struct Registered {
 /// The radius of the area of interest, in meters (D2; docs/PLAN.md, section 1).
 pub const AREA_OF_INTEREST: f32 = 150.0;
 
+/// The most ticks ahead of the server a command is held for (milestone 14, D3 (a)): 500 ms, far
+/// beyond any honest client's lead (its one-way latency, jitter and a tick).
+pub const MAX_TICKS_AHEAD: u64 = 10;
+/// A command tagged further ahead than this (a minute) is not a clock that ran ahead for a
+/// moment: the connection is closed (D3 (2); docs/CONVENTIONS.md, section 10).
+pub const ABSURD_TICKS_AHEAD: u64 = 60 * rol_sim::TICKS_PER_SECOND as u64;
+
+/// A `WalkTo` waiting in the jitter buffer for its tick.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    connection: ConnectionId,
+    tagged: u64,
+    goal: Vec2,
+}
+
 /// The loop's state: the space and who is connected to it.
 pub struct TickLoop<C> {
     space: Space<LoadedCells>,
@@ -68,6 +83,10 @@ pub struct TickLoop<C> {
     tick_started: Duration,
     /// This tick's answers to `WalkTo`, sent after its events.
     acknowledgements: Vec<(ConnectionId, ServerMessage)>,
+    /// The **jitter buffer** (D3 (a), D13 (a)): walks held until the tick they are tagged with,
+    /// by tick, each tick's in the order they arrived. The domain never sees a tag: the tick
+    /// loop calls the space's operation when the tick comes.
+    waiting: BTreeMap<u64, Vec<Waiting>>,
 }
 
 fn position(at: Vec3) -> Position {
@@ -128,6 +147,7 @@ impl<C: Clock> TickLoop<C> {
             signal,
             tick_started: Duration::ZERO,
             acknowledgements: Vec::new(),
+            waiting: BTreeMap::new(),
         }
     }
 
@@ -282,6 +302,7 @@ impl<C: Clock> TickLoop<C> {
         while let Ok(inbound) = self.inbox.try_recv() {
             self.apply(inbound);
         }
+        self.walk_the_tick();
         self.space.step();
         let events = self.space.take_events();
         self.send_events(&events);
@@ -328,25 +349,7 @@ impl<C: Clock> TickLoop<C> {
                 tick: tagged,
                 x,
                 z,
-            } => {
-                let Some(player) = self.player_of(connection) else {
-                    return;
-                };
-                let outcome = match self.space.walk_to(player, Vec2::new(x, z)) {
-                    Ok(()) => CommandOutcome::Applied {
-                        tick: self.space.tick().next().number(),
-                    },
-                    Err(denial) => {
-                        debug!(conn = connection, player = player.number(); "walk refused: {denial:?}");
-                        match refusal(denial) {
-                            Some(refused) => CommandOutcome::Refused(refused),
-                            None => return,
-                        }
-                    }
-                };
-                self.acknowledgements
-                    .push((connection, ServerMessage::Acknowledged { tagged, outcome }));
-            }
+            } => self.hold(connection, tagged, Vec2::new(x, z)),
             Inbound::TeleportSelf { connection, x, z } => {
                 if let Some(player) = self.player_of(connection)
                     && let Err(denial) = self.space.teleport(player, Vec2::new(x, z))
@@ -360,6 +363,81 @@ impl<C: Clock> TickLoop<C> {
             Inbound::Closed { connection } => self.leave(connection),
             Inbound::Console { command, reply } => self.console(&command, &reply),
         }
+    }
+
+    /// A `WalkTo` into the jitter buffer: held until its tick, or the next tick if that has run
+    /// (a late command); refused when tagged too far ahead, the connection closed when absurdly
+    /// far.
+    fn hold(&mut self, connection: ConnectionId, tagged: u64, goal: Vec2) {
+        let next = self.space.tick().next().number();
+        let ahead = tagged.saturating_sub(next);
+        if ahead > ABSURD_TICKS_AHEAD {
+            warn!(conn = connection; "disconnected: a walk tagged for tick {tagged}, {ahead} ticks ahead");
+            if let Some(known) = self.connections.get(&connection) {
+                let absurd = ServerMessage::Disconnected {
+                    reason: rol_protocol::DisconnectReason::AbsurdTick,
+                };
+                let _ = known.outbox.send_event(bytes(&absurd));
+                known.outbox.finish();
+            }
+            self.leave(connection);
+        } else if ahead > MAX_TICKS_AHEAD {
+            debug!(conn = connection; "walk refused: tagged {ahead} ticks ahead");
+            self.acknowledgements.push((
+                connection,
+                ServerMessage::Acknowledged {
+                    tagged,
+                    outcome: CommandOutcome::Refused(CommandRefusal::TickTooFarAhead),
+                },
+            ));
+        } else {
+            self.waiting
+                .entry(tagged.max(next))
+                .or_default()
+                .push(Waiting {
+                    connection,
+                    tagged,
+                    goal,
+                });
+        }
+    }
+
+    /// The walks due at the tick about to run, in the order they arrived, each acknowledged.
+    fn walk_the_tick(&mut self) {
+        let next = self.space.tick().next().number();
+        while let Some(entry) = self.waiting.first_entry() {
+            if *entry.key() > next {
+                break;
+            }
+            for waiting in entry.remove() {
+                self.walk(waiting);
+            }
+        }
+    }
+
+    fn walk(&mut self, waiting: Waiting) {
+        let Waiting {
+            connection,
+            tagged,
+            goal,
+        } = waiting;
+        let Some(player) = self.player_of(connection) else {
+            return;
+        };
+        let outcome = match self.space.walk_to(player, goal) {
+            Ok(()) => CommandOutcome::Applied {
+                tick: self.space.tick().next().number(),
+            },
+            Err(denial) => {
+                debug!(conn = connection, player = player.number(); "walk refused: {denial:?}");
+                match refusal(denial) {
+                    Some(refused) => CommandOutcome::Refused(refused),
+                    None => return,
+                }
+            }
+        };
+        self.acknowledgements
+            .push((connection, ServerMessage::Acknowledged { tagged, outcome }));
     }
 
     fn player_of(&self, connection: ConnectionId) -> Option<PlayerId> {

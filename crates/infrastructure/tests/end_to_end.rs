@@ -37,6 +37,7 @@ struct TestServer {
 
 impl TestServer {
     fn start(name: &str, configure: impl FnOnce(&mut Config)) -> Self {
+        let _ = env_logger::builder().is_test(true).try_init();
         let root = std::env::temp_dir()
             .join(format!("rol-end-to-end-{}", std::process::id()))
             .join(name);
@@ -131,6 +132,29 @@ impl TestServer {
         self.runtime
             .block_on(bot.send(&message))
             .expect("the message is sent");
+    }
+
+    /// Waits until nothing is in flight between the server and `bots`, its only clients: the
+    /// server has handled every byte they wrote, and they have read every byte it queued for
+    /// them. Then moving the clock is deterministic: what was sent before arrives before.
+    fn settle(&self, bots: &[&Bot]) {
+        let deadline = std::time::Instant::now() + DEADLINE;
+        loop {
+            let (written, read) = bots.iter().fold((0, 0), |(written, read), bot| {
+                let (w, r) = bot.traffic();
+                (written + w, read + r)
+            });
+            if self.server.traffic_totals() == (written, read) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never settled: the server handled and queued {:?}, the bots wrote and read {:?}",
+                self.server.traffic_totals(),
+                (written, read)
+            );
+            std::thread::yield_now();
+        }
     }
 }
 
@@ -716,4 +740,425 @@ fn a_client_dripping_bytes_is_disconnected_when_idle() {
     });
     assert!(dripped, "the dripping client was never disconnected");
     assert_eq!(alice.observed().disconnected, Some(DisconnectReason::Idle));
+}
+
+/// The newest answer to a walk tagged `tagged` sent after `answers` answers had arrived, once it
+/// arrives.
+fn answer_after(test: &TestServer, bot: &Bot, tagged: u64, answers: usize) -> CommandOutcome {
+    let found = |seen: &Observed| {
+        seen.acknowledged[answers.min(seen.acknowledged.len())..]
+            .iter()
+            .rev()
+            .find(|&&(tag, _)| tag == tagged)
+            .map(|&(_, outcome)| outcome)
+    };
+    test.step_until_seen(bot, "the answer", |seen| found(seen).is_some());
+    found(&bot.observed()).expect("answered")
+}
+
+/// The answer to a bot's first walk, tagged `tagged`.
+fn answer(test: &TestServer, bot: &Bot, tagged: u64) -> CommandOutcome {
+    answer_after(test, bot, tagged, 0)
+}
+
+/// A command tagged for a tick to come waits in the jitter buffer and applies at that tick
+/// (milestone 14, D3 (a), D13 (a)): its walk starts there, and its answer names it.
+#[test]
+fn a_command_applies_at_its_tick() {
+    let test = TestServer::start("at-its-tick", |_| {});
+    let alice = test.join("alice");
+    let tagged = test.server.tick() + 6;
+    test.send(
+        &alice,
+        ClientMessage::WalkTo {
+            tick: tagged,
+            x: 20.0,
+            z: 13.0,
+        },
+    );
+    test.settle(&[&alice]);
+    assert_eq!(
+        answer(&test, &alice, tagged),
+        CommandOutcome::Applied { tick: tagged }
+    );
+    assert_eq!(
+        alice.observed().own_walk().map(|walk| walk.start.number()),
+        Some(tagged)
+    );
+}
+
+/// A command tagged for a tick already run applies at the next tick, and its answer says when.
+#[test]
+fn a_late_command_applies_at_the_next_tick() {
+    let test = TestServer::start("late", |_| {});
+    let alice = test.join("alice");
+    for _ in 0..10 {
+        test.step();
+    }
+    let tagged = test.server.tick() - 5;
+    test.send(
+        &alice,
+        ClientMessage::WalkTo {
+            tick: tagged,
+            x: 20.0,
+            z: 13.0,
+        },
+    );
+    test.settle(&[&alice]);
+    let CommandOutcome::Applied { tick } = answer(&test, &alice, tagged) else {
+        panic!("applied");
+    };
+    assert!(
+        tick > tagged + 5,
+        "applied at {tick}, after the tick it was sent at"
+    );
+    assert_eq!(
+        alice.observed().own_walk().map(|walk| walk.start.number()),
+        Some(tick)
+    );
+}
+
+/// A command tagged beyond the jitter buffer's window is refused with its reason, the connection
+/// kept (D3 (2)): a clock that ran ahead for a moment, not a misbehaving client.
+#[test]
+fn a_command_too_far_ahead_is_refused() {
+    let test = TestServer::start("too-far", |_| {});
+    let alice = test.join("alice");
+    let tagged = test.server.tick() + 1 + rol_infrastructure::tick_loop::MAX_TICKS_AHEAD + 2;
+    test.send(
+        &alice,
+        ClientMessage::WalkTo {
+            tick: tagged,
+            x: 20.0,
+            z: 13.0,
+        },
+    );
+    test.settle(&[&alice]);
+    assert_eq!(
+        answer(&test, &alice, tagged),
+        CommandOutcome::Refused(rol_protocol::CommandRefusal::TickTooFarAhead)
+    );
+    // still connected: a walk in time is applied (its tag may be the refused one's, ticks
+    // later: only the answers after the refusal count)
+    let answers = alice.observed().acknowledged.len();
+    let next = test.server.tick() + 2;
+    test.send(
+        &alice,
+        ClientMessage::WalkTo {
+            tick: next,
+            x: 20.0,
+            z: 13.0,
+        },
+    );
+    test.settle(&[&alice]);
+    assert_eq!(
+        answer_after(&test, &alice, next, answers),
+        CommandOutcome::Applied { tick: next }
+    );
+    assert!(!alice.observed().closed);
+}
+
+/// A command tagged absurdly far ahead (more than a minute) disconnects (D3 (2)).
+#[test]
+fn a_command_absurdly_far_ahead_disconnects() {
+    let test = TestServer::start("absurd", |_| {});
+    let alice = test.join("alice");
+    test.send(
+        &alice,
+        ClientMessage::WalkTo {
+            tick: test.server.tick() + 100_000,
+            x: 20.0,
+            z: 13.0,
+        },
+    );
+    test.step_until_seen(&alice, "the disconnection", |seen| seen.closed);
+    assert_eq!(
+        alice.observed().disconnected,
+        Some(DisconnectReason::AbsurdTick)
+    );
+}
+
+/// The server tells at most one walk a player a tick, from the state after the tick's commands
+/// (D12 (a)): two walks for one tick are one walk, to the last goal.
+#[test]
+fn at_most_one_walk_is_told_a_tick() {
+    let test = TestServer::start("one-walk", |_| {});
+    let alice = test.join("alice");
+    let bob = test.join("bob");
+    let a = alice.id();
+    test.wait(&bob, "alice", |seen| seen.names.contains_key(&a));
+    let tagged = test.server.tick() + 3;
+    for x in [20.0, 15.0] {
+        test.send(
+            &alice,
+            ClientMessage::WalkTo {
+                tick: tagged,
+                x,
+                z: 13.0,
+            },
+        );
+    }
+    test.settle(&[&alice, &bob]);
+    let told = |seen: &Observed| {
+        seen.walks.get(&a).map(|walks| {
+            walks
+                .iter()
+                .filter(|walk| walk.start.number() == tagged)
+                .count()
+        })
+    };
+    test.step_until_seen(&bob, "alice's walk", |seen| told(seen) == Some(1));
+    for _ in 0..5 {
+        test.step();
+    }
+    assert_eq!(told(&bob.observed()), Some(1));
+    assert_eq!(
+        bob.observed().walk(a).and_then(|walk| walk.move_goal),
+        Some(Vec2::new(15.0, 13.0))
+    );
+}
+
+/// A ping is answered at once by the connection's task, with the server's last tick and how far
+/// into it the server is on its clock (D3).
+#[test]
+fn a_ping_is_answered_with_the_servers_tick() {
+    let test = TestServer::start("ping", |_| {});
+    let alice = test.join("alice");
+    let tick = test.server.tick();
+    test.send(&alice, ClientMessage::Ping { id: 1 });
+    test.wait(&alice, "the pong", |seen| !seen.pongs.is_empty());
+    assert_eq!(alice.observed().pongs[0], (1, tick, 0));
+    // 20 ms into the tick, nothing run since
+    test.clock.advance(Duration::from_millis(20));
+    test.send(&alice, ClientMessage::Ping { id: 2 });
+    test.wait(&alice, "the second pong", |seen| seen.pongs.len() == 2);
+    assert_eq!(alice.observed().pongs[1], (2, tick, 20_000));
+}
+
+/// A bot's clock that is the test's manual clock: the bots, their conditioners and the server
+/// share one time (milestone 14, D14 (i)).
+struct TestClock(ManualClock);
+
+impl rol_bot::Clock for TestClock {
+    fn now(&self) -> Duration {
+        use rol_infrastructure::Clock;
+        self.0.now()
+    }
+}
+
+/// What a run of predicting bots behind the conditioner measured.
+#[derive(Debug, Clone, PartialEq)]
+struct UnderLoss {
+    /// Each bot's final own position (x, z) as it predicted it, as bits.
+    predicted: Vec<[u32; 2]>,
+    walks: u64,
+    late_commands: u64,
+    corrections: u64,
+    /// How late the others' walks arrived for their mirrors, in ticks.
+    lateness: Vec<f64>,
+    seconds: f64,
+}
+
+/// `count` predicting bots wandering for `seconds` behind a conditioner of `round_trip`, 20 ms of
+/// jitter and `loss`, seeded by `seed`, on the test clock, every step settled: the server's word
+/// and every bot's prediction and view of the others, checked at the end once they stand still.
+fn run_under_loss(
+    name: &str,
+    count: u32,
+    round_trip: Duration,
+    loss: f64,
+    seconds: u32,
+    seed: u64,
+) -> UnderLoss {
+    // the test's time runs faster than the wall clock that limits rates: no limit to meet here
+    let test = TestServer::start(name, |config| {
+        config.limits.messages_per_second = 100_000;
+        config.limits.message_burst = 100_000;
+    });
+    let ground: rol_bot::SharedGround =
+        std::sync::Arc::new(load_region(&test.root).expect("the region loads").cells);
+    let clock: std::sync::Arc<dyn rol_bot::Clock> =
+        std::sync::Arc::new(TestClock(test.clock.clone()));
+    let conditions =
+        rol_protocol::Conditions::new(round_trip, Duration::from_millis(20), loss, seed);
+    // each bot joins in exactly one tick: the server handles its Hello, then one tick welcomes
+    // it, so every run welcomes every bot at the same tick
+    let mut bots: Vec<Bot> = Vec::new();
+    for index in 0..count {
+        let setup = rol_bot::Setup {
+            conditions: Some(conditions.with_seed(seed * 100 + u64::from(index))),
+            ground: Some(std::sync::Arc::clone(&ground)),
+            clock: std::sync::Arc::clone(&clock),
+            ..rol_bot::Setup::direct()
+        };
+        let bot_name = format!("bot{index}");
+        let hello = rol_protocol::hello(&bot_name, test.data_hash, rol_sim::RULES_VERSION).len();
+        let (handled, _) = test.server.traffic_totals();
+        let (addr, hash) = (test.addr(), test.data_hash);
+        let joining = test
+            .runtime
+            .spawn(async move { Bot::join_with(addr, &bot_name, hash, setup).await });
+        let deadline = std::time::Instant::now() + DEADLINE;
+        while test.server.traffic_totals().0 < handled + hello as u64 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the Hello is never handled"
+            );
+            std::thread::yield_now();
+        }
+        test.step();
+        let bot = test
+            .runtime
+            .block_on(joining)
+            .expect("the joining task ends")
+            .expect("joins");
+        bots.push(bot);
+        let all: Vec<&Bot> = bots.iter().collect();
+        test.settle(&all);
+    }
+    let all: Vec<&Bot> = bots.iter().collect();
+    for (index, bot) in bots.iter().enumerate() {
+        let wanderer =
+            rol_bot::Wanderer::new(seed as u32 * 10 + index as u32, (SPAWN.x, SPAWN.y), 15.0);
+        bot.set_wanderer(Some(wanderer));
+    }
+    // 10 ms a step: the clock moves, the ticks due run, then every bot at that time
+    const STEP: Duration = Duration::from_millis(10);
+    let run = |steps: u32| {
+        for _ in 0..steps {
+            test.settle(&all);
+            test.clock.advance(STEP);
+            let now = {
+                use rol_infrastructure::Clock;
+                test.clock.now()
+            };
+            let due = (now.as_nanos() / TICK.as_nanos()) as u64 + 1;
+            assert!(test.server.wait_for_tick(due, DEADLINE), "tick {due} runs");
+            test.settle(&all);
+            for bot in &bots {
+                test.runtime.block_on(bot.pump()).expect("the bot pumps");
+            }
+        }
+    };
+    run(seconds * 100);
+    // still: every walk ends, every word arrives
+    for bot in &bots {
+        bot.set_wanderer(None);
+    }
+    run(20 * 100);
+    let ids: Vec<u64> = bots.iter().map(Bot::id).collect();
+    let mut predicted = Vec::new();
+    for bot in &bots {
+        let (tick, own) = bot.predicted().expect("it predicts");
+        assert!(!own.is_walking(), "{} still walks", bot.name());
+        let at = Vec2::new(own.position().x, own.position().z);
+        let seen = bot.observed().clone();
+        assert!(
+            !seen.closed,
+            "{} was disconnected: {:?}",
+            bot.name(),
+            seen.disconnected
+        );
+        // its prediction ends exactly where the server's word puts it
+        assert_eq!(
+            seen.horizontal_at(bot.id(), tick)
+                .map(|v| v.to_array().map(f32::to_bits)),
+            Some(at.to_array().map(f32::to_bits)),
+            "{}'s prediction",
+            bot.name()
+        );
+        // and every other bot sees it there
+        for (other, &id) in bots.iter().zip(&ids) {
+            if id != bot.id() {
+                assert_eq!(
+                    other.observed().horizontal_at(bot.id(), tick),
+                    Some(at),
+                    "{} seen by {}",
+                    bot.name(),
+                    other.name()
+                );
+            }
+        }
+        predicted.push(at.to_array().map(f32::to_bits));
+    }
+    let sum = |f: &dyn Fn(&Observed) -> u64| bots.iter().map(|bot| f(&bot.observed())).sum();
+    UnderLoss {
+        predicted,
+        walks: sum(&|seen| seen.acknowledged.len() as u64),
+        late_commands: sum(&|seen| seen.late_commands),
+        corrections: sum(&|seen| seen.corrections),
+        lateness: bots
+            .iter()
+            .flat_map(|bot| bot.observed().lateness.clone())
+            .collect(),
+        seconds: f64::from(seconds),
+    }
+}
+
+/// The milestone's test (milestone 14, D9, D4): predicting bots behind a conditioner of 150 ms of
+/// round trip, jitter and 2% of loss, seeded, on the test clock. Each bot's prediction ends
+/// exactly where the server puts it, every other bot sees it there, every correction is explained
+/// by a command that arrived late, and the same seed gives the same run.
+#[test]
+fn predicting_bots_converge_under_latency_and_loss() {
+    let run = || run_under_loss("under-loss", 4, Duration::from_millis(150), 0.02, 30, 7);
+    let first = run();
+    assert!(first.walks >= 40, "the bots walked: {first:?}");
+    assert!(
+        first.corrections <= 2 * first.late_commands,
+        "every correction explained by a late command: {first:?}"
+    );
+    assert_eq!(run(), first, "the same seed, the same run");
+}
+
+/// The same at a 300 ms round trip (D9 (2), an extra test): the lead grows, nothing else changes.
+#[test]
+fn predicting_bots_converge_at_a_long_round_trip() {
+    let run = run_under_loss(
+        "long-round-trip",
+        3,
+        Duration::from_millis(300),
+        0.02,
+        30,
+        11,
+    );
+    assert!(run.walks >= 30, "the bots walked: {run:?}");
+    assert!(run.corrections <= 2 * run.late_commands, "{run:?}");
+}
+
+/// D6's measure, reported for the pull request: over two minutes at 150 ms and 2% of loss, the
+/// 99th percentile of how late the others' walks arrived for their mirrors, and the corrections a
+/// minute. Written to `target/end-to-end/under-loss.txt`.
+#[test]
+fn the_test_under_loss_reports_lateness_and_corrections() {
+    let run = run_under_loss("report", 4, Duration::from_millis(150), 0.02, 120, 3);
+    let mut lateness = run.lateness.clone();
+    assert!(lateness.len() >= 100, "{} walks measured", lateness.len());
+    lateness.sort_by(f64::total_cmp);
+    let percentile = |p: f64| lateness[((lateness.len() - 1) as f64 * p).round() as usize];
+    let ms = |ticks: f64| ticks * TICK.as_secs_f64() * 1000.0;
+    let late_share =
+        lateness.iter().filter(|&&late| late > 0.0).count() as f64 / lateness.len() as f64;
+    let minutes = run.seconds / 60.0;
+    let report = format!(
+        "under loss: 4 bots, 150 ms round trip, 20 ms jitter, 2% loss, {:.0} s\n\
+         others' walks measured: {}, late for their mirrors: {:.1}%\n\
+         lateness beyond the mirrors' delay: p50 {:.0} ms, p99 {:.0} ms, worst {:.0} ms\n\
+         own walks: {}, applied late: {}, corrections: {} ({:.1} a minute per bot)\n",
+        run.seconds,
+        lateness.len(),
+        late_share * 100.0,
+        ms(percentile(0.5)),
+        ms(percentile(0.99)),
+        ms(*lateness.last().expect("measured")),
+        run.walks,
+        run.late_commands,
+        run.corrections,
+        run.corrections as f64 / minutes / 4.0,
+    );
+    log::info!("{report}");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
+    std::fs::create_dir_all(&dir).expect("the report's directory");
+    std::fs::write(dir.join("under-loss.txt"), &report).expect("the report is written");
+    assert!(run.corrections <= 2 * run.late_commands, "{run:?}");
 }

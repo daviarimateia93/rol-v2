@@ -122,11 +122,31 @@ impl Running {
             world,
         )?;
         if let (Some((link, welcomed)), Some(options)) = (joined, online) {
-            session.go_online(Online::new(
-                Box::new(link),
-                options.server.to_string(),
-                &welcomed,
-            ));
+            let link: Box<dyn crate::net::Link> = match options.simulate {
+                Some(network) => {
+                    log::info!(
+                        "simulating a bad connection: {} ms of round trip, {} ms of jitter, {}% \
+                         of loss, each way",
+                        network.round_trip.as_millis(),
+                        network.jitter.as_millis(),
+                        network.loss * 100.0
+                    );
+                    let conditions = rol_protocol::Conditions::new(
+                        network.round_trip,
+                        network.jitter,
+                        network.loss,
+                        u64::from(std::process::id()),
+                    );
+                    let start = Instant::now();
+                    Box::new(crate::net::ConditionedLink::new(
+                        Box::new(link),
+                        conditions,
+                        Box::new(move || start.elapsed()),
+                    ))
+                }
+                None => Box::new(link),
+            };
+            session.go_online(Online::new(link, options.server.to_string(), &welcomed));
         }
         let scale_factor = surface.scale_factor();
         Ok(Self {

@@ -1371,6 +1371,66 @@ fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
     );
 }
 
+/// Milestone 14 (D4): the own character predicted ahead of the server is drawn where the
+/// prediction puts it. A capture online through a scripted link that never answers clicks
+/// towards a point: at the last frame the own capsule has walked several meters towards it,
+/// drawn there (the pixels up its axis show the capsule), while the server's word, the own
+/// mirror, still stands at the spawn.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_own_character_moves_before_the_server_answers() {
+    let spawn = crate::scene::character::SPAWN;
+    let goal = Vec2::new(spawn.x, spawn.y + 20.0);
+    // the remote player stands far aside
+    let aside = Vec2::new(spawn.x + 30.0, spawn.y - 20.0);
+    let capture = capture_setup(Setup {
+        online: Some(RemoteWalk {
+            from: aside,
+            to: aside,
+            speed: 1.0,
+        }),
+        walk_to: Some(goal),
+        ..plain(ViewMode::Character)
+    });
+    let own = capture.own.expect("the capture is online");
+    let walked = Vec2::new(own.x, own.z) - spawn;
+    assert!(
+        walked.y > 3.0 && walked.x.abs() < 1e-3,
+        "the own capsule walked {walked} towards {goal}"
+    );
+    let height = capture
+        .scene
+        .ground
+        .height(own.x, own.z)
+        .expect("loaded ground");
+    assert!((own.y - height).abs() < 1e-3, "on the ground: {own}");
+    let mirrors = capture.mirrors.as_ref().expect("online");
+    let word = mirrors.get(SCRIPTED_OWN).expect("the own mirror").drawn();
+    assert_eq!(
+        (word.x, word.z),
+        (spawn.x, spawn.y),
+        "the server never answered"
+    );
+    let mut checked = 0;
+    for k in 0..=8 {
+        let point = own + Vec3::Y * (0.2 + 1.4 * k as f32 / 8.0);
+        let pixel = capture.project(point).expect("the own capsule is in view");
+        if capture.under_text(pixel) {
+            continue;
+        }
+        checked += 1;
+        let color = capture.color_at(pixel);
+        assert!(
+            looks_like_the_capsule(color),
+            "{point}: pixel {pixel} shows {color}, not the capsule"
+        );
+    }
+    assert!(
+        checked >= 5,
+        "only {checked} points of the capsule out of the text"
+    );
+}
+
 /// After a scripted walk that leaves a hill between the character and where the camera
 /// would be, the chase camera has moved closer: the ground is between the aim point and
 /// the wanted eye, the camera's distance is shorter than the wanted one, the aim point

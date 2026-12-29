@@ -129,9 +129,33 @@ pub fn metrics_line(
 pub struct Traffic {
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
+    /// Since the server started, never taken: bytes read and passed on (their messages handed
+    /// to the tick loop or answered), and bytes queued to be written. When every client has
+    /// sent exactly what the server handled and received exactly what it queued, nothing is
+    /// in flight: what a deterministic test waits for before it moves its clock.
+    handled_total: AtomicU64,
+    queued_total: AtomicU64,
 }
 
 impl Traffic {
+    /// Bytes read whose messages were passed on.
+    pub fn add_handled(&self, bytes: u64) {
+        self.handled_total.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Bytes queued to be written.
+    pub fn add_queued(&self, bytes: usize) {
+        self.queued_total.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    /// (bytes handled, bytes queued) since the server started.
+    pub fn totals(&self) -> (u64, u64) {
+        (
+            self.handled_total.load(Ordering::Relaxed),
+            self.queued_total.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn add_in(&self, bytes: usize) {
         self.bytes_in.fetch_add(bytes as u64, Ordering::Relaxed);
     }

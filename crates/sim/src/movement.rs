@@ -114,6 +114,17 @@ impl Movement {
         })
     }
 
+    /// A character as the server describes it (milestone 14: a walk's start, which a client
+    /// predicts or replays from): standing at `position`, walking to `move_goal` (none: standing)
+    /// at `speed`. The server's word, so no check: the server is the authority.
+    pub fn described(position: Vec3, move_goal: Option<Vec2>, speed: f32) -> Self {
+        Self {
+            position,
+            move_goal,
+            speed,
+        }
+    }
+
     /// Where it stands, on the ground.
     pub fn position(&self) -> Vec3 {
         self.position

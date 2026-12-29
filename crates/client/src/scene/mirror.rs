@@ -27,6 +27,7 @@ use glam::{Mat4, Vec2, Vec3};
 use rol_sim::{TICK, Tick, Walk, WalkCursor};
 use rol_world::Ground;
 
+#[cfg(test)]
 use super::character::AIM_HEIGHT;
 use super::{CAPSULE_MESH, CHARACTER_MATERIAL, material_id};
 use crate::render::MeshInstance;
@@ -67,7 +68,7 @@ pub struct Mirror {
 }
 
 /// Fades `offset` over `elapsed`: what is left after it.
-fn fade(offset: Vec2, elapsed: Duration) -> Vec2 {
+pub(super) fn fade(offset: Vec2, elapsed: Duration) -> Vec2 {
     let left = (-elapsed.as_secs_f32() / CORRECTION_TIME.as_secs_f32()).exp();
     let faded = offset * left;
     if faded.length_squared() < 1e-8 {
@@ -154,6 +155,7 @@ impl Mirror {
 
     /// Where the walks put it now (x, z), at the time last drawn: the newest word, before the
     /// correction's fading.
+    #[cfg(test)]
     pub fn placed(&self) -> Vec3 {
         self.placed
     }
@@ -172,6 +174,7 @@ impl Mirror {
     }
 
     /// The point the chase camera aims at: its head.
+    #[cfg(test)]
     pub fn aim_point(&self) -> Vec3 {
         self.drawn + Vec3::Y * AIM_HEIGHT
     }
@@ -309,6 +312,7 @@ impl Mirrors {
     }
 
     /// Where the walks put player `id` at `time` (x, z), without drawing it.
+    #[cfg(test)]
     pub fn horizontal_at(&self, id: u64, time: f64) -> Option<Vec2> {
         let mut mirror = self.mirrors.get(&id)?.clone();
         Some(horizontal(mirror.at(time)))

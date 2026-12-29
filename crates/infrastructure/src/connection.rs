@@ -188,6 +188,8 @@ pub async fn run(
         reader: &mut reader,
         shared: &shared,
         outbox: &outbox,
+        pushed: 0,
+        handled: 0,
     };
     let (end, player, name) = match connected.handshake(&peer).await {
         Ok((player, name)) => (connected.play(player, &name).await, Some(player), name),
@@ -233,6 +235,9 @@ struct Connection<'a> {
     reader: &'a mut MessageReader,
     shared: &'a Shared,
     outbox: &'a Arc<Outbox>,
+    /// Bytes read into the reader, and bytes whose messages were passed on.
+    pushed: u64,
+    handled: u64,
 }
 
 /// Bytes read at a time.
@@ -249,6 +254,7 @@ impl Connection<'_> {
             Ok(Ok(read)) => {
                 self.shared.traffic.add_in(read);
                 self.reader.push(&buffer[..read]);
+                self.pushed += read as u64;
                 Ok(true)
             }
         }
@@ -351,6 +357,7 @@ impl Connection<'_> {
         if self.shared.inbox.send(hello).is_err() {
             return Err(End::Quiet);
         }
+        self.count_handled();
         match entered.await {
             Ok(Some(player)) => {
                 info!(conn = connection, player = player, name = name.as_str(); "{peer} entered");
@@ -359,6 +366,13 @@ impl Connection<'_> {
             // refused: the tick loop answered and finished the outbox
             _ => Err(End::Quiet),
         }
+    }
+
+    /// Counts the bytes whose messages were passed on: all read but a message not whole yet.
+    fn count_handled(&mut self) {
+        let handled = self.pushed - self.reader.buffered() as u64;
+        self.shared.traffic.add_handled(handled - self.handled);
+        self.handled = handled;
     }
 
     fn malformed(&self, error: ReadError) -> End {
@@ -382,7 +396,10 @@ impl Connection<'_> {
             loop {
                 let message = match self.reader.read_message::<ClientMessage>() {
                     Ok(Some(message)) => message,
-                    Ok(None) => break,
+                    Ok(None) => {
+                        self.count_handled();
+                        break;
+                    }
                     Err(error) => return self.malformed(error),
                 };
                 last_message = Instant::now();

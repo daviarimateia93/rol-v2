@@ -17,11 +17,11 @@ use crate::scene::ViewMode;
 
 pub const USAGE: &str = "\
 usage: rol-client [world options]                  open the window, offline
-       rol-client --connect <address:port> --name <name> [world options]
-                                                  open the window, online: every character
-                                                  a mirror of the server's (milestone 13);
-                                                  the name is 1 to 24 ASCII letters, digits,
-                                                  _ or -
+       rol-client --connect <address:port> --name <name> [network options] [world options]
+                                                  open the window, online: the own character
+                                                  predicted, the others mirrors of the
+                                                  server's (milestones 13 and 14); the name is
+                                                  1 to 24 ASCII letters, digits, _ or -
        rol-client --frames <N> --capture <file.bmp> [--character | --far | --overview]
                   [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint] [--no-props]
                   [--no-shadows] [--cascade-tint] [world options]
@@ -46,6 +46,10 @@ usage: rol-client [world options]                  open the window, offline
                                                    smallest impostor distance)
                       --impostor-distance <meters> where trees become impostors (at most
                                                    their draw distance)
+       network options (online only): a simulated bad connection, both ways
+                      --simulate-latency <ms>      a round trip added, half each way
+                      --simulate-jitter <ms>       at most this much more each way
+                      --simulate-loss <percent>    segments lost and sent again (TCP)
        rol-client --stress <report.md> [--commit <text>]
                                                    the world stress scene: renders its views
                                                    offscreen, measures each frame and writes
@@ -71,10 +75,24 @@ pub struct StressOptions {
 }
 
 /// `--connect <address:port> --name <name>` (milestone 13): the window plays online.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OnlineOptions {
     pub server: SocketAddr,
     pub name: String,
+    /// A simulated bad connection around the link (milestone 14, D9 (α)), if asked for.
+    pub simulate: Option<SimulatedNetwork>,
+}
+
+/// `--simulate-latency <ms>`, `--simulate-jitter <ms>`, `--simulate-loss <percent>` (milestone
+/// 14, D9 (α)): the network conditioner around the window's link, both ways.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SimulatedNetwork {
+    /// The round trip added, half each way.
+    pub round_trip: std::time::Duration,
+    /// The most each message is delayed on top of it, each way.
+    pub jitter: std::time::Duration,
+    /// The share of lost segments each way, from 0 to 1.
+    pub loss: f64,
 }
 
 /// The options of the world shown, in the window and in captures (milestone 12).
@@ -195,6 +213,11 @@ fn parse_point(text: &str) -> Option<Vec2> {
 
 /// The value after `option`: a finite number in `range` (excluding its start), or an error
 /// naming the option.
+/// A number of milliseconds as a duration, to the microsecond.
+fn milliseconds(ms: f32) -> std::time::Duration {
+    std::time::Duration::from_micros((f64::from(ms) * 1000.0).round() as u64)
+}
+
 fn parse_number(
     option: &'static str,
     value: Option<OsString>,
@@ -226,6 +249,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut world = WorldOptions::default();
     let mut stress = None;
     let mut connect = None;
+    let mut simulate: Option<SimulatedNetwork> = None;
     let mut name = None;
     let mut commit = None;
     let mut args = args.into_iter();
@@ -340,6 +364,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                     return Err(CliError::Repeated("--name"));
                 }
             }
+            "--simulate-latency" => {
+                let ms = parse_number("--simulate-latency", args.next(), 0.0, 10_000.0)?;
+                simulate.get_or_insert_default().round_trip = milliseconds(ms);
+            }
+            "--simulate-jitter" => {
+                let ms = parse_number("--simulate-jitter", args.next(), 0.0, 10_000.0)?;
+                simulate.get_or_insert_default().jitter = milliseconds(ms);
+            }
+            "--simulate-loss" => {
+                let percent = parse_number("--simulate-loss", args.next(), 0.0, 100.0)?;
+                simulate.get_or_insert_default().loss = f64::from(percent) / 100.0;
+            }
             "--stress" => {
                 let value = PathBuf::from(args.next().ok_or(CliError::MissingValue("--stress"))?);
                 if stress.replace(value).is_some() {
@@ -369,10 +405,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
         || cascade_tint;
     let world_options = world != WorldOptions::default();
     let online = match (connect, name) {
-        (None, None) => None,
-        (Some(server), Some(name)) if stress.is_none() && !capture_options => {
-            Some(OnlineOptions { server, name })
-        }
+        (None, None) if simulate.is_none() => None,
+        (Some(server), Some(name)) if stress.is_none() && !capture_options => Some(OnlineOptions {
+            server,
+            name,
+            simulate,
+        }),
         _ => return Err(CliError::Online),
     };
     match (stress, capture_options) {
@@ -458,6 +496,37 @@ mod tests {
         );
     }
 
+    /// Milestone 14 (D9 (α)): the simulated network's options go with `--connect`, each alone
+    /// too; without it they are refused; their values are checked.
+    #[test]
+    fn the_simulated_network_options_condition_the_link() {
+        let Ok(Mode::Window(_, Some(online))) = parse_str(
+            "--connect 127.0.0.1:7777 --name Owner --simulate-latency 150 --simulate-jitter 20 \
+             --simulate-loss 2",
+        ) else {
+            panic!("online");
+        };
+        assert_eq!(
+            online.simulate,
+            Some(SimulatedNetwork {
+                round_trip: std::time::Duration::from_millis(150),
+                jitter: std::time::Duration::from_millis(20),
+                loss: 0.02,
+            })
+        );
+        let Ok(Mode::Window(_, Some(online))) =
+            parse_str("--connect 127.0.0.1:7777 --name Owner --simulate-loss 5")
+        else {
+            panic!("online");
+        };
+        assert_eq!(online.simulate.map(|network| network.loss), Some(0.05));
+        assert_eq!(parse_str("--simulate-latency 150"), Err(CliError::Online));
+        assert!(matches!(
+            parse_str("--connect 127.0.0.1:7777 --name Owner --simulate-loss 120"),
+            Err(CliError::OutOfRange("--simulate-loss", _))
+        ));
+    }
+
     /// Milestone 13: `--connect` and `--name` together open the window online; either alone,
     /// or with a capture or the stress scene, is refused; a bad address is named.
     #[test]
@@ -472,6 +541,7 @@ mod tests {
                 Some(OnlineOptions {
                     server: "127.0.0.1:7777".parse().expect("an address"),
                     name: "Owner".into(),
+                    simulate: None,
                 })
             ))
         );
