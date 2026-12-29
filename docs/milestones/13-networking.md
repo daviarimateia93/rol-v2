@@ -1,6 +1,6 @@
 # Milestone 13: Networking
 
-Status: Done (2026-12-29)
+Status: Done (2026-12-29, PR #28)
 
 ## Goal
 
