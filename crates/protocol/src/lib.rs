@@ -32,8 +32,8 @@ pub use codec::{LENGTH_PREFIX_SIZE, MessageReader, ReadError, encode, encode_to_
 pub use conditioner::{Conditioner, Conditions};
 pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
-    ClientMessage, CommandOutcome, CommandRefusal, DisconnectReason, GameMasterOrder, PlayerId,
-    PlayerPresent, Point, Position, RejectReason, ServerMessage, WalkState,
+    ActorId, ActorKind, ActorPresent, ClientMessage, CommandOutcome, CommandRefusal,
+    DisconnectReason, GameMasterOrder, Point, Position, RejectReason, ServerMessage, WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 

@@ -5,8 +5,8 @@
 //! Each tick, in order: the connections that broke their outbox's bound leave; what arrived
 //! since the last tick is applied in arrival order (entering, walking, teleporting, leaving);
 //! the space steps; its domain events become messages, each encoded **once** and its bytes
-//! shared by every connection told (`Welcome` to a newcomer, `PlayerAppeared`,
-//! `PlayerDisappeared`, `PlayerWalked` and `PlayerTeleported` to the others); then each client's
+//! shared by every connection told (`Welcome` to a newcomer, `ActorAppeared`,
+//! `ActorDisappeared`, `ActorWalked` and `PlayerTeleported` to the others); then each client's
 //! walks are acknowledged, after the walk they changed so a client reads the walk first. Nothing
 //! is sent every tick (milestone 14, D1 (b)): only what changed. This is the boundary of PLAN 2:
 //! messages become domain operations, and domain events become messages, here and nowhere else.
@@ -23,8 +23,8 @@ use std::time::Duration;
 use glam::{Vec2, Vec3};
 use log::{debug, info, warn};
 use rol_protocol::{
-    CommandOutcome, CommandRefusal, PlayerPresent, Point, Position, RejectReason, ServerMessage,
-    WalkState, encode_to_vec,
+    ActorKind, ActorPresent, CommandOutcome, CommandRefusal, Point, Position, RejectReason,
+    ServerMessage, WalkState, encode_to_vec,
 };
 use rol_server::{DomainEvent, EnterDenial, PlayerId, Space, WalkToDenial};
 use rol_sim::Walk;
@@ -458,11 +458,14 @@ impl<C: Clock> TickLoop<C> {
     }
 
     /// A player as a client coming to see it is told: its walk from the next tick on.
-    fn present(&self, player: PlayerId) -> Option<PlayerPresent> {
-        self.space.player(player).map(|found| PlayerPresent {
+    fn present(&self, player: PlayerId) -> Option<ActorPresent> {
+        self.space.player(player).map(|found| ActorPresent {
             id: player.number(),
-            name: found.name().to_string(),
+            what: ActorKind::Player {
+                name: found.name().to_string(),
+            },
             walk: walk_state(found.walk(self.space.tick().next())),
+            health: found.health(),
         })
     }
 
@@ -488,7 +491,7 @@ impl<C: Clock> TickLoop<C> {
             .filter_map(|event| match event {
                 DomainEvent::WalkChanged { player, walk } => Some((
                     *player,
-                    bytes(&ServerMessage::PlayerWalked {
+                    bytes(&ServerMessage::ActorWalked {
                         id: player.number(),
                         walk: walk_state(*walk),
                     }),
@@ -527,7 +530,7 @@ impl<C: Clock> TickLoop<C> {
             let old = std::mem::replace(&mut known.in_view, view.clone());
             if !known.welcomed {
                 known.welcomed = true;
-                let players = view
+                let actors = view
                     .iter()
                     .filter_map(|&player| self.present(player))
                     .collect();
@@ -535,7 +538,7 @@ impl<C: Clock> TickLoop<C> {
                     player: self.connections[&connection].player.number(),
                     tick,
                     area_of_interest: self.area_of_interest.radius,
-                    players,
+                    actors,
                 };
                 if outbox.send_event(bytes(&welcome)).is_err() {
                     broken.push(connection);
@@ -544,7 +547,7 @@ impl<C: Clock> TickLoop<C> {
             }
             let mut sent = Ok(());
             for gone in old.difference(&view) {
-                let message = ServerMessage::PlayerDisappeared { id: gone.number() };
+                let message = ServerMessage::ActorDisappeared { id: gone.number() };
                 sent = sent.and(outbox.send_event(bytes(&message)));
             }
             let came: BTreeSet<PlayerId> = view.difference(&old).copied().collect();
@@ -552,7 +555,7 @@ impl<C: Clock> TickLoop<C> {
                 if !presents.contains_key(&player)
                     && let Some(present) = self.present(player)
                 {
-                    presents.insert(player, bytes(&ServerMessage::PlayerAppeared(present)));
+                    presents.insert(player, bytes(&ServerMessage::ActorAppeared(present)));
                 }
                 if let Some(present) = presents.get(&player) {
                     sent = sent.and(outbox.send_event(Arc::clone(present)));

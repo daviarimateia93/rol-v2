@@ -26,7 +26,13 @@ const REGION: Area = Area {
 const SPAWN: Vec2 = Vec2::new(9.0, 13.0);
 
 fn space(capacity: usize) -> Space<Heightmap> {
-    Space::new(test_ground(), REGION, capacity, PlayerFactory::new(SPAWN)).expect("a valid space")
+    Space::new(
+        test_ground(),
+        REGION,
+        capacity,
+        PlayerFactory::new(SPAWN, 100),
+    )
+    .expect("a valid space")
 }
 
 fn entered(space: &mut Space<Heightmap>, name: &str) -> PlayerId {
@@ -37,14 +43,14 @@ fn entered(space: &mut Space<Heightmap>, name: &str) -> PlayerId {
 
 #[test]
 fn a_space_needs_ground_at_its_spawn_point_inside_its_region() {
-    let outside = PlayerFactory::new(Vec2::new(90.0, 1.0));
+    let outside = PlayerFactory::new(Vec2::new(90.0, 1.0), 100);
     assert_eq!(
         Space::new(test_ground(), REGION, 4, outside).err(),
         Some(SpaceError::SpawnOutsideRegion {
             spawn: Vec2::new(90.0, 1.0)
         })
     );
-    let no_ground = PlayerFactory::new(Vec2::new(70.0, 1.0));
+    let no_ground = PlayerFactory::new(Vec2::new(70.0, 1.0), 100);
     assert_eq!(
         Space::new(test_ground(), REGION, 4, no_ground).err(),
         Some(SpaceError::NoGroundAtSpawn {
@@ -220,7 +226,7 @@ fn walking_beyond_the_maximum_distance_is_denied() {
         max: Vec2::splat(4000.0),
     };
     let mut space =
-        Space::new(test_ground(), wide, 4, PlayerFactory::new(SPAWN)).expect("a valid space");
+        Space::new(test_ground(), wide, 4, PlayerFactory::new(SPAWN, 100)).expect("a valid space");
     let id = entered(&mut space, "a");
     let beyond = SPAWN + Vec2::new(rol_sim::MAX_GOAL_DISTANCE + 1.0, 0.0);
     assert_eq!(space.walk_to(id, beyond), Err(WalkToDenial::GoalTooFar));
@@ -414,8 +420,13 @@ fn run_seeded(seed: u32) -> (Vec<PlayerBits>, Vec<DomainEvent>) {
         min: Vec2::ZERO,
         max: Vec2::splat(96.0),
     };
-    let mut space =
-        Space::new(ground, region, 8, PlayerFactory::new(Vec2::new(48.0, 48.0))).expect("valid");
+    let mut space = Space::new(
+        ground,
+        region,
+        8,
+        PlayerFactory::new(Vec2::new(48.0, 48.0), 100),
+    )
+    .expect("valid");
     let mut script = Hash(seed ^ 0xA5A5);
     let mut events = Vec::new();
     for _ in 0..400 {
@@ -508,7 +519,7 @@ fn the_spatial_index_finds_what_a_full_scan_finds() {
         ground,
         region,
         40,
-        PlayerFactory::new(Vec2::new(150.0, 150.0)),
+        PlayerFactory::new(Vec2::new(150.0, 150.0), 100),
     )
     .expect("valid");
     let mut script = Hash(77);

@@ -16,9 +16,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A player's id on the wire: the server's ids only go up and are never reused, so a late
-/// message about a player who left never reaches another one.
-pub type PlayerId = u64;
+/// An actor's id on the wire. The space never reuses ids (milestone 15, D12).
+pub type ActorId = u64;
 
 /// A point in the region, in meters: the server's `f32` exactly, never rounded (D5 (a)), so a
 /// client replays from the very numbers the server has.
@@ -85,39 +84,46 @@ pub enum GameMasterOrder {
 /// A player as a client is told about it when it comes into view: everything a mirror needs to
 /// draw it at once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PlayerPresent {
-    pub id: PlayerId,
-    pub name: String,
+pub struct ActorPresent {
+    pub id: ActorId,
+    pub what: ActorKind,
     pub walk: WalkState,
+    pub health: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActorKind {
+    Player { name: String },
+    Monster { kind: u16 },
 }
 
 /// Messages sent by the server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     /// The answer to an accepted `Hello`: the client's own player, the server's tick, the radius
-    /// of its area of interest (D2, for the debug drawing) and the players in view, the newcomer
+    /// of its area of interest (D2, for the debug drawing) and the actors in view, the newcomer
     /// included.
     Welcome {
-        player: PlayerId,
+        player: ActorId,
         tick: u64,
         area_of_interest: f32,
-        players: Vec<PlayerPresent>,
+        actors: Vec<ActorPresent>,
     },
     /// The answer to a refused `Hello`; the server closes the connection after it.
     Rejected { reason: RejectReason },
     /// A player came into this client's view (D2): it entered the space nearby, or walked or was
     /// teleported within the area of interest.
-    PlayerAppeared(PlayerPresent),
+    ActorAppeared(ActorPresent),
     /// A player went out of this client's view: it left the space, or went beyond the area of
     /// interest.
-    PlayerDisappeared { id: PlayerId },
+    ActorDisappeared { id: ActorId },
     /// A player's walk changed (D1 (b)): it started one, was told a new goal, or stopped short of
     /// its goal (a walk without a goal). Arriving at the goal is implied by the walk itself.
-    PlayerWalked { id: PlayerId, walk: WalkState },
+    ActorWalked { id: ActorId, walk: WalkState },
     /// Someone was teleported (milestone 13, D17): a discontinuity, so a mirror jumps to
     /// `position` at `tick` instead of flying across the map; it stands there.
     PlayerTeleported {
-        id: PlayerId,
+        id: ActorId,
         position: Position,
         tick: u64,
     },

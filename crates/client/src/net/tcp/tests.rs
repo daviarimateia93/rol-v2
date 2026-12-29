@@ -4,7 +4,7 @@
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
-use rol_protocol::{PlayerPresent, Position, Preamble, RejectReason, WalkState, encode};
+use rol_protocol::{ActorPresent, Position, Preamble, RejectReason, WalkState, encode};
 
 use super::*;
 
@@ -19,9 +19,10 @@ fn welcome() -> ServerMessage {
         player: 3,
         tick: 40,
         area_of_interest: 150.0,
-        players: vec![PlayerPresent {
+        actors: vec![ActorPresent {
             id: 3,
-            name: "me".into(),
+            what: rol_protocol::ActorKind::Player { name: "me".into() },
+            health: 100,
             walk: WalkState {
                 tick: 41,
                 from: at(9.0),

@@ -102,7 +102,7 @@ impl Online {
     pub fn new(link: Box<dyn Link>, server: String, welcomed: &Welcomed) -> Self {
         let clock = ServerClock::new(Duration::ZERO, welcomed.tick);
         let own_walk = welcomed
-            .players
+            .actors
             .iter()
             .find(|present| present.id == welcomed.player)
             .map_or_else(
@@ -119,7 +119,7 @@ impl Online {
             welcomed.player,
             welcomed.tick as f64 - clock.mirror_delay(),
             welcomed
-                .players
+                .actors
                 .iter()
                 .map(|present| (present.id, walk_of(present.walk))),
         );
@@ -127,7 +127,7 @@ impl Online {
             "online at {server} as player {}, tick {}, {} player(s) in view",
             welcomed.player,
             welcomed.tick,
-            welcomed.players.len()
+            welcomed.actors.len()
         );
         Self {
             link,
@@ -185,7 +185,7 @@ impl Online {
 
     fn apply(&mut self, message: ServerMessage) {
         match message {
-            ServerMessage::PlayerWalked { id, walk } => {
+            ServerMessage::ActorWalked { id, walk } => {
                 let walk = walk_of(walk);
                 if id == self.own_id() {
                     self.own.server_walk(walk);
@@ -193,12 +193,12 @@ impl Online {
                 }
                 self.mirrors.walked(id, walk);
             }
-            ServerMessage::PlayerAppeared(present) => {
-                log::info!("{} came into view as player {}", present.name, present.id);
+            ServerMessage::ActorAppeared(present) => {
+                log::info!("actor {} came into view: {:?}", present.id, present.what);
                 self.mirrors.appeared(present.id, walk_of(present.walk));
             }
-            ServerMessage::PlayerDisappeared { id } => {
-                log::info!("player {id} went out of view");
+            ServerMessage::ActorDisappeared { id } => {
+                log::info!("actor {id} went out of view");
                 self.mirrors.disappeared(id);
             }
             ServerMessage::PlayerTeleported { id, position, tick } => {

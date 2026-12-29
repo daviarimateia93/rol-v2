@@ -1,4 +1,4 @@
-use rol_protocol::{CommandRefusal, DisconnectReason, PlayerPresent, Point};
+use rol_protocol::{ActorPresent, CommandRefusal, DisconnectReason, Point};
 use rol_world::Heightmap;
 
 use super::*;
@@ -30,11 +30,12 @@ fn walking(tick: u64, from: f32, to: f32) -> WalkState {
     }
 }
 
-fn present(id: u64, name: &str, walk: WalkState) -> PlayerPresent {
-    PlayerPresent {
+fn present(id: u64, name: &str, walk: WalkState) -> ActorPresent {
+    ActorPresent {
         id,
-        name: name.into(),
+        what: rol_protocol::ActorKind::Player { name: name.into() },
         walk,
+        health: 100,
     }
 }
 
@@ -45,7 +46,7 @@ fn joined() -> (Online, Script) {
         player: 1,
         tick: 10,
         area_of_interest: 150.0,
-        players: vec![
+        actors: vec![
             present(1, "me", standing(11, 9.0)),
             present(2, "other", standing(11, 20.0)),
         ],
@@ -95,7 +96,7 @@ fn a_click_moves_the_own_character_at_once() {
     assert_eq!((x, z), (20.0, 13.0));
     assert_eq!(online.move_goal(), Some(Vec2::new(20.0, 13.0)));
     // the server applies it at its tick: the same walk, nothing corrected
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick, 9.0, 20.0),
     });
@@ -124,7 +125,7 @@ fn a_late_walk_is_corrected_and_counted() {
     let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).first().cloned() else {
         panic!("a walk sent");
     };
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick + 3, 9.0, 20.0),
     });
@@ -205,7 +206,7 @@ fn the_goal_marker_goes_when_the_own_player_stops() {
     let (mut online, script) = joined();
     online.walk_to(Vec2::new(10.0, 13.0), &flat());
     frame(&mut online, MS * 50);
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(12, 9.0, 10.0),
     });
@@ -235,11 +236,11 @@ fn the_goal_marker_goes_when_the_own_player_stops() {
     let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).last().cloned() else {
         panic!("sent");
     };
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick, 10.0, 40.0),
     });
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: standing(tick + 3, 10.5),
     });
@@ -254,7 +255,7 @@ fn the_goal_marker_goes_when_the_own_player_stops() {
 #[test]
 fn the_servers_events_change_the_mirrors() {
     let (mut online, script) = joined();
-    script.push(ServerMessage::PlayerAppeared(present(
+    script.push(ServerMessage::ActorAppeared(present(
         3,
         "third",
         walking(11, 30.0, 40.0),
@@ -283,7 +284,7 @@ fn the_servers_events_change_the_mirrors() {
         online.mirrors.get(3).expect("known").drawn(),
         Vec3::new(100.0, 0.0, 100.0)
     );
-    script.push(ServerMessage::PlayerDisappeared { id: 3 });
+    script.push(ServerMessage::ActorDisappeared { id: 3 });
     frame(&mut online, MS * 50);
     assert!(online.mirrors.get(3).is_none());
     let mut instances = Vec::new();
@@ -338,7 +339,7 @@ fn pings_measure_the_round_trip_and_the_servers_tick() {
 #[test]
 fn a_lost_connection_is_logged_and_shown() {
     let (mut online, script) = joined();
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 2,
         walk: walking(11, 20.0, 40.0),
     });
@@ -563,7 +564,7 @@ fn prediction_holds_at_unloaded_ground() {
     let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).first().cloned() else {
         panic!("a walk sent");
     };
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick, 9.0, 30.0),
     });

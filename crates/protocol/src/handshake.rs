@@ -7,7 +7,7 @@
 
 use crate::codec::{MessageReader, ReadError, encode};
 use crate::messages::{
-    ClientMessage, DisconnectReason, PlayerId, PlayerPresent, RejectReason, ServerMessage,
+    ActorId, ActorPresent, ClientMessage, DisconnectReason, RejectReason, ServerMessage,
 };
 use crate::preamble::{Preamble, PreambleError};
 
@@ -15,13 +15,13 @@ use crate::preamble::{Preamble, PreambleError};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Welcome {
     /// The client's own player.
-    pub player: PlayerId,
+    pub player: ActorId,
     /// The server's tick.
     pub tick: u64,
     /// The radius of the area of interest, in meters (D2): for the debug drawing.
     pub area_of_interest: f32,
     /// Who is in view, the client's own player included.
-    pub players: Vec<PlayerPresent>,
+    pub actors: Vec<ActorPresent>,
 }
 
 /// Why the handshake failed.
@@ -125,12 +125,12 @@ pub fn read_answer(
             player,
             tick,
             area_of_interest,
-            players,
+            actors,
         }) => Ok(Some(Welcome {
             player,
             tick,
             area_of_interest,
-            players,
+            actors,
         })),
         Some(ServerMessage::Rejected {
             reason:
@@ -157,9 +157,12 @@ mod tests {
             player: 4,
             tick: 114,
             area_of_interest: 150.0,
-            players: vec![PlayerPresent {
+            actors: vec![ActorPresent {
                 id: 4,
-                name: "Owner".into(),
+                what: crate::ActorKind::Player {
+                    name: "Owner".into(),
+                },
+                health: 100,
                 walk: WalkState {
                     tick: 114,
                     from: Position {
@@ -217,7 +220,7 @@ mod tests {
             panic!("welcomed");
         };
         assert_eq!((welcomed.player, welcomed.tick), (4, 114));
-        assert_eq!(welcomed.players.len(), 1);
+        assert_eq!(welcomed.actors.len(), 1);
     }
 
     /// The handshake's refusals, each named: another version (whatever follows the preamble),

@@ -98,11 +98,11 @@ impl Client {
     /// A message of the server, arrived at `now`, after `observed` recorded it.
     pub fn hear(&mut self, message: &ServerMessage, now: Duration, observed: &mut Observed) {
         match message {
-            ServerMessage::PlayerWalked { id, walk } if *id == self.own => {
+            ServerMessage::ActorWalked { id, walk } if *id == self.own => {
                 self.prediction.server_walk(walk_of(*walk));
                 self.heard = true;
             }
-            ServerMessage::PlayerWalked { walk, .. } => {
+            ServerMessage::ActorWalked { walk, .. } => {
                 // how late the walk is for a mirror drawn the delay behind (D6's measure)
                 if self.clock.round_trip().is_some() {
                     let drawn = self.clock.now(now) - self.clock.mirror_delay();

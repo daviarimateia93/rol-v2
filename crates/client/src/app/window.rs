@@ -135,7 +135,7 @@ impl Running {
             .as_ref()
             .and_then(|(_, welcomed)| {
                 welcomed
-                    .players
+                    .actors
                     .iter()
                     .find(|present| present.id == welcomed.player)
             })

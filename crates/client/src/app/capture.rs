@@ -14,7 +14,7 @@ use super::cli::{CaptureOptions, WorldOptions};
 use super::online::Online;
 use super::session::Session;
 use super::streaming::StreamingReport;
-use crate::net::{PlayerPresent, Position, ScriptedLink, WalkState, Welcomed};
+use crate::net::{ActorPresent, Position, ScriptedLink, WalkState, Welcomed};
 use crate::render::shadow::{ShadowSettings, ShadowUniform};
 use crate::render::{DrawCounts, Fog, GpuContext, Image, OffscreenTarget, Sky};
 use crate::scene::{ChaseCamera, Mirrors, OrbitCamera, Scene, ViewMode};
@@ -318,10 +318,13 @@ fn go_online_scripted(session: &mut Session, walk: RemoteWalk) {
         player: SCRIPTED_OWN,
         tick: SCRIPTED_WELCOME_TICK,
         area_of_interest: 150.0,
-        players: vec![
-            PlayerPresent {
+        actors: vec![
+            ActorPresent {
                 id: SCRIPTED_OWN,
-                name: "capture".into(),
+                what: rol_protocol::ActorKind::Player {
+                    name: "capture".into(),
+                },
+                health: 100,
                 walk: WalkState {
                     tick: SCRIPTED_WELCOME_TICK + 1,
                     from: own_at,
@@ -329,9 +332,12 @@ fn go_online_scripted(session: &mut Session, walk: RemoteWalk) {
                     speed: rol_sim::PLAYER_SPEED,
                 },
             },
-            PlayerPresent {
+            ActorPresent {
                 id: SCRIPTED_REMOTE,
-                name: "remote".into(),
+                what: rol_protocol::ActorKind::Player {
+                    name: "remote".into(),
+                },
+                health: 100,
                 walk: WalkState {
                     tick: remote.start.number(),
                     from: position(&session.scene, walk.from),

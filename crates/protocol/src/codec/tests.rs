@@ -93,23 +93,24 @@ fn server_messages() -> Vec<ServerMessage> {
         }),
         f32::MAX,
     );
-    let present = |id, name: &str, walk| PlayerPresent {
+    let present = |id, name: &str, walk| ActorPresent {
         id,
-        name: name.into(),
+        what: crate::ActorKind::Player { name: name.into() },
         walk,
+        health: 100,
     };
     vec![
         ServerMessage::Welcome {
             player: 1,
             tick: 0,
             area_of_interest: 150.0,
-            players: vec![present(1, "a", standing)],
+            actors: vec![present(1, "a", standing)],
         },
         ServerMessage::Welcome {
             player: u64::MAX,
             tick: u64::MAX,
             area_of_interest: f32::MAX,
-            players: (0..500)
+            actors: (0..500)
                 .map(|id| present(id, LONGEST_NAME, walking))
                 .collect(),
         },
@@ -137,14 +138,20 @@ fn server_messages() -> Vec<ServerMessage> {
                 server_tables_hash: u64::MAX,
             },
         },
-        ServerMessage::PlayerAppeared(present(7, LONGEST_NAME, walking)),
-        ServerMessage::PlayerDisappeared { id: 0 },
-        ServerMessage::PlayerDisappeared { id: u64::MAX },
-        ServerMessage::PlayerWalked {
+        ServerMessage::ActorAppeared(present(7, LONGEST_NAME, walking)),
+        ServerMessage::ActorAppeared(ActorPresent {
+            id: 8,
+            what: crate::ActorKind::Monster { kind: u16::MAX },
+            walk: walking,
+            health: u32::MAX,
+        }),
+        ServerMessage::ActorDisappeared { id: 0 },
+        ServerMessage::ActorDisappeared { id: u64::MAX },
+        ServerMessage::ActorWalked {
             id: 3,
             walk: standing,
         },
-        ServerMessage::PlayerWalked {
+        ServerMessage::ActorWalked {
             id: u64::MAX,
             walk: walking,
         },
@@ -272,7 +279,7 @@ fn messages_encode_to_their_recorded_bytes() {
             &[3, 0, 0, 0, 4, 172, 2],
         ),
         (
-            encode_to_vec(&ServerMessage::PlayerWalked {
+            encode_to_vec(&ServerMessage::ActorWalked {
                 id: 5,
                 walk: walk(
                     129,
@@ -420,7 +427,7 @@ fn a_declared_length_larger_than_the_bytes_left_is_refused() {
         reader.read_message::<ClientMessage>(),
         Err(ReadError::Malformed(_))
     ));
-    // Welcome: variant 0, player 0, tick 0, a radius, a list declaring 2^35 players, then
+    // Welcome: variant 0, player 0, tick 0, a radius, a list declaring 2^35 actors, then
     // nothing
     let body = [
         0, 0, 0, 0, 0, 0x16, 0x43, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01,

@@ -13,7 +13,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use log::{info, warn};
-use rol_server::{PlayerFactory, Space, SpaceError};
+use rol_server::{PlayerFactory, SPAWN_POINT, Space, SpaceError};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 
@@ -89,7 +89,7 @@ impl Server {
             region.cells,
             area,
             config.limits.capacity,
-            PlayerFactory::default(),
+            PlayerFactory::new(SPAWN_POINT, tables.player().combat.health),
         )
         .map_err(StartError::Space)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()

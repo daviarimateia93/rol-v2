@@ -20,6 +20,7 @@ pub struct Player {
     id: PlayerId,
     name: PlayerName,
     movement: Movement,
+    health: u32,
 }
 
 /// Why a teleport was refused.
@@ -44,6 +45,10 @@ impl Player {
 
     pub fn name(&self) -> &PlayerName {
         &self.name
+    }
+
+    pub fn health(&self) -> u32 {
+        self.health
     }
 
     /// Where it stands, on the ground.
@@ -114,12 +119,13 @@ impl Player {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerFactory {
     spawn: Vec2,
+    health: u32,
 }
 
 impl PlayerFactory {
     /// Players standing at `spawn` (x, z) when they enter.
-    pub fn new(spawn: Vec2) -> Self {
-        Self { spawn }
+    pub fn new(spawn: Vec2, health: u32) -> Self {
+        Self { spawn, health }
     }
 
     /// The spawn point (x, z).
@@ -139,13 +145,7 @@ impl PlayerFactory {
             id,
             name,
             movement: Movement::standing(ground, self.spawn, PLAYER_SPEED).ok()?,
+            health: self.health,
         })
-    }
-}
-
-impl Default for PlayerFactory {
-    /// Players standing at [`SPAWN_POINT`].
-    fn default() -> Self {
-        Self::new(SPAWN_POINT)
     }
 }

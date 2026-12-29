@@ -20,8 +20,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rol_protocol::{
-    ClientMessage, CommandOutcome, Conditioner, Conditions, DisconnectReason, HandshakeError,
-    MessageReader, Position, RejectReason, ServerMessage, WalkState, encode_to_vec,
+    ActorKind, ActorPresent, ClientMessage, CommandOutcome, Conditioner, Conditions,
+    DisconnectReason, HandshakeError, MessageReader, Position, RejectReason, ServerMessage,
+    WalkState, encode_to_vec,
 };
 use rol_sim::{Movement, RULES_VERSION, Tick, Walk};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -135,6 +136,9 @@ pub struct Observed {
     pub area_of_interest: f32,
     /// The players it knows, by id: their names.
     pub names: BTreeMap<u64, String>,
+    /// Monster kind ids and the health last received for the actors in view.
+    pub monsters: BTreeMap<u64, u16>,
+    pub health: BTreeMap<u64, u32>,
     /// Every walk it was told of each player, oldest first (a teleport is a walk standing where
     /// it landed, from the tick after it): where the player is at any tick follows from them.
     pub walks: BTreeMap<u64, Vec<Walk>>,
@@ -196,23 +200,37 @@ impl Observed {
         self.walks.entry(id).or_default().push(walk);
     }
 
+    fn present(&mut self, present: ActorPresent) {
+        match present.what {
+            ActorKind::Player { name } => {
+                self.names.insert(present.id, name);
+            }
+            ActorKind::Monster { kind } => {
+                self.monsters.insert(present.id, kind);
+            }
+        }
+        self.health.insert(present.id, present.health);
+        self.walks.remove(&present.id);
+        self.walked(present.id, walk_of(present.walk));
+    }
+
     fn apply(&mut self, message: ServerMessage) {
         self.messages += 1;
         match message {
-            ServerMessage::PlayerAppeared(present) => {
+            ServerMessage::ActorAppeared(present) => {
                 self.entered.push(present.id);
-                self.names.insert(present.id, present.name);
-                self.walks.remove(&present.id);
-                self.walked(present.id, walk_of(present.walk));
+                self.present(present);
             }
-            ServerMessage::PlayerDisappeared { id } => {
+            ServerMessage::ActorDisappeared { id } => {
                 self.left.push(id);
                 self.names.remove(&id);
+                self.monsters.remove(&id);
+                self.health.remove(&id);
                 self.walks.remove(&id);
             }
-            ServerMessage::PlayerWalked { id, walk } => {
-                // a walk of a player never announced is ignored (milestone 13, D7)
-                if self.names.contains_key(&id) {
+            ServerMessage::ActorWalked { id, walk } => {
+                // A walk of an actor never announced is ignored (milestone 13, D7).
+                if self.walks.contains_key(&id) {
                     self.walked(id, walk_of(walk));
                 }
             }
@@ -411,9 +429,8 @@ impl Bot {
             last_tick: welcome.tick,
             ..Observed::default()
         };
-        for present in welcome.players {
-            observed.names.insert(present.id, present.name);
-            observed.walked(present.id, walk_of(present.walk));
+        for present in welcome.actors {
+            observed.present(present);
         }
         let now = setup.clock.now();
         let client = setup
