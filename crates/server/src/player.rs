@@ -103,7 +103,7 @@ impl Player {
             return Err(TeleportDenial::NotWalkable);
         }
         let movement = Movement::standing(ground, to, self.movement.speed())
-            .ok_or(TeleportDenial::NoGround)?;
+            .map_err(|_| TeleportDenial::NoGround)?;
         self.movement = movement;
         Ok(movement.position())
     }
@@ -138,7 +138,7 @@ impl PlayerFactory {
         Some(Player {
             id,
             name,
-            movement: Movement::standing(ground, self.spawn, PLAYER_SPEED)?,
+            movement: Movement::standing(ground, self.spawn, PLAYER_SPEED).ok()?,
         })
     }
 }

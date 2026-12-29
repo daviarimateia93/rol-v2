@@ -5,6 +5,7 @@ members = [
     "crates/world",
     "crates/sim",
     "crates/cooked",
+    "crates/data",
     "crates/assets",
     "crates/server",
     "crates/infrastructure",
@@ -35,6 +36,7 @@ pollster = "1"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
+ron = "=0.12.3"
 # the async runtime of the server and the bots (milestone 13, D3 (a)): built with its
 # `Builder` (no `macros`), sockets, timers, channels and the async read/write helpers; never
 # in the client (an architecture rule)

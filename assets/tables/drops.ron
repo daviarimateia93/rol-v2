@@ -1,0 +1,4 @@
+(
+    version: 1,
+    data: [(id: 1, coins_min: 1, coins_max: 5)],
+)

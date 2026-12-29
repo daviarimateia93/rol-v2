@@ -1,0 +1,146 @@
+use super::*;
+
+const TICK: Duration = Duration::from_millis(50);
+const PLAYER: &[u8] = br#"(
+    version: 1,
+    data: (combat: (
+        health: 100, damage_min: 8, damage_max: 12, attack_interval_ms: 1000,
+        attack_range: 2.0, radius: 0.35,
+    )),
+)"#;
+const MONSTERS: &[u8] = br#"(
+    version: 1,
+    data: [(
+        id: 7, name: "monster-test-name", visual_id: 1, combat: (
+            health: 60, damage_min: 3, damage_max: 6, attack_interval_ms: 1500,
+            attack_range: 2.0, radius: 0.25,
+        ),
+        temperament: Aggressive, notice_distance: 8.0,
+        walking_speed: 2.0, chasing_speed: 4.5, leash_distance: 30.0,
+        respawn_ms: 15000, drop_table: 11,
+    )],
+)"#;
+const SPAWNS: &[u8] = br#"(
+    version: 1,
+    data: [(id: 2, center: (50.0, 13.0), radius: 20.0, groups: [(kind: 7, count: 5)])],
+)"#;
+const DROPS: &[u8] = br#"(
+    version: 1,
+    data: [(id: 11, coins_min: 4, coins_max: 7)],
+)"#;
+const BYTES: TableBytes<'_> = TableBytes {
+    player: PLAYER,
+    monsters: MONSTERS,
+    spawns: SPAWNS,
+    drops: DROPS,
+};
+
+#[test]
+fn the_initial_combat_tables_load() {
+    let bytes = TableBytes {
+        player: include_bytes!("../../../assets/tables/player.ron"),
+        monsters: include_bytes!("../../../assets/tables/monsters.ron"),
+        spawns: include_bytes!("../../../assets/tables/spawns.ron"),
+        drops: include_bytes!("../../../assets/tables/drops.ron"),
+    };
+    let tables = Tables::parse(bytes, TICK).unwrap();
+    assert_eq!(tables.monsters().len(), 2);
+    assert_eq!(
+        (tables.drops()[0].coins_min, tables.drops()[0].coins_max),
+        (1, 5)
+    );
+}
+
+#[test]
+fn the_data_tables_load_and_validate() {
+    let tables = Tables::parse(BYTES, TICK).unwrap();
+    assert_eq!(tables.player().combat.health, 100);
+    assert_eq!(tables.monsters()[0].id, 7);
+    assert_eq!(tables.monsters()[0].temperament, Temperament::Aggressive);
+    assert_eq!(tables.spawns()[0].groups[0].count, 5);
+    assert_eq!(tables.drops()[0].coins_max, 7);
+}
+
+#[test]
+fn a_bad_table_is_refused_naming_where() {
+    let error = Tables::parse(
+        TableBytes {
+            player: b"(\n version: !!",
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, TableError::Decode { file: PLAYER_FILE, source } if source.span.start.line == 2 && source.span.start.col > 1)
+    );
+
+    let drops = br#"(version: 1, data: [(id: 12, coins_min: 1, coins_max: 1)])"#;
+    let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
+    assert!(
+        matches!(error, TableError::Invalid { file: MONSTERS_FILE, key, reason: "unknown drop table id" } if key == "7")
+    );
+}
+
+#[test]
+fn unsupported_versions_and_duplicate_ids_are_refused() {
+    let drops = br#"(version: 2, data: [])"#;
+    let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
+    assert!(matches!(error, TableError::Invalid { file: DROPS_FILE, key, .. } if key == "version"));
+
+    let drops = br#"(version: 1, data: [(id: 11, coins_min: 4, coins_max: 7), (id: 11, coins_min: 2, coins_max: 3)])"#;
+    let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
+    assert!(
+        matches!(error, TableError::Invalid { file: DROPS_FILE, key, reason: "duplicate id" } if key == "11")
+    );
+}
+
+#[test]
+fn speed_and_timing_validation_reject_bad_content() {
+    let monsters = std::str::from_utf8(MONSTERS)
+        .unwrap()
+        .replace("walking_speed: 2.0", "walking_speed: 0.0");
+    let error = Tables::parse(
+        TableBytes {
+            monsters: monsters.as_bytes(),
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap_err();
+    assert!(matches!(error, TableError::Invalid { file: MONSTERS_FILE, key, .. } if key == "7"));
+
+    let player = std::str::from_utf8(PLAYER).unwrap().replace("1000", "1001");
+    let error = Tables::parse(
+        TableBytes {
+            player: player.as_bytes(),
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        TableError::Invalid {
+            file: PLAYER_FILE,
+            reason: "attack interval must be a positive number of whole ticks",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn the_tables_hash_follows_their_bytes() {
+    let hash = Tables::parse(BYTES, TICK).unwrap().hash();
+    assert_eq!(hash, Tables::parse(BYTES, TICK).unwrap().hash());
+    let changed = [PLAYER, b"\n// A content edit"].concat();
+    let changed = Tables::parse(
+        TableBytes {
+            player: &changed,
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_ne!(hash, changed.hash());
+}

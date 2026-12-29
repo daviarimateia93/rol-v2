@@ -30,7 +30,9 @@ mod walk;
 
 pub use clock::{LEAD_MARGIN, MIRROR_MARGIN, ServerClock};
 pub use goal::{GoalRefusal, MAX_GOAL_DISTANCE, check_goal};
-pub use movement::{Movement, PLAYER_SPEED, WALKABLE_SLOPE, is_walkable, stride_toward};
+pub use movement::{
+    Movement, PLAYER_SPEED, StandRefusal, WALKABLE_SLOPE, is_walkable, stride_toward,
+};
 pub use prediction::{Prediction, Reconciled, TOLERANCE};
 pub use rules::RULES_VERSION;
 pub use simulation::{Command, Order, Simulation};

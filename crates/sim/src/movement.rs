@@ -42,6 +42,13 @@ pub struct Movement {
     speed: f32,
 }
 
+/// Why a character could not be placed on the ground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandRefusal {
+    InvalidSpeed,
+    NoGround,
+}
+
 /// The ground at a point, as the walking rule sees it.
 #[derive(Debug, Clone, Copy)]
 struct GroundPoint {
@@ -93,21 +100,17 @@ fn may_enter(from: GroundPoint, to: GroundPoint) -> bool {
 }
 
 impl Movement {
-    /// A character standing still on the ground at `(x, z)` with this speed, or `None` if
-    /// there is no ground there.
-    ///
-    /// # Panics
-    ///
-    /// If `speed` is not a positive, finite number of meters per second (a programming
-    /// error: speeds come from the game's constants). Once speeds come from data tables
-    /// (milestone 18), a bad one is bad data and becomes a `Result` instead.
-    pub fn standing(ground: &(impl Ground + ?Sized), at: Vec2, speed: f32) -> Option<Self> {
-        assert!(
-            speed.is_finite() && speed > 0.0,
-            "a speed must be a positive number of meters per second, got {speed}"
-        );
-        let here = ground_at(ground, at)?;
-        Some(Self {
+    /// A character standing on the ground at `(x, z)` with a positive, finite speed.
+    pub fn standing(
+        ground: &(impl Ground + ?Sized),
+        at: Vec2,
+        speed: f32,
+    ) -> Result<Self, StandRefusal> {
+        if !speed.is_finite() || speed <= 0.0 {
+            return Err(StandRefusal::InvalidSpeed);
+        }
+        let here = ground_at(ground, at).ok_or(StandRefusal::NoGround)?;
+        Ok(Self {
             position: Vec3::new(at.x, here.height, at.y),
             move_goal: None,
             speed,
@@ -268,7 +271,21 @@ mod tests {
         assert_eq!(same.step(&ground), standing);
         let nowhere = standing.walk_to(Vec2::new(f32::NAN, 3.0));
         assert!(!nowhere.is_walking());
-        assert_eq!(Movement::standing(&ground, Vec2::new(9.0, 3.0), 1.0), None);
+        assert_eq!(
+            Movement::standing(&ground, Vec2::new(9.0, 3.0), 1.0),
+            Err(StandRefusal::NoGround)
+        );
+    }
+
+    #[test]
+    fn standing_refuses_an_invalid_speed_without_panicking() {
+        let ground = from_function(9, Vec2::ZERO, |_, _| 0.0);
+        for speed in [0.0, -1.0, f32::INFINITY, f32::NAN] {
+            assert_eq!(
+                Movement::standing(&ground, Vec2::new(3.0, 3.0), speed),
+                Err(StandRefusal::InvalidSpeed)
+            );
+        }
     }
 
     /// A ramp of 1.5 m per meter (56°, steeper than the limit) between x = 20 and 30: walking

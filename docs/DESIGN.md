@@ -69,6 +69,8 @@ world and art are our own.
 
 - **Decided:** items as data; equipment as unique instances (refining, gems, durability); every transaction is
   atomic and audited.
+- **Decided for the milestone 15 test encounter (D5, 2026-12-29):** both provisional monster kinds drop
+  1 to 5 coins. The highest damage contributor can pick them up before the drop expires.
 - **ROSE reference:** equipment refining, gems in sockets, durability, ammunition for ranged weapons, NPC shops,
   player trading, personal shops.
 - **Open:** rarities; equipment slots; can refining fail or break the item?; **money sources and sinks** (where

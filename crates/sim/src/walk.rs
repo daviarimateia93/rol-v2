@@ -130,7 +130,7 @@ mod tests {
             for _ in 0..40 {
                 let start = Vec2::new(10.0 + hash.next_f32() * 76.0, 10.0 + hash.next_f32() * 76.0);
                 let goal = Vec2::new(10.0 + hash.next_f32() * 76.0, 10.0 + hash.next_f32() * 76.0);
-                let Some(standing) = Movement::standing(ground, start, PLAYER_SPEED) else {
+                let Ok(standing) = Movement::standing(ground, start, PLAYER_SPEED) else {
                     continue;
                 };
                 let mut movement = standing.walk_to(goal);

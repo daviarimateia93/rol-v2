@@ -69,7 +69,7 @@ impl OfflineCharacter {
     /// The character standing at `start` (x, z), tick 0, or `None` if there is no ground
     /// there: the stress scene's views start it where they look from (milestone 10).
     pub fn spawn_at(ground: &(impl Ground + ?Sized), start: Vec2) -> Option<Self> {
-        let movement = Movement::standing(ground, start, PLAYER_SPEED)?;
+        let movement = Movement::standing(ground, start, PLAYER_SPEED).ok()?;
         let simulation = Simulation::new(movement);
         Some(Self {
             previous: simulation,
