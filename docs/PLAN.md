@@ -668,7 +668,7 @@ and gets networking in phase 3.
       buffer, pings, area of interest per connection and bytes per client; bots that predict (ground loaded once, a
       clock of their own, `pump`, groups, a player's pace); the client's clock, predicted character, mirrors
       following walks, `--simulate-latency/-jitter/-loss`, `I` (the area of interest) and the overlay's second
-      network line (round trip, ahead, behind, corrections); 15 new end-to-end tests (31 in all) and 1 new GPU
+      network line (round trip, ahead, behind, corrections); 16 new end-to-end tests (32 in all) and 1 new GPU
       acceptance test (44). Measured: the click moves the own capsule within two ticks whatever the latency (milestone
       13: a tick, the delay and the round trip); 20 bots cost each client about 0.1 KB/s (milestone 13: 5.4 KB/s); 100
       players in view clicking every 0.5 to 1 s, 4.4 KB/s of payload (about 9.9 KB/s with the headers), wandering
