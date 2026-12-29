@@ -11,11 +11,15 @@ use std::time::{Duration, Instant};
 use glam::{Mat4, Vec2};
 
 use super::cli::{CaptureOptions, WorldOptions};
+use super::online::Online;
 use super::session::Session;
 use super::streaming::StreamingReport;
+use crate::net::{
+    PlayerPresent, PlayerState, Position, Script, ScriptedLink, ServerMessage, Welcomed,
+};
 use crate::render::shadow::{ShadowSettings, ShadowUniform};
 use crate::render::{DrawCounts, Fog, GpuContext, Image, OffscreenTarget, Sky};
-use crate::scene::{ChaseCamera, OrbitCamera, Scene, ViewMode};
+use crate::scene::{ChaseCamera, Mirrors, OrbitCamera, Scene, ViewMode};
 
 /// The time of a frame in the verification mode: 1/60 s, which is not a whole number of
 /// nanoseconds, **rounded up**. Three frames are then one tick and 1 ns, so the
@@ -49,6 +53,34 @@ pub struct Capture {
     pub shadows: ShadowUniform,
     /// What the last frame drew, by kind (milestone 12: the shadow passes' too).
     pub counts: DrawCounts,
+    /// Online (milestone 13), the mirrors as the last frame placed them.
+    pub mirrors: Option<Mirrors>,
+}
+
+/// A capture online, fed by a script instead of a server (milestone 13, scope item 5): the own
+/// player stands at the start, and a remote player walks in a straight line from `from` to
+/// `to` (x, z) in `ticks` of the server's ticks, its height the ground's. The script sends the
+/// server's state of tick `t` when the capture's own fixed step reaches it, so the mirrors are
+/// drawn exactly the interpolation delay behind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RemoteWalk {
+    pub from: Vec2,
+    pub to: Vec2,
+    pub ticks: u64,
+}
+
+/// The server's tick when a scripted capture is welcomed.
+pub const SCRIPTED_WELCOME_TICK: u64 = 100;
+/// The own player's id, and the remote player's, in a scripted capture.
+pub const SCRIPTED_OWN: u64 = 1;
+pub const SCRIPTED_REMOTE: u64 = 2;
+
+impl RemoteWalk {
+    /// Where the remote player stands at the server's tick `tick` (x, z).
+    pub fn at(&self, tick: f64) -> Vec2 {
+        let walked = (tick - SCRIPTED_WELCOME_TICK as f64) / self.ticks as f64;
+        self.from + (self.to - self.from) * walked.clamp(0.0, 1.0) as f32
+    }
 }
 
 /// What a capture shows.
@@ -97,6 +129,8 @@ pub struct Setup {
     /// The shadows' settings instead of the scene's (milestone 12): the tests put a transition
     /// between two cascades near the camera, or turn the stable fit off.
     pub shadow_settings: Option<ShadowSettings>,
+    /// Online, fed by a script (milestone 13): a remote player walking.
+    pub online: Option<RemoteWalk>,
 }
 
 /// A prop of kind `kind` drawn at `model`, at level `level`, covering `fade` of each pixel
@@ -144,6 +178,7 @@ pub fn render_frames(
             cascade_tint: false,
             world: WorldOptions::default(),
             shadow_settings: None,
+            online: None,
         },
     )
 }
@@ -220,6 +255,10 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
             prop.impostor,
         )?;
     }
+    let script = setup
+        .online
+        .map(|walk| go_online_scripted(&mut session, walk));
+    let mut sent_up_to = SCRIPTED_WELCOME_TICK;
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
         let frame_time = if frame == 0 {
@@ -227,6 +266,15 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         } else {
             FRAME_STEP
         };
+        if let (Some(script), Some(walk)) = (&script, setup.online) {
+            // the server's states up to the tick the capture's fixed step reaches this frame
+            let ticks = (FRAME_STEP * frame).as_nanos() / rol_sim::TICK.as_nanos();
+            let reached = SCRIPTED_WELCOME_TICK + ticks as u64;
+            while sent_up_to < reached {
+                sent_up_to += 1;
+                script.push(scripted_state(&session.scene, walk, sent_up_to));
+            }
+        }
         session.record_frame_time(FRAME_STEP);
         session.update(frame_time);
         let cpu_start = Instant::now();
@@ -245,7 +293,59 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
         streaming: session.streaming(),
         shadows: session.shadow_uniform(),
         counts: session.draw_counts(),
+        mirrors: session.online().map(|online| online.mirrors.clone()),
     })
+}
+
+fn position(scene: &Scene, at: Vec2) -> Position {
+    Position {
+        x: at.x,
+        y: scene.ground.height(at.x, at.y).unwrap_or(0.0),
+        z: at.y,
+    }
+}
+
+/// Puts the session online through a scripted link: welcomed at [`SCRIPTED_WELCOME_TICK`] with
+/// the own player where the character stands and the remote player at the walk's start.
+fn go_online_scripted(session: &mut Session, walk: RemoteWalk) -> Script {
+    let (link, script) = ScriptedLink::new();
+    let own = session.scene.character.simulation().character().position();
+    let welcomed = Welcomed {
+        player: SCRIPTED_OWN,
+        tick: SCRIPTED_WELCOME_TICK,
+        players: vec![
+            PlayerPresent {
+                id: SCRIPTED_OWN,
+                name: "capture".into(),
+                position: position(&session.scene, Vec2::new(own.x, own.z)),
+            },
+            PlayerPresent {
+                id: SCRIPTED_REMOTE,
+                name: "remote".into(),
+                position: position(&session.scene, walk.from),
+            },
+        ],
+    };
+    session.go_online(Online::new(Box::new(link), "script".into(), &welcomed));
+    script
+}
+
+/// The scripted server's state of `tick`.
+fn scripted_state(scene: &Scene, walk: RemoteWalk, tick: u64) -> ServerMessage {
+    let own = scene.character.simulation().character().position();
+    ServerMessage::State {
+        tick,
+        players: vec![
+            PlayerState {
+                id: SCRIPTED_OWN,
+                position: position(scene, Vec2::new(own.x, own.z)),
+            },
+            PlayerState {
+                id: SCRIPTED_REMOTE,
+                position: position(scene, walk.at(tick as f64)),
+            },
+        ],
+    }
 }
 
 /// The verification mode: renders, writes the BMP, reports the result.
@@ -277,6 +377,7 @@ pub fn run_capture(options: &CaptureOptions) -> ExitCode {
         cascade_tint: options.cascade_tint,
         world: options.world,
         shadow_settings: None,
+        online: None,
     };
     let capture = match render(options.frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup) {
         Ok(capture) => capture,

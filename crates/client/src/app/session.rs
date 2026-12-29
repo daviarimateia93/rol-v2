@@ -46,6 +46,7 @@ use super::assets::{cooked_root, load_layers, load_texture, or_fallback, registe
 use super::cli::WorldOptions;
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
+use super::online::Online;
 use super::props::CookedFiles;
 use super::streaming::{
     CookedCells, LOADER_THREADS, Streamer, StreamingReport, StreamingSettings, ThreadedLoader,
@@ -54,6 +55,7 @@ use crate::debug::stats::{
     CellStats, FarOverlay, FrameReport, FrameTimes, PropOverlay, ShadowOverlay, write_overlay,
 };
 use crate::debug::{DebugLines, DebugText};
+use crate::render::MeshInstance;
 use crate::render::shadow::{
     Cascade, MAX_CASCADES, ShadowUniform, ShadowView, fit_cascades, sun_at_elevation,
 };
@@ -62,7 +64,7 @@ use crate::render::{
     Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TerrainHorizonId, TextureFiltering,
 };
 use crate::scene::batch::MeshBatchBuilder;
-use crate::scene::character::SPAWN;
+use crate::scene::character::draw_walk_debug;
 use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{
@@ -71,7 +73,9 @@ use crate::scene::props::{
 };
 use crate::scene::shadows::{shadow_reach, smallest};
 use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
-use crate::scene::{Cameras, Character, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription};
+use crate::scene::{
+    Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
+};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -176,35 +180,21 @@ pub struct Session {
     counts: DrawCounts,
     /// The overlay text, rebuilt every frame in the same memory.
     overlay: String,
+    /// The client online (milestone 13), or `None` offline: the own character is then the
+    /// offline stand-in, `scene.character`.
+    online: Option<Online>,
+    /// The frame's character capsules (the offline character's, or every mirror's), in memory
+    /// reused between frames.
+    capsules: Vec<MeshInstance>,
 }
 
 impl Session {
-    /// Loads everything before the first frame (see the module's documentation). Fails when
-    /// the region cannot be cooked, its horizon map cannot be read (milestone 8, D15) or the
-    /// spawn point's cell has no ground (milestone 7, D14).
-    /// spawn point's cell has no ground (milestone 7, D14), or an impostor distance asked for on
-    /// the command line does not suit a prop kind (milestone 12).
-    pub fn new(
-        context: &GpuContext,
-        color_format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        text_scale: u32,
-        world: &WorldOptions,
-    ) -> Result<Self, String> {
-        Self::new_at(
-            context,
-            color_format,
-            width,
-            height,
-            text_scale,
-            SPAWN,
-            world,
-        )
-    }
-
-    /// [`Self::new`] with the character standing at `start` (x, z) instead of the spawn point,
-    /// its ring loaded there: the stress scene's views (milestone 10).
+    /// Loads everything before the first frame (see the module's documentation), the character
+    /// standing at `start` (x, z), its ring loaded there: the spawn point, where the server has
+    /// the character online (milestone 13), or a stress view's place (milestone 10). Fails when
+    /// the region cannot be cooked, its horizon map cannot be read (milestone 8, D15), the start
+    /// point's cell has no ground (milestone 7, D14), or an impostor distance asked for on the
+    /// command line does not suit a prop kind (milestone 12).
     pub fn new_at(
         context: &GpuContext,
         color_format: wgpu::TextureFormat,
@@ -330,7 +320,7 @@ impl Session {
         }
         scene.ground = LoadedCells::new(grid);
         streamer.load_ring_now(start, &mut scene.ground, &mut registrar);
-        scene.character = Character::spawn_at(&scene.ground, start).ok_or_else(|| {
+        scene.character = OfflineCharacter::spawn_at(&scene.ground, start).ok_or_else(|| {
             format!(
                 "there is no ground at the start point {start}: its cell {:?} did not load \
                  (cook the region with `{COOK_COMMAND}`)",
@@ -383,6 +373,8 @@ impl Session {
             report: FrameReport::default(),
             counts: DrawCounts::default(),
             overlay: String::with_capacity(512),
+            online: None,
+            capsules: Vec::new(),
         };
         session.apply_world_options(world);
         Ok(session)
@@ -499,9 +491,55 @@ impl Session {
         reach.meters
     }
 
-    /// Tells the character to walk to a point on the ground, from the next tick.
+    /// Goes online (milestone 13): from the next frame every character is a mirror of the
+    /// server's state, the own one included, and clicks are sent to the server.
+    pub fn go_online(&mut self, online: Online) {
+        self.online = Some(online);
+    }
+
+    /// The client online, if it is.
+    pub fn online(&self) -> Option<&Online> {
+        self.online.as_ref()
+    }
+
+    /// Tells the character to walk to a point on the ground: from the next tick offline, once
+    /// the server says so online.
     pub fn walk_to(&mut self, goal: Vec3) {
-        self.scene.character.walk_to(Vec2::new(goal.x, goal.z));
+        let goal = Vec2::new(goal.x, goal.z);
+        match &mut self.online {
+            Some(online) => online.walk_to(goal),
+            None => self.scene.character.walk_to(goal),
+        }
+    }
+
+    /// The `T` key (milestone 13, D9 (iii)): asks the server to teleport the own character to
+    /// the ground under the cursor; offline there is no server to ask.
+    pub fn teleport_to_pointed(&mut self) {
+        match (&mut self.online, self.pointed) {
+            (Some(online), Some(point)) => online.teleport(Vec2::new(point.x, point.z)),
+            (Some(_), None) => log::info!("teleport: no ground under the cursor"),
+            (None, _) => log::info!("teleport: offline, there is no server to ask"),
+        }
+    }
+
+    /// Where the own character is now: offline, where the simulation has it; online, where the
+    /// server last had it. The streaming's and the terrain's level of detail's center.
+    fn own_position(&self) -> Vec3 {
+        match &self.online {
+            Some(online) => online.own().map_or_else(
+                || self.scene.character.simulation().character().position(),
+                |own| own.newest(),
+            ),
+            None => self.scene.character.simulation().character().position(),
+        }
+    }
+
+    /// The point the chase camera aims at: the own character's head, as drawn.
+    fn own_aim_point(&self) -> Vec3 {
+        match self.online.as_ref().and_then(Online::own) {
+            Some(own) => own.aim_point(),
+            None => self.scene.character.aim_point(),
+        }
     }
 
     /// The ground point under the cursor, found by the last update: what a click walks to.
@@ -519,20 +557,30 @@ impl Session {
         let dt = frame_time.as_secs_f32();
         self.scene.set_time(self.elapsed.as_secs_f32());
         self.cameras.advance(dt);
-        for _ in 0..self.fixed_step.advance(frame_time) {
-            self.scene.character.tick(&self.scene.ground);
+        // online, what arrived from the server since the last frame (the input phase: the
+        // frame never waits for the network)
+        if let Some(online) = &mut self.online {
+            online.receive();
         }
-        // the cells around where the simulation now has the character: everything after this
-        // (and the frame's rendering) sees the same ground
-        let position = self.scene.character.simulation().character().position();
+        let ticks = self.fixed_step.advance(frame_time);
+        if self.online.is_none() {
+            for _ in 0..ticks {
+                self.scene.character.tick(&self.scene.ground);
+            }
+        }
+        // the cells around where the character now is: everything after this (and the frame's
+        // rendering) sees the same ground
+        let position = self.own_position();
         self.streamer
             .update(Vec2::new(position.x, position.z), &mut self.scene.ground);
-        self.scene
-            .character
-            .place(self.fixed_step.alpha(), &self.scene.ground);
+        let alpha = self.fixed_step.alpha();
+        match &mut self.online {
+            Some(online) => online.update(ticks, alpha, frame_time, &self.scene.ground),
+            None => self.scene.character.place(alpha, &self.scene.ground),
+        }
         self.cameras
             .character
-            .follow(self.scene.character.aim_point(), &self.scene.ground, dt);
+            .follow(self.own_aim_point(), &self.scene.ground, dt);
         self.pointed = self.cursor.and_then(|cursor| {
             let viewpoint = self.cameras.active().viewpoint();
             let direction = viewpoint.ray_through_pixel(cursor, self.image_size);
@@ -562,9 +610,15 @@ impl Session {
         // unloaded, before the frame is extracted
         self.streamer
             .prepare(&mut self.renderer.registrar(device, queue));
-        let position = self.scene.character.simulation().character().position();
+        let position = self.own_position();
         let center = Vec2::new(position.x, position.z);
         let viewpoint = self.cameras.active().viewpoint();
+        // the characters' capsules: the offline character, or every mirror
+        self.capsules.clear();
+        match &self.online {
+            Some(online) => online.instances(&mut self.capsules),
+            None => self.capsules.push(self.scene.character.instance()),
+        }
 
         // extract (the terrain's part): the nodes drawn and how finely, around the LOD center,
         // which is the streaming's (the character, D5 (b)), within the view
@@ -587,12 +641,12 @@ impl Session {
         self.cascades.clear();
         self.cascade_frusta.clear();
         if self.show_shadows {
-            let character = self.scene.character.instance();
             let objects = self
                 .scene
                 .objects
                 .iter()
-                .chain([&self.scene.leaf_card, &character])
+                .chain([&self.scene.leaf_card])
+                .chain(&self.capsules)
                 .map(|object| self.scene.bounds(object).1.y)
                 .fold(f32::NEG_INFINITY, f32::max);
             let highest_shadow_caster = streamer
@@ -625,11 +679,17 @@ impl Session {
         self.report.gpu_shadows = gpu.and_then(|times| times.shadows);
         self.report.mipmaps = self.mipmaps;
         self.report.ground = self.pointed;
-        let simulation = self.scene.character.simulation();
-        self.report.character = Some((
-            simulation.character().position(),
-            simulation.tick().number(),
-        ));
+        self.report.character = Some(match &self.online {
+            Some(online) => (position, online.mirrors.newest_tick()),
+            None => {
+                let simulation = self.scene.character.simulation();
+                (
+                    simulation.character().position(),
+                    simulation.tick().number(),
+                )
+            }
+        });
+        self.report.network = self.online.as_ref().map(Online::overlay);
         self.report.unwalkable = self.show_unwalkable;
         let streaming = self.streamer.report();
         let memory = self.renderer.memory();
@@ -705,12 +765,22 @@ impl Session {
                 MARKER_COLOR,
             );
         }
-        self.scene.character.draw_debug(
-            &mut self.lines,
-            &self.scene.ground,
-            viewpoint.eye,
-            self.show_unwalkable,
-        );
+        match &self.online {
+            Some(online) => draw_walk_debug(
+                &mut self.lines,
+                &self.scene.ground,
+                viewpoint.eye,
+                online.move_goal(),
+                online.own().map_or(position, |own| own.drawn()),
+                self.show_unwalkable,
+            ),
+            None => self.scene.character.draw_debug(
+                &mut self.lines,
+                &self.scene.ground,
+                viewpoint.eye,
+                self.show_unwalkable,
+            ),
+        }
         if self.show_cells {
             draw_cell_outlines(
                 &mut self.lines,
@@ -739,18 +809,20 @@ impl Session {
             self.meshes.push_instance(object);
         }
         self.meshes.push_instance(&self.scene.leaf_card);
-        self.meshes.push_instance(&self.scene.character.instance());
+        for capsule in &self.capsules {
+            self.meshes.push_instance(capsule);
+        }
         // the scene's objects cast into every cascade whose box holds them (milestone 12)
         let casting = &mut self.shadow_caster_batches[..self.cascades.len()];
         for batch in casting.iter_mut() {
             batch.clear();
         }
-        let character = self.scene.character.instance();
         for object in self
             .scene
             .objects
             .iter()
-            .chain([&self.scene.leaf_card, &character])
+            .chain([&self.scene.leaf_card])
+            .chain(&self.capsules)
         {
             let (low, high) = self.scene.bounds(object);
             for (frustum, batch) in self.cascade_frusta.iter().zip(casting.iter_mut()) {

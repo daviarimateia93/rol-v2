@@ -1,0 +1,16 @@
+[package]
+name = "rol-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The game's domain (docs/CONVENTIONS.md, section 5): pure, deterministic, no IO. It never
+# depends on the protocol, the network or the infrastructure (crates/xtask/src/architecture.rs).
+[dependencies]
+rol-sim.workspace = true
+rol-world.workspace = true
+glam.workspace = true

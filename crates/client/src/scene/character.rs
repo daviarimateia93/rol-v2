@@ -1,7 +1,13 @@
-//! The character on the ground (milestone 6): its presentation, the seed of milestone 13's
-//! mirror. The rules are `rol-sim`'s; this module runs them as the authority of a single
-//! player (no network yet), keeps the last two states of the simulation and draws the
+//! The character on the ground (milestone 6) and, since milestone 13, the client's **offline**
+//! stand-in for the server. The rules are `rol-sim`'s; [`OfflineCharacter`] runs them as the
+//! authority of a single player, keeps the last two states of the simulation and draws the
 //! character **between them**.
+//!
+//! **A deliberate exception** (milestone 13, D6 (i)): the client does not decide rules
+//! (docs/PLAN.md, section 2; docs/CONVENTIONS.md, section 7), but without `--connect` it runs
+//! offline so the captures, the acceptance tests and the stress scene keep working without a
+//! server. Online, every character, the own one included, is a mirror of the server's state
+//! (`super::mirror`). The exception ends when the captures are fed through `net`'s seam.
 //!
 //! **Interpolation**: the simulation advances in ticks of 50 ms whatever the screen's rate,
 //! so a frame usually falls between two ticks. Drawing the latest state would make the
@@ -39,10 +45,10 @@ pub const UNWALKABLE_RADIUS: f32 = 20.0;
 /// How far above the ground those lines are lifted, so the ground does not hide them.
 const UNWALKABLE_LIFT: f32 = 0.05;
 
-/// The character: the last two states of its simulation, the orders waiting for the next
-/// tick and where the last frame drew it.
+/// The offline character: the last two states of its simulation, the orders waiting for the
+/// next tick and where the last frame drew it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Character {
+pub struct OfflineCharacter {
     previous: Simulation,
     current: Simulation,
     /// Orders from the input, applied at the start of the next tick.
@@ -53,7 +59,7 @@ pub struct Character {
     drawn: Vec3,
 }
 
-impl Character {
+impl OfflineCharacter {
     /// The character standing at [`SPAWN`], tick 0, or `None` if there is no ground there
     /// (its cell is not loaded: a missing spawn cell fails the startup, milestone 7, D14).
     pub fn spawn(ground: &(impl Ground + ?Sized)) -> Option<Self> {
@@ -149,24 +155,39 @@ impl Character {
         eye: Vec3,
         unwalkable: bool,
     ) {
-        if let Some(goal) = self.current.character().move_goal()
-            && let Some(height) = ground.height(goal.x, goal.y)
-        {
-            draw_ground_marker(
-                lines,
-                ground,
-                Vec3::new(goal.x, height, goal.y),
-                eye,
-                MOVE_GOAL_COLOR,
-            );
-        }
-        if unwalkable {
-            // each cell near the character draws its own triangles (no triangle is shared)
-            let center = Vec2::new(self.drawn.x, self.drawn.z);
-            ground.heightmaps_near(center, UNWALKABLE_RADIUS, &mut |map| {
-                draw_unwalkable(lines, map, self.drawn, UNWALKABLE_RADIUS);
-            });
-        }
+        let goal = self.current.character().move_goal();
+        draw_walk_debug(lines, ground, eye, goal, self.drawn, unwalkable);
+    }
+}
+
+/// A character's debug shapes, offline or online (milestone 13: the own mirror's goal comes
+/// from the local click): the `move_goal`'s marker, and with `unwalkable` (the `G` key) the
+/// triangles near `drawn` too steep to walk on.
+pub fn draw_walk_debug(
+    lines: &mut DebugLines,
+    ground: &(impl Ground + ?Sized),
+    eye: Vec3,
+    goal: Option<Vec2>,
+    drawn: Vec3,
+    unwalkable: bool,
+) {
+    if let Some(goal) = goal
+        && let Some(height) = ground.height(goal.x, goal.y)
+    {
+        draw_ground_marker(
+            lines,
+            ground,
+            Vec3::new(goal.x, height, goal.y),
+            eye,
+            MOVE_GOAL_COLOR,
+        );
+    }
+    if unwalkable {
+        // each cell near the character draws its own triangles (no triangle is shared)
+        let center = Vec2::new(drawn.x, drawn.z);
+        ground.heightmaps_near(center, UNWALKABLE_RADIUS, &mut |map| {
+            draw_unwalkable(lines, map, drawn, UNWALKABLE_RADIUS);
+        });
     }
 }
 
@@ -228,7 +249,7 @@ mod tests {
     #[test]
     fn it_spawns_standing_at_the_spawn_point() {
         let ground = flat();
-        let character = Character::spawn(&ground).expect("on the ground");
+        let character = OfflineCharacter::spawn(&ground).expect("on the ground");
         assert_eq!(character.drawn(), Vec3::new(SPAWN.x, 0.0, SPAWN.y));
         assert!(!character.simulation().character().is_walking());
         // that it is on the flat area of the real test cell is checked against the
@@ -239,7 +260,7 @@ mod tests {
     #[test]
     fn an_order_becomes_a_command_of_the_next_tick() {
         let ground = flat();
-        let mut character = Character::spawn(&ground).expect("on the ground");
+        let mut character = OfflineCharacter::spawn(&ground).expect("on the ground");
         character.tick(&ground);
         character.walk_to(SPAWN + Vec2::new(5.0, 0.0));
         character.tick(&ground);
@@ -272,7 +293,7 @@ mod tests {
         .expect("valid");
         let movement =
             Movement::standing(&ground, Vec2::new(9.9, 5.0), PLAYER_SPEED).expect("inside");
-        let mut character = Character {
+        let mut character = OfflineCharacter {
             previous: Simulation::new(movement),
             current: Simulation::new(movement),
             orders: Vec::new(),
@@ -376,7 +397,7 @@ mod tests {
         assert!(triangles(Vec3::new(-50.0, 0.0, 4.0), 10.0).is_empty());
 
         // the key off draws nothing; on, the same triangles
-        let mut character = Character::spawn(&ground_with_spawn()).expect("on the ground");
+        let mut character = OfflineCharacter::spawn(&ground_with_spawn()).expect("on the ground");
         character.drawn = Vec3::new(SPAWN.x, 0.0, SPAWN.y);
         let mut lines = DebugLines::default();
         character.draw_debug(&mut lines, &ground_with_spawn(), Vec3::Y * 10.0, false);
@@ -403,7 +424,7 @@ mod tests {
                 .insert(CellCoord::new(index, 0), map)
                 .expect("its cell");
         }
-        let mut character = Character::spawn(&cells).expect("on the ground");
+        let mut character = OfflineCharacter::spawn(&cells).expect("on the ground");
         character.drawn = Vec3::new(18.0, 0.0, 13.0);
         let mut lines = DebugLines::default();
         character.draw_debug(&mut lines, &cells, Vec3::Y * 10.0, true);
@@ -423,7 +444,7 @@ mod tests {
     #[test]
     fn standing_still_it_is_drawn_exactly_where_it_stands() {
         let ground = flat();
-        let mut character = Character::spawn(&ground).expect("on the ground");
+        let mut character = OfflineCharacter::spawn(&ground).expect("on the ground");
         character.walk_to(Vec2::new(-13.7, 0.3));
         for _ in 0..200 {
             character.tick(&ground);
@@ -439,7 +460,7 @@ mod tests {
     #[test]
     fn the_move_goal_is_marked_while_walking() {
         let ground = flat();
-        let mut character = Character::spawn(&ground).expect("on the ground");
+        let mut character = OfflineCharacter::spawn(&ground).expect("on the ground");
         let mut lines = DebugLines::default();
         character.draw_debug(&mut lines, &ground, Vec3::Y * 10.0, false);
         assert!(lines.vertices().is_empty());

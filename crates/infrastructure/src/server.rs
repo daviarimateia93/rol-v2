@@ -1,0 +1,224 @@
+//! The running server: the space on its tick thread, and the listener and the connections on a
+//! `tokio` runtime (milestone 13, D3 (a)).
+//!
+//! **An async runtime** runs many tasks on a few threads: a task waiting for its socket gives
+//! its thread to another until the operating system says the socket is ready. Hundreds of
+//! connections then cost hundreds of small tasks, not hundreds of threads. The space does not
+//! run there: it ticks on a plain thread of its own, deterministic and without locks, and talks
+//! to the tasks through channels (PLAN 3).
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+
+use log::{info, warn};
+use rol_server::{PlayerFactory, Space, SpaceError};
+use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
+
+use crate::clock::Clock;
+use crate::config::Config;
+use crate::connection::{self, Inbound, Open, Shared};
+use crate::console::ConsoleCommand;
+use crate::metrics::{TickSignal, Traffic};
+use crate::outbox::Outbox;
+use crate::region::LoadedRegion;
+use crate::tick_loop::TickLoop;
+
+/// Why the server could not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// The region cannot hold a space (no ground at the spawn point...).
+    Space(SpaceError),
+    /// The runtime or the listener could not be made.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Space(error) => write!(f, "the region cannot hold the space: {error}"),
+            Self::Io(error) => write!(f, "cannot listen: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// Sends console commands to a running server from another thread.
+#[derive(Debug, Clone)]
+pub struct ConsoleSender {
+    inbox: mpsc::Sender<Inbound>,
+}
+
+impl ConsoleSender {
+    /// Sends `command`, its answer arriving through the receiver; `None` once the server has
+    /// stopped.
+    pub fn send(&self, command: ConsoleCommand) -> Option<mpsc::Receiver<String>> {
+        let (reply, answer) = mpsc::channel();
+        self.inbox.send(Inbound::Console { command, reply }).ok()?;
+        Some(answer)
+    }
+}
+
+/// A server taking connections. Dropping it stops it.
+pub struct Server {
+    local_addr: SocketAddr,
+    /// The tick loop's inbox, for the console's commands.
+    inbox: mpsc::Sender<Inbound>,
+    signal: Arc<TickSignal>,
+    stop: Arc<AtomicBool>,
+    tick_thread: Option<JoinHandle<()>>,
+    runtime: Option<Runtime>,
+}
+
+impl Server {
+    /// Starts the space on `region`, the tick loop on `clock`, and listens as `config` says.
+    pub fn start(
+        config: &Config,
+        region: LoadedRegion,
+        clock: impl Clock,
+    ) -> Result<Self, StartError> {
+        let data_hash = region.data_hash();
+        let area = region.area();
+        let space = Space::new(
+            region.cells,
+            area,
+            config.limits.capacity,
+            PlayerFactory::default(),
+        )
+        .map_err(StartError::Space)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_io()
+            .enable_time()
+            .thread_name("rol-network")
+            .build()
+            .map_err(StartError::Io)?;
+        let listener = runtime
+            .block_on(TcpListener::bind(config.listen))
+            .map_err(StartError::Io)?;
+        let local_addr = listener.local_addr().map_err(StartError::Io)?;
+
+        let (inbox, received) = mpsc::channel();
+        let traffic = Arc::new(Traffic::default());
+        let open = Arc::new(AtomicUsize::new(0));
+        let shared = Arc::new(Shared {
+            limits: config.limits.clone(),
+            data_hash,
+            game_masters: config.game_masters.clone(),
+            inbox: inbox.clone(),
+            traffic: Arc::clone(&traffic),
+            open: Arc::clone(&open),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = Arc::new(TickSignal::default());
+        let tick_loop = TickLoop::new(
+            space,
+            received,
+            clock,
+            traffic,
+            Arc::clone(&open),
+            Arc::clone(&signal),
+        );
+        let tick_thread = std::thread::Builder::new()
+            .name("rol-tick".into())
+            .spawn({
+                let stop = Arc::clone(&stop);
+                move || tick_loop.run(&stop)
+            })
+            .map_err(StartError::Io)?;
+        runtime.spawn(accept(listener, shared));
+        info!("listening on {local_addr} (data hash {data_hash:#x})");
+        Ok(Self {
+            local_addr,
+            inbox,
+            signal,
+            stop,
+            tick_thread: Some(tick_thread),
+            runtime: Some(runtime),
+        })
+    }
+
+    /// Where it listens (the port the system chose, when started on port 0).
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// A game master's command from the console, carried out at the next tick; the lines of
+    /// its answer arrive through the receiver.
+    pub fn console(&self, command: ConsoleCommand) -> mpsc::Receiver<String> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.inbox.send(Inbound::Console { command, reply });
+        answer
+    }
+
+    /// A sender of console commands for another thread (the standard input's reader).
+    pub fn console_sender(&self) -> ConsoleSender {
+        ConsoleSender {
+            inbox: self.inbox.clone(),
+        }
+    }
+
+    /// The last tick run.
+    pub fn tick(&self) -> u64 {
+        self.signal.tick()
+    }
+
+    /// Waits until tick `tick` has run, for at most `timeout`: whether it has.
+    pub fn wait_for_tick(&self, tick: u64, timeout: std::time::Duration) -> bool {
+        self.signal.wait_for(tick, timeout)
+    }
+
+    /// Blocks until the tick loop ends.
+    pub fn wait(mut self) {
+        if let Some(thread) = self.tick_thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.tick_thread.take() {
+            let _ = thread.join();
+        }
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// Takes connections for as long as the server runs, refusing those beyond the cap (D18).
+async fn accept(listener: TcpListener, shared: Arc<Shared>) {
+    let next = AtomicU64::new(1);
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                // for example too many open files: wait a little rather than spin on it
+                warn!("cannot accept a connection: {error}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let max = shared.limits.max_connections;
+        if shared.open.load(Ordering::Relaxed) >= max {
+            warn!("refused {peer}: {max} connections already open");
+            drop(stream);
+            continue;
+        }
+        let open = Open::count(&shared.open);
+        let connection = next.fetch_add(1, Ordering::Relaxed);
+        let outbox = Outbox::new(shared.limits.outgoing_queue_bytes);
+        let task = tokio::spawn(connection::run(
+            stream,
+            connection,
+            Arc::clone(&outbox),
+            Arc::clone(&shared),
+            open,
+        ));
+        outbox.attach(task.abort_handle());
+    }
+}

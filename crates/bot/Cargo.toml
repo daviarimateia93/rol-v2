@@ -1,0 +1,19 @@
+[package]
+name = "rol-bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# A client without a window (milestone 13, D12): it reaches the server only through the network,
+# never its code (an architecture rule).
+[dependencies]
+rol-protocol.workspace = true
+rol-world.workspace = true
+rol-cooked.workspace = true
+tokio.workspace = true
+log.workspace = true
+env_logger.workspace = true

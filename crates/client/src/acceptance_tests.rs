@@ -36,7 +36,10 @@ use std::sync::OnceLock;
 use rol_world::{CellCoord, CellLookup, LoadedCells};
 
 use crate::app::assets::cooked_root;
-use crate::app::capture::{CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, Setup, render, render_frames};
+use crate::app::capture::{
+    CAPTURE_HEIGHT, CAPTURE_WIDTH, Capture, FRAME_STEP, RemoteWalk, SCRIPTED_OWN, SCRIPTED_REMOTE,
+    SCRIPTED_WELCOME_TICK, Setup, render, render_frames,
+};
 use crate::app::cli::WorldOptions;
 use crate::app::cooked::tests::{cooked_cell, cooked_test_region};
 use crate::app::cooked::{REGION, read_horizon_map};
@@ -95,6 +98,7 @@ fn plain(view: ViewMode) -> Setup {
         cascade_tint: false,
         world: WorldOptions::default(),
         shadow_settings: None,
+        online: None,
     }
 }
 
@@ -1211,6 +1215,7 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         cascade_tint: false,
         world: WorldOptions::default(),
         shadow_settings: None,
+        online: None,
     };
     render(frames, CAPTURE_WIDTH, CAPTURE_HEIGHT, setup).expect("the acceptance tests need a GPU")
 }
@@ -1283,6 +1288,64 @@ fn acceptance_character_stands_on_the_ground() {
         assert!(
             color.distance(expected) < 0.15 * expected.length(),
             "{height} m up its axis: {color}, expected about {expected}"
+        );
+    }
+}
+
+/// Milestone 13: a remote player is drawn where the server puts it. A capture online, fed by
+/// a script instead of a server (the client may not start one), has a remote player walk in
+/// front of the chase camera; at the last frame its mirror stands where the walk is at the
+/// time drawn (the capture's own fixed step, two ticks behind the newest state), on the ground,
+/// and the pixels up its axis show the capsule.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
+    // in front of the chase camera, which looks from +x +z (yaw 0.6) at the spawn (9, 13)
+    let walk = RemoteWalk {
+        from: Vec2::new(5.0, 9.5),
+        to: Vec2::new(7.0, 7.0),
+        ticks: 40,
+    };
+    let capture = capture_setup(Setup {
+        online: Some(walk),
+        ..plain(ViewMode::Character)
+    });
+    let mirrors = capture.mirrors.as_ref().expect("the capture is online");
+    // the time drawn at the last frame: the fixed step's ticks and fraction, 2 ticks behind
+    let elapsed = (FRAME_STEP * (FRAMES - 1)).as_nanos();
+    let tick = rol_sim::TICK.as_nanos();
+    let time = (SCRIPTED_WELCOME_TICK - 2) as f64
+        + (elapsed / tick) as f64
+        + (elapsed % tick) as f64 / tick as f64;
+    let along = walk.at(time);
+    assert!(along != walk.from && along != walk.to, "mid-walk: {along}");
+    let height = capture
+        .scene
+        .ground
+        .height(along.x, along.y)
+        .expect("loaded ground");
+    let expected = Vec3::new(along.x, height, along.y);
+    let feet = mirrors
+        .get(SCRIPTED_REMOTE)
+        .expect("the remote player")
+        .drawn();
+    assert!(
+        feet.distance(expected) < 1e-3,
+        "drawn at {feet}, expected {expected}"
+    );
+    // the own player stands at the spawn
+    let own = mirrors.get(SCRIPTED_OWN).expect("the own player").drawn();
+    let spawn = crate::scene::character::SPAWN;
+    assert_eq!((own.x, own.z), (spawn.x, spawn.y));
+    for k in 0..=8 {
+        let point = feet + Vec3::Y * (0.2 + 1.4 * k as f32 / 8.0);
+        let pixel = capture
+            .project(point)
+            .expect("the remote player is in view");
+        let color = capture.color_at(pixel);
+        assert!(
+            looks_like_the_capsule(color),
+            "{point}: pixel {pixel} shows {color}, not the capsule"
         );
     }
 }

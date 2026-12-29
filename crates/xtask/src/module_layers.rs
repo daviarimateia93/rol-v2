@@ -35,27 +35,48 @@ pub struct ModuleRule {
 
 const NO_GPU_OR_WINDOW: &[&str] = &["wgpu", "winit"];
 
-pub const MODULE_RULES: &[ModuleRule] = &[ModuleRule {
-    krate: "rol-client",
-    source: &["crates", "client", "src"],
-    layers: &[
-        // 1. platform: the GPU, and later input mapping, the network adapter, audio
-        &["render", "input", "net", "audio"],
-        // 2. tools: debug drawing, debug text, statistics
-        &["debug"],
-        // 3. presentation: the scene (and later its mirrors) and the UI (MVVM)
-        &["scene", "ui"],
-        // 4. application: modes, the frame loop, wiring
-        &["app"],
-    ],
-    entry: "main",
-    outside_layers: &["acceptance_tests", "shader_tests"],
-    forbidden_crates: &[
-        ("debug", NO_GPU_OR_WINDOW),
-        ("scene", NO_GPU_OR_WINDOW),
-        ("ui", NO_GPU_OR_WINDOW),
-    ],
-}];
+pub const MODULE_RULES: &[ModuleRule] = &[
+    ModuleRule {
+        krate: "rol-client",
+        source: &["crates", "client", "src"],
+        layers: &[
+            // 1. platform: the GPU, and later input mapping, the network adapter, audio
+            &["render", "input", "net", "audio"],
+            // 2. tools: debug drawing, debug text, statistics
+            &["debug"],
+            // 3. presentation: the scene (and later its mirrors) and the UI (MVVM)
+            &["scene", "ui"],
+            // 4. application: modes, the frame loop, wiring
+            &["app"],
+        ],
+        entry: "main",
+        outside_layers: &["acceptance_tests", "shader_tests"],
+        forbidden_crates: &[
+            ("debug", NO_GPU_OR_WINDOW),
+            ("scene", NO_GPU_OR_WINDOW),
+            ("ui", NO_GPU_OR_WINDOW),
+        ],
+    },
+    // The domain's layers (milestone 13, D11 (c); docs/CONVENTIONS.md, section 5.1): the check
+    // holds the modules that exist, their roles written in the conventions; a later milestone
+    // adds its modules (a rule context such as `combat` between the value types and the
+    // aggregates) with the planner reviewing the change.
+    ModuleRule {
+        krate: "rol-server",
+        source: &["crates", "server", "src"],
+        layers: &[
+            // 1. ids and value types
+            &["id", "name"],
+            // 2. aggregates (rule contexts, from milestone 15, go below them)
+            &["player"],
+            // 3. the space, which owns the aggregates and orchestrates them
+            &["space"],
+        ],
+        entry: "lib",
+        outside_layers: &[],
+        forbidden_crates: &[],
+    },
+];
 
 /// Checks every rule against the sources. Returns one message per violation.
 pub fn check(root: &Path) -> Vec<String> {
@@ -684,6 +705,34 @@ mod tests {
         );
         // modules nested inside a layered inline module are that module's business
         assert!(unlayered_root_modules(RULE, "mod app { mod helpers {} }").is_empty());
+    }
+
+    /// Milestone 13: the domain's library root (`lib.rs`) is read as the client's `main.rs` is,
+    /// and its modules follow their layers (D11).
+    #[test]
+    fn the_domains_library_root_and_layers_are_checked() {
+        let server = &MODULE_RULES[1];
+        assert_eq!((server.krate, server.entry), ("rol-server", "lib"));
+        let source =
+            "mod id;\nmod name;\nmod player;\nmod space;\nmod inventory;\npub use id::PlayerId;";
+        assert_eq!(unlayered_root_modules(server, source), ["inventory"]);
+        let check = |module, source| violations_in_source(server, module, 1, source, "file.rs");
+        assert!(
+            check(
+                "space",
+                "use crate::player::Player; use crate::id::PlayerId;"
+            )
+            .is_empty()
+        );
+        assert!(
+            check(
+                "player",
+                "use crate::id::PlayerId; use crate::name::PlayerName;"
+            )
+            .is_empty()
+        );
+        assert_eq!(check("player", "use crate::space::Space;").len(), 1);
+        assert_eq!(check("id", "use crate::name::PlayerName;").len(), 1);
     }
 
     #[test]

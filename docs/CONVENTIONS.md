@@ -36,10 +36,11 @@ A milestone, or any task that touches code, is only done when:
 
 | Where | What |
 |---|---|
-| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests, architecture rules and milestone spec rules; shows every failure at once |
-| `cargo xtask check --quick` | formatting, clippy for this machine only, architecture rules and milestone spec rules (no tests) |
+| `cargo xtask check` | formatting (`cargo fmt --check`), clippy with warnings as errors for this machine **and for the other two target platforms** (macOS, Windows, Linux: checking never links, so no other OS is needed), tests, `cargo-deny`'s licenses, bans and sources (offline, `deny.toml`), architecture rules and milestone spec rules; shows every failure at once. Without `cargo-deny` installed it fails naming the command that installs it |
+| `cargo xtask check --quick` | formatting, clippy for this machine only, `cargo-deny`'s offline checks, architecture rules and milestone spec rules (no tests) |
+| `cargo xtask deny` (from milestone 13) | every `cargo-deny` check, the **advisories** included (the RustSec database, fetched over the network, so a new advisory can fail an unchanged tree overnight): run by `finish-milestone` and whenever a dependency is added |
 | `cargo xtask specs` | only the milestone spec rules (section 13a, `docs/milestones/README.md`) |
-| `cargo xtask arch` | only the architecture rules: between crates (section 4) and between the layers of the client's modules (section 7.1) |
+| `cargo xtask arch` | only the architecture rules: between crates (section 4), and between the layers of the client's modules (section 7.1) and of the domain's (section 5.1) |
 | `cargo xtask accept` (from milestone 3) | the GPU acceptance tests (`acceptance_...`, `#[ignore]`d in the normal check): render offscreen and check pixels. Needs a GPU, so it runs on the owner's Mac and agents running on it, not in the Stop hook |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
 | Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files, the milestone specs or `docs/PLAN.md` changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
@@ -54,14 +55,15 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 
 | Crate | Role | Style | May depend on | Never depends on |
 |---|---|---|---|---|
-| `rol-protocol` | network messages, versioned | plain data, only primitives and ids | `serde` | renderer, rules, server |
+| `rol-protocol` | network messages, versioned; the preamble, their encoding and the reading of a byte stream into messages, as pure functions over bytes | plain data, only primitives and ids; no socket | `serde`, `postcard` only (a direct-dependency rule) | renderer, rules, server |
 | `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
 | `rol-sim` | deterministic rules shared by the client (prediction) and the server | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
 | `rol-cooked` | the cooked data's formats (meshes, materials, textures, the region's far props) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | nothing (at most `glam`, `bytemuck`) | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`), the texture encoder (`block_compression`) |
 | `rol-assets` | cooker: sources (glTF, the region's generator) in, the game format with LODs and HLOD out; a program, `cargo xtask cook` | pure offline functions | `rol-world`, `rol-cooked` | renderer, server |
-| `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world` | renderer, protocol, infrastructure, network, database |
-| `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim` | renderer |
-| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets`, `png` (it reads cooked textures, milestone 10), `block_compression` |
+| `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world`, `glam` | renderer, protocol, infrastructure, network (`tokio`), database |
+| `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim`, `rol-cooked` (the cooked files' keys), `glam`, `tokio` (`rol-bot` only as a dev-dependency: its tests run bots) | renderer |
+| `rol-bot` | a client without a window driven by code, for the end-to-end tests and load: a library and a program | a client like any other | `rol-protocol`, `rol-world` and `rol-cooked` (the manifest's data hash), `tokio` | `rol-server`, `rol-infrastructure`, renderer |
+| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets`, `png` (it reads cooked textures, milestone 10), `block_compression`, `tokio` (one connection on two plain threads, milestone 13) |
 | `xtask` | project automation | tool | only the standard library | — |
 
 The "never depends on" column is encoded in `crates/xtask/src/architecture.rs`; the rules for crates that do
@@ -74,9 +76,21 @@ that piece, or (3) compile times call for it. Inside a crate, organize by module
 
 Inspired by the roseonline-like server (its `docs/architecture/server.md`), adapted to Rust.
 
-1. **Contexts are modules of `rol-server`** (`combat`, `stat`, `skill`, `item`, `player`, `monster`,
-   `space`...). The layer graph between them will be documented here and checked by `cargo xtask arch` when
-   the crate is created (milestone 13), in the role of the reference's `ServerArchitectureTest`.
+1. **Contexts are modules of `rol-server`**, in **layers** checked by `cargo xtask arch`
+   (`crates/xtask/src/module_layers.rs`, the reference's `ServerArchitectureTest`): a module uses only modules of
+   lower layers, and modules of one layer are independent. The layers by role, lowest first (milestone 13,
+   D11 (c)):
+   1. **ids and value types** (`id`, `name`): what aggregates refer to each other by, and values with rules of
+      their own;
+   2. **rule contexts** (none yet; for example the damage calculation of milestone 15): rules over values,
+      shared by several aggregates, owning no entity;
+   3. **aggregates** (`player`; later monsters, items): each protects its own data and refers to others only
+      by id;
+   4. **the `Space`** (`space`), on top: it owns every aggregate of a map and orchestrates the operations
+      between them, so there are no cycles (the reference's `map` orchestrator had seven).
+
+   The check holds the modules that exist; a milestone adding a module places it in its layer here and in
+   the check, in the same commit (section 15), with the `planner` reviewing it.
 2. **Rich model, "Tell, don't ask".** The aggregate performs the operation and decides; the caller does not
    read its state to decide for it. Handlers in `rol-infrastructure` are thin.
 3. **Real encapsulation.** Aggregate fields are private. No generic setters: the aggregate exposes operations
@@ -118,7 +132,12 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 ## 7. Client and renderer
 
 - **The client does not decide rules.** It projects the state authorized by the server, predicts its own
-  movement with `rol-sim` and accepts the server's correction.
+  movement with `rol-sim` (from milestone 14) and accepts the server's correction. **One deliberate
+  exception** (milestone 13, D6 (i)): without `--connect` the client runs **offline**, its
+  `OfflineCharacter` running `rol-sim` as the authority of a single player, so the captures, the GPU
+  acceptance tests and the stress scene work without a server; never online. It ends when the captures
+  are fed through `net`'s seam (a scripted link, as `acceptance_remote_player_is_drawn_where_the_server_puts_it`
+  already is).
 - Client entities are **visual mirrors** of the server's (interpolated position, animation, effects), not
   domain contexts. Client types never use DDD vocabulary (aggregate, domain event, repository).
 - **Before writing `wgpu` or `winit` code, read the official example for the pinned version** (the API changes
@@ -144,9 +163,9 @@ refuses a top-level module that belongs to no layer.
 | Layer | Modules | Role | May not name |
 |---|---|---|---|
 | 4. application | `app` | the program: command line, modes (window, capture), the frame loop, input handling, wiring, profiler | — |
-| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, later the visual mirrors and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
+| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, the visual mirrors (milestone 13) and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
 | 2. tools | `debug` | developer tools on top of the renderer: debug lines, debug text, frame statistics | `wgpu`, `winit` |
-| 1. platform | `render`; later `input`, `net`, `audio` | the GPU (contexts, pipelines, shaders, readback); later raw input to actions, the network adapter (knows `rol-protocol`), sound | — |
+| 1. platform | `render`, `net`; later `input`, `audio` | the GPU (contexts, pipelines, shaders, readback); the network adapter (milestone 13: the only module that knows sockets, behind the `Link` seam, on two plain threads, no `tokio`); later raw input to actions, sound | — |
 
 Planned modules are already listed in the check, so they land in the right layer the day they are created. A
 new top-level module is added to a layer here and in the check, in the same commit (section 15).
@@ -174,13 +193,14 @@ Rules that go with the layers:
    No globs of the crate root (`crate::*`) and no aliases of it (`use crate as ...`). The check reads the code
    without comments and strings: `crate::` paths, `super::` chains that climb to the crate root (inline `mod`
    blocks counted), globs and aliases of the root, the names of forbidden crates as whole identifiers, and the
-   modules `main.rs` declares. What a text check cannot see (reaching wgpu through a lower layer's public
+   modules the crate root declares (`main.rs`, or `lib.rs` for `rol-server`). What a text check cannot see (reaching wgpu through a lower layer's public
    field, a module placed in a layer its role does not belong to) is the reviewer's job.
 5. **Debug tools are immediate mode** (collected during the frame, drawn once, cleared) and always compiled in;
    they cost nothing when nothing is drawn.
 6. **Names by role**, so a type's job is clear from its name: `Renderer` (draws data that is already decided),
    `Viewpoint`, `RenderFrame` and `*Instance`/`*Vertex` (render data), `Scene` (what is shown), `Mirror` (the
-   client's visual copy of a server entity, from milestone 13), `View` and `ViewModel` (UI, MVVM: views draw,
+   client's visual copy of a server entity, drawn between the server's states; milestone 13), `OfflineCharacter`
+   (the offline stand-in for the server, never a mirror), `View` and `ViewModel` (UI, MVVM: views draw,
    view models hold presentation state and never import wgpu or winit; game rules never live in the UI),
    `Session` (one run of the frame loop).
 
@@ -229,7 +249,9 @@ Rules that go with the layers:
 - A test involving time advances the simulation's tick; it never sleeps waiting for the clock.
 - Protocol messages: a round-trip test (serialize and deserialize) and fuzzing of the decoder.
 - **End-to-end**: a real windowless server and bot clients that connect, walk and attack, with assertions on the
-  state (from milestone 13). Recorded replays become regression tests.
+  state (since milestone 13: `crates/infrastructure/tests/end_to_end.rs`, the server in the test's process on
+  a test clock the test advances, real sockets, `rol-bot`'s bots). Every wait is on a condition with a
+  deadline, never a fixed sleep. Recorded replays become regression tests.
 - **Every acceptance criterion of a milestone spec is either an automated test or an explicit owner check**
   (tags `[check: ...]`, `[accept: acceptance_...]`, `[owner]`; see `docs/milestones/README.md`). A feature is
   delivered when a machine says so: a criterion with no test and no `[owner]` tag is incomplete.
@@ -376,6 +398,11 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | directory | `Directory` | the service that knows which spaces exist and creates instances |
 | space transfer | `SpaceTransfer` | moving a player from one space to another, with a single-use token |
 | game master | `GameMaster` | a game operator with audited administrative commands |
+| bot | `rol-bot` | a client without a window driven by code, for the end-to-end tests and load tests |
+| data hash | `data_hash` | what the handshake compares besides the protocol version: the cooked region's `source` stamp (later the data tables' hash too), so both sides walk on the same ground |
+| preamble | `Preamble` | the fixed bytes each side sends before any message (magic bytes and the protocol version), readable by every version |
+| message | `ClientMessage`, `ServerMessage` | what travels on a connection, behind a length prefix; never called a "frame", which is the render frame |
+| connection | `Connection` | the server's link with one client (never a session: the client's `Session` is one run of its frame loop) |
 | text key | `TextKey` | the identifier of a visible text, translated per language |
 
 ## 15. Changing a rule

@@ -6,6 +6,9 @@ members = [
     "crates/sim",
     "crates/cooked",
     "crates/assets",
+    "crates/server",
+    "crates/infrastructure",
+    "crates/bot",
     "crates/client",
     "crates/xtask",
 ]
@@ -23,6 +26,8 @@ rol-world = { path = "crates/world" }
 rol-sim = { path = "crates/sim" }
 rol-cooked = { path = "crates/cooked" }
 rol-assets = { path = "crates/assets" }
+rol-server = { path = "crates/server" }
+rol-bot = { path = "crates/bot" }
 
 wgpu = "31"
 winit = "0.30"
@@ -30,6 +35,15 @@ pollster = "1"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
+# the async runtime of the server and the bots (milestone 13, D3 (a)): built with its
+# `Builder` (no `macros`), sockets, timers, channels and the async read/write helpers; never
+# in the client (an architecture rule)
+tokio = { version = "1.55.1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }
+# the network codec (milestone 13, D2 (a), (x)): exact, because it is a wire format the client
+# and the server must share bit for bit (docs/CONVENTIONS.md, section 12); without its default
+# features (heapless), with `alloc` for strings and vectors. Format changes are caught by
+# rol-protocol's fixed-bytes test
+postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
 glam = "0.34"
 bytemuck = { version = "1", features = ["derive"] }
 # same major as wgpu's own naga, so tests validate shaders with the exact compiler the game uses
