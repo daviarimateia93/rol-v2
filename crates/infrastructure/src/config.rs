@@ -78,6 +78,8 @@ pub struct Config {
     pub limits: Limits,
     /// Each client's area of interest.
     pub area_of_interest: AreaOfInterest,
+    /// Seed for the domain's deterministic combat and monster rolls.
+    pub seed: u64,
 }
 
 impl Config {
@@ -89,6 +91,7 @@ impl Config {
             game_masters: Vec::new(),
             limits: Limits::default(),
             area_of_interest: AreaOfInterest::default(),
+            seed: 1,
         }
     }
 
@@ -109,6 +112,7 @@ impl Config {
             match option.as_str() {
                 "--listen" => config.listen = parsed(option, value()?)?,
                 "--cooked" => config.cooked_root = PathBuf::from(value()?),
+                "--seed" => config.seed = parsed(option, value()?)?,
                 "--game-master" => {
                     let name = value()?;
                     if rol_server::PlayerName::new(name).is_err() {
@@ -154,6 +158,7 @@ usage: rol-infrastructure [options]   (or: cargo xtask server [options])
 options:
   --listen <address:port>       where to listen (default 127.0.0.1:7777: this machine only)
   --cooked <dir>                the cooked root holding the region (default target/cooked)
+  --seed <n>                    seed for deterministic monster and combat rolls (default 1)
   --game-master <name>          a name allowed to send game master orders from the game
                                 (repeatable; none by default)
   --capacity <n>                the most players (default 500)

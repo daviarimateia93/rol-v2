@@ -62,6 +62,8 @@ const OBJECT_COUNT: usize = 4;
 pub const CHARACTER_MATERIAL: usize = OBJECT_COUNT;
 /// The leaf card's material (milestone 11): the row after the character's.
 pub const LEAF_CARD_MATERIAL: usize = CHARACTER_MATERIAL + 1;
+const RETALIATING_MATERIAL: usize = LEAF_CARD_MATERIAL + 1;
+const AGGRESSIVE_MATERIAL: usize = RETALIATING_MATERIAL + 1;
 
 /// The mesh table's rows: the 2 m cube every test object is made of, and the character's
 /// capsule.
@@ -69,6 +71,36 @@ pub const CUBE_MESH: MeshId = MeshId::from_index(0);
 pub const CAPSULE_MESH: MeshId = MeshId::from_index(1);
 /// The leaf card's quad (milestone 11).
 pub const CARD_MESH: MeshId = MeshId::from_index(2);
+
+/// A monster's provisional capsule, chosen by the kind's visual id (milestone 15, D3).
+#[derive(Debug, Clone, Copy)]
+pub struct MonsterLook {
+    material: MaterialId,
+    scale: Vec3,
+}
+
+impl MonsterLook {
+    pub fn new(visual_id: u16, radius: f32) -> Option<Self> {
+        let material = match visual_id {
+            1 => RETALIATING_MATERIAL,
+            2 => AGGRESSIVE_MATERIAL,
+            _ => return None,
+        };
+        let width = radius / character::CHARACTER_RADIUS;
+        Some(Self {
+            material: material_id(material),
+            scale: Vec3::new(width, 1.2 / character::CHARACTER_HEIGHT, width),
+        })
+    }
+
+    pub fn instance(self, at: Vec3) -> MeshInstance {
+        MeshInstance {
+            mesh: CAPSULE_MESH,
+            model: Mat4::from_translation(at) * Mat4::from_scale(self.scale),
+            material: self.material,
+        }
+    }
+}
 
 // Texture asset keys: logical names, resolved to files by the application layer.
 /// Milestone 4's ground texture: the terrain's first layer, named by the region's manifest
@@ -231,6 +263,8 @@ impl Default for Scene {
             LEAVES_TEXTURE,
             LEAF_CARD_CUTOFF,
         ));
+        materials.push(MaterialDescription::flat(Vec3::new(0.36, 0.13, 0.085)));
+        materials.push(MaterialDescription::flat(Vec3::new(0.54, 0.055, 0.035)));
         let mut scene = Self {
             objects: objects.to_vec(),
             leaf_card: MeshInstance {
@@ -489,7 +523,7 @@ mod tests {
             scene.materials[CHARACTER_MATERIAL],
             MaterialDescription::flat(CHARACTER_COLOR)
         );
-        assert_eq!(scene.materials.len(), LEAF_CARD_MATERIAL + 1);
+        assert_eq!(scene.materials.len(), AGGRESSIVE_MATERIAL + 1);
     }
 
     /// The leaf card (milestone 11, build step 1): the card mesh with the leaf texture's

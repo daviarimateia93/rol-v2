@@ -21,7 +21,8 @@ use rol_sim::{GoalRefusal, Tick, Walk, check_goal};
 use rol_world::Ground;
 
 use crate::area::Area;
-use crate::id::PlayerId;
+use crate::id::{MonsterId, PlayerId};
+use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
 use crate::player::{Player, PlayerFactory, TeleportDenial};
 use crate::spatial::SpatialIndex;
@@ -37,6 +38,15 @@ pub enum DomainEvent {
     },
     PlayerLeft {
         player: PlayerId,
+    },
+    MonsterSpawned {
+        monster: MonsterId,
+        kind: u16,
+        position: Vec3,
+    },
+    MonsterWalkChanged {
+        monster: MonsterId,
+        walk: Walk,
     },
     /// A player's walk changed at the walk's `start` tick (D1 (b)): told a goal (none if it was
     /// where it stands), or stopped short of its goal by the ground (a walk without a goal).
@@ -89,6 +99,10 @@ pub enum SpaceError {
     SpawnOutsideRegion { spawn: Vec2 },
     /// There is no ground at the spawn point.
     NoGroundAtSpawn { spawn: Vec2 },
+    MonsterSpawn {
+        kind: u16,
+        reason: SpawnMonsterDenial,
+    },
 }
 
 impl std::fmt::Display for SpaceError {
@@ -99,6 +113,9 @@ impl std::fmt::Display for SpaceError {
             }
             Self::NoGroundAtSpawn { spawn } => {
                 write!(f, "there is no ground at the spawn point {spawn}")
+            }
+            Self::MonsterSpawn { kind, reason } => {
+                write!(f, "cannot place monster kind {kind}: {reason:?}")
             }
         }
     }
@@ -116,7 +133,8 @@ pub struct Space<G> {
     /// By id: a `BTreeMap`, so every walk over them has one order (docs/CONVENTIONS.md,
     /// section 6).
     players: BTreeMap<PlayerId, Player>,
-    /// The next player's id: only goes up, never reused.
+    monsters: BTreeMap<MonsterId, Monster>,
+    /// The next entity id: only goes up, never reused.
     next_id: u64,
     /// The last tick stepped; the state read now is this tick's.
     tick: Tick,
@@ -126,6 +144,7 @@ pub struct Space<G> {
     walked: BTreeSet<PlayerId>,
     /// Where every player stands, for questions of distance (D2 (x)).
     spatial: SpatialIndex,
+    monster_positions: SpatialIndex<MonsterId>,
 }
 
 fn horizontal(at: Vec3) -> Vec2 {
@@ -154,12 +173,56 @@ impl<G: Ground> Space<G> {
             capacity,
             factory,
             players: BTreeMap::new(),
+            monsters: BTreeMap::new(),
             next_id: 1,
             tick: Tick::ZERO,
             events: Vec::new(),
             walked: BTreeSet::new(),
             spatial: SpatialIndex::new(),
+            monster_positions: SpatialIndex::new(),
         })
+    }
+
+    /// Populates the space with its initial monsters, or leaves it untouched if a spawn fails.
+    pub fn populate_monsters(
+        &mut self,
+        groups: impl IntoIterator<Item = (MonsterFactory, u16)>,
+        seed: u64,
+    ) -> Result<(), SpaceError> {
+        let mut monsters = Vec::new();
+        for (factory, count) in groups {
+            for _ in 0..count {
+                let id = MonsterId::new(self.next_id + monsters.len() as u64);
+                let monster = factory
+                    .create(id, &self.ground, self.region, seed, self.tick)
+                    .map_err(|reason| SpaceError::MonsterSpawn {
+                        kind: factory.kind,
+                        reason,
+                    })?;
+                monsters.push(monster);
+            }
+        }
+        self.next_id += monsters.len() as u64;
+        for monster in monsters {
+            let id = monster.id();
+            self.monster_positions
+                .place(id, horizontal(monster.position()));
+            self.events.push(DomainEvent::MonsterSpawned {
+                monster: id,
+                kind: monster.kind(),
+                position: monster.position(),
+            });
+            self.monsters.insert(id, monster);
+        }
+        Ok(())
+    }
+
+    pub fn monster(&self, id: MonsterId) -> Option<&Monster> {
+        self.monsters.get(&id)
+    }
+
+    pub fn monsters_within(&self, center: Vec2, distance: f32) -> Vec<(MonsterId, f32)> {
+        self.monster_positions.within(center, distance)
     }
 
     /// The last tick stepped.
@@ -293,6 +356,15 @@ impl<G: Ground> Space<G> {
             }
         }
         self.walked.clear();
+        for monster in self.monsters.values_mut() {
+            let id = monster.id();
+            if let Some(walk) = monster.step(&self.ground, self.region, tick) {
+                self.events
+                    .push(DomainEvent::MonsterWalkChanged { monster: id, walk });
+            }
+            self.monster_positions
+                .place(id, horizontal(monster.position()));
+        }
         self.tick = tick;
     }
 

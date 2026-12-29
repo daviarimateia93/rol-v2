@@ -23,3 +23,17 @@ impl fmt::Display for PlayerId {
         write!(f, "{}", self.0)
     }
 }
+
+/// A monster's id, from the same space counter as player ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MonsterId(u64);
+
+impl MonsterId {
+    pub fn new(number: u64) -> Self {
+        Self(number)
+    }
+
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}

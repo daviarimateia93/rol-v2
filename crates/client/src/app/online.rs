@@ -13,7 +13,7 @@
 //! shown; the world stays drawn and the characters stand still (no reconnection before
 //! milestone 22).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,8 +27,8 @@ use crate::net::{
     Traffic, WalkState, Welcomed,
 };
 use crate::render::MeshInstance;
-use crate::scene::Mirrors;
 use crate::scene::predicted::PredictedCharacter;
+use crate::scene::{Mirrors, MonsterLook};
 
 fn vec3(position: Position) -> Vec3 {
     Vec3::new(position.x, position.y, position.z)
@@ -67,6 +67,8 @@ pub struct Online {
     /// The server's address, as the overlay shows it.
     server: Arc<str>,
     pub mirrors: Mirrors,
+    monsters: BTreeMap<u64, u16>,
+    monster_looks: BTreeMap<u16, MonsterLook>,
     /// The own character, predicted (D4).
     own: PredictedCharacter,
     /// The server's word about the own character changed: reconcile at the next update.
@@ -133,6 +135,15 @@ impl Online {
             link,
             server: server.into(),
             mirrors,
+            monsters: welcomed
+                .actors
+                .iter()
+                .filter_map(|actor| match actor.what {
+                    rol_protocol::ActorKind::Monster { kind } => Some((actor.id, kind)),
+                    rol_protocol::ActorKind::Player { .. } => None,
+                })
+                .collect(),
+            monster_looks: BTreeMap::new(),
             own: PredictedCharacter::new(own_walk),
             heard: false,
             state: ConnectionState::Connected,
@@ -149,6 +160,15 @@ impl Online {
             rates: (0.0, 0.0),
             window: (Duration::ZERO, Traffic::default()),
         }
+    }
+
+    pub fn set_monster_kinds(&mut self, kinds: &[rol_data::MonsterKind]) {
+        self.monster_looks = kinds
+            .iter()
+            .filter_map(|kind| {
+                MonsterLook::new(kind.visual_id, kind.combat.radius).map(|look| (kind.id, look))
+            })
+            .collect();
     }
 
     #[cfg(test)]
@@ -195,11 +215,15 @@ impl Online {
             }
             ServerMessage::ActorAppeared(present) => {
                 log::info!("actor {} came into view: {:?}", present.id, present.what);
+                if let rol_protocol::ActorKind::Monster { kind } = present.what {
+                    self.monsters.insert(present.id, kind);
+                }
                 self.mirrors.appeared(present.id, walk_of(present.walk));
             }
             ServerMessage::ActorDisappeared { id } => {
                 log::info!("actor {id} went out of view");
                 self.mirrors.disappeared(id);
+                self.monsters.remove(&id);
             }
             ServerMessage::PlayerTeleported { id, position, tick } => {
                 self.mirrors.teleported(id, vec3(position), tick);
@@ -414,7 +438,13 @@ impl Online {
             self.mirrors
                 .iter()
                 .filter(|&(id, _)| id != own)
-                .map(|(_, mirror)| mirror.instance()),
+                .filter_map(|(id, mirror)| match self.monsters.get(&id) {
+                    Some(kind) => self
+                        .monster_looks
+                        .get(kind)
+                        .map(|look| look.instance(mirror.drawn())),
+                    None => Some(mirror.instance()),
+                }),
         );
         out.push(self.own.instance());
     }

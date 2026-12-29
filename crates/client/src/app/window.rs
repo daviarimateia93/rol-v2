@@ -79,7 +79,7 @@ const JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 fn join(
     options: &OnlineOptions,
     texts: &Catalogs,
-) -> Result<(TcpLink, crate::net::Welcomed), String> {
+) -> Result<(TcpLink, crate::net::Welcomed, rol_data::Tables), String> {
     let manifest =
         super::cooked::read_manifest(&super::assets::cooked_root(), super::cooked::REGION)
             .map_err(|error| error.to_string())?;
@@ -100,6 +100,7 @@ fn join(
         tables.hash(),
         JOIN_TIMEOUT,
     )
+    .map(|(link, welcomed)| (link, welcomed, tables))
     .map_err(|error| format!("cannot join the server at {}: {error}", options.server))
 }
 
@@ -133,7 +134,7 @@ impl Running {
         // online, the ring of cells loads where the server has the character
         let start = joined
             .as_ref()
-            .and_then(|(_, welcomed)| {
+            .and_then(|(_, welcomed, _)| {
                 welcomed
                     .actors
                     .iter()
@@ -151,7 +152,7 @@ impl Running {
             start,
             world,
         )?;
-        if let (Some((link, welcomed)), Some(options)) = (joined, online) {
+        if let (Some((link, welcomed, tables)), Some(options)) = (joined, online) {
             let link: Box<dyn crate::net::Link> = match options.simulate {
                 Some(network) => {
                     log::info!(
@@ -176,7 +177,9 @@ impl Running {
                 }
                 None => Box::new(link),
             };
-            session.go_online(Online::new(link, options.server.to_string(), &welcomed));
+            let mut online = Online::new(link, options.server.to_string(), &welcomed);
+            online.set_monster_kinds(tables.monsters());
+            session.go_online(online);
         }
         let scale_factor = surface.scale_factor();
         Ok(Self {

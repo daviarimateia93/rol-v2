@@ -23,8 +23,8 @@ use std::time::Duration;
 use glam::{Vec2, Vec3};
 use log::{debug, info, warn};
 use rol_protocol::{
-    ActorKind, ActorPresent, CommandOutcome, CommandRefusal, Point, Position, RejectReason,
-    ServerMessage, WalkState, encode_to_vec,
+    ActorId, ActorKind, ActorPresent, CommandOutcome, CommandRefusal, Point, Position,
+    RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
 use rol_server::{DomainEvent, EnterDenial, PlayerId, Space, WalkToDenial};
 use rol_sim::Walk;
@@ -48,7 +48,7 @@ struct Registered {
     /// Bytes written to it when the metrics' window started.
     written_at_window: u64,
     /// The players its client sees: its area of interest (D2).
-    in_view: BTreeSet<PlayerId>,
+    in_view: BTreeSet<ActorId>,
 }
 
 /// The most ticks ahead of the server a command is held for (milestone 14, D3 (a)): 500 ms, far
@@ -458,14 +458,26 @@ impl<C: Clock> TickLoop<C> {
     }
 
     /// A player as a client coming to see it is told: its walk from the next tick on.
-    fn present(&self, player: PlayerId) -> Option<ActorPresent> {
-        self.space.player(player).map(|found| ActorPresent {
-            id: player.number(),
-            what: ActorKind::Player {
-                name: found.name().to_string(),
+    fn present(&self, id: ActorId) -> Option<ActorPresent> {
+        let tick = self.space.tick().next();
+        if let Some(player) = self.space.player(PlayerId::new(id)) {
+            return Some(ActorPresent {
+                id,
+                what: ActorKind::Player {
+                    name: player.name().to_string(),
+                },
+                walk: walk_state(player.walk(tick)),
+                health: player.health(),
+            });
+        }
+        let monster = self.space.monster(rol_server::MonsterId::new(id))?;
+        Some(ActorPresent {
+            id,
+            what: ActorKind::Monster {
+                kind: monster.kind(),
             },
-            walk: walk_state(found.walk(self.space.tick().next())),
-            health: found.health(),
+            walk: walk_state(monster.walk(tick)),
+            health: monster.health(),
         })
     }
 
@@ -485,14 +497,21 @@ impl<C: Clock> TickLoop<C> {
         let tick = self.space.tick().number();
         let mut broken = Vec::new();
         // each player's description and each walk or teleport, encoded once for everyone
-        let mut presents: BTreeMap<PlayerId, Bytes> = BTreeMap::new();
-        let told: Vec<(PlayerId, Bytes)> = events
+        let mut presents: BTreeMap<ActorId, Bytes> = BTreeMap::new();
+        let told: Vec<(ActorId, Bytes)> = events
             .iter()
             .filter_map(|event| match event {
                 DomainEvent::WalkChanged { player, walk } => Some((
-                    *player,
+                    player.number(),
                     bytes(&ServerMessage::ActorWalked {
                         id: player.number(),
+                        walk: walk_state(*walk),
+                    }),
+                )),
+                DomainEvent::MonsterWalkChanged { monster, walk } => Some((
+                    monster.number(),
+                    bytes(&ServerMessage::ActorWalked {
+                        id: monster.number(),
                         walk: walk_state(*walk),
                     }),
                 )),
@@ -501,7 +520,7 @@ impl<C: Clock> TickLoop<C> {
                     position: at,
                     tick,
                 } => Some((
-                    *player,
+                    player.number(),
                     bytes(&ServerMessage::PlayerTeleported {
                         id: player.number(),
                         position: position(*at),
@@ -547,10 +566,10 @@ impl<C: Clock> TickLoop<C> {
             }
             let mut sent = Ok(());
             for gone in old.difference(&view) {
-                let message = ServerMessage::ActorDisappeared { id: gone.number() };
+                let message = ServerMessage::ActorDisappeared { id: *gone };
                 sent = sent.and(outbox.send_event(bytes(&message)));
             }
-            let came: BTreeSet<PlayerId> = view.difference(&old).copied().collect();
+            let came: BTreeSet<ActorId> = view.difference(&old).copied().collect();
             for &player in &came {
                 if !presents.contains_key(&player)
                     && let Some(present) = self.present(player)
@@ -576,16 +595,22 @@ impl<C: Clock> TickLoop<C> {
     /// The players in view of a connection whose player stands at `here` (D2 (b) with (ii)):
     /// those within the radius, and those it already saw within the radius plus the hysteresis;
     /// its own player always.
-    fn view_of(&self, known: &Registered, here: Vec2) -> BTreeSet<PlayerId> {
+    fn view_of(&self, known: &Registered, here: Vec2) -> BTreeSet<ActorId> {
         let AreaOfInterest { radius, hysteresis } = self.area_of_interest;
+        let reach = radius + hysteresis;
         self.space
-            .players_within(here, radius + hysteresis)
+            .players_within(here, reach)
             .into_iter()
-            .filter(|&(player, distance)| {
-                distance <= radius || known.in_view.contains(&player) || player == known.player
-            })
-            .map(|(player, _)| player)
-            .chain([known.player])
+            .map(|(player, distance)| (player.number(), distance))
+            .chain(
+                self.space
+                    .monsters_within(here, reach)
+                    .into_iter()
+                    .map(|(monster, distance)| (monster.number(), distance)),
+            )
+            .filter(|&(id, distance)| distance <= radius || known.in_view.contains(&id))
+            .map(|(id, _)| id)
+            .chain([known.player.number()])
             .collect()
     }
 

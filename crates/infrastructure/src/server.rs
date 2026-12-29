@@ -13,7 +13,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use log::{info, warn};
-use rol_server::{PlayerFactory, SPAWN_POINT, Space, SpaceError};
+use rol_server::{MonsterFactory, PlayerFactory, SPAWN_POINT, Space, SpaceError};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 
@@ -85,13 +85,34 @@ impl Server {
         let data_hash = region.data_hash();
         let tables_hash = tables.hash();
         let area = region.area();
-        let space = Space::new(
+        let mut space = Space::new(
             region.cells,
             area,
             config.limits.capacity,
             PlayerFactory::new(SPAWN_POINT, tables.player().combat.health),
         )
         .map_err(StartError::Space)?;
+        let spawns = tables.spawns().iter().flat_map(|area| {
+            area.groups.iter().map(|group| {
+                let kind = tables
+                    .monsters()
+                    .iter()
+                    .find(|kind| kind.id == group.kind)
+                    .expect("validated spawn groups reference an existing monster kind");
+                let factory = MonsterFactory {
+                    kind: kind.id,
+                    health: kind.combat.health,
+                    walking_speed: kind.walking_speed,
+                    center: glam::Vec2::from_array(area.center),
+                    radius: area.radius,
+                };
+                (factory, group.count)
+            })
+        });
+        space
+            .populate_monsters(spawns, config.seed)
+            .map_err(StartError::Space)?;
+        info!("simulation seed {}", config.seed);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_io()
             .enable_time()

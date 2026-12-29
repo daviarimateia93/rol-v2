@@ -69,9 +69,9 @@ pub const MODULE_RULES: &[ModuleRule] = &[
             &["id", "name", "area"],
             // 2. rule contexts: who stands near whom (milestone 14, D2 (x)); milestone 15's
             // combat joins them
-            &["spatial"],
+            &["spatial", "random"],
             // 3. aggregates
-            &["player"],
+            &["player", "monster"],
             // 4. the space, which owns the aggregates and orchestrates them
             &["space"],
         ],

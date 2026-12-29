@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use glam::Vec2;
@@ -39,18 +39,19 @@ struct TestServer {
 
 impl TestServer {
     fn start(name: &str, configure: impl FnOnce(&mut Config)) -> Self {
-        Self::start_on(name, TestRegion::small(), ramp_ground, configure)
+        Self::start_on(name, TestRegion::small(), ramp_ground, false, configure)
     }
 
     /// On the wide region, flat (milestone 14: the area of interest's tests).
     fn start_wide(name: &str, configure: impl FnOnce(&mut Config)) -> Self {
-        Self::start_on(name, TestRegion::wide(), |_, _| 0.0, configure)
+        Self::start_on(name, TestRegion::wide(), |_, _| 0.0, false, configure)
     }
 
     fn start_on(
         name: &str,
         region: TestRegion,
         ground: impl Fn(f32, f32) -> f32,
+        with_monsters: bool,
         configure: impl FnOnce(&mut Config),
     ) -> Self {
         let _ = env_logger::builder().is_test(true).try_init();
@@ -65,7 +66,26 @@ impl TestServer {
         configure(&mut config);
         let clock = ManualClock::new();
         let loaded = load_region(&root).expect("the region loads");
-        let tables = load_tables().expect("the tables load");
+        let tables = if with_monsters {
+            load_tables()
+        } else {
+            // The player-only network fixtures have no monster spawns. Keep their timing and
+            // traffic assertions focused on movement and the player area of interest.
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .expect("two levels below the workspace")
+                .join("assets")
+                .join("tables");
+            rol_data::Tables::read_with(TICK, |file| {
+                if file == "spawns.ron" {
+                    Ok(b"(version: 1, data: [])".to_vec())
+                } else {
+                    std::fs::read(root.join(file))
+                }
+            })
+        }
+        .expect("the tables load");
         let server =
             Server::start(&config, loaded, &tables, clock.clone()).expect("the server starts");
         // the first tick runs at once, at time zero
@@ -345,6 +365,36 @@ fn a_client_with_other_tables_is_refused() {
         })
     );
     assert_eq!(test.join("alice").name(), "alice");
+}
+
+#[test]
+fn monsters_enter_and_leave_the_area_of_interest() {
+    let test = TestServer::start_on(
+        "monsters",
+        TestRegion::wide(),
+        |_, _| 0.0,
+        true,
+        |config| {
+            config.game_masters.push("observer".to_owned());
+        },
+    );
+    let player = test.join("observer");
+    let monsters = player.observed().monsters.clone();
+    assert_eq!(monsters.len(), 5);
+    assert!(monsters.keys().all(|id| *id != player.id()));
+    test.step_until_seen(&player, "a monster's new walk", |seen| {
+        monsters
+            .keys()
+            .any(|id| seen.walks.get(id).is_some_and(|walks| walks.len() > 1))
+    });
+    teleport(&test, &player, &[&player], 205.0, 205.0);
+    test.step_until_seen(&player, "the monsters leave view", |seen| {
+        seen.monsters.is_empty()
+    });
+    teleport(&test, &player, &[&player], SPAWN.x, SPAWN.y);
+    test.step_until_seen(&player, "the monsters enter view", |seen| {
+        seen.monsters == monsters
+    });
 }
 
 /// A client of other rules is refused by name (milestone 14, D8 (b')): it would predict walks

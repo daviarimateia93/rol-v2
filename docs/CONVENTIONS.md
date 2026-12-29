@@ -84,9 +84,9 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
    1. **ids and value types** (`id`, `name`, `area`): what aggregates refer to each other by, and values with
       rules of their own;
    2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
-      interest and later the rules; next, the damage calculation of milestone 15): rules over values, shared
+      interest and the rules; `random`, seeded rolls for milestone 15): rules over values, shared
       by several aggregates, owning no entity;
-   3. **aggregates** (`player`; later monsters, items): each protects its own data and refers to others only
+   3. **aggregates** (`player`, `monster`; later items): each protects its own data and refers to others only
       by id;
    4. **the `Space`** (`space`), on top: it owns every aggregate of a map and orchestrates the operations
       between them, so there are no cycles (the reference's `map` orchestrator had seven).

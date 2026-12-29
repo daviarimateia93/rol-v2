@@ -4,6 +4,63 @@ use rol_world::Heightmap;
 
 use super::*;
 
+fn test_monster() -> MonsterFactory {
+    MonsterFactory {
+        kind: 2,
+        health: 60,
+        walking_speed: 2.0,
+        center: Vec2::new(24.0, 20.0),
+        radius: 8.0,
+    }
+}
+
+#[test]
+fn monsters_spawn_in_their_area() {
+    let mut space = space(4);
+    let factory = test_monster();
+    space.populate_monsters([(factory, 2)], 11).unwrap();
+    for number in 1..=2 {
+        let id = MonsterId::new(number);
+        let monster = space.monster(id).unwrap();
+        let position = monster.position();
+        assert!(horizontal(position).distance(factory.center) <= factory.radius);
+        assert_eq!(monster.health(), 60);
+        assert_eq!(
+            space.monsters_within(horizontal(position), 0.0),
+            vec![(id, 0.0)]
+        );
+    }
+    assert_eq!(space.enter("player").unwrap().number(), 3);
+    let events = space.take_events();
+    let monster = space.monster(MonsterId::new(1)).unwrap();
+    assert_eq!(
+        events[0],
+        DomainEvent::MonsterSpawned {
+            monster: monster.id(),
+            kind: 2,
+            position: monster.position(),
+        }
+    );
+}
+
+#[test]
+fn monsters_wander_within_their_area() {
+    let mut space = space(4);
+    let factory = test_monster();
+    space.populate_monsters([(factory, 1)], 11).unwrap();
+    let id = MonsterId::new(1);
+    let mut moved = false;
+    for _ in 0..300 {
+        space.step();
+        let monster = space.monster(id).unwrap();
+        assert!(horizontal(monster.position()).distance(factory.center) <= factory.radius + 1e-4);
+        moved |= space.take_events().iter().any(|event| {
+            matches!(event, DomainEvent::MonsterWalkChanged { monster, .. } if *monster == id)
+        });
+    }
+    assert!(moved);
+}
+
 /// `side` x `side` samples 1 m apart from the origin, heights `f(x, z)`.
 fn ground(side: u32, f: impl Fn(f32, f32) -> f32) -> Heightmap {
     let heights = (0..side * side)

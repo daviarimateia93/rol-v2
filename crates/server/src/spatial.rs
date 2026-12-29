@@ -30,19 +30,28 @@ fn bucket_of(at: Vec2) -> Bucket {
 }
 
 /// Every player's position seen from above, in buckets.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SpatialIndex {
-    buckets: BTreeMap<Bucket, BTreeSet<PlayerId>>,
-    positions: BTreeMap<PlayerId, Vec2>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpatialIndex<Id = PlayerId> {
+    buckets: BTreeMap<Bucket, BTreeSet<Id>>,
+    positions: BTreeMap<Id, Vec2>,
 }
 
-impl SpatialIndex {
+impl<Id> Default for SpatialIndex<Id> {
+    fn default() -> Self {
+        Self {
+            buckets: BTreeMap::new(),
+            positions: BTreeMap::new(),
+        }
+    }
+}
+
+impl<Id: Copy + Ord> SpatialIndex<Id> {
     pub fn new() -> Self {
         Self::default()
     }
 
     /// `player` stands at `at` (x, z): placed, or moved to its new bucket.
-    pub fn place(&mut self, player: PlayerId, at: Vec2) {
+    pub fn place(&mut self, player: Id, at: Vec2) {
         if let Some(before) = self.positions.insert(player, at) {
             let (old, new) = (bucket_of(before), bucket_of(at));
             if old == new {
@@ -57,13 +66,13 @@ impl SpatialIndex {
     }
 
     /// `player` is gone.
-    pub fn remove(&mut self, player: PlayerId) {
+    pub fn remove(&mut self, player: Id) {
         if let Some(at) = self.positions.remove(&player) {
             self.forget_in(bucket_of(at), player);
         }
     }
 
-    fn forget_in(&mut self, bucket: Bucket, player: PlayerId) {
+    fn forget_in(&mut self, bucket: Bucket, player: Id) {
         if let Some(players) = self.buckets.get_mut(&bucket) {
             players.remove(&player);
             if players.is_empty() {
@@ -73,17 +82,17 @@ impl SpatialIndex {
     }
 
     /// Where `player` stands, if it is known.
-    pub fn position(&self, player: PlayerId) -> Option<Vec2> {
+    pub fn position(&self, player: Id) -> Option<Vec2> {
         self.positions.get(&player).copied()
     }
 
     /// Every player within `distance` of `center` (edges included), with its distance, by id.
-    pub fn within(&self, center: Vec2, distance: f32) -> Vec<(PlayerId, f32)> {
+    pub fn within(&self, center: Vec2, distance: f32) -> Vec<(Id, f32)> {
         let (low, high) = (
             bucket_of(center - Vec2::splat(distance)),
             bucket_of(center + Vec2::splat(distance)),
         );
-        let mut found: Vec<(PlayerId, f32)> = self
+        let mut found: Vec<(Id, f32)> = self
             .buckets
             .range((low.0, i32::MIN)..=(high.0, i32::MAX))
             .filter(|((_, z), _)| (low.1..=high.1).contains(z))
