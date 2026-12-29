@@ -278,6 +278,14 @@ line; applied in this text.
     command applies at; `Movement::step` recomputes the direction every tick, so the mirror **iterates** tick by tick
     (no closed form). (c), the slow state as a safety net: defer, it hides bugs, and the bit-for-bit end-to-end tests
     already play that role.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow the expert: (b) with (ii), no (c).** Both
+    views agree on (b), and the corrected bytes do not change it: exact positions on one platform keep the end-to-end
+    tests bit for bit, D5 stays moot, and milestone 15's monsters reuse the format. (ii) follows from D3 (a): the client
+    keeps one clock anyway, so the mirrors read it instead of a second playback driven by what arrives; the per-tick
+    heartbeat goes (20 segments a second to every client, about 24 stalls a minute at 2% of loss), and mirrors keep
+    walking through a stall. The mirrors' delay stays data (ticks behind the estimate, with a margin the tests pin). The
+    expert's two conventions go into the scope: a walk carries the state before tick T's step, and a mirror iterates
+    tick by tick. The price: milestone 13's playback tests are rewritten, as the Tests section already lists by design.
   - **Owner's choice**: pending.
 
 - **D2. The area of interest: its shape, its size and where it lives** [open] (PLAN 5, raised by milestone 5's expert
@@ -312,6 +320,10 @@ line; applied in this text.
     Milestone 15 needs the same query for aggro and area effects, so (y) would soon be redone. Corrected the 3 x 3
     cells' edge (applied above). For milestone 25: recomputing the area of interest every 4 or 5 ticks is enough (20 m
     of hysteresis is 4 s of walking); a teleport stays immediate.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (b), (ii) and (x)**, R = 150 m, h =
+    20 m and buckets of 64 m (a divisor of the 256 m cell) as data, the sets recomputed after every tick in this
+    milestone (the expert's cadence of 4 or 5 ticks waits for milestone 25's load test to ask). The plan's and the
+    glossary's "by cells" are reworded in this milestone's pull request, as scope item 12 says.
   - **Owner's choice**: pending.
 
 - **D3. The client's clock, and when a command applies** [open] (notes of milestones 6 and 13: "prediction replays the
@@ -356,6 +368,15 @@ line; applied in this text.
     a named reason in its acknowledgement**, not a disconnection (disconnect only when absurd, for example more than a
     minute ahead); the acknowledgement can be the own player's walk event carrying the tick tagged and the tick applied,
     and if the client sends at most one `WalkTo` a tick (D12) the tag is the identifier.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (a) with (iii) and (2), with the
+    expert's adjustments**: the `Pong` answered by the connection's task with the tick and how far into it the server
+    is; the estimate filtered by the lowest round trip of a window; the acknowledgement carried by the own player's walk
+    event (the tick tagged and the tick applied); the tag as the command's identifier under D12 (a). (b) is simpler, but
+    every redirection under jitter would show a sideways correction, and combat's casting times and cooldowns need the
+    server's ticks on the client anyway. Where I depart from the drafter's reading of (2): with D13 (a) the tags never
+    reach the domain, so the refusal is the infrastructure's, not a denied intent; CONVENTIONS 10 gains the exception in
+    the same commit (section 15): a tick beyond the window is refused with its reason, one absurdly far (more than a
+    minute) still disconnects.
   - **Owner's choice**: pending.
 
 - **D4. Prediction and reconciliation: corrections, unloaded ground and where the code lives** [open]. Scope item 5
@@ -391,6 +412,12 @@ line; applied in this text.
     but the bots then need ground (raised as D14: today a bot reads none). With D1 (b), (α)'s fallback is almost free:
     without ground the own character is drawn by the mirror's walk code, which needs none. Corrected the convexity claim
     (applied above). Pending commands older than a teleport are dropped.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (ii), (x), (α), and (2) with a
+    tolerance of 1 mm** (a constant of the shared core; the tests, on one platform, still demand exact equality). With
+    the expert's precision: only the drawn position is smoothed; the predicted state, the streaming's center and the
+    goal's check use the predicted value, the camera follows the drawn one. With D1 (b), (α) costs almost nothing: on
+    unloaded ground the own character is drawn by the mirrors' walk code, which needs none. (x) makes the gate's
+    end-to-end tests run the client's own reconciliation, as milestone 13 shared the message reader for that reason.
   - **Owner's choice**: pending.
 
 - **D5. Quantization of positions** [open] (milestone 6's note: "decide whether the authoritative state is quantized
@@ -405,6 +432,8 @@ line; applied in this text.
   - **Recommendation: follows D1**: with D1 (b), **(a)** (a walk is a few messages, the bytes do not matter, exact
     replays do); with D1 (a) or (c), **(c)**.
   - **Expert view**: **keep (a), `f32`, provided D1 is (b)**; if D1 becomes (a), use (c) (`game-architect`, 2026-12-28).
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (a), `f32`**, the natural answer with
+    D1 (b): a walk is a few messages, and replays start from the server's exact bits.
   - **Owner's choice**: pending.
 
 - **D6. The transport under loss** [open] (milestone 13, D1: "head-of-line blocking shows only under loss, which
@@ -435,6 +464,11 @@ line; applied in this text.
     anyway, and an unreliable channel buys nothing before combat. Facts corrected (applied above: the stalls' count,
     RACK and the tail loss probe, the sparse upstream). **Define now the measure that reopens D6**: the 99th percentile
     of events' lateness beyond the mirrors' delay, and the corrections a minute at 150 ms and 2%.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (a), TCP, with the expert's measure**
+    reported by the end-to-end test and recorded in the pull request. No threshold is fixed now: D6 reopens when
+    combat's events ask (milestone 15's note), with these numbers in hand. With D1 (ii) the stream to the client is
+    sparse too (walks and pongs), so its stalls are rarer but each longer (a timeout or a tail loss probe rather than a
+    fast retransmit), which D9's model must reflect. Real loss on the Mac (dummynet) stays optional, not a criterion.
   - **Owner's choice**: pending.
 
 - **D7. What the server accepts as a move goal** [open] (milestone 6's note: "the server checks the goal is on the
@@ -458,6 +492,10 @@ line; applied in this text.
     players' pathfinding later "walk as near as possible" coincides with it. The 600 m was wrong (applied above). The
     constant belongs in `rol-sim`, covered by the rules' version (D8), at about 1 km (the ring's reach); its real value
     is bounding the cost of the future A*, not fighting cheats.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (b) with (i), about 1 km**, the
+    constant in `rol-sim` and covered by the rules' version (D8). A click on a cliff walks to its foot, as DESIGN 3
+    already reads, so DESIGN stays unchanged; the refusals left (no ground, too far) are ones an honest client meets
+    only where its ground differs from the server's.
   - **Owner's choice**: pending.
 
 - **D8. The rules' version in the handshake** [open] (PLAN 5, milestone 13's expert review: "changing `WALKABLE_SLOPE`
@@ -478,6 +516,12 @@ line; applied in this text.
     pasting it is the bump, which cannot be forgotten. With (b) the test only asks for the bump: an agent could update
     the recorded bits without raising the version, and only the reviewer would catch it. The golden walk should also
     cover the mirrors' arithmetic (D1), the goal's validation (D7) and the distance limit.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow the expert's refinement (b')**:
+    `RULES_VERSION` is the golden walk's digest, a constant in `rol-sim`, sent in `Hello` and refused as a named
+    `RulesMismatch`; the golden walk covers the walking rule, the mirrors' arithmetic (D1), the goal's validation and
+    its distance limit (D7). The reason is the plan's own: a written rule holds nothing, a checked one does. With (b) an
+    agent can record the new bits and forget the bump; with (b') recording them is the bump. `rol-sim` uses only
+    correctly rounded operations, so the digest is the same on the three platforms (the manual CI would show otherwise).
   - **Owner's choice**: pending.
 
 - **D9. The network conditioner: its model, where it lives and how the owner uses it** [open] (PLAN 3's tests: "bots
@@ -506,6 +550,13 @@ line; applied in this text.
     the conditioner's in it, to be the test's `ManualClock`, but `rol-bot` may not depend on `rol-infrastructure`, where
     the `Clock` trait lives today, so the spec must say where the bot's injected time comes from (raised as D14). For
     (β), Apple's Network Link Conditioner is an alternative to dummynet (whether it needs root was not verified).
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (i), (1), (x) and (α), with the
+    expert's three adjustments**: applied both ways (the client's commands are what cause corrections); the stall's
+    length by the stream's density (a round trip plus a few ticks when dense, the larger of a minimum timeout and about
+    two round trips when sparse), as the model's data; and, for the third, a model **pure over the times its caller
+    passes** (no clock inside), so the client, the bots and the tests each drive it with their own clock and
+    `rol-protocol` gains no clock (D14). The 300 ms round trip (2) as an extra test, not a criterion; (β) documented in
+    the pull request.
   - **Owner's choice**: pending.
 
 - **D10. What the ~10 KB/s counts, and the crowd it is measured in** [open] (PLAN 5, milestone 13's expert review; PLAN
@@ -524,6 +575,10 @@ line; applied in this text.
     D1 (b)'s best case: the crowd test should click at a realistic pace (a new goal every 0.5 to 1 s) and record the
     worst case (D12). D1 (i)'s heartbeat costs about 160 to 180 B/s of payload and about 1 KB/s of headers. Move the
     bytes per connection to build step 1, to measure D1 before the area of interest.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow the expert: (a) with (ii), the crowd
+    clicking at a realistic pace**: the payload counted, the wire's estimate beside it; 100 bots in view each choosing a
+    new goal every 0.5 to 1 s, the worst case the criterion holds, the wanderers' best case recorded beside it; the
+    bytes per connection measured from build step 1.
   - **Owner's choice**: pending.
 
 - **D11. The size of the milestone** [open] (as milestone 13's D14). The roadmap's entry holds prediction,
@@ -539,6 +594,12 @@ line; applied in this text.
   - **Expert view**: **keep (a), with the stopping point** (`game-architect`, 2026-12-28): step 1 already rewrites the
     replication as walks, which reconciliation needs. If the owner splits, the area of interest's milestone must come
     **before** combat: monsters without an area of interest would flood every client.
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (a), the stopping point after build
+    step 2.** Where I depart from option (b) as written: it moves the replication's rewrite out too, but prediction
+    needs it (the acknowledgement is the own walk event), so it is the wrong cut. If the owner splits at the stop, only
+    step 3 (the area of interest, the crowd's bandwidth, the bots' groups) becomes its own milestone, inserted before
+    combat. This is the largest milestone so far (14 decisions); the stop keeps the choice open with the numbers in
+    hand.
   - **Owner's choice**: pending.
 
 - **D12. How often a walk may change** [open] (raised by the expert review). Every click is a `WalkTo`, and the server
@@ -554,6 +615,8 @@ line; applied in this text.
   - **Recommendation** (written after the review): **(a)**: it bounds the worst case without a design rule; (b) only if
     D10's measure asks.
   - **Expert view**: **(a) now, and measure; (b) only if the numbers ask** (`game-architect`, 2026-12-28).
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (a)**, no design rule now; D10's
+    realistic crowd measures it. Holding the button to walk stays a DESIGN question before milestone 15.
   - **Owner's choice**: pending.
 
 - **D13. Where commands wait for their tick** [open] (raised by the expert review; D3 (a) holds a command until its
@@ -567,6 +630,10 @@ line; applied in this text.
   - **Expert view**: **(a)**: a jitter buffer in the infrastructure calling the `Space`'s operations at the tick; the
     domain stays synchronous to the tick; recording the applied commands for replays is deferred; the spec must say so
     explicitly (`game-architect`, 2026-12-28).
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (a), a jitter buffer in the
+    infrastructure** calling the `Space`'s operations at their tick, the domain never seeing a tag, written explicitly
+    in the scope; recording the applied commands for replays deferred (milestone 25's note). The glossary's `Command`
+    stays `rol-sim`'s.
   - **Owner's choice**: pending.
 
 - **D14. The bots' ground and clock** [open] (raised by the expert review; required by D4 (x)). A predicting bot needs
@@ -583,6 +650,12 @@ line; applied in this text.
   - **Expert view**: the ground loaded once per bot program and shared between its bots, as the server does; the tests
     hand over the test region; where the bots' clock trait lives, `rol-protocol` or `rol-bot` itself, is left to the
     owner (`game-architect`, 2026-12-28).
+  - **Synthesis** (the agent working with the owner, 2026-12-29): **follow the drafter: (a) with (i)**: the ground
+    loaded once per bot program and shared by its bots (the tests hand over their small region); the clock a small trait in
+    `rol-bot`, which the end-to-end test implements over its `ManualClock`. Of the expert's two places, `rol-bot`:
+    `rol-protocol` holds messages and pure functions over bytes, and a clock trait with a system clock behind it is not
+    that (nor can `rol-sim` hold one: no system clock in the rules). With D9's conditioner taking times rather than a
+    clock, nothing else needs the trait; unifying it with the server's later is a move of a few lines.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
