@@ -89,6 +89,8 @@ pub struct Online {
     /// The last click sent: its tag and its goal, marked on the ground until the own player
     /// stops or the server refuses it.
     requested: Option<(u64, Vec2)>,
+    /// The radius of the area of interest, from the welcome (D2): `I` draws it.
+    area_of_interest: f32,
     /// The bytes per second of the last window, and the window under way.
     rates: (f64, f64),
     window: (Duration, Traffic),
@@ -143,6 +145,7 @@ impl Online {
             last_ping: None,
             click: None,
             requested: None,
+            area_of_interest: welcomed.area_of_interest,
             rates: (0.0, 0.0),
             window: (Duration::ZERO, Traffic::default()),
         }
@@ -379,6 +382,11 @@ impl Online {
     #[cfg(test)]
     pub fn predicted(&self) -> &PredictedCharacter {
         &self.own
+    }
+
+    /// The radius of the area of interest (D2), from the welcome.
+    pub fn area_of_interest(&self) -> f32 {
+        self.area_of_interest
     }
 
     /// The goal of the last click, while the own player has not reached it.

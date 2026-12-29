@@ -20,23 +20,11 @@ use glam::{Vec2, Vec3};
 use rol_sim::{GoalRefusal, Tick, Walk, check_goal};
 use rol_world::Ground;
 
+use crate::area::Area;
 use crate::id::PlayerId;
 use crate::name::PlayerName;
 use crate::player::{Player, PlayerFactory, TeleportDenial};
-
-/// A rectangle of the map seen from above: the region a space covers.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Area {
-    pub min: Vec2,
-    pub max: Vec2,
-}
-
-impl Area {
-    /// Whether `point` (x, z) is a finite point inside the area, its edges included.
-    pub fn contains(&self, point: Vec2) -> bool {
-        point.is_finite() && point.cmpge(self.min).all() && point.cmple(self.max).all()
-    }
-}
+use crate::spatial::SpatialIndex;
 
 /// Something that happened in the space (glossary), recorded by its operations and taken by the
 /// infrastructure after each tick, which decides who is told and how.
@@ -136,6 +124,12 @@ pub struct Space<G> {
     /// Players told a goal since the last step: their walks are recorded by the next step, once
     /// each (D12 (a)).
     walked: BTreeSet<PlayerId>,
+    /// Where every player stands, for questions of distance (D2 (x)).
+    spatial: SpatialIndex,
+}
+
+fn horizontal(at: Vec3) -> Vec2 {
+    Vec2::new(at.x, at.z)
 }
 
 impl<G: Ground> Space<G> {
@@ -164,6 +158,7 @@ impl<G: Ground> Space<G> {
             tick: Tick::ZERO,
             events: Vec::new(),
             walked: BTreeSet::new(),
+            spatial: SpatialIndex::new(),
         })
     }
 
@@ -223,6 +218,7 @@ impl<G: Ground> Space<G> {
             name,
             position: player.position(),
         });
+        self.spatial.place(id, horizontal(player.position()));
         self.players.insert(id, player);
         Ok(id)
     }
@@ -259,6 +255,7 @@ impl<G: Ground> Space<G> {
             return Err(TeleportDenial::OutsideRegion);
         }
         let position = target.teleport(&self.ground, to)?;
+        self.spatial.place(player, horizontal(position));
         self.events.push(DomainEvent::PlayerTeleported {
             player,
             position,
@@ -273,6 +270,7 @@ impl<G: Ground> Space<G> {
             .remove(&player)
             .ok_or(LeaveDenial::UnknownPlayer)?;
         self.walked.remove(&player);
+        self.spatial.remove(player);
         self.events.push(DomainEvent::PlayerLeft { player });
         Ok(())
     }
@@ -291,6 +289,7 @@ impl<G: Ground> Space<G> {
                 player.move_goal().is_none() && Vec2::new(at.x, at.z) != goal
             });
             let id = player.id();
+            self.spatial.place(id, horizontal(player.position()));
             if stopped_short {
                 self.events.push(DomainEvent::WalkChanged {
                     player: id,
@@ -308,6 +307,12 @@ impl<G: Ground> Space<G> {
         }
         self.walked.clear();
         self.tick = tick;
+    }
+
+    /// Every player within `distance` of `center` (x, z), with its distance, by id (D2): through
+    /// the spatial index, never a scan of every player.
+    pub fn players_within(&self, center: Vec2, distance: f32) -> Vec<(PlayerId, f32)> {
+        self.spatial.within(center, distance)
     }
 
     /// The events recorded since they were last taken, in the order they happened.

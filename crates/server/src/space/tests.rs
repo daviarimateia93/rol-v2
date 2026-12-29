@@ -494,3 +494,73 @@ fn the_ground_answers_through_the_space() {
     assert_eq!(space.region(), REGION);
     assert_eq!(space.capacity(), 1);
 }
+
+/// The spatial index finds exactly the players a full scan finds (D2 (x)), tick after tick, as
+/// players walk, enter, leave and teleport by a seeded script, at seeded points and distances.
+#[test]
+fn the_spatial_index_finds_what_a_full_scan_finds() {
+    let region = Area {
+        min: Vec2::ZERO,
+        max: Vec2::splat(300.0),
+    };
+    let ground = ground(301, |x, z| 0.01 * x + 0.02 * z);
+    let mut space = Space::new(
+        ground,
+        region,
+        40,
+        PlayerFactory::new(Vec2::new(150.0, 150.0)),
+    )
+    .expect("valid");
+    let mut script = Hash(77);
+    let point = |script: &mut Hash| Vec2::new(script.unit() * 300.0, script.unit() * 300.0);
+    let mut compared = 0;
+    for tick in 0..600 {
+        for _ in 0..script.next() % 4 {
+            let ids: Vec<PlayerId> = space.players().map(Player::id).collect();
+            let pick =
+                |script: &mut Hash| ids.get(script.next() as usize % ids.len().max(1)).copied();
+            match script.next() % 10 {
+                0..=2 => {
+                    let _ = space.enter(&format!("p{}", script.next() % 60));
+                }
+                3 => {
+                    if let Some(id) = pick(&mut script) {
+                        let _ = space.leave(id);
+                    }
+                }
+                4 => {
+                    if let Some(id) = pick(&mut script) {
+                        let _ = space.teleport(id, point(&mut script));
+                    }
+                }
+                _ => {
+                    if let Some(id) = pick(&mut script) {
+                        let _ = space.walk_to(id, point(&mut script));
+                    }
+                }
+            }
+        }
+        space.step();
+        space.take_events();
+        for _ in 0..5 {
+            let center = point(&mut script);
+            let distance = script.unit() * 120.0;
+            let scanned: Vec<PlayerId> = space
+                .players()
+                .filter(|player| {
+                    let at = player.position();
+                    Vec2::new(at.x, at.z).distance(center) <= distance
+                })
+                .map(Player::id)
+                .collect();
+            let found: Vec<PlayerId> = space
+                .players_within(center, distance)
+                .into_iter()
+                .map(|(player, _)| player)
+                .collect();
+            assert_eq!(found, scanned, "tick {tick}, within {distance} of {center}");
+            compared += scanned.len();
+        }
+    }
+    assert!(compared > 2000, "only {compared} players compared");
+}

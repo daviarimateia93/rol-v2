@@ -40,6 +40,9 @@ pub(crate) struct Client {
     wanderer: Option<Wanderer>,
     /// Ticks the prediction has stood still.
     still: u32,
+    /// A restless wanderer's ticks since its last goal, and the ticks to wait for the next.
+    since_goal: u32,
+    wait: Option<u32>,
     /// The server's word changed since the last reconciliation.
     heard: bool,
 }
@@ -72,6 +75,8 @@ impl Client {
             last_ping: None,
             wanderer: None,
             still: 0,
+            since_goal: 0,
+            wait: None,
             heard: false,
         }
     }
@@ -84,7 +89,9 @@ impl Client {
         &self.clock
     }
 
-    pub fn set_wanderer(&mut self, wanderer: Option<Wanderer>) {
+    pub fn set_wanderer(&mut self, mut wanderer: Option<Wanderer>) {
+        self.wait = wanderer.as_mut().and_then(Wanderer::next_wait);
+        self.since_goal = 0;
         self.wanderer = wanderer;
     }
 
@@ -146,8 +153,12 @@ impl Client {
         }
         self.clock.update(now);
         let target = (self.clock.now(now) + self.clock.lead()).max(0.0).floor() as u64;
+        let due = match self.wait {
+            Some(wait) => self.since_goal >= wait,
+            None => self.still >= STILL_TICKS,
+        };
         if let Some(wanderer) = &mut self.wanderer
-            && self.still >= STILL_TICKS
+            && due
             && target > self.prediction.tick()
         {
             let (x, z) = wanderer.next_goal();
@@ -160,10 +171,13 @@ impl Client {
                 self.prediction.command(tick, goal);
                 out.push(ClientMessage::WalkTo { tick, x, z });
                 self.still = 0;
+                self.since_goal = 0;
+                self.wait = wanderer.next_wait();
             }
         }
         let from = self.prediction.tick();
         self.prediction.advance_to(target, &*ground, &everywhere);
+        self.since_goal += (self.prediction.tick() - from) as u32;
         if self.prediction.movement().is_walking() {
             self.still = 0;
         } else {

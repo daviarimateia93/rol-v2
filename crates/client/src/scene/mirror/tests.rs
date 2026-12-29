@@ -217,3 +217,23 @@ fn the_own_mirror_aims_the_camera_and_draws_its_capsule() {
     assert_eq!(own.aim_point(), own.drawn() + Vec3::Y * AIM_HEIGHT);
     assert_eq!(own.instance().model.w_axis.truncate(), own.drawn());
 }
+
+/// `I` draws the area of interest: a closed circle of its radius around the own character,
+/// lying on the ground.
+#[test]
+fn the_debug_key_draws_the_area_of_interest() {
+    let ground = Heightmap::flat(129, 1.0, Vec2::ZERO, 2.0).expect("valid");
+    let mut lines = crate::debug::DebugLines::default();
+    draw_area_of_interest(&mut lines, &ground, Vec2::new(64.0, 64.0), 50.0, 0.0);
+    let vertices = lines.vertices();
+    assert_eq!(vertices.len(), 2 * 180);
+    for vertex in vertices {
+        let at = Vec3::from(vertex.position);
+        let gap = Vec2::new(at.x, at.z).distance(Vec2::new(64.0, 64.0));
+        assert!((gap - 50.0).abs() < 1e-3, "{at}");
+        assert!((at.y - 2.3).abs() < 1e-5, "on the ground, lifted: {at}");
+    }
+    let first = Vec3::from(vertices[0].position);
+    let last = Vec3::from(vertices[vertices.len() - 1].position);
+    assert!(first.distance(last) < 1e-3, "closed");
+}

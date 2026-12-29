@@ -46,6 +46,25 @@ impl Default for Limits {
     }
 }
 
+/// Each client's area of interest (milestone 14, D2 (b) with (ii)): a player comes into a
+/// client's view within `radius` of its player, and goes out of it beyond `radius` plus
+/// `hysteresis`, so a player walking along the edge does not come and go every tick. Data,
+/// provisional (docs/PLAN.md, section 1: ~150 m).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub radius: f32,
+    pub hysteresis: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            radius: 150.0,
+            hysteresis: 20.0,
+        }
+    }
+}
+
 /// Everything the server is started with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -57,6 +76,8 @@ pub struct Config {
     /// The names allowed to send game master orders from the game (D9 (iii)); none by default.
     pub game_masters: Vec<String>,
     pub limits: Limits,
+    /// Each client's area of interest.
+    pub view: View,
 }
 
 impl Config {
@@ -67,6 +88,7 @@ impl Config {
             cooked_root,
             game_masters: Vec::new(),
             limits: Limits::default(),
+            view: View::default(),
         }
     }
 

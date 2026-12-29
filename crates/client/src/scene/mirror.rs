@@ -319,5 +319,32 @@ impl Mirrors {
     }
 }
 
+/// The color of the area of interest's circle (`I`).
+pub const AREA_OF_INTEREST_COLOR: Vec3 = Vec3::new(0.2, 0.8, 1.0);
+/// The pieces the circle is drawn in, each following the ground.
+const CIRCLE_PIECES: usize = 180;
+
+/// Draws the area of interest (`I`, milestone 14, D2): a circle of `radius` around `center` lying
+/// on the ground (lifted a little, in pieces that follow the heights), the edge where the other
+/// players come into view. Where there is no ground the pieces lie at `fallback_height`.
+pub fn draw_area_of_interest(
+    lines: &mut crate::debug::DebugLines,
+    ground: &(impl Ground + ?Sized),
+    center: Vec2,
+    radius: f32,
+    fallback_height: f32,
+) {
+    const LIFT: f32 = 0.3;
+    let point = |k: usize| {
+        let angle = std::f32::consts::TAU * k as f32 / CIRCLE_PIECES as f32;
+        let at = center + Vec2::new(angle.cos(), angle.sin()) * radius;
+        let height = ground.height(at.x, at.y).unwrap_or(fallback_height);
+        Vec3::new(at.x, height + LIFT, at.y)
+    };
+    for k in 0..CIRCLE_PIECES {
+        lines.line(point(k), point(k + 1), AREA_OF_INTEREST_COLOR);
+    }
+}
+
 #[cfg(test)]
 mod tests;

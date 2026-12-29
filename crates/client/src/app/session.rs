@@ -67,6 +67,7 @@ use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::draw_walk_debug;
 use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
+use crate::scene::mirror::draw_area_of_interest;
 use crate::scene::props::{
     PropKindDrawn, PropStats, PropView, ShadowCasterView, ShadowCasting, pixels_per_meter,
     with_impostor_distance,
@@ -112,6 +113,8 @@ pub struct Session {
     pub show_unwalkable: bool,
     /// Debug setting (`C` in the window): outline the cells near the character, by state.
     pub show_cells: bool,
+    /// `I` (milestone 14): the area of interest drawn around the own character, online.
+    pub show_interest: bool,
     /// Debug setting (`L` in the window): tint the terrain and the props by level of detail.
     pub show_lod: bool,
     /// Whether the region's props are drawn (`--no-props` in captures: the bare terrain).
@@ -334,6 +337,7 @@ impl Session {
             mipmaps: true,
             show_unwalkable: false,
             show_cells: false,
+            show_interest: false,
             show_lod: false,
             show_props: true,
             show_shadows: true,
@@ -789,6 +793,15 @@ impl Session {
                 viewpoint.eye,
                 self.show_unwalkable,
             ),
+        }
+        if let (true, Some(online)) = (self.show_interest, &self.online) {
+            draw_area_of_interest(
+                &mut self.lines,
+                &self.scene.ground,
+                online.own_now(),
+                online.area_of_interest(),
+                position.y,
+            );
         }
         if self.show_cells {
             draw_cell_outlines(

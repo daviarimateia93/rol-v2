@@ -31,6 +31,7 @@ use rol_sim::Walk;
 use rol_world::LoadedCells;
 
 use crate::clock::Clock;
+use crate::config::View;
 use crate::connection::{ConnectionId, Inbound};
 use crate::console::{CONSOLE_HELP, ConsoleCommand};
 use crate::metrics::{ClientBytes, TickMetrics, TickSignal, Traffic, WindowReport, metrics_line};
@@ -46,10 +47,9 @@ struct Registered {
     welcomed: bool,
     /// Bytes written to it when the metrics' window started.
     written_at_window: u64,
+    /// The players its client sees: its area of interest (D2).
+    in_view: BTreeSet<PlayerId>,
 }
-
-/// The radius of the area of interest, in meters (D2; docs/PLAN.md, section 1).
-pub const AREA_OF_INTEREST: f32 = 150.0;
 
 /// The most ticks ahead of the server a command is held for (milestone 14, D3 (a)): 500 ms, far
 /// beyond any honest client's lead (its one-way latency, jitter and a tick).
@@ -83,6 +83,8 @@ pub struct TickLoop<C> {
     tick_started: Duration,
     /// This tick's answers to `WalkTo`, sent after its events.
     acknowledgements: Vec<(ConnectionId, ServerMessage)>,
+    /// Each client's area of interest (D2).
+    view: View,
     /// The **jitter buffer** (D3 (a), D13 (a)): walks held until the tick they are tagged with,
     /// by tick, each tick's in the order they arrived. The domain never sees a tag: the tick
     /// loop calls the space's operation when the tick comes.
@@ -133,6 +135,7 @@ impl<C: Clock> TickLoop<C> {
         traffic: Arc<Traffic>,
         open: Arc<AtomicUsize>,
         signal: Arc<TickSignal>,
+        view: View,
     ) -> Self {
         Self {
             space,
@@ -148,6 +151,7 @@ impl<C: Clock> TickLoop<C> {
             tick_started: Duration::ZERO,
             acknowledgements: Vec::new(),
             waiting: BTreeMap::new(),
+            view,
         }
     }
 
@@ -327,6 +331,7 @@ impl<C: Clock> TickLoop<C> {
                             outbox,
                             welcomed: false,
                             written_at_window: 0,
+                            in_view: BTreeSet::new(),
                         },
                     );
                     self.by_player.insert(player, connection);
@@ -461,21 +466,6 @@ impl<C: Clock> TickLoop<C> {
         })
     }
 
-    /// Sends to every welcomed connection but `except`.
-    fn send_to_welcomed(&mut self, message: &ServerMessage, except: Option<ConnectionId>) {
-        let encoded = bytes(message);
-        let mut broken = Vec::new();
-        for (&connection, known) in &self.connections {
-            if known.welcomed
-                && Some(connection) != except
-                && let Err(Overflow) = known.outbox.send_event(Arc::clone(&encoded))
-            {
-                broken.push(connection);
-            }
-        }
-        self.drop_overflowed(broken);
-    }
-
     fn drop_overflowed(&mut self, broken: Vec<ConnectionId>) {
         for connection in broken {
             warn!(conn = connection; "disconnected: it does not read what it is sent (its outgoing queue is full)");
@@ -483,76 +473,117 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
-    /// The tick's events, as messages.
+    /// The tick's events, as messages, to the connections that see them (D2): every
+    /// connection's area of interest is recomputed from where the players now stand; a newcomer
+    /// is welcomed with the players in its view; to the others, the players gone out of view are
+    /// told gone and those come into view described in full; then the tick's walks and teleports
+    /// go to the connections that see the player (and did not just have it described).
     fn send_events(&mut self, events: &[DomainEvent]) {
         let tick = self.space.tick().number();
-        // players who entered and left within this tick were never announced
-        let mut unannounced = BTreeSet::new();
-        for event in events {
-            match event {
-                DomainEvent::PlayerEntered { player, .. } => {
-                    let (Some(&connection), Some(present)) =
-                        (self.by_player.get(player), self.present(*player))
-                    else {
-                        unannounced.insert(*player);
-                        continue;
-                    };
-                    let mut players: Vec<PlayerPresent> = self
-                        .connections
-                        .values()
-                        .filter(|known| known.welcomed)
-                        .filter_map(|known| self.present(known.player))
-                        .collect();
-                    players.push(present.clone());
-                    let welcome = ServerMessage::Welcome {
-                        player: player.number(),
-                        tick,
-                        area_of_interest: AREA_OF_INTEREST,
-                        players,
-                    };
-                    let known = self
-                        .connections
-                        .get_mut(&connection)
-                        .expect("a player's connection is registered");
-                    if let Err(Overflow) = known.outbox.send_event(bytes(&welcome)) {
-                        self.drop_overflowed(vec![connection]);
-                        continue;
-                    }
-                    known.welcomed = true;
-                    self.send_to_welcomed(
-                        &ServerMessage::PlayerAppeared(present),
-                        Some(connection),
-                    );
-                }
-                DomainEvent::PlayerLeft { player } => {
-                    if !unannounced.contains(player) {
-                        let left = ServerMessage::PlayerDisappeared {
-                            id: player.number(),
-                        };
-                        self.send_to_welcomed(&left, None);
-                    }
-                }
+        let mut broken = Vec::new();
+        // each player's description and each walk or teleport, encoded once for everyone
+        let mut presents: BTreeMap<PlayerId, Bytes> = BTreeMap::new();
+        let told: Vec<(PlayerId, Bytes)> = events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::WalkChanged { player, walk } => Some((
+                    *player,
+                    bytes(&ServerMessage::PlayerWalked {
+                        id: player.number(),
+                        walk: walk_state(*walk),
+                    }),
+                )),
                 DomainEvent::PlayerTeleported {
                     player,
                     position: at,
                     tick,
-                } => {
-                    let teleported = ServerMessage::PlayerTeleported {
+                } => Some((
+                    *player,
+                    bytes(&ServerMessage::PlayerTeleported {
                         id: player.number(),
                         position: position(*at),
                         tick: tick.number(),
-                    };
-                    self.send_to_welcomed(&teleported, None);
+                    }),
+                )),
+                _ => None,
+            })
+            .collect();
+        let connections: Vec<ConnectionId> = self.connections.keys().copied().collect();
+        for connection in connections {
+            let known = &self.connections[&connection];
+            let Some(here) = self
+                .space
+                .player(known.player)
+                .map(|player| player.position())
+            else {
+                continue;
+            };
+            let view = self.view_of(known, Vec2::new(here.x, here.z));
+            let known = self
+                .connections
+                .get_mut(&connection)
+                .expect("a connection listed now");
+            let outbox = Arc::clone(&known.outbox);
+            let old = std::mem::replace(&mut known.in_view, view.clone());
+            if !known.welcomed {
+                known.welcomed = true;
+                let players = view
+                    .iter()
+                    .filter_map(|&player| self.present(player))
+                    .collect();
+                let welcome = ServerMessage::Welcome {
+                    player: self.connections[&connection].player.number(),
+                    tick,
+                    area_of_interest: self.view.radius,
+                    players,
+                };
+                if outbox.send_event(bytes(&welcome)).is_err() {
+                    broken.push(connection);
                 }
-                DomainEvent::WalkChanged { player, walk } => {
-                    let walked = ServerMessage::PlayerWalked {
-                        id: player.number(),
-                        walk: walk_state(*walk),
-                    };
-                    self.send_to_welcomed(&walked, None);
+                continue;
+            }
+            let mut sent = Ok(());
+            for gone in old.difference(&view) {
+                let message = ServerMessage::PlayerDisappeared { id: gone.number() };
+                sent = sent.and(outbox.send_event(bytes(&message)));
+            }
+            let came: BTreeSet<PlayerId> = view.difference(&old).copied().collect();
+            for &player in &came {
+                if !presents.contains_key(&player)
+                    && let Some(present) = self.present(player)
+                {
+                    presents.insert(player, bytes(&ServerMessage::PlayerAppeared(present)));
+                }
+                if let Some(present) = presents.get(&player) {
+                    sent = sent.and(outbox.send_event(Arc::clone(present)));
                 }
             }
+            for (player, message) in &told {
+                if view.contains(player) && !came.contains(player) {
+                    sent = sent.and(outbox.send_event(Arc::clone(message)));
+                }
+            }
+            if sent.is_err() {
+                broken.push(connection);
+            }
         }
+        self.drop_overflowed(broken);
+    }
+
+    /// The players in view of a connection whose player stands at `here` (D2 (b) with (ii)):
+    /// those within the radius, and those it already saw within the radius plus the hysteresis;
+    /// its own player always.
+    fn view_of(&self, known: &Registered, here: Vec2) -> BTreeSet<PlayerId> {
+        let View { radius, hysteresis } = self.view;
+        self.space
+            .players_within(here, radius + hysteresis)
+            .into_iter()
+            .filter(|&(player, distance)| {
+                distance <= radius || known.in_view.contains(&player) || player == known.player
+            })
+            .map(|(player, _)| player)
+            .chain([known.player])
+            .collect()
     }
 
     /// This tick's answers to `WalkTo`, each to its client, after the walks they changed.

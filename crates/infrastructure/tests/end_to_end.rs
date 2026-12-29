@@ -4,6 +4,7 @@
 //! bots and raw clients that connect, walk, misbehave and leave, with assertions on what each
 //! is told. Every wait is on a condition with a deadline, never a fixed sleep.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -37,16 +38,27 @@ struct TestServer {
 
 impl TestServer {
     fn start(name: &str, configure: impl FnOnce(&mut Config)) -> Self {
+        Self::start_on(name, TestRegion::small(), ramp_ground, configure)
+    }
+
+    /// On the wide region, flat (milestone 14: the area of interest's tests).
+    fn start_wide(name: &str, configure: impl FnOnce(&mut Config)) -> Self {
+        Self::start_on(name, TestRegion::wide(), |_, _| 0.0, configure)
+    }
+
+    fn start_on(
+        name: &str,
+        region: TestRegion,
+        ground: impl Fn(f32, f32) -> f32,
+        configure: impl FnOnce(&mut Config),
+    ) -> Self {
         let _ = env_logger::builder().is_test(true).try_init();
         let root = std::env::temp_dir()
             .join(format!("rol-end-to-end-{}", std::process::id()))
             .join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a temporary directory");
-        let region = TestRegion::small();
-        region
-            .write(&root, ramp_ground)
-            .expect("the region is written");
+        region.write(&root, ground).expect("the region is written");
         let mut config = Config::new(root.clone());
         config.listen = SocketAddr::from(([127, 0, 0, 1], 0));
         configure(&mut config);
@@ -1161,4 +1173,291 @@ fn the_test_under_loss_reports_lateness_and_corrections() {
     std::fs::create_dir_all(&dir).expect("the report's directory");
     std::fs::write(dir.join("under-loss.txt"), &report).expect("the report is written");
     assert!(run.corrections <= 2 * run.late_commands, "{run:?}");
+}
+
+/// A game master's teleport of `bot` to (x, z), settled and run at one tick.
+fn teleport(test: &TestServer, bot: &Bot, everyone: &[&Bot], x: f32, z: f32) {
+    test.send(
+        bot,
+        ClientMessage::GameMaster(GameMasterOrder::TeleportSelf { x, z }),
+    );
+    test.settle(everyone);
+    test.step();
+    test.settle(everyone);
+}
+
+/// A player beyond the area of interest is never sent (D2): bob, teleported 400 m away, goes
+/// out of alice's view, and nothing of his walks there reaches her; each still sees itself.
+#[test]
+fn players_beyond_the_area_of_interest_are_not_sent() {
+    let test = TestServer::start_wide("beyond", |config| {
+        config.game_masters = vec!["alice".into(), "bob".into()];
+    });
+    let alice = test.join("alice");
+    let bob = test.join("bob");
+    let (a, b) = (alice.id(), bob.id());
+    test.settle(&[&alice, &bob]);
+    assert!(alice.observed().names.contains_key(&b));
+    teleport(&test, &bob, &[&alice, &bob], 400.0, 13.0);
+    assert_eq!(alice.observed().left, [b]);
+    assert!(!alice.observed().names.contains_key(&b));
+    assert!(!bob.observed().names.contains_key(&a));
+    // bob walks out there: alice is told nothing
+    let told = alice.observed().walks.values().map(Vec::len).sum::<usize>();
+    test.runtime
+        .block_on(bob.walk_to(450.0, 40.0))
+        .expect("sent");
+    for _ in 0..200 {
+        test.step();
+    }
+    test.settle(&[&alice, &bob]);
+    assert_eq!(
+        alice.observed().walks.values().map(Vec::len).sum::<usize>(),
+        told
+    );
+    assert!(
+        alice.observed().names.contains_key(&a),
+        "the own player always in view"
+    );
+    assert!(
+        bob.observed()
+            .walk(b)
+            .is_some_and(|walk| walk.start.number() > 0)
+    );
+}
+
+/// The area of interest has hysteresis (D2 (ii)): a player in view stays in view up to the
+/// radius plus 20 m, and one out of view comes back only within the radius.
+#[test]
+fn the_area_of_interest_has_hysteresis() {
+    let test = TestServer::start_wide("hysteresis", |config| {
+        config.game_masters = vec!["bob".into()];
+    });
+    let alice = test.join("alice");
+    let bob = test.join("bob");
+    let b = bob.id();
+    let everyone = [&alice, &bob];
+    let spawn = SPAWN;
+    let sees = |test: &TestServer| {
+        test.settle(&everyone);
+        alice.observed().names.contains_key(&b)
+    };
+    assert!(sees(&test));
+    // 160 m away: beyond the radius, within its hysteresis: still in view, told the teleport
+    teleport(&test, &bob, &everyone, spawn.x + 160.0, spawn.y);
+    assert!(sees(&test));
+    assert_eq!(alice.observed().teleported.len(), 1);
+    // 180 m: gone
+    teleport(&test, &bob, &everyone, spawn.x + 180.0, spawn.y);
+    assert!(!sees(&test));
+    // back to 160 m: not yet
+    teleport(&test, &bob, &everyone, spawn.x + 160.0, spawn.y);
+    assert!(!sees(&test));
+    // 140 m: in view again, described in full where it stands
+    teleport(&test, &bob, &everyone, spawn.x + 140.0, spawn.y);
+    assert!(sees(&test));
+    assert_eq!(alice.observed().entered.last(), Some(&b));
+    assert_eq!(
+        alice.observed().horizontal_at(b, test.server.tick() + 10),
+        Some(Vec2::new(spawn.x + 140.0, spawn.y))
+    );
+}
+
+/// A teleport moves a player out of some views and into others in the same tick (D2): bob,
+/// teleported from alice's side to carol's, is gone for alice and described to carol after one
+/// tick.
+#[test]
+fn a_teleport_changes_who_sees_a_player() {
+    let test = TestServer::start_wide("teleport-view", |config| {
+        config.game_masters = vec!["bob".into(), "carol".into()];
+    });
+    let alice = test.join("alice");
+    let bob = test.join("bob");
+    let carol = test.join("carol");
+    let everyone = [&alice, &bob, &carol];
+    teleport(&test, &carol, &everyone, 900.0, 900.0);
+    let b = bob.id();
+    assert!(alice.observed().names.contains_key(&b));
+    assert!(!carol.observed().names.contains_key(&b));
+    teleport(&test, &bob, &everyone, 910.0, 905.0);
+    assert!(!alice.observed().names.contains_key(&b), "gone for alice");
+    assert!(
+        carol.observed().names.contains_key(&b),
+        "described to carol"
+    );
+    assert_eq!(
+        carol.observed().horizontal_at(b, test.server.tick() + 1),
+        Some(Vec2::new(910.0, 905.0))
+    );
+    assert!(bob.observed().names.contains_key(&carol.id()));
+    assert!(!bob.observed().names.contains_key(&alice.id()));
+}
+
+/// `count` predicting bots on `test`'s server, joined one a tick, each with `wanderer(index)`;
+/// direct connections, on the test clock.
+fn crowd(test: &TestServer, count: u32, wanderer: impl Fn(u32) -> rol_bot::Wanderer) -> Vec<Bot> {
+    let ground: rol_bot::SharedGround =
+        std::sync::Arc::new(load_region(&test.root).expect("the region loads").cells);
+    let clock: std::sync::Arc<dyn rol_bot::Clock> =
+        std::sync::Arc::new(TestClock(test.clock.clone()));
+    let mut bots: Vec<Bot> = Vec::new();
+    for index in 0..count {
+        let setup = rol_bot::Setup {
+            ground: Some(std::sync::Arc::clone(&ground)),
+            clock: std::sync::Arc::clone(&clock),
+            ..rol_bot::Setup::direct()
+        };
+        let (addr, hash, name) = (test.addr(), test.data_hash, format!("bot{index}"));
+        let joining = test
+            .runtime
+            .spawn(async move { Bot::join_with(addr, &name, hash, setup).await });
+        test.step_until("a bot joining", || joining.is_finished());
+        let bot = test
+            .runtime
+            .block_on(joining)
+            .expect("the joining task ends")
+            .expect("joins");
+        bot.set_wanderer(Some(wanderer(index)));
+        bots.push(bot);
+    }
+    bots
+}
+
+/// Runs `ticks` ticks, every bot pumped after each, everything settled.
+fn run_crowd(test: &TestServer, bots: &[Bot], ticks: u32) {
+    let all: Vec<&Bot> = bots.iter().collect();
+    for _ in 0..ticks {
+        test.settle(&all);
+        test.step();
+        test.settle(&all);
+        for bot in bots {
+            test.runtime.block_on(bot.pump()).expect("the bot pumps");
+        }
+    }
+    test.settle(&all);
+}
+
+/// What each client received per second of the test clock over `ticks` ticks: (payload on
+/// average, payload at most, the wire's estimate at most: 40 bytes of IPv4 and TCP headers a
+/// message, each written on its own).
+fn bytes_per_client(test: &TestServer, bots: &[Bot], ticks: u32) -> (f64, f64, f64) {
+    let before: Vec<(u64, u64)> = bots
+        .iter()
+        .map(|bot| (bot.traffic().1, bot.observed().messages))
+        .collect();
+    run_crowd(test, bots, ticks);
+    let seconds = f64::from(ticks) * TICK.as_secs_f64();
+    let rates: Vec<(f64, f64)> = bots
+        .iter()
+        .zip(before)
+        .map(|(bot, (read, messages))| {
+            let payload = (bot.traffic().1 - read) as f64 / seconds;
+            let packets = (bot.observed().messages - messages) as f64 / seconds;
+            (payload, payload + 40.0 * packets)
+        })
+        .collect();
+    let average = rates.iter().map(|&(payload, _)| payload).sum::<f64>() / rates.len() as f64;
+    let most = rates
+        .iter()
+        .map(|&(payload, _)| payload)
+        .fold(0.0, f64::max);
+    let wire = rates.iter().map(|&(_, wire)| wire).fold(0.0, f64::max);
+    (average, most, wire)
+}
+
+/// D10: in a crowd of 100 players in view, each choosing a new goal every 0.5 to 1 s (a
+/// player's pace, the worst case), each client receives at most 10 KB/s of payload (its messages
+/// with their length prefixes). The wanderers' case (a new goal once arrived) is recorded beside
+/// it, with the wire's estimate, in `target/end-to-end/crowd.txt`.
+#[test]
+fn a_crowd_stays_under_the_bandwidth_target() {
+    const BOTS: u32 = 100;
+    // the test's time runs faster than the wall clock that limits rates
+    let configure = |config: &mut Config| {
+        config.limits.messages_per_second = 100_000;
+        config.limits.message_burst = 100_000;
+    };
+    let center = (20.0, 30.0);
+    let test = TestServer::start("crowd", configure);
+    let restless = crowd(&test, BOTS, |index| {
+        rol_bot::Wanderer::restless(index + 1, center, 18.0, (10, 20))
+    });
+    run_crowd(&test, &restless, 40);
+    let (average, most, wire) = bytes_per_client(&test, &restless, 400);
+    let clicks: usize = restless
+        .iter()
+        .map(|bot| bot.observed().acknowledged.len())
+        .sum();
+    assert!(clicks > 100 * 20, "the crowd clicked {clicks} times");
+    drop(restless);
+    drop(test);
+    let test = TestServer::start("crowd-wanderers", configure);
+    let wanderers = crowd(&test, BOTS, |index| {
+        rol_bot::Wanderer::new(index + 1, center, 18.0)
+    });
+    run_crowd(&test, &wanderers, 40);
+    let (calm_average, calm_most, calm_wire) = bytes_per_client(&test, &wanderers, 400);
+    let report = format!(
+        "crowd: {BOTS} players in view, 20 s of the test clock\n\
+         clicking every 0.5 to 1 s: {average:.0} B/s on average, {most:.0} B/s at most \
+         (wire estimate at most {wire:.0} B/s)\n\
+         wandering (a new goal once arrived): {calm_average:.0} B/s on average, {calm_most:.0} \
+         B/s at most (wire estimate at most {calm_wire:.0} B/s)\n\
+         milestone 13's baseline: 5 400 B/s with 20 players\n"
+    );
+    log::info!("{report}");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
+    std::fs::create_dir_all(&dir).expect("the report's directory");
+    std::fs::write(dir.join("crowd.txt"), &report).expect("the report is written");
+    assert!(most <= 10_000.0, "{report}");
+}
+
+/// D10's groups: four groups of players 1 km apart, each wandering around its corner; a client
+/// in one is sent only its own group's players and walks.
+#[test]
+fn far_groups_are_not_sent() {
+    let names: Vec<String> = (0..12).map(|index| format!("bot{index}")).collect();
+    let test = TestServer::start_wide("far-groups", |config| {
+        config.limits.messages_per_second = 100_000;
+        config.limits.message_burst = 100_000;
+        config.game_masters = names.clone();
+    });
+    let corners = [
+        (100.0, 100.0),
+        (1100.0, 100.0),
+        (100.0, 1100.0),
+        (1100.0, 1100.0),
+    ];
+    let group = |index: u32| corners[(index % 4) as usize];
+    let bots = crowd(&test, 12, |index| {
+        rol_bot::Wanderer::restless(index + 1, group(index), 20.0, (10, 20))
+    });
+    let all: Vec<&Bot> = bots.iter().collect();
+    for (index, bot) in bots.iter().enumerate() {
+        let (x, z) = group(index as u32);
+        teleport(&test, bot, &all, x, z);
+    }
+    let walks_before: Vec<usize> = bots
+        .iter()
+        .map(|bot| bot.observed().walks.values().map(Vec::len).sum())
+        .collect();
+    run_crowd(&test, &bots, 200);
+    let ids: Vec<u64> = bots.iter().map(Bot::id).collect();
+    for (index, bot) in bots.iter().enumerate() {
+        let mates: BTreeSet<u64> = ids
+            .iter()
+            .enumerate()
+            .filter(|&(other, _)| other % 4 == index % 4)
+            .map(|(_, &mate)| mate)
+            .collect();
+        let seen = bot.observed();
+        let known: BTreeSet<u64> = seen.names.keys().copied().collect();
+        assert_eq!(known, mates, "{} knows only its group", bot.name());
+        let walked: usize = seen.walks.values().map(Vec::len).sum();
+        assert!(
+            walked > walks_before[index],
+            "{} saw its group walk",
+            bot.name()
+        );
+    }
 }

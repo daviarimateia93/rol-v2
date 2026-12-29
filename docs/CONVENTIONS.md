@@ -80,10 +80,11 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
    (`crates/xtask/src/module_layers.rs`, the reference's `ServerArchitectureTest`): a module uses only modules of
    lower layers, and modules of one layer are independent. The layers by role, lowest first (milestone 13,
    D11 (c)):
-   1. **ids and value types** (`id`, `name`): what aggregates refer to each other by, and values with rules of
-      their own;
-   2. **rule contexts** (none yet; for example the damage calculation of milestone 15): rules over values,
-      shared by several aggregates, owning no entity;
+   1. **ids and value types** (`id`, `name`, `area`): what aggregates refer to each other by, and values with
+      rules of their own;
+   2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
+      interest and later the rules; next, the damage calculation of milestone 15): rules over values, shared
+      by several aggregates, owning no entity;
    3. **aggregates** (`player`; later monsters, items): each protects its own data and refers to others only
       by id;
    4. **the `Space`** (`space`), on top: it owns every aggregate of a map and orchestrates the operations
@@ -384,7 +385,13 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | prop kind | `PropKind` | what a prop is an instance of: its cooked mesh and materials, named in the region's prop table (milestone 9) |
 | ring | `Ring` | the cells within a distance of a center, loaded and kept as a unit of streaming |
 | horizon map | `HorizonMap` | the whole region's heights and splat at a low resolution, always loaded, drawn where the full-resolution cells are not |
-| area of interest | `AreaOfInterest` (AoI) | the nearby cells whose events a player receives |
+| area of interest | `View` (AoI) | the players a client is told about: those within a radius of its own (~150 m), kept until beyond the radius plus a hysteresis; found through the domain's spatial index, a finer grid than the cells (milestone 14, D2) |
+| walk | `Walk` | what the server tells of a character's movement instead of its position every tick: from a tick, from where it stands to its move goal at its speed; every client follows it with `rol-sim`'s arithmetic (milestone 14) |
+| prediction | `Prediction` | the client's own character stepped by the walking rule at once on a click, ahead of the server by its lead, before the server's word arrives |
+| reconciliation | `reconcile` | taking the server's word about a past tick and replaying the commands not yet acknowledged from it; a difference beyond a tolerance is a correction |
+| round trip | `round_trip` | the time a ping takes to the server and back; half of it is the one-way latency |
+| jitter buffer | `waiting` | where the server holds a command tagged with a tick still to come until that tick |
+| network conditioner | `Conditioner` | a model of a connection's latency, jitter and loss put around a link, for the tests and the owner's window |
 | player | `Player` | the aggregate of a player's character |
 | monster | `Monster` | the aggregate of an enemy controlled by the server |
 | actor | `Actor` | what players and monsters have in common (the reference's `Animate`) |

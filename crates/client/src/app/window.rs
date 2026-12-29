@@ -219,6 +219,11 @@ impl Running {
                 self.session.show_cells = !self.session.show_cells;
                 log::info!("cells outlined: {}", self.session.show_cells);
             }
+            // debug, online: the area of interest around the own character (milestone 14, D2)
+            KeyCode::KeyI => {
+                self.session.show_interest = !self.session.show_interest;
+                log::info!("area of interest drawn: {}", self.session.show_interest);
+            }
             // game master (milestone 13, D9 (iii)): teleport to the ground under the cursor
             KeyCode::KeyT => self.session.teleport_to_pointed(),
             // debug: the receivers tinted by the shadow cascade they read (milestone 12)

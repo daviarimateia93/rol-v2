@@ -25,6 +25,13 @@ options:
   --radius <meters>        how far from the spawn they wander (default 30)
   --cooked <dir>           the cooked root, for the data hash and the ground (default
                            target/cooked)
+  --groups <n>             groups the bots wander in, one around the center and the others on
+                           a circle around it (default 1)
+  --spread <meters>        how far the groups are from the center (default 400: beyond the
+                           area of interest, 150 m and 20 m of hysteresis)
+  --center <x>,<z>         the first group's center (default the spawn, 9,13)
+  --restless               a new goal every 0.5 to 1 s instead of once arrived (a crowd
+                           clicking at a player's pace)
   --simulate-latency <ms>  a simulated round trip, half each way (default 0: none)
   --simulate-jitter <ms>   a simulated jitter each way (default 0)
   --simulate-loss <%>      a simulated share of lost segments each way (default 0)";
@@ -39,6 +46,27 @@ struct Options {
     latency: u64,
     jitter: u64,
     loss: f64,
+    groups: u32,
+    spread: f32,
+    center: (f32, f32),
+    restless: bool,
+}
+
+impl Options {
+    /// The center of the group of bot `index` (from 1): the first group around the center, the
+    /// others evenly on a circle of `spread` around it.
+    fn group_center(&self, index: u32) -> (f32, f32) {
+        let group = (index - 1) % self.groups.max(1);
+        if group == 0 {
+            return self.center;
+        }
+        let others = self.groups - 1;
+        let angle = std::f32::consts::TAU * (group - 1) as f32 / others as f32;
+        (
+            self.center.0 + self.spread * angle.cos(),
+            self.center.1 + self.spread * angle.sin(),
+        )
+    }
 }
 
 fn parse(arguments: &[String]) -> Result<Options, String> {
@@ -57,9 +85,17 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         latency: 0,
         jitter: 0,
         loss: 0.0,
+        groups: 1,
+        spread: 400.0,
+        center: (9.0, 13.0),
+        restless: false,
     };
     let mut arguments = arguments.iter();
     while let Some(option) = arguments.next() {
+        if option == "--restless" {
+            options.restless = true;
+            continue;
+        }
         let value = arguments
             .next()
             .ok_or_else(|| format!("{option} needs a value\n{USAGE}"))?;
@@ -71,6 +107,15 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
             "--name" => options.name = value.clone(),
             "--radius" => options.radius = value.parse().map_err(|_| bad())?,
             "--cooked" => options.cooked = PathBuf::from(value),
+            "--groups" => options.groups = value.parse().map_err(|_| bad())?,
+            "--spread" => options.spread = value.parse().map_err(|_| bad())?,
+            "--center" => {
+                let (x, z) = value.split_once(',').ok_or_else(bad)?;
+                options.center = (
+                    x.trim().parse().map_err(|_| bad())?,
+                    z.trim().parse().map_err(|_| bad())?,
+                );
+            }
             "--simulate-latency" => options.latency = value.parse().map_err(|_| bad())?,
             "--simulate-jitter" => options.jitter = value.parse().map_err(|_| bad())?,
             "--simulate-loss" => {
@@ -155,11 +200,20 @@ fn main() -> ExitCode {
                             return;
                         }
                     };
-                    let spawn = bot.observed().own_walk();
-                    let center = spawn.map_or((9.0, 13.0), |walk| (walk.from.x, walk.from.z));
-                    info!("{name} joined as player {}", bot.id());
+                    let center = options.group_center(index);
+                    info!(
+                        "{name} joined as player {}, wandering around ({:.0}, {:.0})",
+                        bot.id(),
+                        center.0,
+                        center.1
+                    );
                     let seed = options.seed.wrapping_mul(1000).wrapping_add(index);
-                    bot.set_wanderer(Some(Wanderer::new(seed, center, options.radius)));
+                    let wanderer = if options.restless {
+                        Wanderer::restless(seed, center, options.radius, (10, 20))
+                    } else {
+                        Wanderer::new(seed, center, options.radius)
+                    };
+                    bot.set_wanderer(Some(wanderer));
                     bot.drive().await;
                     info!("{name}: the connection closed");
                 })

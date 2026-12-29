@@ -156,6 +156,8 @@ pub struct Observed {
     /// How late, in ticks, each walk of another player arrived for a mirror drawn the delay
     /// behind the server (0: in time): D6's measure.
     pub lateness: Vec<f64>,
+    /// Messages received since the welcome.
+    pub messages: u64,
     /// Why the server closed the connection, if it said so.
     pub disconnected: Option<DisconnectReason>,
     /// The connection is closed.
@@ -195,6 +197,7 @@ impl Observed {
     }
 
     fn apply(&mut self, message: ServerMessage) {
+        self.messages += 1;
         match message {
             ServerMessage::PlayerAppeared(present) => {
                 self.entered.push(present.id);
