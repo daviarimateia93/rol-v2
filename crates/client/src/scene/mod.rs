@@ -30,6 +30,7 @@ pub mod camera;
 pub mod character;
 pub mod far_props;
 pub mod lod;
+pub mod mirror;
 pub mod props;
 pub mod shadows;
 pub mod terrain;
@@ -38,7 +39,8 @@ use glam::{Mat4, Vec2, Vec3};
 use rol_world::{CellCoord, CellRect, Heightmap, LoadedCells, RegionGrid};
 
 pub use camera::{Cameras, ChaseCamera, OrbitCamera, ViewMode};
-pub use character::Character;
+pub use character::OfflineCharacter;
+pub use mirror::Mirrors;
 pub use terrain::{CellShown, TerrainDescription};
 
 use crate::debug::DebugLines;
@@ -173,7 +175,7 @@ pub struct Scene {
     /// The mesh table: a `MeshId` is an index into it.
     pub meshes: Vec<MeshData>,
     /// The character walking on the ground (milestone 6).
-    pub character: Character,
+    pub character: OfflineCharacter,
     /// The ground of the cells loaded now (milestone 7): what the character walks on, and
     /// what the mouse ray, the chase camera and the tests ask where the ground is. Until the
     /// application streams the region in (before the first frame), one flat placeholder
@@ -242,7 +244,8 @@ impl Default for Scene {
                 MeshData::capsule(character::CHARACTER_HEIGHT, character::CHARACTER_RADIUS),
                 MeshData::card(LEAF_CARD_SIZE, LEAF_CARD_SIZE),
             ],
-            character: Character::spawn(&ground).expect("the placeholder is under the spawn"),
+            character: OfflineCharacter::spawn(&ground)
+                .expect("the placeholder is under the spawn"),
             ground,
             // a warm sun from above, a cool sky and a dark ground bounce
             lighting: Lighting {

@@ -1,0 +1,72 @@
+# cargo-deny's configuration (milestone 13, D13 (c); docs/CONVENTIONS.md, section 3).
+#
+# `cargo xtask check` runs the offline checks (licenses, bans, sources) on every commit;
+# `cargo xtask deny` runs the advisories (the RustSec database, fetched over the network), at the
+# end of every milestone and whenever a dependency is added.
+
+[graph]
+# The platforms the game ships on (crates/xtask/src/main.rs, PLATFORM_TARGETS): crates that exist
+# only for other targets (WebAssembly, Android...) are never compiled, so never judged.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+ignore = []
+
+[licenses]
+# Permissive licenses only; a new one is a decision recorded in docs/PLAN.md.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# the workspace's own crates are not published (`publish = false`) and declare no license
+ignore = true
+registries = []
+
+[bans]
+# The lock already holds several versions of some crates (windows-sys, thiserror 1 and 2,
+# miniz_oxide 0.8 and 0.9): reported, not refused.
+multiple-versions = "warn"
+# the workspace's path dependencies have no version
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+allow-workspace = false
+# The machine-readable form of "no C build scripts" (milestone 9, D4; milestone 13, D1): each of
+# these compiles C, which breaks the three-platform lint from one machine. Banning `cc` itself is
+# impossible: the lock already holds it, unused on our targets' normal edges.
+deny = [
+    { crate = "ring", reason = "compiles C in its build script, breaking the cross-target lint" },
+    { crate = "aws-lc-sys", reason = "compiles C (CMake) in its build script, breaking the cross-target lint" },
+    { crate = "openssl-sys", reason = "links the system OpenSSL through C, breaking the cross-target lint" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+# crates.io only
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

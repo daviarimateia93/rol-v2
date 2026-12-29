@@ -1,0 +1,130 @@
+//! The player aggregate: a player's character in a space (glossary). Its fields are private and
+//! its operations mean something (docs/CONVENTIONS.md, sections 5.2 and 5.3); only the
+//! [`Space`](crate::Space) calls them, so every change to a player goes through the space that
+//! owns it.
+
+use glam::{Vec2, Vec3};
+use rol_sim::{Movement, PLAYER_SPEED, is_walkable};
+use rol_world::Ground;
+
+use crate::id::PlayerId;
+use crate::name::PlayerName;
+
+/// Where players enter the space (milestone 13, D8 (α)): every player at the same point, on the
+/// flat area of the test region, until regions describe their spawn points (milestone 20).
+pub const SPAWN_POINT: Vec2 = Vec2::new(9.0, 13.0);
+
+/// A player's character: its id, its name and where it stands and walks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Player {
+    id: PlayerId,
+    name: PlayerName,
+    movement: Movement,
+}
+
+/// Why a teleport was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeleportDenial {
+    /// No such player in the space.
+    UnknownPlayer,
+    /// The point is outside the region, or not a point.
+    OutsideRegion,
+    /// No ground there.
+    NoGround,
+    /// The ground there is steeper than the walking rule allows: a game master's tool puts
+    /// nobody where they could not walk (D9; docs/DESIGN.md, section 3, allows standing there,
+    /// so this is the tool's choice, not a rule of the design).
+    NotWalkable,
+}
+
+impl Player {
+    pub fn id(&self) -> PlayerId {
+        self.id
+    }
+
+    pub fn name(&self) -> &PlayerName {
+        &self.name
+    }
+
+    /// Where it stands, on the ground.
+    pub fn position(&self) -> Vec3 {
+        self.movement.position()
+    }
+
+    /// The point it walks to, if it is walking.
+    pub fn move_goal(&self) -> Option<Vec2> {
+        self.movement.move_goal()
+    }
+
+    /// Told to walk to `goal` (x, z): the walking rule's `walk_to`, the new goal replacing any
+    /// previous one. Returns the goal it now walks to (none if the goal is where it stands).
+    pub(crate) fn walk_to(&mut self, goal: Vec2) -> Option<Vec2> {
+        self.movement = self.movement.walk_to(goal);
+        self.movement.move_goal()
+    }
+
+    /// One tick of walking on `ground`, by the walking rule (`rol-sim`).
+    pub(crate) fn step(&mut self, ground: &(impl Ground + ?Sized)) {
+        self.movement = self.movement.step(ground);
+    }
+
+    /// Moved at once to the ground at `to` (x, z), standing still, if there is walkable ground
+    /// there; returns where it now stands.
+    pub(crate) fn teleport(
+        &mut self,
+        ground: &(impl Ground + ?Sized),
+        to: Vec2,
+    ) -> Result<Vec3, TeleportDenial> {
+        let gradient = ground
+            .gradient(to.x, to.y)
+            .ok_or(TeleportDenial::NoGround)?;
+        if !is_walkable(gradient) {
+            return Err(TeleportDenial::NotWalkable);
+        }
+        let movement = Movement::standing(ground, to, self.movement.speed())
+            .ok_or(TeleportDenial::NoGround)?;
+        self.movement = movement;
+        Ok(movement.position())
+    }
+}
+
+/// The only way the infrastructure gets a player (docs/CONVENTIONS.md, section 5.10): standing
+/// at the spawn point, at the player's speed. The space uses it when a player enters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerFactory {
+    spawn: Vec2,
+}
+
+impl PlayerFactory {
+    /// Players standing at `spawn` (x, z) when they enter.
+    pub fn new(spawn: Vec2) -> Self {
+        Self { spawn }
+    }
+
+    /// The spawn point (x, z).
+    pub fn spawn(&self) -> Vec2 {
+        self.spawn
+    }
+
+    /// A new player standing at the spawn point, or `None` if there is no ground there (the
+    /// space checks it when it is made, so it never happens in play).
+    pub fn create(
+        &self,
+        id: PlayerId,
+        name: PlayerName,
+        ground: &(impl Ground + ?Sized),
+    ) -> Option<Player> {
+        Some(Player {
+            id,
+            name,
+            movement: Movement::standing(ground, self.spawn, PLAYER_SPEED)?,
+        })
+    }
+}
+
+impl Default for PlayerFactory {
+    /// Players standing at [`SPAWN_POINT`].
+    fn default() -> Self {
+        Self::new(SPAWN_POINT)
+    }
+}

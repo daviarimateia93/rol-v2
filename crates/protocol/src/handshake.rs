@@ -1,0 +1,249 @@
+//! The client's side of the handshake (milestone 13, D3, D15), shared by the game client and the
+//! bots, so the end-to-end tests, which run bots, also run the handshake the client uses.
+//!
+//! The client sends its preamble and `Hello` ([`hello`]); the server answers with its own
+//! preamble, then `Welcome`, or `Rejected` (or `Disconnected`) and closes. [`read_answer`] reads
+//! that answer from the bytes received so far: pure, no socket.
+
+use crate::codec::{MessageReader, ReadError, encode};
+use crate::messages::{
+    ClientMessage, DisconnectReason, PlayerId, PlayerPresent, RejectReason, ServerMessage,
+};
+use crate::preamble::{Preamble, PreambleError};
+
+/// What the server said when it let the client in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Welcome {
+    /// The client's own player.
+    pub player: PlayerId,
+    /// The server's tick.
+    pub tick: u64,
+    /// Who is there, the client's own player included.
+    pub players: Vec<PlayerPresent>,
+}
+
+/// Why the handshake failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandshakeError {
+    /// The server's bytes do not start with the preamble: not one of our servers.
+    NotOurServer(PreambleError),
+    /// The server speaks another protocol version.
+    OtherVersion(u32),
+    /// The server refused the `Hello`.
+    Rejected(RejectReason),
+    /// The server closed the connection before letting the client in, saying why.
+    Disconnected(DisconnectReason),
+    /// A message that does not decode.
+    Malformed(ReadError),
+    /// A message that is not an answer to `Hello`.
+    Unexpected(String),
+}
+
+impl std::fmt::Display for HandshakeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotOurServer(error) => write!(f, "not a server of this game: {error}"),
+            Self::OtherVersion(version) => write!(
+                f,
+                "the server speaks protocol {version}, this client {}",
+                crate::PROTOCOL_VERSION
+            ),
+            Self::Rejected(RejectReason::DataMismatch { server_data_hash }) => write!(
+                f,
+                "the server has other data (data hash {server_data_hash:#x}): both sides must \
+                 cook the same region (`cargo xtask cook`)"
+            ),
+            Self::Rejected(reason) => write!(f, "refused: {reason:?}"),
+            Self::Disconnected(reason) => write!(f, "disconnected: {reason:?}"),
+            Self::Malformed(error) => write!(f, "the server's answer does not decode: {error}"),
+            Self::Unexpected(message) => write!(f, "{message} before the welcome"),
+        }
+    }
+}
+
+impl std::error::Error for HandshakeError {}
+
+/// The bytes a client opens a connection with: its preamble, then `Hello` with its name and the
+/// data hash of its region.
+pub fn hello(name: &str, data_hash: u64) -> Vec<u8> {
+    let mut bytes = Preamble::ours().encode().to_vec();
+    encode(
+        &ClientMessage::Hello {
+            data_hash,
+            name: name.to_owned(),
+        },
+        &mut bytes,
+    );
+    bytes
+}
+
+/// Reads the server's answer from what `reader` holds: `None` until it is all there (read more
+/// bytes and ask again), then the welcome or why the client was not let in. The server's
+/// preamble is taken from the reader on the first call that finds it, so call this until it
+/// gives an answer, with `preamble_read` kept between the calls.
+pub fn read_answer(
+    reader: &mut MessageReader,
+    preamble_read: &mut bool,
+) -> Result<Option<Welcome>, HandshakeError> {
+    if !*preamble_read {
+        let Some(preamble) = reader
+            .read_preamble()
+            .map_err(HandshakeError::NotOurServer)?
+        else {
+            return Ok(None);
+        };
+        if !preamble.is_ours() {
+            return Err(HandshakeError::OtherVersion(preamble.version));
+        }
+        *preamble_read = true;
+    }
+    match reader
+        .read_message::<ServerMessage>()
+        .map_err(HandshakeError::Malformed)?
+    {
+        None => Ok(None),
+        Some(ServerMessage::Welcome {
+            player,
+            tick,
+            players,
+        }) => Ok(Some(Welcome {
+            player,
+            tick,
+            players,
+        })),
+        Some(ServerMessage::Rejected { reason }) => Err(HandshakeError::Rejected(reason)),
+        Some(ServerMessage::Disconnected { reason }) => Err(HandshakeError::Disconnected(reason)),
+        Some(other) => Err(HandshakeError::Unexpected(format!("{other:?}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::encode_to_vec;
+    use crate::messages::Position;
+
+    fn welcome() -> ServerMessage {
+        ServerMessage::Welcome {
+            player: 4,
+            tick: 114,
+            players: vec![PlayerPresent {
+                id: 4,
+                name: "Owner".into(),
+                position: Position {
+                    x: 9.0,
+                    y: 0.0,
+                    z: 13.0,
+                },
+            }],
+        }
+    }
+
+    /// Reads `answer` one byte at a time, as a slow network would deliver it.
+    fn answer_of(answer: &[u8]) -> Result<Option<Welcome>, HandshakeError> {
+        let mut reader = MessageReader::new(1 << 20);
+        let mut preamble_read = false;
+        let mut last = Ok(None);
+        for byte in answer {
+            reader.push(&[*byte]);
+            last = read_answer(&mut reader, &mut preamble_read);
+            if !matches!(last, Ok(None)) {
+                break;
+            }
+        }
+        last
+    }
+
+    fn server(preamble: Preamble, message: &ServerMessage) -> Vec<u8> {
+        let mut bytes = preamble.encode().to_vec();
+        bytes.extend(encode_to_vec(message));
+        bytes
+    }
+
+    #[test]
+    fn the_client_opens_with_its_preamble_and_hello() {
+        let mut reader = MessageReader::new(1024);
+        reader.push(&hello("Owner", 0xB16F));
+        assert_eq!(reader.read_preamble(), Ok(Some(Preamble::ours())));
+        assert_eq!(
+            reader.read_message::<ClientMessage>(),
+            Ok(Some(ClientMessage::Hello {
+                data_hash: 0xB16F,
+                name: "Owner".into()
+            }))
+        );
+    }
+
+    #[test]
+    fn a_welcome_lets_the_client_in_whatever_the_split() {
+        let Ok(Some(welcomed)) = answer_of(&server(Preamble::ours(), &welcome())) else {
+            panic!("welcomed");
+        };
+        assert_eq!((welcomed.player, welcomed.tick), (4, 114));
+        assert_eq!(welcomed.players.len(), 1);
+    }
+
+    /// The handshake's refusals, each named: another version (whatever follows the preamble),
+    /// another data hash, a full space, a taken or invalid name, a disconnection, bytes that
+    /// are not the protocol and a message that is not an answer.
+    #[test]
+    fn every_refusal_is_named() {
+        let other = Preamble {
+            version: crate::PROTOCOL_VERSION + 1,
+        };
+        let mut other_version = other.encode().to_vec();
+        other_version.extend_from_slice(&[0xFF; 12]);
+        assert_eq!(
+            answer_of(&other_version),
+            Err(HandshakeError::OtherVersion(crate::PROTOCOL_VERSION + 1))
+        );
+        for reason in [
+            RejectReason::DataMismatch {
+                server_data_hash: 7,
+            },
+            RejectReason::ServerFull,
+            RejectReason::NameTaken,
+            RejectReason::InvalidName,
+        ] {
+            let refused = server(Preamble::ours(), &ServerMessage::Rejected { reason });
+            assert_eq!(answer_of(&refused), Err(HandshakeError::Rejected(reason)));
+        }
+        let timed_out = server(
+            Preamble::ours(),
+            &ServerMessage::Disconnected {
+                reason: DisconnectReason::HandshakeTimedOut,
+            },
+        );
+        assert_eq!(
+            answer_of(&timed_out),
+            Err(HandshakeError::Disconnected(
+                DisconnectReason::HandshakeTimedOut
+            ))
+        );
+        assert!(matches!(
+            answer_of(b"HTTP/1.1 400 Bad Request"),
+            Err(HandshakeError::NotOurServer(_))
+        ));
+        let early_state = server(
+            Preamble::ours(),
+            &ServerMessage::State {
+                tick: 1,
+                players: Vec::new(),
+            },
+        );
+        assert!(matches!(
+            answer_of(&early_state),
+            Err(HandshakeError::Unexpected(_))
+        ));
+        let mut malformed = Preamble::ours().encode().to_vec();
+        malformed.extend_from_slice(&[1, 0, 0, 0, 0xEE]);
+        assert!(matches!(
+            answer_of(&malformed),
+            Err(HandshakeError::Malformed(_))
+        ));
+        let data_hash = HandshakeError::Rejected(RejectReason::DataMismatch {
+            server_data_hash: 7,
+        });
+        assert!(data_hash.to_string().contains("cargo xtask cook"));
+    }
+}

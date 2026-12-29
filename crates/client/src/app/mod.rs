@@ -18,6 +18,7 @@ mod click;
 pub mod cooked;
 pub mod far_props;
 mod fixed_step;
+pub mod online;
 #[cfg(feature = "profile-with-puffin")]
 mod profiler;
 pub mod props;
@@ -44,7 +45,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     };
 
     log::info!(
-        "rol client starting, protocol v{}",
+        "rol client starting, protocol {}",
         rol_protocol::PROTOCOL_VERSION
     );
 
@@ -53,9 +54,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let _profiler = profiler::start();
 
     match mode {
-        cli::Mode::Window(world) => {
+        cli::Mode::Window(world, online) => {
             let event_loop = EventLoop::new().expect("failed to create the event loop");
-            let mut app = window::App::new(world);
+            let mut app = window::App::new(world, online);
             event_loop.run_app(&mut app).expect("the event loop failed");
             ExitCode::SUCCESS
         }

@@ -12,9 +12,15 @@
 //! `target/cooked/`, and `cargo xtask run` cooks, then starts the client (milestone 9,
 //! D2 (c)): the daily command, since the client only reads cooked data.
 //!
+//! `cargo xtask server` cooks, then starts the server (milestone 13), as `cargo xtask run` does
+//! for the client.
+//!
 //! `cargo xtask stress` cooks, then runs the world stress scene (milestone 10, D11): the client
 //! built in the release profile renders fixed views without a window and writes a report of
 //! what a frame costs under `target/stress/`.
+//!
+//! `cargo xtask deny` runs `cargo-deny`'s advisories (the RustSec database, over the network); its
+//! licenses, bans and sources run offline in `cargo xtask check` (milestone 13, D13 (c)).
 //!
 //! `cargo xtask worktree <branch>` prepares a working copy for one more agent, and
 //! `cargo xtask worktree --prune` removes the copies of merged pull requests (docs/CONVENTIONS.md,
@@ -36,8 +42,12 @@ usage: cargo xtask <command>
 
 commands:
   check          format, clippy (warnings = errors) for every target platform, tests,
-                 architecture rules and milestone spec rules
-  check --quick  format, clippy for this machine only, architecture and spec rules (no tests)
+                 cargo-deny's licenses, bans and sources (offline), architecture rules and
+                 milestone spec rules
+  check --quick  format, clippy for this machine only, cargo-deny (offline), architecture and
+                 spec rules (no tests)
+  deny           cargo-deny's advisories (the RustSec database, needs the network) and its
+                 offline checks again: at the end of every milestone and when adding a dependency
   accept         the GPU acceptance tests (acceptance_..., need a GPU): render offscreen and
                  check pixels
   specs          only the milestone spec rules (docs/milestones)
@@ -46,6 +56,8 @@ commands:
   cook [--force] the cooker: cooks what is stale under target/cooked (the region's cells,
                  its manifest and horizon map); --force cooks everything again
   run [args]     cooks, then runs the client with its arguments (cargo run -p rol-client)
+  server [args]  cooks, then runs the server with its arguments (cargo run -p
+                 rol-infrastructure); it listens on 127.0.0.1:7777 by default
   stress         cooks, then runs the world stress scene in the release profile: fixed views
                  without a window, measured; the report goes to target/stress/<commit>.md
   worktree <branch>
@@ -108,8 +120,12 @@ fn main() -> ExitCode {
         Some("arch") => finish(&[("architecture".to_string(), run_architecture())]),
         Some("accept") => accept(),
         Some("specs") => finish(&[("specs".to_string(), run_specs())]),
+        Some("deny") => finish(&[("deny".to_string(), run_deny(&DENY_ALL))]),
         Some("cook") => exit_with(run_cargo(&cook_args(&args[1..]))),
         Some("run") => exit_with(run_cargo(&cook_args(&[])) && run_cargo(&client_args(&args[1..]))),
+        Some("server") => {
+            exit_with(run_cargo(&cook_args(&[])) && run_cargo(&server_args(&args[1..])))
+        }
         Some("stress") => {
             exit_with(run_cargo(&cook_args(&[])) && run_cargo(&stress_args(&commit())))
         }
@@ -159,9 +175,55 @@ fn check(quick: bool) -> ExitCode {
             cargo(&["test", "--workspace", "--quiet"]),
         ));
     }
+    results.push(("deny".to_string(), run_deny(&DENY_OFFLINE)));
     results.push(("architecture".to_string(), run_architecture()));
     results.push(("specs".to_string(), run_specs()));
     finish(&results)
+}
+
+/// `cargo-deny`'s checks that need no network (milestone 13, D13 (c)): what a commit can break,
+/// so the gate runs them every time. Only errors are printed: the duplicate versions the lock
+/// already holds are warnings (`deny.toml`), shown by `cargo xtask deny`.
+const DENY_OFFLINE: [&str; 8] = [
+    "deny",
+    "--offline",
+    "--log-level",
+    "error",
+    "check",
+    "licenses",
+    "bans",
+    "sources",
+];
+
+/// Every `cargo-deny` check, the advisories included (fetched from the RustSec database): what
+/// the world can break overnight, run when a milestone ends and when a dependency is added.
+const DENY_ALL: [&str; 3] = ["deny", "check", "all"];
+
+/// The command that installs the `cargo-deny` this project's `deny.toml` is written for.
+const DENY_INSTALL: &str = "cargo install cargo-deny --version 0.22.3 --locked";
+
+/// Runs `cargo <deny args>`, after checking that `cargo-deny` is installed: when it is not, the
+/// step fails naming the command that installs it (an external tool, not a "when installed" step).
+fn run_deny(args: &[&str]) -> bool {
+    let installed = Command::new(cargo_program())
+        .args(["deny", "--version"])
+        .current_dir(workspace_root())
+        .output()
+        .is_ok_and(|output| output.status.success());
+    deny_step(installed, args)
+}
+
+/// The step itself: without `cargo-deny`, a failure naming the command that installs it.
+fn deny_step(installed: bool, args: &[&str]) -> bool {
+    if !installed {
+        eprintln!("{}", deny_missing());
+        return false;
+    }
+    cargo(args)
+}
+
+fn deny_missing() -> String {
+    format!("cargo-deny is not installed; install it with: {DENY_INSTALL}")
 }
 
 /// `cargo xtask accept`: the GPU acceptance tests. They are `#[ignore]`d (the normal check may run
@@ -405,6 +467,20 @@ fn client_args(arguments: &[String]) -> Vec<String> {
     args
 }
 
+/// `cargo` arguments that run the server with `arguments` (milestone 13), as [`client_args`]
+/// runs the client.
+fn server_args(arguments: &[String]) -> Vec<String> {
+    let mut args = ["run", "--package", "rol-infrastructure", "--"]
+        .map(String::from)
+        .to_vec();
+    let arguments = match arguments.split_first() {
+        Some((first, rest)) if first == "--" => rest,
+        _ => arguments,
+    };
+    args.extend_from_slice(arguments);
+    args
+}
+
 /// `cargo` arguments that run the world stress scene (milestone 10, D11 (i)): the client in the
 /// **release** profile (what a player runs: the dev profile builds our own code at
 /// `opt-level = 1`, which overstates its CPU cost), writing its report to
@@ -532,6 +608,38 @@ mod tests {
         assert_eq!(
             client_args(&strings(&["--", "--far"])),
             strings(&["run", "--package", "rol-client", "--", "--far"])
+        );
+    }
+
+    /// Milestone 13 (D13): without `cargo-deny` the step fails, naming the command that installs
+    /// the version `deny.toml` is written for; the gate's step runs the offline checks only.
+    #[test]
+    fn a_missing_cargo_deny_fails_naming_its_install_command() {
+        assert!(!deny_step(false, &DENY_OFFLINE));
+        assert!(deny_missing().contains("cargo install cargo-deny --version 0.22.3 --locked"));
+        assert!(DENY_OFFLINE.contains(&"--offline"));
+        assert!(!DENY_OFFLINE.contains(&"advisories"));
+        assert_eq!(DENY_ALL, ["deny", "check", "all"]);
+    }
+
+    /// Milestone 13: `server` runs the server's program with its arguments passed through.
+    #[test]
+    fn server_starts_the_server_with_its_arguments() {
+        let strings = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            server_args(&strings(&["--", "--game-master", "Owner"])),
+            strings(&[
+                "run",
+                "--package",
+                "rol-infrastructure",
+                "--",
+                "--game-master",
+                "Owner"
+            ])
+        );
+        assert_eq!(
+            server_args(&[]),
+            strings(&["run", "--package", "rol-infrastructure", "--"])
         );
     }
 

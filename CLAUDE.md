@@ -21,8 +21,10 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 - Move forward in small milestones that end in something visible. Do not jump ahead in the plan without
   agreeing first.
 - Do not add new dependencies without discussing them first and recording the decision in `docs/PLAN.md`.
-- Respect the boundaries between crates (`docs/CONVENTIONS.md`, section 4) and between the layers of the
-  client's modules (`render` < `debug` < `scene` < `app`, section 7.1). Both are checked by `cargo xtask arch`.
+- Respect the boundaries between crates (`docs/CONVENTIONS.md`, section 4), between the layers of the
+  client's modules (`render` < `debug` < `scene` < `app`, section 7.1) and between the layers of the domain's
+  modules (ids and values < rule contexts < aggregates < `space`, section 5.1). All are checked by
+  `cargo xtask arch`.
 - Server: DDD with a rich model, no ECS (`docs/CONVENTIONS.md`, section 5). Client: presentation, never decides
   rules; the renderer draws plain data extracted every frame and never reads game state.
 
@@ -56,8 +58,8 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 
 ## Definition of done
 
-Nothing is done without `cargo xtask check` passing (formatting, clippy without warnings, tests, architecture,
-spec rules), `cargo xtask accept` passing when the milestone has GPU acceptance tests, tests for the new code,
+Nothing is done without `cargo xtask check` passing (formatting, clippy without warnings, tests, `cargo-deny`'s
+licenses, bans and sources, architecture, spec rules), `cargo xtask accept` passing when the milestone has GPU acceptance tests, tests for the new code,
 the result seen working, the plan updated and the new concepts explained. Every acceptance criterion of a spec is an
 automated test or an explicit owner check. Details in `docs/CONVENTIONS.md`, sections 2 and 11.
 

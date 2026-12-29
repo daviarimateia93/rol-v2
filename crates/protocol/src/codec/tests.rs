@@ -1,0 +1,392 @@
+use super::*;
+use crate::messages::*;
+use crate::preamble::Preamble;
+
+/// A seeded hash for the tests (the same sequence for the same seed), as `rol-sim`'s tests have
+/// their own: `rand` would be a dependency for a few lines.
+struct Hash(u32);
+
+impl Hash {
+    fn next(&mut self) -> u32 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9);
+        let mut x = self.0;
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x7FEB_352D);
+        x ^= x >> 15;
+        x = x.wrapping_mul(0x846C_A68B);
+        x ^ (x >> 16)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.next() as usize % n.max(1)
+    }
+}
+
+const LONGEST_NAME: &str = "abcdefghijklmnopqrstuvwx";
+
+fn position(x: f32, y: f32, z: f32) -> Position {
+    Position { x, y, z }
+}
+
+fn client_messages() -> Vec<ClientMessage> {
+    vec![
+        ClientMessage::Hello {
+            data_hash: 0,
+            name: "a".into(),
+        },
+        ClientMessage::Hello {
+            data_hash: u64::MAX,
+            name: LONGEST_NAME.into(),
+        },
+        ClientMessage::Hello {
+            data_hash: 0x1234_5678_9ABC_DEF0,
+            name: String::new(),
+        },
+        ClientMessage::WalkTo { x: 9.0, z: 13.0 },
+        ClientMessage::WalkTo {
+            x: -4096.0,
+            z: 4096.0,
+        },
+        ClientMessage::WalkTo {
+            x: f32::MAX,
+            z: f32::MIN_POSITIVE,
+        },
+        ClientMessage::GameMaster(GameMasterOrder::TeleportSelf {
+            x: -1234.5,
+            z: 4095.75,
+        }),
+        ClientMessage::KeepAlive,
+    ]
+}
+
+fn server_messages() -> Vec<ServerMessage> {
+    let present = |id, name: &str| PlayerPresent {
+        id,
+        name: name.into(),
+        position: position(9.0, 0.0, 13.0),
+    };
+    vec![
+        ServerMessage::Welcome {
+            player: 1,
+            tick: 0,
+            players: vec![present(1, "a")],
+        },
+        ServerMessage::Welcome {
+            player: u64::MAX,
+            tick: u64::MAX,
+            players: (0..500).map(|id| present(id, LONGEST_NAME)).collect(),
+        },
+        ServerMessage::Rejected {
+            reason: RejectReason::DataMismatch {
+                server_data_hash: u64::MAX,
+            },
+        },
+        ServerMessage::Rejected {
+            reason: RejectReason::ServerFull,
+        },
+        ServerMessage::Rejected {
+            reason: RejectReason::NameTaken,
+        },
+        ServerMessage::Rejected {
+            reason: RejectReason::InvalidName,
+        },
+        ServerMessage::PlayerEntered(present(7, LONGEST_NAME)),
+        ServerMessage::PlayerLeft { id: 0 },
+        ServerMessage::PlayerLeft { id: u64::MAX },
+        ServerMessage::PlayerTeleported {
+            id: 3,
+            position: position(-4096.0, -64.0, 4096.0),
+            tick: u64::MAX,
+        },
+        ServerMessage::State {
+            tick: 0,
+            players: Vec::new(),
+        },
+        ServerMessage::State {
+            tick: u64::MAX,
+            players: (0..500)
+                .map(|id| PlayerState {
+                    id: u64::MAX - id,
+                    position: position(f32::MAX, f32::MIN, -0.0),
+                })
+                .collect(),
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::Kicked,
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::MalformedMessage,
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::UnexpectedMessage,
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::TooManyMessages,
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::HandshakeTimedOut,
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::Idle,
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::NotAGameMaster,
+        },
+    ]
+}
+
+/// Encoded and read back through a reader, every message is itself (its floats compared bit for
+/// bit through `PartialEq`, which `-0.0` and the extremes pass because they are not NaN).
+#[test]
+fn every_message_round_trips() {
+    let mut reader = MessageReader::new(u32::MAX);
+    for message in client_messages() {
+        reader.push(&encode_to_vec(&message));
+        assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(message)));
+    }
+    for message in server_messages() {
+        reader.push(&encode_to_vec(&message));
+        assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+    }
+    assert_eq!(reader.buffered(), 0);
+    assert_eq!(reader.read_message::<ServerMessage>(), Ok(None));
+}
+
+/// The bytes of the preamble and of a few messages, recorded: a round trip cannot see a change
+/// of format (both directions change together), so a `postcard` update that changes it, or a
+/// message reordered by mistake, fails here (D2). Updating these bytes is a protocol change:
+/// bump `PROTOCOL_VERSION`.
+#[test]
+fn messages_encode_to_their_recorded_bytes() {
+    assert_eq!(
+        Preamble::ours().encode(),
+        [b'R', b'O', b'L', b'N', 2, 0, 0, 0]
+    );
+    let cases: [(Vec<u8>, &[u8]); 6] = [
+        (
+            encode_to_vec(&ClientMessage::Hello {
+                data_hash: 300,
+                name: "Ab_1".into(),
+            }),
+            &[8, 0, 0, 0, 0, 172, 2, 4, b'A', b'b', b'_', b'1'],
+        ),
+        (
+            encode_to_vec(&ClientMessage::WalkTo { x: 9.0, z: -13.5 }),
+            &[9, 0, 0, 0, 1, 0, 0, 16, 65, 0, 0, 88, 193],
+        ),
+        (
+            encode_to_vec(&ClientMessage::GameMaster(GameMasterOrder::TeleportSelf {
+                x: 1.0,
+                z: 2.0,
+            })),
+            &[10, 0, 0, 0, 2, 0, 0, 0, 128, 63, 0, 0, 0, 64],
+        ),
+        (encode_to_vec(&ClientMessage::KeepAlive), &[1, 0, 0, 0, 3]),
+        (
+            encode_to_vec(&ServerMessage::State {
+                tick: 129,
+                players: vec![PlayerState {
+                    id: 5,
+                    position: position(0.5, -1.0, 256.0),
+                }],
+            }),
+            &[
+                17, 0, 0, 0, 5, 129, 1, 1, 5, 0, 0, 0, 63, 0, 0, 128, 191, 0, 0, 128, 67,
+            ],
+        ),
+        (
+            encode_to_vec(&ServerMessage::Rejected {
+                reason: RejectReason::DataMismatch {
+                    server_data_hash: 1,
+                },
+            }),
+            &[3, 0, 0, 0, 1, 0, 1],
+        ),
+    ];
+    for (index, (encoded, recorded)) in cases.iter().enumerate() {
+        assert_eq!(encoded.as_slice(), *recorded, "case {index}");
+    }
+}
+
+/// Whole messages come out the same whatever the split of the reads: everything at once, one
+/// byte at a time, and seeded random chunks, with preamble first.
+#[test]
+fn messages_come_out_whole_across_any_split() {
+    let messages = server_messages();
+    let mut stream = Preamble::ours().encode().to_vec();
+    for message in &messages {
+        encode(message, &mut stream);
+    }
+    let mut hash = Hash(11);
+    let splits: Vec<Vec<usize>> = vec![
+        vec![stream.len()],
+        vec![1; stream.len()],
+        (0..64).map(|_| 1 + hash.below(700)).collect(),
+    ];
+    for (case, sizes) in splits.iter().enumerate() {
+        let mut reader = MessageReader::new(u32::MAX);
+        let mut preamble = None;
+        let mut read = Vec::new();
+        let mut offset = 0;
+        let mut size = sizes.iter().cycle();
+        while offset < stream.len() {
+            let end = (offset + size.next().expect("cycles")).min(stream.len());
+            reader.push(&stream[offset..end]);
+            offset = end;
+            if preamble.is_none() {
+                preamble = reader.read_preamble().expect("a valid preamble");
+                if preamble.is_none() {
+                    continue;
+                }
+            }
+            while let Some(message) = reader
+                .read_message::<ServerMessage>()
+                .expect("valid messages")
+            {
+                read.push(message);
+            }
+        }
+        assert_eq!(preamble, Some(Preamble::ours()), "split {case}");
+        assert_eq!(read, messages, "split {case}");
+        assert_eq!(reader.buffered(), 0, "split {case}");
+    }
+}
+
+/// A length over the limit is refused from its prefix alone: the body never arrived, and the
+/// reader does not wait for it.
+#[test]
+fn an_oversized_message_is_refused_unread() {
+    let mut reader = MessageReader::new(1024);
+    reader.push(&1025_u32.to_le_bytes());
+    assert_eq!(
+        reader.read_message::<ClientMessage>(),
+        Err(ReadError::TooLong {
+            length: 1025,
+            max: 1024
+        })
+    );
+    let mut reader = MessageReader::new(1024);
+    reader.push(&u32::MAX.to_le_bytes());
+    assert!(matches!(
+        reader.read_message::<ClientMessage>(),
+        Err(ReadError::TooLong { .. })
+    ));
+    // exactly the limit is accepted: a 1 024-byte name in a Hello
+    let mut reader = MessageReader::new(1024);
+    let hello = ClientMessage::Hello {
+        data_hash: 1,
+        name: "x".repeat(1024 - 4),
+    };
+    let encoded = encode_to_vec(&hello);
+    assert_eq!(encoded.len(), LENGTH_PREFIX_SIZE + 1024);
+    reader.push(&encoded);
+    assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(hello)));
+}
+
+/// Bytes after a message, inside its length, are refused (`postcard::from_bytes` would ignore
+/// them).
+#[test]
+fn bytes_left_after_a_message_are_refused() {
+    let mut body = encode_to_vec(&ClientMessage::KeepAlive);
+    body.push(0);
+    body[0] = 2;
+    let mut reader = MessageReader::new(1024);
+    reader.push(&body);
+    assert_eq!(
+        reader.read_message::<ClientMessage>(),
+        Err(ReadError::TrailingBytes { left: 1 })
+    );
+}
+
+/// A string or a list declaring more elements than the bytes left is refused, without
+/// allocating what it declares.
+#[test]
+fn a_declared_length_larger_than_the_bytes_left_is_refused() {
+    // Hello: variant 0, data hash 0, a name declaring 1 000 000 bytes (varint), then 3 bytes
+    let body = [0, 0, 0xC0, 0x84, 0x3D, b'a', b'b', b'c'];
+    let mut reader = MessageReader::new(1024);
+    reader.push(&(body.len() as u32).to_le_bytes());
+    reader.push(&body);
+    assert!(matches!(
+        reader.read_message::<ClientMessage>(),
+        Err(ReadError::Malformed(_))
+    ));
+    // State: variant 5, tick 0, a list declaring 2^35 players, then nothing
+    let body = [5, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    let mut reader = MessageReader::new(1024);
+    reader.push(&(body.len() as u32).to_le_bytes());
+    reader.push(&body);
+    assert!(matches!(
+        reader.read_message::<ServerMessage>(),
+        Err(ReadError::Malformed(_))
+    ));
+}
+
+/// Reads `stream` as one side would, returning how many messages decoded before the stream
+/// ended or failed; it must never panic.
+fn read_everything<T: serde::de::DeserializeOwned>(stream: &[u8], max_length: u32) -> usize {
+    let mut reader = MessageReader::new(max_length);
+    reader.push(stream);
+    let mut count = 0;
+    while let Ok(Some(_)) = reader.read_message::<T>() {
+        count += 1;
+    }
+    count
+}
+
+/// The decoder's fuzzing (D2 (i)): thousands of seeded cases of random bytes, and of valid
+/// streams mutated (bits flipped, bytes cut, added or overwritten, length prefixes changed),
+/// read as client and as server messages. Each must give messages or an error, never a panic
+/// (a panic fails the test). Deterministic, so a failure is reproduced by its seed.
+#[test]
+fn decoding_arbitrary_bytes_never_panics() {
+    let mut hash = Hash(2026);
+    let mut valid = Vec::new();
+    for message in client_messages() {
+        encode(&message, &mut valid);
+    }
+    let mut valid_server = Vec::new();
+    for message in server_messages().into_iter().take(12) {
+        encode(&message, &mut valid_server);
+    }
+    let mut decoded = 0;
+    for case in 0..6000 {
+        let stream: Vec<u8> = if case % 3 == 0 {
+            let length = hash.below(64);
+            (0..length).map(|_| hash.next() as u8).collect()
+        } else {
+            let mut stream = if case % 3 == 1 {
+                valid.clone()
+            } else {
+                valid_server.clone()
+            };
+            for _ in 0..1 + hash.below(4) {
+                let at = hash.below(stream.len());
+                match hash.below(5) {
+                    0 => stream[at] ^= 1 << hash.below(8),
+                    1 => stream.truncate(at),
+                    2 => stream.insert(at, hash.next() as u8),
+                    3 => stream[at] = hash.next() as u8,
+                    _ => {
+                        // a length prefix at a random place, small or huge
+                        let length = if hash.below(2) == 0 {
+                            hash.below(32) as u32
+                        } else {
+                            hash.next()
+                        };
+                        let end = (at + LENGTH_PREFIX_SIZE).min(stream.len());
+                        stream.splice(at..end, length.to_le_bytes());
+                    }
+                }
+                if stream.is_empty() {
+                    break;
+                }
+            }
+            stream
+        };
+        decoded += read_everything::<ClientMessage>(&stream, 1024);
+        decoded += read_everything::<ServerMessage>(&stream, 1 << 16);
+    }
+    // the mutated streams still hold whole messages before the first mutation
+    assert!(decoded > 1000, "only {decoded} messages decoded");
+}
