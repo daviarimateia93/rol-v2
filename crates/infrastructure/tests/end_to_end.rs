@@ -522,6 +522,12 @@ fn the_tick_loop_catches_up_at_most_five_ticks_after_a_stall() {
     assert!(test.server.wait_for_tick(start + 6, DEADLINE));
     test.step();
     assert_eq!(test.server.tick(), start + 7, "15 ticks dropped, never run");
-    test.wait(&alice, "the last state", |seen| seen.last_tick == Some(start + 7));
-    assert_eq!(alice.observed().out_of_order, 0, "the states' ticks stay contiguous");
+    test.wait(&alice, "the last state", |seen| {
+        seen.last_tick == Some(start + 7)
+    });
+    assert_eq!(
+        alice.observed().out_of_order,
+        0,
+        "the states' ticks stay contiguous"
+    );
 }
