@@ -113,7 +113,7 @@ owner's answers to D2 to D5 and D13; `CLAUDE.md` if it summarizes a changed rule
    drop table's id (the fields D2 and D3 keep). A drop table (D5). The player's combat values (D2) as data too, not
    constants in code. Loaded at the server's and the client's startup, validated (every reference resolves, every
    number in its range, every text key in every language: D10), a bad table failing the startup naming its file and
-   line; their hash in the handshake.
+   where in it (a line and column for syntax, the entry's key for validation); their hash in the handshake.
 2. **Monsters** (`rol-server`, D3). A `Monster` aggregate: its kind, health, spawn area, movement (`rol_sim::Movement`
    at its kind's speed), its AI's state (wandering, chasing, attacking, returning, dead); a spawn rule placing the
    monsters D3 sets at startup; respawning after death; the AI each tick: wandering within its spawn area, noticing
@@ -152,7 +152,8 @@ owner's answers to D2 to D5 and D13; `CLAUDE.md` if it summarizes a changed rule
     it. **The selection circle** under the target (D11). **The HUD** (D9): the own health, the target's name and health,
     damage numbers rising over whoever was hit and fading in about a second, the death state and its respawn (D4), the
     money (D5); every player-visible text a **text key** translated by D10's files (CONVENTIONS 7), a test failing on a
-    key missing in a language. Monsters drawn as D3's provisional shapes; drops as a provisional shape.
+    key missing in a language. `ui` and `scene` are peers in layer 3 and cannot use each other: `app` hands the view
+    models the anchors they need (the mirrors' drawn positions, the `Viewpoint`). Monsters drawn as D3's provisional shapes; drops as a provisional shape.
 11. **Bots and the end-to-end tests**: a bot targets the nearest monster, attacks it until it dies, picks up its drop
     (D5); the tests assert on the exact events and the final state, deterministically, behind the conditioner too.
 12. **Seeing it**: `cargo xtask server`; `cargo xtask run -- --connect 127.0.0.1:7777 --name <name>`; bots attacking;
@@ -205,7 +206,12 @@ Each decision lists the options with the facts behind them, this draft's recomme
 owner's choice. Facts checked on 2026-12-29 in milestone 14's code as built (pull request #30, head `65f1bf3`), its
 `docs/PLAN.md` and the reference project's `docs/reference/combat-units.md`; crate versions and requirements in the
 crates.io index the same day. Counts of new crates are the latest versions' non-optional dependencies, resolved
-transitively and compared with milestone 14's `Cargo.lock` (approximate: features and platforms change them).
+transitively and compared with milestone 14's `Cargo.lock` (approximate: features and platforms change them). The expert
+review (`game-architect`, 2026-12-29) read the same code, the reference's Java sources (`Monster`, its temperaments,
+`MonsterThreatTable`, `DroppedItem`, `server.properties`), `ron` 0.12.3's source and Fluent's grammar; it corrected the
+facts marked so (D2's unarmed attack speed, D3's temperaments, D7's straight legs, D8's `winnow`, D9's fonts, a
+criterion's reference to D10) and raised D15 to D24. The recommendations of D1 to D14 are this draft's own, written
+before the review and not rewritten after it; those of D15 to D24 were written after it.
 
 - **D1. The size of the milestone** [open] (as milestone 13's D14 and milestone 14's D11). The roadmap's entry holds
   monsters and their AI, targeting, auto-attack, health, death, a drop, A\* pathfinding, a HUD with localization, damage
@@ -217,12 +223,23 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   - **(c) One milestone, no stop.**
   - **Recommendation: (a)**: combat is visible and testable without A\* (a monster blocked by a cliff stops at its foot,
     as a player does); the stop keeps the choice open with the size of steps 1 and 2 in hand.
-  - **Expert view**: pending (the `game-architect` review is running).
+  - **Expert view**: **change to (b), split now** (`game-architect`, 2026-12-29). This is the largest milestone so far:
+    step 1 alone holds the data tables, localization, version 4 with the actors' rename, the area of interest over
+    monsters, picking, the selection circle and the HUD's first view model. A\* depends on nothing of step 2 (a pure
+    function with its own tests), and step 2 produces no information that changes step 3's decision, only the time
+    spent. D7's sub-choices are heavy (players' paths change DESIGN 3 and prediction's reach; props as obstacles need
+    stable identities) and deserve a spec of their own, written with combat seen working. In milestones 11, 13 and 14
+    the owner kept the part after the stop every time: the stop has become routine, not a real decision. Renumbering is
+    cheap (milestone 10 did it); with (b), D7 is deferred and leaves this spec. Under (a) or (b) alike, a chase blocked by
+    a cliff without A\* needs a rule (raised as D19), or the server retells the same walk at every re-path. If the owner
+    wants a stop inside milestone 15, the best place is after step 1 (monsters visible and selectable are already
+    something to see).
   - **Owner's choice**: pending.
 
 - **D2. The combat rules and their numbers** [open] (DESIGN 5: "damage and hit formulas; critical hits; dodge" open;
   DESIGN 4: attributes open; the reference: unarmed range 70 + 120 cm = 1.9 m, a sword's 3 m, a monster's own range such
-  as 2.2 m; an unarmed attack every 1 s at speed 100, a monster's interval from its animation; damage
+  as 2.2 m; an unarmed attack speed of 300 on a base duration of 1 s, so three punches a second (0.333 s, "intentional";
+  corrected by the expert review: the draft said every 1 s at speed 100), a monster's interval from its animation; damage
   `ATK x (SR x 0.03 + 26) x ((ATK - DEF + 250) / (145 x (DEF + DODGE x 0.4 + 5)))` with a minimum of 5, plus a hit roll
   from levels, HIT and DODGE). Without attributes, levels or equipment (milestones 18 and 23), ROSE's formulas have no
   inputs yet. Provisional values, as data (D8):
@@ -240,14 +257,27 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   - **Recommendation: (b), (i) and (x)** with the numbers above: the smallest rule that makes damage numbers vary and
     exercises the seeded generator the later formulas need; a monster dies in about 6 strikes and a player in about 22 of
     its strikes, so a fight against one monster is safe and against three is not.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (b), (i) and (x), with four additions** (`game-architect`, 2026-12-29). (b) exercises the
+    determinism ROSE's formulas will need. Additions: (1) health, damage and money as **integers** (`u32`, `u64`), never
+    `f32`: exact, comparable, ready to persist at milestone 22, the roll in [min, max] unbiased (raised as D16); (2)
+    range measured **edge to edge** (the distance between centers minus both radii, a radius per kind in the tables, a
+    player's 0.35 m): with 2 m center to center a boss of 3 m radius (DESIGN 8 foresees bosses) can never be hit, and it
+    costs a subtraction; (3) the strike timer **never restarts**: the next strike at the first tick in range but never
+    before the last strike plus the interval, also when the target is chosen again or the attacker steps out and back
+    in, or re-clicking becomes an attack-speed exploit (the reference documents that problem; raised as D17); (4)
+    intervals in the tables in milliseconds, validated as multiples of 50 ms (whole ticks). Corrected the reference's
+    unarmed attack speed (applied above). (x) is acceptable now (`heal` and death cover the owner's walk); regeneration,
+    when it comes, should be a function of the tick like the walks ("from tick T, X a second up to the maximum"), never
+    a stream of health messages.
   - **Owner's choice**: pending.
 
 - **D3. The monster: kind, temperament, spawn, wandering, leash and respawn** [open] (DESIGN 8: "temperaments (passive,
   aggressive, pack, fearful...)", "respawn" open; PLAN 3: monsters walk with A\*). Provisional values, as data:
-  - **Temperament** (sub-choice): **(a)** passive: it fights back only when attacked (ROSE's first monsters); **(b)**
-    aggressive: it attacks a player who comes within its notice distance (for example 8 m); **(c)** both, a field of
-    the kind, one kind of each in the test spawn.
+  - **Temperament** (sub-choice): **(a)** retaliating: it fights back only when attacked (the reference's
+    `AGGRESSIVE_ON_HIT`; corrected by the expert review: the draft called this "passive", but the reference's `PASSIVE`
+    never attacks at all, and its `AGGRESSIVE` was declared but never implemented); **(b)** aggressive: it attacks a
+    player who comes within its notice distance (for example 8 m); **(c)** both, a field of the kind, one kind of each in
+    the test spawn.
   - **Who it fights** when several players hit it (sub-choice): **(i)** the last attacker; **(ii)** the first attacker
     until it dies or leaves the leash (a simple threat rule); **(iii)** the one who dealt the most damage (a threat table).
   - **The spawn**: one spawn area in the tables, a circle of 20 m about 40 m from the player's spawn (9, 13), outside the
@@ -264,7 +294,18 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   - **Recommendation: (c) with (ii)**, the numbers above with two speeds: one passive and one aggressive kind show both
     behaviors the AI needs (noticing is the spatial index's query milestone 14 placed in the domain for this), the first
     attacker keeps a fight readable without a threat table; the leash and the slower chase keep the owner's walk safe.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (c) with (ii), with a correction of terms and three additions** (`game-architect`,
+    2026-12-29). Calling the monster that fights back "passive" changes the meaning of DESIGN 8's list: name them
+    `Retaliating` (or `Defensive`) and `Aggressive`, and keep `Passive` for "never fights" (fact applied above). The
+    reference measures the leash from the monster to its target, at the spawn area's radius times 1.5
+    (`server.monster.leash-multiplier=1.5`), with no healing on return seen; the spec's leash from home is better (it
+    bounds A\*'s box and is the genre's standard): keep it, knowing it departs from the reference. Additions: (1)
+    **evade**: while returning home the monster takes no damage and notices nobody until it arrives, or the leash becomes
+    an exploit (pull and hit for free while it walks back); (2) a **damage count per monster** (`BTreeMap<PlayerId,
+    u32>`, a few bytes): the fallback of (ii) when the first attacker dies or leaves the leash, the drop's owner (D5) and
+    experience at milestone 23; the reference has exactly that (`MonsterThreatTable`); (3) a respawned monster gets a
+    **new id** (ids never reused): the corpse stays a few seconds and vanishes, so a monster's respawn is just a new
+    appearance, no message of its own. Two speeds cost nothing on the wire (`WalkState` carries `speed`).
   - **Owner's choice**: pending.
 
 - **D4. A player's death** [open] (DESIGN 11: "is experience lost? durability? items? where does the player respawn?"
@@ -276,7 +317,10 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   - **(c) No death for players yet**: a player's health stops at 1 (combat without risk), death designed later.
   - **Recommendation: (a)** with 5 s at the spawn point: the full loop with the smallest interface; the button (b) waits
     for D9's windows; DESIGN 11 records "for now: respawn at the spawn point, no penalty".
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a)**, 5 s at the spawn point (`game-architect`, 2026-12-29): the full loop with the smallest
+    interface. To specify: a dead player's commands are denied with a named reason (`Dead`); the client stops
+    predicting while dead; monsters forget the dead (its damage counts cleared); the respawn is a discontinuity on the
+    same `PlayerId`, like today's `PlayerTeleported`, and resets the `Prediction`.
   - **Owner's choice**: pending.
 
 - **D5. The drop** [open] (DESIGN 7: rarities, "money sources and sinks" open; CONVENTIONS 8: "no code creates items or
@@ -288,12 +332,22 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
     pickup and counted in the HUD per key, without an inventory or item instances (milestone 18 makes them real); **(c)**
     a visual drop only: it vanishes on pickup, nothing is counted.
   - **Who may pick it up** (sub-choice): **(i)** the one who dealt the killing strike only; **(ii)** the killer for a
-    while (for example 10 s), then anyone (ROSE's owner priority); **(iii)** anyone.
+    while (for example 10 s), then anyone (ROSE's owner priority); **(iii)** anyone; **(iv)** whoever dealt the most
+    damage, exclusive until the drop vanishes (added by the expert review, from D3's damage count).
   - **How**: a click on a drop walks to it and picks it up within a pickup range (for example 2 m), the same way an
     attack closes to range (D6); a drop vanishes after 60 s.
   - **Recommendation: (a) with (i)**: money is the simplest real source, makes DESIGN 7's "money enters through drops"
     concrete and asks nothing of milestone 18; the killer alone avoids priority timers before parties exist.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a) money; change the pickup sub-choice from (i) the killer to (iv) whoever dealt the most
+    damage** (`game-architect`, 2026-12-29). Money is the simplest source and asks nothing of milestone 18. The
+    reference gives ownership by damage contribution in time bands (`DroppedItem`: the top damage dealer first, then the
+    contributors; despawn after 75 s; a pickup range of 5 m). "The killer" rewards kill stealing (a last strike of 1
+    damage takes the drop); with D3's damage count, "the top damage dealer, exclusive until it vanishes" costs the same
+    and needs no timer; the bands wait for parties (milestone 23). CONVENTIONS 8 asks an audit trail for money: until
+    milestone 22, one log line per money created (who, how much, from which monster), as game master commands are
+    logged. An option missing (for the record): **auto-loot**, the money credited at the kill, which removes the drop
+    entity, its area of interest, the pickup command and the expiry; the expert still recommends the drop on the ground
+    (it prepares milestone 18's items), but it is the valve if the scope tightens.
   - **Owner's choice**: pending.
 
 - **D6. Attacking a moving target: who closes to range, whether it is predicted, and when range is judged** [open] (PLAN
@@ -330,7 +384,24 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
     rule, no trust in the client's range; the own character and its target in one time frame during a fight, so what is
     drawn is consistent; no history on the server. Predicting the chase (i) is the follow-up if the owner's walk finds
     the attack's start sluggish under latency.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a) with (ii), (x) and (1), with three required additions** (`game-architect`, 2026-12-29).
+    (a) is right, and its strongest long-term argument is missing from the draft: with (a) the chases' pathfinding
+    lives only on the server (a player attacking a monster behind a cliff is guided by the server's A\*), where (b) would
+    need pathfinding on the client; and one "approach X to within R, then strike or pick up" state serves the attack, the
+    pickup (D5) and casting at range (milestone 18). (ii): the jump of about 1.5 m at 150 ms happens only if the
+    character is walking at the switch; in the usual case (standing, clicking the monster, the monster dying with the
+    character standing in range) there is none; the real cost is the approach starting about the lead plus the delay late
+    (about 315 ms at 150 ms of round trip), acceptable for a first version. (1): right for melee with a server-side chase;
+    targets are chosen by id, so a target drawn in the past does not matter to the server; reopen at milestone 18
+    (ranged attacks and skills). Additions: (1) **every event carries its tick and the client shows it at the time its
+    subject is drawn** (the most important, missing from the draft): a strike, a damage number, a health bar, a death and
+    a drop's appearance shown when the mirror's drawn time reaches the event's tick (today the estimate minus the delay);
+    without it a monster's strike shows damage while its mirror is still about 1.4 m away, a monster dies mid-stride
+    before reaching where it died, and the drop appears before the corpse; the cost is a queue by tick in the client
+    (raised as D18); (2) the chase's arithmetic (the point within range, the re-path rule) in `rol-sim` from now on,
+    though only the server runs it (a small pure function; if the owner's walk asks for (i), the client then runs it too
+    and it joins `RULES_VERSION`); (3) range hysteresis and a re-path limit (raised as D19), or the chase oscillates
+    between walking and stopping and spends bandwidth.
   - **Owner's choice**: pending.
 
 - **D7. Pathfinding: the grid, the search, the legs, obstacles and players** [open] (PLAN 3: "A\* pathfinding on a grid
@@ -338,11 +409,15 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   note: a square blocked if either triangle is steep; milestone 9's note: props are not obstacles yet; PLAN 5: pathfinding
   for players). Facts: the region is 8192 x 8192 squares of 1 m (about 67 million); `check_goal` bounds a goal to 1 km;
   the walking rule checks only where each tick's stride ends (milestone 6's note for milestone 18: a stride can cut a
-  steep triangle's corner), so a straight leg crossing only open squares never stops.
+  steep triangle's corner), so a straight leg crossing only open squares never stops, **provided the squares checked are
+  a supercover** of the segment: both sides where it runs along a grid line or through a vertex, since
+  `Heightmap::locate` assigns boundary points by the half-open rule (`floor`); a plain Bresenham walk misses cases
+  (corrected by the expert review).
   - **The search** (sub-choice): **(a)** A\* on the 1 m squares, 8 neighbors without cutting a blocked corner, the octile
     distance as its heuristic, ties broken by a fixed order, bounded by a box around start and goal (for example the
     leash's 30 m plus a margin: about 10 000 squares) or a budget of expanded squares; the path straightened into legs by
-    walking the grid along each candidate leg (Bresenham-like, a leg kept while every square it crosses is open);
+    walking the grid along each candidate leg (the segment's supercover, a leg kept while every square it touches is
+    open);
     **(b)** the same on a coarser grid (2 m: a quarter of the squares, more conservative near cliffs); **(c)**
     hierarchical A\* over cells (the 256 m cells as regions): only for searches of hundreds of meters, which a leash of
     30 m never needs.
@@ -364,7 +439,18 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
     resolution, small bounded searches for leashed monsters, the protocol unchanged, the core where players can reuse it,
     props and players' paths deferred with their own reasons (props need identities; players' paths change DESIGN 3 and
     prediction's reach).
-  - **Expert view**: pending.
+  - **Expert view**: **defer to a milestone of its own (D1 (b))**, with a view for when it comes, or for now if the owner
+    keeps D1 (a) or (c) (`game-architect`, 2026-12-29). (a), 1 m squares, 8 neighbors without cutting a corner, octile:
+    yes, bounded by a **budget of expanded squares** besides the box, so a search's CPU cost is deterministic; ties broken
+    by f, then h, then coordinates. Corrected the claim that a leg over open squares never stops: only with a supercover
+    (applied above); `every_leg_walks_without_stopping` catches it if it generates grid-aligned segments. The start and
+    the goal may lie in a "blocked" square (its other triangle steep, while the monster stands on the walkable one): treat
+    the start square as open, and the goal as the nearest open square within range. **No path: prefer (ii)**, giving up
+    and returning (with D3's evade), rather than (i), or the monster stands at the cliff's foot retrying; add a wait
+    before it notices the same target again, so it does not cycle notice, give up, return. Legs as walks, (x) in
+    `rol-sim`, (α) and (1): keep all. The grid can be precomputed per cell as a bitset (8 KiB a cell, 8 MiB for the
+    region) at load, with `rol_world`'s existing `square_gradients`. A crate does not pay: `pathfinding` 4.18.0 brings 5
+    dependencies and does not control the tie-breaking; writing our own A\* is right.
   - **Owner's choice**: pending.
 
 - **D8. The data tables: format, reader and hash** [open] (PLAN 5: "versioned RON or CSV, validated by tests, with its
@@ -372,8 +458,9 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   handshake; PLAN 6: items as code generated by a script was a lesson to avoid; the server knows only opaque ids).
   - **The format** (sub-choice): **(a)** RON (`ron` 0.12.3, MIT/Apache-2.0, Rust 1.64; on `serde` 1, `serde_derive`,
     `bitflags` 2, `typeid` 1 and `unicode-ident`: 2 new crates, `ron` and `typeid`; enums and structs as Rust writes
-    them, comments allowed); **(b)** TOML (`toml` 1.2.3, Rust 1.85; `toml_parser`, `toml_datetime`, `serde_spanned`,
-    `winnow` and others: several new crates; flat tables read well, nested lists less); **(c)** CSV (a spreadsheet's
+    them, comments allowed); **(b)** TOML (`toml` 1.2.3, Rust 1.85; `toml_parser`, `toml_datetime`, `serde_spanned`
+    and others: several new crates, `winnow` 1.0.5 already in the lock (corrected by the expert review); flat tables
+    read well, nested lists less); **(c)** CSV (a spreadsheet's
     format: good for many rows of numbers, poor for nested data such as a drop table's entries); **(d)** our own small
     text format, no dependency (a parser to write and test, errors with lines to report).
   - **Who reads it** (sub-choice): **(x)** a small new crate (for example `rol-data`: the tables' types, parsing from
@@ -383,10 +470,27 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
     the client, the source format a cooker's detail; **(z)** each reader parses on its own (two parsers of one format).
   - **The hash** (sub-choice): **(1)** a second field in `Hello` (`tables_hash`, a stable hash of the tables' bytes,
     refused by name as `TablesMismatch`); **(2)** folded into the existing `data_hash` (one field: the region's stamp and
-    the tables together, one refusal).
+    the tables together, one refusal; what the glossary's `data hash` entry already foresees, "later the data tables'
+    hash too", so (1) rewrites that entry).
+  - A fact of the code (found by the expert review): `rol_sim::Movement::standing` asserts on its speed, its comment
+    saying it becomes a `Result` "once speeds come from data tables"; with D3's speeds in the tables that is now: the
+    speed validated at load and the assert made a `Result`.
   - **Recommendation: (a) with (x) and (1)**: the plan's leaning with the fewest new crates on `serde`, already in the
     lock; one reader for the three users; a refusal that names what to update.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a) RON, (x) a `rol-data` crate and (1), with corrections** (`game-architect`, 2026-12-29).
+    Verified: `ron` 0.12.3 (Rust 1.64) brings 2 new crates, `ron` and `typeid`; `bitflags` 2.13.2, `serde_core`,
+    `serde_derive` and `unicode-ident` are in the lock. The criterion naming a bad table's line must be rewritten: RON
+    gives a line and column only for syntax and type errors (`SpannedError { code, span }`, `Position { line, col }`,
+    checked in its source); semantic errors (a broken reference, a number out of range) come after deserialization,
+    once the spans are gone: syntax and type errors name file, line and column, validation errors the file and the
+    entry's key ("monster kind `wolf`: drop table `wolf_drops` not found") (applied in the criteria). Rows carry an
+    explicit, stable numeric id, never their position (PLAN 3's items: "stable numeric id"), which is what goes on the
+    wire (`kind: u16`). The hash over the tables' bytes in a fixed order of files, **without the localization files**
+    (fixing a translation must not refuse connections). (1) rewrites the glossary's line (fact above); still (1), for the
+    precise refusal. `rol-server` does not depend on `rol-data`: the infrastructure converts rows into domain values
+    through the factories, and the domain stays free of `serde` and `ron`. The `Movement::standing` assert (fact above).
+    (y), cooked tables, only with milestone 25's packages; text read at startup also suits PLAN 3's "data tables
+    reloadable during development".
   - **Owner's choice**: pending.
 
 - **D9. The game interface's technology and its text** [open] (PLAN 5: "before milestone 15: `egui` for the game too at
@@ -405,14 +509,24 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
     points); `render` draws them with the debug text's glyph pipeline and a quad pipeline; the interface's technology
     for windows decided at milestone 18 (or when `egui-wgpu` supports `wgpu` 31).
   - **The text** (sub-choice): **(i)** `font8x8`'s glyphs, scaled by whole numbers (Latin-1: English and Portuguese
-    fit; blocky at large sizes, no proportional spacing); **(ii)** a TrueType font rasterized into an atlas (`fontdue`
-    0.9.5: 1 new crate, its `ttf-parser` 0.25 already in the lock; or `ab_glyph` 0.2.33), and a font file under an open
-    license (the SIL Open Font License, for example) recorded in `assets/README.md`; **(iii)** `egui`'s own text (with
-    (a)).
+    fit; blocky at large sizes, no proportional spacing); **(ii)** a TrueType font rasterized into an atlas: `ab_glyph`
+    **0.2.32 is already in the lock** (pulled by `winit` 0.30.13 through `sctk-adwaita` on Linux, with `owned_ttf_parser`
+    0.25.1 and `ab_glyph_rasterizer` 0.1.10), so pinned at `=0.2.32` it costs no new crate (0.2.33 asks
+    `owned_ttf_parser` ^0.25.3); or `fontdue` 0.9.5, 1 new crate only with `default-features = false` (its default brings
+    `hashbrown` 0.15, not in the lock) (both corrected by the expert review); and a font file under an open license (the
+    SIL Open Font License, for example) recorded in `assets/README.md`; **(iii)** `egui`'s own text (with (a)).
   - **Recommendation: (b) with (i)**: the HUD this milestone needs is a few bars and numbers, which our renderer already
     nearly draws; writing a painter for `egui` now would be work `egui-wgpu` replaces later, and its 28 crates buy
     windows that arrive at milestone 18; the bitmap font keeps damage numbers and names readable at a scale of 2 or 3.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (b) with (i)** (`game-architect`, 2026-12-29). Verified: `egui-wgpu` 0.36.0 to 0.38.1 require
+    `wgpu` ^30.0; `egui` and `egui-winit` 0.38.1 require Rust 1.95; `egui-winit` requires `winit` ^0.30.13; `epaint`
+    brings `harfrust`, `skrifa`, `font-types` and `vello_cpu` (the total of about 28 not verified transitively). An own
+    HUD is not throwaway: names over heads, damage numbers and bars anchored in the world are custom even in games that
+    use `egui` for windows. Facts the draft missed (applied above): `ab_glyph` 0.2.32 already in the lock, so a TrueType
+    font (ii) can cost no new crate; `fontdue`'s one new crate needs `default-features = false`. **Layers**: `ui` and
+    `scene` are peers in layer 3 and cannot use each other; damage numbers "over whoever was hit" need the mirror's drawn
+    position, so `app` passes anchors and the `Viewpoint` (from `render`) to the view models; `ui` builds its glyphs on
+    `render::text` (where `glyph_index` and `GlyphInstance` live), not through `debug`.
   - **Owner's choice**: pending.
 
 - **D10. Localization: format and first languages** [open] (PLAN 5: "key → text files per language (for example
@@ -432,7 +546,12 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   - **Recommendation: (b) with (i)**: the texts this milestone shows are names, labels and numbers; a page of parser
     keeps the dependency out until plurals matter, and two real languages from day one catch every text that misses a
     key.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (b) with (i), as a strict subset of Fluent** (`game-architect`, 2026-12-29). Verified in
+    Fluent's EBNF: `Identifier ::= [a-zA-Z][a-zA-Z0-9_-]*` (no dots), placeables `{ $name }`, `#` comments. If our own
+    parser accepts exactly simple messages in that syntax, the files (`assets/text/en.ftl`, `pt-BR.ftl`, BCP 47 codes)
+    are valid Fluent already, and moving to `fluent-bundle` later changes no file and no key; keys like
+    `monster-wolf-name`, not `monster.wolf.name`. `fluent-bundle` 0.16.0 (Rust 1.67) and its direct dependencies checked
+    (the 11 new crates not verified). Which language is the default is the owner's design choice; technically either.
   - **Owner's choice**: pending.
 
 - **D11. The selection circle: how it lies on the ground** [open] (the roadmap: "a selection circle (decal)"; PLAN 3:
@@ -451,7 +570,11 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
     target is rare), cuts through props.
   - **Recommendation: (a)**: the cheapest exact answer for circles on the ground, the one shader the terrain already has,
     and the shape milestone 17's ground AoE needs; (b) when decals must lie on props or be many.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a)** (`game-architect`, 2026-12-29). Verified: the MSAA depth is a `TRANSIENT_ATTACHMENT`
+    (`render/renderer.rs`), unreadable, so (b) would need a prepass or a resolve. (a) is exact over CDLOD's morph, free
+    with an empty list, and serves milestone 17's AoE. Details: the center is the mirror's **drawn** position (in the
+    past), updated every frame; the radius from the kind's tables; antialiased with `fwidth`; in the main pass only, not
+    in the shadow passes. (b) when decals must cover props.
   - **Owner's choice**: pending.
 
 - **D12. Monsters and drops on the wire: ids and messages** [open] (glossary: an **actor** is what players and monsters
@@ -468,7 +591,11 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   - **Recommendation: (a)**: one walk follower, one picking, one strike message whoever attacks whom (players against
     players later, monsters against monsters never needing a new message); a rename now, when every message changes
     anyway with version 4.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a), with three precisions** (`game-architect`, 2026-12-29): **one counter per space** for
+    every id on the wire (players, monsters, drops), never reused, the domain keeping `PlayerId`, `MonsterId` and `DropId`
+    as types allocated from it, the boundary mapping them one to one without a table; the `SpatialIndex` can become
+    generic over the id's type, one instance per type (noticing players needs only the players' index, so the domain
+    need not unify them); an event with two actors (a strike, a death) goes to every client that sees **either** of them.
   - **Owner's choice**: pending.
 
 - **D13. Holding the button to walk** [open] (PLAN 5: "before milestone 15 (DESIGN): not designed; it would change how
@@ -481,7 +608,8 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   - **(c) Holding another button** (the right button, or a key) walks toward the cursor.
   - **Recommendation: (a)**: ROSE's click to walk, the camera's drag kept as it is, the bandwidth of milestone 14
     unchanged; revisit with the owner's walk if clicking feels tiring.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a)** (`game-architect`, 2026-12-29): the camera's drag stays intact and milestone 14's
+    bandwidth unchanged; reassess after the owner's walk.
   - **Owner's choice**: pending.
 
 - **D14. The offline mode** [open] (milestone 13's note: "the offline mode cannot run the real `Space` ... from combat
@@ -497,7 +625,103 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
     CONVENTIONS 7).
   - **Recommendation: (a)**: it is still cheap (walking only), and moving 44 tests and the stress scene is a task of its
     own, not combat's; the exception's end stays a note.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a)** (`game-architect`, 2026-12-29): moving 44 tests and the stress scene is a task of its
+    own; combat's captures go through `ScriptedLink`.
+  - **Owner's choice**: pending.
+
+The decisions below were **raised by the expert review** (`game-architect`, 2026-12-29): choices this milestone must
+make that the draft left implicit. Each carries the expert's view and, where this draft has one, its recommendation
+(written after the review).
+
+- **D15. The domain's random generator** [open] (raised by the expert review; CONVENTIONS 6: randomness only through a
+  seeded generator passed in from outside; no random number crate in the lock). Damage rolls (D2), spawn points
+  and wandering goals (D3) and drop amounts (D5) need one.
+  - **(a) A sequential generator of our own** (for example a 64-bit xorshift or PCG step, a few lines), one per space,
+    seeded from a server option and logged; each roll takes the next number, so a roll depends on every roll before it.
+  - **(b) A counter-based generator of our own**: a roll is a hash of (seed, tick, attacker, defender, the n-th strike)
+    (or of the subject's id and purpose); it does not depend on the order of operations, so adding a monster does not
+    shift the others' rolls, and tests and replays stay stable.
+  - **(c) The `rand` family** (`rand`, `rand_core`, a chosen algorithm crate): a new dependency for a few lines.
+  - **Recommendation: (b)**: stability under unrelated changes is worth more to tests than the few lines it costs; the
+    seed an option of the server, written to its log.
+  - **Expert view**: **(b)**: no `rand`; counter-based, the seed from a server option and logged.
+  - **Owner's choice**: pending.
+
+- **D16. Health, damage and money as integers** [open] (raised by the expert review in D2). **(a)** integers (`u32` for
+  health and damage, `u64` for money), the roll in [min, max] unbiased; **(b)** `f32` like positions.
+  - **Recommendation: (a)**: exact, comparable, and the form persistence (milestone 22) and the economy's audit want.
+  - **Expert view**: **(a)**, never `f32`.
+  - **Owner's choice**: pending.
+
+- **D17. The strike timer** [open] (raised by the expert review in D2; the reference documents the exploit of
+  restarting its accumulator). **(a)** the next strike at the first tick in range but never before the last strike plus
+  the interval, whatever happens between (a new target, leaving and re-entering range, a walk and a new attack);
+  **(b)** the timer restarts with every new attack, the first strike at the next tick in range (the draft's wording in
+  scope item 3, which allows re-clicking faster than the interval).
+  - **Recommendation: (a)**.
+  - **Expert view**: **(a)**: otherwise re-clicking, or stepping out and back in, is an attack-speed exploit.
+  - **Owner's choice**: pending.
+
+- **D18. When the client shows a fight's events** [open] (raised by the expert review in D6, its most important
+  addition). Remote mirrors are drawn at the clock's estimate minus their delay; events arrive about the one-way latency
+  after their tick.
+  - **(a) At their tick, in the subject's drawn time**: every event carries its tick; the client queues it and shows it
+    (a strike, a damage number, a health bar's change, a death, a drop appearing) when the drawn time of the mirror it
+    concerns reaches that tick; the own player's health shown when the own drawn time reaches it.
+  - **(b) On arrival**: shown when the message arrives, ahead of the mirrors by their delay: a monster's strike shows
+    damage while its mirror is still about 1.4 m away, a monster dies mid-stride before reaching where it died, the drop
+    appears before the corpse.
+  - **Recommendation: (a)**: what is drawn stays consistent, for the cost of a queue by tick.
+  - **Expert view**: **(a)**, required.
+  - **Owner's choice**: pending.
+
+- **D19. The chase's rules** [open] (raised by the expert review in D1 and D6; needed even without A\*). **(a)** strike
+  while within R; chase again only beyond R plus a tolerance (the reference uses 0.5 m); re-path only when the target
+  moved more than a distance from the current aim, and at most every N ticks (bounding the walks told to observers); **a
+  chase walk stopped by the ground ends the chase** with an event (or, with pathfinding, D7's no-path rule) instead of
+  being retold; **(b)** re-path every tick the target moves, no tolerance (the oscillation and the flood of walks the
+  expert warns of).
+  - **Recommendation: (a)**, the tolerance 0.5 m and a re-path at most every 5 ticks as provisional data; the chase's
+    arithmetic in `rol-sim` (D6's expert addition).
+  - **Expert view**: **(a)**: without it a chase oscillates between walking and stopping and spends bandwidth, and a
+    chase blocked by a cliff retells the same walk at every re-path.
+  - **Owner's choice**: pending.
+
+- **D20. Commands per tick** [open] (raised by the expert review). `Acknowledged { tagged, .. }` is cumulative and keyed
+  only by the tick (milestone 14, D12 (a): at most one `WalkTo` a tick, the tick its identifier); a `WalkTo` and an
+  `Attack` (or a pickup) in one tick would be ambiguous. **(a)** at most one command a tick of any kind, the last of the
+  tick winning; **(b)** a sequence number on every command, acknowledged by it.
+  - **Recommendation: (a)**: milestone 14's rule extended, no new field; a click is one intent.
+  - **Expert view**: one of the two is needed: one command a tick in all, or a sequence number.
+  - **Owner's choice**: pending.
+
+- **D21. The order of resolution within a tick** [open] (raised by the expert review; for the determinism test and
+  simultaneous deaths). **(a)** actions by actor id (players and monsters together, in one order), and a strike due by an
+  actor who died earlier in the same tick does not happen; **(b)** players first, then monsters (or the reverse), the
+  same rule for the dead.
+  - **Recommendation: (a)**: one order for every actor, as the `Space` already steps players by id.
+  - **Expert view**: it must be written down, actions by actor id, the dead's due strike not happening.
+  - **Owner's choice**: pending.
+
+- **D22. Targeting another player** [open] (raised by the expert review; DESIGN 5: PvP open). **(a)** a player may be
+  targeted (its name and health in the HUD), but attacking it is denied with a named reason (`NotHostile`); **(b)** a
+  player cannot be targeted at all.
+  - **Recommendation: (a)**: targeting is presentation, and the denial names what DESIGN has not decided.
+  - **Expert view**: **(a)**, `NotHostile`.
+  - **Owner's choice**: pending.
+
+- **D23. The attack's maximum distance** [open] (raised by the expert review; the draft bounded it by `check_goal`'s
+  1 km). **(a)** the area of interest's radius plus its hysteresis (170 m): nobody targets what it cannot see, and it
+  bounds the server's chases and paths; **(b)** `check_goal`'s 1 km.
+  - **Recommendation: (a)**.
+  - **Expert view**: **(a)**.
+  - **Owner's choice**: pending.
+
+- **D24. The game master's `spawn`** [open] (raised by the expert review). What a monster spawned by `spawn <kind> <x>
+  <z>` belongs to: **(a)** a spawn area of its own, a circle around the point, its leash measured from it, no respawn
+  after death; **(b)** the nearest spawn area of the tables, respawning there.
+  - **Recommendation: (a)**: a tool's monster lives once where it was put.
+  - **Expert view**: **(a)**.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -507,9 +731,10 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   `[check: rol-protocol every_message_round_trips and messages_encode_to_their_recorded_bytes]`
 - The decoder still never panics on random or mutated input, the new messages included. `[check: rol-protocol
   decoding_arbitrary_bytes_never_panics]`
-- The data tables load and validate; a table with a broken reference, a number out of range or a text key missing in a
-  language fails naming its file and line; the tables' hash changes with their bytes (D8). `[check: the tables' reader
-  the_data_tables_load_and_validate, a_bad_table_is_refused_naming_its_line and the_tables_hash_follows_their_bytes]`
+- The data tables load and validate; a syntax or type error fails naming its file, line and column, and a validation
+  error (a broken reference, a number out of range, a text key missing in a language) naming its file and the entry's
+  key; the tables' hash changes with their bytes (D8). `[check: the tables' reader the_data_tables_load_and_validate,
+  a_bad_table_is_refused_naming_where and the_tables_hash_follows_their_bytes]`
 - A client with other tables is refused with a named reason (D8). `[check: rol-infrastructure
   a_client_with_other_tables_is_refused]`
 - Every text key the code uses exists in every language, and every language's keys are used (D10). `[check: rol-client
@@ -549,7 +774,8 @@ transitively and compared with milestone 14's `Cargo.lock` (approximate: feature
   events; the same seed gives the same fight; behind the conditioner (150 ms, jitter, 2% of loss) the fight ends the same
   on the server. `[check: rol-infrastructure a_bot_kills_a_monster_and_picks_up_its_drop,
   another_bot_sees_the_fight and a_fight_behind_the_conditioner_ends_the_same]`
-- During a fight of D10's crowd size, a client receives at most 10 KB/s of payload (milestone 14, D10). `[check:
+- During a fight in milestone 14's crowd (D10 there: 100 players in view), a client receives at most 10 KB/s of payload.
+  `[check:
   rol-infrastructure a_crowd_fighting_stays_under_the_bandwidth_target]`
 - The client picks the nearest actor or drop under the cursor before the ground, and the HUD before either; a click on a
   monster targets it and the next attacks it as D6 says. `[check: rol-client picking_prefers_the_interface_then_actors_then_the_ground
@@ -670,3 +896,12 @@ To explain to the owner in Portuguese in the pull request:
 - *For milestone 23 (ROSE systems)*: attributes, levels, experience and ROSE's formulas replace D2's provisional rule;
   party sharing of drops (D5's pickup rule); PvP if DESIGN says.
 - *For milestone 25 (operations)*: monsters in the load test; the AI's cost per tick with hundreds of monsters.
+- *From the expert review*: milestone 25: monsters "asleep" outside every player's area of interest, and the AI's cadence
+  staggered by id (every 4 or 5 ticks); splitting the tables shared with the client from the server's own (a secret drop
+  table; the handshake's hash over the shared ones only), and tables cooked into packages. Milestone 18: predicting the
+  chase (D6 (i)) together with closing to a skill's range; lag compensation for ranged attacks. Milestone 16 or 23:
+  approach slots so monsters do not stack on one target. Milestone 23 and DESIGN: regeneration as a function of the tick
+  (like walks, never a stream of health messages); other players' health exact or as a fraction (privacy, PvP); drop
+  ownership bands for parties. Milestone 18 and DESIGN 14: a TrueType font (`ab_glyph`, already in the lock). Milestone
+  17: projected decals with a depth prepass. The pathfinding's milestone (if D1 splits) or 20: the grid as a bitset per
+  cell; props as obstacles with stable identities.
