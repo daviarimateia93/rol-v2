@@ -140,7 +140,7 @@ impl Online {
                 .map(|present| (present.id, walk_of(present.walk))),
         );
         log::info!(
-            "online at {server} as player {}, tick {}, {} player(s) in view",
+            "online at {server} as player {}, tick {}, {} actor(s) in view",
             welcomed.player,
             welcomed.tick,
             welcomed.actors.len()
@@ -545,7 +545,7 @@ impl Online {
             server: Arc::clone(&self.server),
             lost: self.lost.clone(),
             tick: self.server_tick(),
-            players: self.mirrors.iter().len(),
+            actors: self.mirrors.iter().len(),
             bytes_in_per_second: self.rates.0,
             bytes_out_per_second: self.rates.1,
             round_trip: self.clock.round_trip(),
