@@ -54,9 +54,15 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let _profiler = profiler::start();
 
     match mode {
-        cli::Mode::Window(world, online) => {
+        cli::Mode::Window(world, online, language) => {
+            let mut app = match window::App::new(world, online, language) {
+                Ok(app) => app,
+                Err(error) => {
+                    log::error!("cannot load the interface text: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let event_loop = EventLoop::new().expect("failed to create the event loop");
-            let mut app = window::App::new(world, online);
             event_loop.run_app(&mut app).expect("the event loop failed");
             ExitCode::SUCCESS
         }

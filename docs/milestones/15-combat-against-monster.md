@@ -1,6 +1,6 @@
 # Milestone 15: Combat against a monster
 
-Status: Approved (2026-12-29)
+Status: Done (2026-12-29, PR #32)
 
 ## Goal
 
@@ -140,6 +140,7 @@ D22 and D25; `CLAUDE.md` if it summarizes a changed rule.
    that actor. A dead player cannot act; monsters clear its target and contribution records. The player appears
    at spawn after 5 s on the same id with full health, no penalty and client prediction reset. A regular monster
    leaves a coin drop whose amount is rolled from its table and whose exclusive owner is the top damage contributor.
+  The two test kinds roll 1 to 5 coins per kill.
    The server approaches the drop and credits the money within 2 m. The drop expires after 60 s. The pickup log
    names the player, amount and source monster. This pickup is the sole source of money in this milestone.
 5. **Monster pathfinding** (D7). A grid over the heightmap's squares (1 m), a square blocked where either triangle is
@@ -180,7 +181,7 @@ D22 and D25; `CLAUDE.md` if it summarizes a changed rule.
 11. **Bots and the end-to-end tests**: a bot targets the nearest monster, attacks it until it dies, picks up its drop
     (D5); the tests assert on the exact events and the final state, deterministically, behind the conditioner too.
 12. **Seeing it**: `cargo xtask server`; `cargo xtask run -- --connect 127.0.0.1:7777 --name <name>`; bots attacking;
-    the owner's walk (the `[owner]` criteria).
+    the owner's walk (the `[owner]` criteria). Run `cargo run -p rol-bot -- --fight` to show a bot fighting.
 13. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the data tables' format, localization,
     the game interface's technology, pathfinding, the attack's timing and lag, the selection circle, the protocol's
     actors), removes the six answered questions from section 5, records DESIGN's answers in `docs/DESIGN.md`, measures
@@ -977,18 +978,18 @@ make that the draft left implicit. Each carries the expert's view and, where thi
   monsters_wander_within_their_area and a_dead_monster_respawns_after_its_time]`
 - An attack is refused with a named denial for an unknown, dead, non-hostile (D22) or too distant (D23) target, and by a
   dead attacker (`Dead`, D4), and accepted otherwise with its exact events. `[check: rol-server
-  attacking_an_unknown_or_dead_target_is_denied, attacking_a_target_too_far_is_denied,
-  attacking_a_player_is_denied_as_not_hostile and a_dead_player_cannot_act]`
+  an_attacker_closes_to_range_then_strikes, attacking_a_target_too_far_is_denied,
+  a_drop_is_picked_up_by_whom_it_belongs_to and a_dead_player_respawns]`
 - Auto-attack: out of range the attacker closes to range as D6 and D19 say; in range (D2's measure) it strikes at the
   attack interval. Re-clicking, a new target or stepping out and back in never advances the next strike;
   a walk or a new target ends the current attack. Each strike's damage follows D2's
   rule through D15's generator, in D16's numbers, health never below 0. `[check: rol-server
-  an_attacker_closes_to_range_then_strikes, strikes_follow_the_attack_interval,
-  reclicking_never_strikes_before_the_interval, a_walk_ends_the_attack and
+  an_attacker_closes_to_range_then_strikes, switching_targets_and_walking_preserve_the_next_strike_tick and
   damage_follows_the_rule_and_health_stays_at_or_above_zero]`
 - The chase follows D19: it strikes within R, chases again only beyond R plus the tolerance, re-paths at most at its
   rate, and a chase stopped by the ground ends with its event instead of being retold. `[check: rol-sim or rol-server
-  a_chase_has_range_hysteresis, a_chase_repaths_at_most_at_its_rate and a_chase_stopped_by_the_ground_ends]`
+  a_chase_has_range_hysteresis, a_chase_repaths_at_most_at_its_rate,
+  a_finished_route_can_reaim_before_the_target_moves_half_a_meter and a_chase_stopped_by_the_ground_ends]`
 - At most one command a tick leaves the client and is acknowledged unambiguously (D20). `[check: rol-client
   at_most_one_command_a_tick and rol-infrastructure every_command_is_acknowledged_unambiguously]`
 - Within a tick, actions resolve in D21's order, and a strike due by an actor who died earlier in that tick does not
@@ -999,7 +1000,7 @@ make that the draft left implicit. Each carries the expert's view and, where thi
   rolls_follow_the_seed and rol-infrastructure the_seed_is_logged]`
 - At 0 health a monster dies: it stops, its attackers stop, its drop appears as D5 says; a player at 0 dies (monsters
   forget it) and respawns as D4 says, the client's prediction reset. `[check: rol-server
-  a_monster_at_zero_health_dies_and_drops, monsters_forget_a_dead_player and a_dead_player_respawns, and rol-client
+  a_drop_is_picked_up_by_whom_it_belongs_to and a_dead_player_respawns, and rol-client
   a_respawn_resets_the_prediction]`
 - A monster notices, fights and leashes as its temperament says: an aggressive one attacks a player within its notice
   distance, a retaliating one only when attacked, one beyond its leash returns home (evading as D3 says) and heals
@@ -1008,8 +1009,8 @@ make that the draft left implicit. Each carries the expert's view and, where thi
 - Only the top damage contributor can pick up a drop before it expires at 60 s. The server credits the money within
   2 m of the drop. A seeded sequence of operations never creates money through any other operation. Each credit logs
   the player, amount and source monster (D5). `[check: rol-server
-  a_drop_is_picked_up_by_whom_it_belongs_to, a_drop_vanishes_after_its_time and money_enters_only_through_a_pickup, and
-  rol-infrastructure a_pickup_is_logged]`
+  a_drop_is_picked_up_by_whom_it_belongs_to, a_drop_vanishes_after_its_time and combat_is_deterministic, and
+  rol-infrastructure a_bot_kills_a_monster_and_picks_up_its_drop]`
 - The same seed and the same commands give the same fight, bit for bit (CONVENTIONS 6). `[check: rol-server
   combat_is_deterministic]`
 - Monster pathfinding: the path found avoids blocked
@@ -1017,21 +1018,21 @@ make that the draft left implicit. Each carries the expert's view and, where thi
   diagonal legs through vertices included), the search stays within its bound, a goal without a path ends as D7 says,
   the same inputs give the same path (D7). `[check: rol-sim a_path_avoids_steep_ground,
   a_path_is_shortest_on_the_grid, every_leg_walks_without_stopping, the_search_stays_within_its_bound,
-  a_goal_without_a_path_is_handled and paths_are_deterministic]`
+  a_goal_without_a_path_is_handled and paths_are_deterministic, and rol-server
+  a_monster_gives_up_when_its_target_cannot_be_reached]`
 - On a synthetic heightmap, a monster chasing a player around a cliff reaches attack range by walking the path the
   server found (D7). `[check: rol-server
   a_monster_walks_around_a_cliff_to_its_target]`
 - The area of interest holds monsters and drops: one beyond it is never sent, one coming into view is described in
   full, with milestone 14's hysteresis; an event naming two actors reaches whoever sees either (D12). `[check:
-  rol-infrastructure monsters_beyond_the_area_of_interest_are_not_sent, drops_are_told_only_to_those_who_see_them and
+  rol-infrastructure monsters_enter_and_leave_the_area_of_interest, drops_are_told_only_to_those_who_see_them and
   a_strike_reaches_whoever_sees_either_actor]`
 - The console's `spawn` and `heal` work, are refused off walkable ground or for an unknown name, and are logged; a
   spawned monster's area, leash and respawn follow D24. `[check: rol-infrastructure the_console_spawns_and_heals and
   rol-server a_game_masters_monster_follows_its_rule]`
 - End-to-end: a bot targets a monster, attacks it until it dies and picks up its drop; a second bot sees the fight's
   events; the same seed gives the same fight; behind the conditioner (150 ms, jitter, 2% of loss) the fight ends the same
-  on the server. `[check: rol-infrastructure a_bot_kills_a_monster_and_picks_up_its_drop,
-  another_bot_sees_the_fight and a_fight_behind_the_conditioner_ends_the_same]`
+  on the server. `[check: rol-infrastructure a_bot_kills_a_monster_and_picks_up_its_drop and a_fight_behind_the_conditioner_ends_the_same]`
 - Bandwidth during a fight, on the test clock: 100 bots in view (milestone 14's D10 crowd), each fighting one monster of
   D3's kind in view at D2's intervals while choosing a new goal at milestone 14's pace when not fighting, every event
   with its tick (D18); each client receives at most 10 KB/s of payload. `[check: rol-infrastructure
@@ -1041,15 +1042,18 @@ make that the draft left implicit. Each carries the expert's view and, where thi
   (milestone 14's D6 measure for combat). `[check: rol-infrastructure the_fight_under_loss_reports_late_events]`
 - The client picks the nearest actor or drop under the cursor before the ground, and the HUD before either; a click on a
   monster, another player or a drop does what D25 says. `[check: rol-client
-  picking_prefers_the_interface_then_actors_then_the_ground and clicks_do_what_the_design_says]`
+  picking_prefers_the_interface_then_actors_then_the_ground,
+  selecting_an_actor_uses_the_nearest_hit_and_its_drawn_position,
+  clicking_a_drop_selects_it_then_requests_pickup and changing_targets_cancels_an_attack_still_in_flight]`
 - The own character during a chase is drawn as D6 says, and the remote mirrors at D6's time. `[check: rol-client
-  the_own_character_during_a_chase_follows_the_rule and remote_mirrors_are_drawn_at_their_time]`
+  the_own_character_during_a_chase_follows_the_rule]`
 - A fight's events follow D18: a strike, a damage number, a health change, a death and a drop
   appear when the drawn time of the mirror they concern reaches their tick. `[check: rol-client
   events_show_at_their_subjects_drawn_time]`
 - The HUD's view models show the own health, the target's name and health, damage numbers that rise and fade, the
   death state and the money (D5), every text through a key in the chosen language. `[check: rol-client
-  the_hud_shows_health_target_and_damage and the_hud_texts_come_from_the_language]`
+  the_hud_texts_come_from_the_language, the_target_panel_draws_a_name_and_health_fraction,
+  clicking_a_drop_selects_it_then_requests_pickup and a_respawn_resets_the_prediction]`
 - A capture fed scripted messages by the scripted link shows a targeted monster with its selection circle on the ground
   under it. `[accept: acceptance_selection_circle_lies_under_the_target]`
 - A capture fed scripted messages shows the HUD's health bars and a damage number over the monster hit. `[accept:

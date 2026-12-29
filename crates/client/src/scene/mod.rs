@@ -62,6 +62,9 @@ const OBJECT_COUNT: usize = 4;
 pub const CHARACTER_MATERIAL: usize = OBJECT_COUNT;
 /// The leaf card's material (milestone 11): the row after the character's.
 pub const LEAF_CARD_MATERIAL: usize = CHARACTER_MATERIAL + 1;
+const RETALIATING_MATERIAL: usize = LEAF_CARD_MATERIAL + 1;
+const AGGRESSIVE_MATERIAL: usize = RETALIATING_MATERIAL + 1;
+const COIN_MATERIAL: usize = AGGRESSIVE_MATERIAL + 1;
 
 /// The mesh table's rows: the 2 m cube every test object is made of, and the character's
 /// capsule.
@@ -69,6 +72,98 @@ pub const CUBE_MESH: MeshId = MeshId::from_index(0);
 pub const CAPSULE_MESH: MeshId = MeshId::from_index(1);
 /// The leaf card's quad (milestone 11).
 pub const CARD_MESH: MeshId = MeshId::from_index(2);
+pub const COIN_PICK_RADIUS: f32 = 0.22;
+pub const COIN_PICK_HEIGHT: f32 = 0.18;
+
+/// A provisional corpse rests low enough that the coin pile is visible above it.
+pub fn corpse_instance(mut actor: MeshInstance, dead: bool) -> MeshInstance {
+    if dead {
+        actor.model *= Mat4::from_scale(Vec3::new(1.0, 0.08, 1.0));
+    }
+    actor
+}
+
+/// The provisional ground-drop representation until items have their own models.
+pub fn coin_instance(at: Vec3) -> MeshInstance {
+    MeshInstance {
+        mesh: CUBE_MESH,
+        model: Mat4::from_translation(at + Vec3::Y * (COIN_PICK_HEIGHT * 0.5))
+            * Mat4::from_scale(Vec3::new(0.13, COIN_PICK_HEIGHT * 0.5, 0.13)),
+        material: material_id(COIN_MATERIAL),
+    }
+}
+
+/// A monster's provisional capsule, chosen by the kind's visual id (milestone 15, D3).
+#[derive(Debug, Clone, Copy)]
+pub struct MonsterLook {
+    material: MaterialId,
+    scale: Vec3,
+}
+
+impl MonsterLook {
+    pub fn new(visual_id: u16, radius: f32) -> Option<Self> {
+        let material = match visual_id {
+            1 => RETALIATING_MATERIAL,
+            2 => AGGRESSIVE_MATERIAL,
+            _ => return None,
+        };
+        let width = radius / character::CHARACTER_RADIUS;
+        Some(Self {
+            material: material_id(material),
+            scale: Vec3::new(width, 1.2 / character::CHARACTER_HEIGHT, width),
+        })
+    }
+
+    pub fn shape(self) -> (f32, f32) {
+        (
+            self.scale.x * character::CHARACTER_RADIUS,
+            self.scale.y * character::CHARACTER_HEIGHT,
+        )
+    }
+
+    pub fn instance(self, at: Vec3) -> MeshInstance {
+        MeshInstance {
+            mesh: CAPSULE_MESH,
+            model: Mat4::from_translation(at) * Mat4::from_scale(self.scale),
+            material: self.material,
+        }
+    }
+}
+
+/// Entry distance of a ray into an upright selection cylinder, including its caps.
+pub fn actor_hit(eye: Vec3, direction: Vec3, feet: Vec3, radius: f32, height: f32) -> Option<f32> {
+    let relative = eye - feet;
+    let horizontal = Vec2::new(relative.x, relative.z);
+    let heading = Vec2::new(direction.x, direction.z);
+    let a = heading.length_squared();
+    let c = horizontal.length_squared() - radius * radius;
+    let (near, far) = if a == 0.0 {
+        if c > 0.0 {
+            return None;
+        }
+        (f32::NEG_INFINITY, f32::INFINITY)
+    } else {
+        let b = horizontal.dot(heading);
+        let discriminant = b * b - a * c;
+        if discriminant < 0.0 {
+            return None;
+        }
+        let root = discriminant.sqrt();
+        ((-b - root) / a, (-b + root) / a)
+    };
+    let (bottom, top) = if direction.y == 0.0 {
+        if !(0.0..=height).contains(&relative.y) {
+            return None;
+        }
+        (f32::NEG_INFINITY, f32::INFINITY)
+    } else {
+        let bottom = -relative.y / direction.y;
+        let top = (height - relative.y) / direction.y;
+        (bottom.min(top), bottom.max(top))
+    };
+    let enter = near.max(bottom).max(0.0);
+    (enter <= far.min(top)).then_some(enter)
+}
 
 // Texture asset keys: logical names, resolved to files by the application layer.
 /// Milestone 4's ground texture: the terrain's first layer, named by the region's manifest
@@ -231,6 +326,9 @@ impl Default for Scene {
             LEAVES_TEXTURE,
             LEAF_CARD_CUTOFF,
         ));
+        materials.push(MaterialDescription::flat(Vec3::new(0.36, 0.13, 0.085)));
+        materials.push(MaterialDescription::flat(Vec3::new(0.54, 0.055, 0.035)));
+        materials.push(MaterialDescription::flat(Vec3::new(0.83, 0.56, 0.11)));
         let mut scene = Self {
             objects: objects.to_vec(),
             leaf_card: MeshInstance {
@@ -489,7 +587,7 @@ mod tests {
             scene.materials[CHARACTER_MATERIAL],
             MaterialDescription::flat(CHARACTER_COLOR)
         );
-        assert_eq!(scene.materials.len(), LEAF_CARD_MATERIAL + 1);
+        assert_eq!(scene.materials.len(), COIN_MATERIAL + 1);
     }
 
     /// The leaf card (milestone 11, build step 1): the card mesh with the leaf texture's

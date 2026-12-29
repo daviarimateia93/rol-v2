@@ -45,9 +45,8 @@ fn workspace_root() -> &'static Path {
         .expect("crates/client is two levels below the workspace root")
 }
 
-/// `assets/` at the workspace root: the committed source assets. Since milestone 10 the game
-/// reads only cooked data (its textures too), so only the tests look at the sources.
-#[cfg(test)]
+/// `assets/` at the workspace root: the committed source assets. Graphics are cooked, but
+/// milestone 15 reads the combat tables from here at startup.
 pub fn asset_root() -> PathBuf {
     workspace_root().join("assets")
 }

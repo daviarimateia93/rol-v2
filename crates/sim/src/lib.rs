@@ -19,18 +19,24 @@
 //! docs/CONVENTIONS.md, section 6, still promises nothing across platforms (the server is
 //! the authority and corrects the client).
 
+mod chase;
 mod clock;
 mod goal;
 mod movement;
+mod path;
 mod prediction;
 mod rules;
 mod simulation;
 mod tick;
 mod walk;
 
+pub use chase::{Chase, ChaseWalk};
 pub use clock::{LEAD_MARGIN, MIRROR_MARGIN, ServerClock};
 pub use goal::{GoalRefusal, MAX_GOAL_DISTANCE, check_goal};
-pub use movement::{Movement, PLAYER_SPEED, WALKABLE_SLOPE, is_walkable, stride_toward};
+pub use movement::{
+    Movement, PLAYER_SPEED, StandRefusal, WALKABLE_SLOPE, is_walkable, stride_toward,
+};
+pub use path::monster_path;
 pub use prediction::{Prediction, Reconciled, TOLERANCE};
 pub use rules::RULES_VERSION;
 pub use simulation::{Command, Order, Simulation};

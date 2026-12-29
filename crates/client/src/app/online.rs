@@ -13,7 +13,7 @@
 //! shown; the world stays drawn and the characters stand still (no reconnection before
 //! milestone 22).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,9 +26,16 @@ use crate::net::{
     ClientMessage, CommandOutcome, GameMasterOrder, Link, NetEvent, Position, ServerMessage,
     Traffic, WalkState, Welcomed,
 };
-use crate::render::MeshInstance;
-use crate::scene::Mirrors;
+use crate::render::{MeshInstance, TerrainRing};
 use crate::scene::predicted::PredictedCharacter;
+use crate::scene::{
+    COIN_PICK_HEIGHT, COIN_PICK_RADIUS, actor_hit,
+    character::{CHARACTER_HEIGHT, CHARACTER_RADIUS},
+    coin_instance, corpse_instance,
+};
+use crate::scene::{Mirrors, MonsterLook};
+use crate::ui::{Catalogs, Language, PlayerStatus, Target};
+use rol_protocol::ActorKind;
 
 fn vec3(position: Position) -> Vec3 {
     Vec3::new(position.x, position.y, position.z)
@@ -61,12 +68,70 @@ const FIRST_PINGS: u32 = 5;
 /// Pings older than this are forgotten unanswered.
 const MAX_PINGS_WAITING: usize = 32;
 
+struct MonsterVisual {
+    look: MonsterLook,
+    name: String,
+    health: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Intent {
+    Walk(Vec2),
+    Attack(u64),
+    PickUp(u64),
+    CancelApproach,
+}
+
+enum FightEvent {
+    Approach(bool),
+    Strike {
+        defender: u64,
+        damage: u32,
+        health: u32,
+    },
+    Death {
+        actor: u64,
+        position: Vec3,
+    },
+    RestoreHealth {
+        actor: u64,
+        health: u32,
+    },
+    Respawn {
+        player: u64,
+        position: Vec3,
+        health: u32,
+    },
+    DropAppeared {
+        id: u64,
+        position: Vec3,
+    },
+    DropDisappeared(u64),
+    MoneyChanged(u64),
+}
+
+struct DamageNumber {
+    actor: u64,
+    damage: u32,
+    shown_at: Duration,
+}
+
 /// The client online.
 pub struct Online {
     link: Box<dyn Link>,
     /// The server's address, as the overlay shows it.
     server: Arc<str>,
     pub mirrors: Mirrors,
+    actors: BTreeMap<u64, (ActorKind, u32)>,
+    monster_visuals: BTreeMap<u16, MonsterVisual>,
+    player_health: u32,
+    drops: BTreeMap<u64, Vec3>,
+    loot_label: String,
+    health_label: String,
+    respawn_label: String,
+    coins_label: String,
+    money: String,
+    selected: Option<u64>,
     /// The own character, predicted (D4).
     own: PredictedCharacter,
     /// The server's word about the own character changed: reconcile at the next update.
@@ -85,7 +150,14 @@ pub struct Online {
     next_ping: u32,
     last_ping: Option<Duration>,
     /// The goal of the last click not sent yet: at most one `WalkTo` leaves a tick (D12 (a)).
-    click: Option<Vec2>,
+    click: Option<Intent>,
+    following: bool,
+    /// The latest server state, which can arrive before its visual effect is due.
+    server_approach: bool,
+    /// An attack or pickup the server has yet to acknowledge.
+    pending_approach: Option<u64>,
+    fight_events: VecDeque<(u64, FightEvent)>,
+    damage_numbers: Vec<DamageNumber>,
     /// The last click sent: its tag and its goal, marked on the ground until the own player
     /// stops or the server refuses it.
     requested: Option<(u64, Vec2)>,
@@ -102,7 +174,7 @@ impl Online {
     pub fn new(link: Box<dyn Link>, server: String, welcomed: &Welcomed) -> Self {
         let clock = ServerClock::new(Duration::ZERO, welcomed.tick);
         let own_walk = welcomed
-            .players
+            .actors
             .iter()
             .find(|present| present.id == welcomed.player)
             .map_or_else(
@@ -119,20 +191,38 @@ impl Online {
             welcomed.player,
             welcomed.tick as f64 - clock.mirror_delay(),
             welcomed
-                .players
+                .actors
                 .iter()
                 .map(|present| (present.id, walk_of(present.walk))),
         );
         log::info!(
-            "online at {server} as player {}, tick {}, {} player(s) in view",
+            "online at {server} as player {}, tick {}, {} actor(s) in view",
             welcomed.player,
             welcomed.tick,
-            welcomed.players.len()
+            welcomed.actors.len()
         );
         Self {
             link,
             server: server.into(),
             mirrors,
+            actors: welcomed
+                .actors
+                .iter()
+                .map(|actor| (actor.id, (actor.what.clone(), actor.health)))
+                .collect(),
+            monster_visuals: BTreeMap::new(),
+            player_health: welcomed
+                .actors
+                .iter()
+                .find(|actor| actor.id == welcomed.player)
+                .map_or(1, |actor| actor.health),
+            drops: BTreeMap::new(),
+            loot_label: String::new(),
+            health_label: String::new(),
+            respawn_label: String::new(),
+            coins_label: String::new(),
+            money: String::from("0"),
+            selected: None,
             own: PredictedCharacter::new(own_walk),
             heard: false,
             state: ConnectionState::Connected,
@@ -144,10 +234,162 @@ impl Online {
             next_ping: 0,
             last_ping: None,
             click: None,
+            following: false,
+            server_approach: false,
+            pending_approach: None,
+            fight_events: VecDeque::new(),
+            damage_numbers: Vec::new(),
             requested: None,
             area_of_interest: welcomed.area_of_interest,
             rates: (0.0, 0.0),
             window: (Duration::ZERO, Traffic::default()),
+        }
+    }
+
+    pub fn set_combat_presentation(
+        &mut self,
+        tables: &rol_data::Tables,
+        catalogs: &Catalogs,
+        language: Language,
+    ) -> Result<(), String> {
+        self.player_health = tables.player().combat.health;
+        self.loot_label = catalogs.text(language, "loot-coins", &[])?;
+        self.health_label = catalogs.text(language, "hud-health", &[])?;
+        self.respawn_label = catalogs.text(language, "hud-respawning", &[])?;
+        self.coins_label = catalogs.text(language, "hud-coins", &[])?;
+        for kind in tables.monsters() {
+            let name = catalogs.text(language, &kind.name, &[])?;
+            let look = MonsterLook::new(kind.visual_id, kind.combat.radius).ok_or_else(|| {
+                format!(
+                    "unknown monster visual {} for kind {}",
+                    kind.visual_id, kind.id
+                )
+            })?;
+            self.monster_visuals.insert(
+                kind.id,
+                MonsterVisual {
+                    look,
+                    name,
+                    health: kind.combat.health,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub fn pointed_entity(&self, eye: Vec3, ray: Vec3, ground_distance: f32) -> Option<u64> {
+        self.mirrors
+            .iter()
+            .filter(|&(id, _)| id != self.own_id())
+            .filter_map(|(id, mirror)| {
+                let (radius, height) = self.actor_shape(id)?;
+                let distance = actor_hit(eye, ray, mirror.drawn(), radius, height)?;
+                Some((id, distance))
+            })
+            .chain(self.drops.iter().filter_map(|(&id, &at)| {
+                actor_hit(eye, ray, at, COIN_PICK_RADIUS, COIN_PICK_HEIGHT)
+                    .map(|distance| (id, distance))
+            }))
+            .filter(|&(_, distance)| distance <= ground_distance)
+            .min_by(|(left, distance), (right, other)| {
+                distance.total_cmp(other).then(left.cmp(right))
+            })
+            .map(|(id, _)| id)
+    }
+
+    fn actor_shape(&self, id: u64) -> Option<(f32, f32)> {
+        let (kind, health) = self.actors.get(&id)?;
+        let (radius, height) = match kind {
+            ActorKind::Player { .. } => (CHARACTER_RADIUS, CHARACTER_HEIGHT),
+            ActorKind::Monster { kind } => self.monster_visuals.get(kind)?.look.shape(),
+        };
+        Some((radius, if *health == 0 { height * 0.08 } else { height }))
+    }
+
+    pub fn select(&mut self, actor: Option<u64>) {
+        self.selected =
+            actor.filter(|id| self.actors.contains_key(id) || self.drops.contains_key(id));
+    }
+
+    pub fn click_entity(&mut self, id: u64) {
+        if self.state != ConnectionState::Connected || self.own_health() == 0 {
+            return;
+        }
+        if self.selected == Some(id) {
+            if matches!(self.actors.get(&id), Some((ActorKind::Monster { .. }, _))) {
+                self.click = Some(Intent::Attack(id));
+            } else if self.drops.contains_key(&id) {
+                self.click = Some(Intent::PickUp(id));
+            }
+        } else {
+            self.select(Some(id));
+            if self.server_approach
+                || self.pending_approach.is_some()
+                || matches!(self.click, Some(Intent::Attack(_) | Intent::PickUp(_)))
+            {
+                self.click = Some(Intent::CancelApproach);
+            }
+        }
+    }
+
+    pub fn selected_ring(&self) -> Option<TerrainRing> {
+        let id = self.selected?;
+        let (at, radius) = if let Some(&at) = self.drops.get(&id) {
+            (at, COIN_PICK_RADIUS)
+        } else {
+            (self.mirrors.get(id)?.drawn(), self.actor_shape(id)?.0)
+        };
+        Some(TerrainRing {
+            center: Vec2::new(at.x, at.z),
+            radius,
+            half_width: 0.045,
+        })
+    }
+
+    pub fn selected_target(&self) -> Option<Target<'_>> {
+        let id = self.selected?;
+        if self.drops.contains_key(&id) {
+            return Some(Target {
+                name: &self.loot_label,
+                health: 0,
+                maximum: 0,
+            });
+        }
+        let (what, health) = self.actors.get(&id)?;
+        let (name, maximum) = match what {
+            ActorKind::Player { name } => (name.as_str(), self.player_health),
+            ActorKind::Monster { kind } => {
+                let visual = self.monster_visuals.get(kind)?;
+                (visual.name.as_str(), visual.health)
+            }
+        };
+        Some(Target {
+            name,
+            health: *health,
+            maximum,
+        })
+    }
+
+    fn own_health(&self) -> u32 {
+        self.actors
+            .get(&self.own_id())
+            .map_or(self.player_health, |(_, health)| *health)
+    }
+
+    pub fn player_status(&self) -> PlayerStatus<'_> {
+        let health = self.own_health();
+        PlayerStatus {
+            vitality: Target {
+                name: if health == 0 {
+                    &self.respawn_label
+                } else {
+                    &self.health_label
+                },
+                health,
+                maximum: self.player_health,
+            },
+            coins_label: &self.coins_label,
+            coins: &self.money,
         }
     }
 
@@ -185,7 +427,7 @@ impl Online {
 
     fn apply(&mut self, message: ServerMessage) {
         match message {
-            ServerMessage::PlayerWalked { id, walk } => {
+            ServerMessage::ActorWalked { id, walk } => {
                 let walk = walk_of(walk);
                 if id == self.own_id() {
                     self.own.server_walk(walk);
@@ -193,13 +435,19 @@ impl Online {
                 }
                 self.mirrors.walked(id, walk);
             }
-            ServerMessage::PlayerAppeared(present) => {
-                log::info!("{} came into view as player {}", present.name, present.id);
+            ServerMessage::ActorAppeared(present) => {
+                log::info!("actor {} came into view: {:?}", present.id, present.what);
+                self.actors
+                    .insert(present.id, (present.what, present.health));
                 self.mirrors.appeared(present.id, walk_of(present.walk));
             }
-            ServerMessage::PlayerDisappeared { id } => {
-                log::info!("player {id} went out of view");
+            ServerMessage::ActorDisappeared { id } => {
+                log::info!("actor {id} went out of view");
                 self.mirrors.disappeared(id);
+                self.actors.remove(&id);
+                if self.selected == Some(id) {
+                    self.select(None);
+                }
             }
             ServerMessage::PlayerTeleported { id, position, tick } => {
                 self.mirrors.teleported(id, vec3(position), tick);
@@ -213,10 +461,88 @@ impl Online {
             }
             ServerMessage::Acknowledged { tagged, outcome } => {
                 if let CommandOutcome::Refused(refusal) = outcome {
-                    log::info!("the walk of tick {tagged} was refused: {refusal:?}");
+                    log::info!("the command of tick {tagged} was refused: {refusal:?}");
+                }
+                if self
+                    .pending_approach
+                    .is_some_and(|pending| pending <= tagged)
+                {
+                    self.pending_approach = None;
                 }
                 self.own.acknowledged(tagged);
                 self.heard = true;
+            }
+            ServerMessage::ApproachChanged { active, tick } => {
+                self.server_approach = active;
+                self.queue_fight(tick, FightEvent::Approach(active));
+            }
+            ServerMessage::Strike {
+                defender,
+                damage,
+                health,
+                tick,
+                ..
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::Strike {
+                        defender,
+                        damage,
+                        health,
+                    },
+                );
+            }
+            ServerMessage::Death {
+                actor,
+                position,
+                tick,
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::Death {
+                        actor,
+                        position: vec3(position),
+                    },
+                );
+            }
+            ServerMessage::HealthRestored {
+                actor,
+                health,
+                tick,
+            } => {
+                self.queue_fight(tick, FightEvent::RestoreHealth { actor, health });
+            }
+            ServerMessage::PlayerRespawned {
+                player,
+                position,
+                health,
+                tick,
+            } => {
+                let position = vec3(position);
+                self.mirrors.teleported(player, position, tick);
+                self.queue_fight(
+                    tick,
+                    FightEvent::Respawn {
+                        player,
+                        position,
+                        health,
+                    },
+                );
+            }
+            ServerMessage::DropAppeared { id, position, tick } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::DropAppeared {
+                        id,
+                        position: vec3(position),
+                    },
+                );
+            }
+            ServerMessage::DropDisappeared { id, tick } => {
+                self.queue_fight(tick, FightEvent::DropDisappeared(id));
+            }
+            ServerMessage::MoneyChanged { money, tick } => {
+                self.queue_fight(tick, FightEvent::MoneyChanged(money));
             }
             ServerMessage::Pong {
                 id,
@@ -240,6 +566,128 @@ impl Online {
         }
     }
 
+    fn queue_fight(&mut self, tick: u64, event: FightEvent) {
+        let index = self
+            .fight_events
+            .partition_point(|(queued, _)| *queued <= tick);
+        self.fight_events.insert(index, (tick, event));
+    }
+
+    fn show_fight_through(&mut self, drawn: f64, predicted: f64) {
+        let own = self.own_id();
+        let mut index = 0;
+        while let Some((tick, event)) = self.fight_events.get(index) {
+            let own_vitality = match event {
+                FightEvent::Strike { defender, .. } => *defender == own,
+                FightEvent::Death { actor, .. } | FightEvent::RestoreHealth { actor, .. } => {
+                    *actor == own
+                }
+                FightEvent::Respawn { player, .. } => *player == own,
+                _ => false,
+            };
+            let subject_time = if own_vitality
+                && !self.following
+                && !matches!(event, FightEvent::Respawn { .. })
+            {
+                predicted
+            } else {
+                drawn
+            };
+            if *tick as f64 > subject_time {
+                index += 1;
+                continue;
+            }
+            let (tick, event) = self.fight_events.remove(index).expect("a due event");
+            match event {
+                FightEvent::Approach(active) => self.following = active,
+                FightEvent::Strike {
+                    defender,
+                    damage,
+                    health,
+                } => {
+                    if let Some((_, current)) = self.actors.get_mut(&defender) {
+                        *current = health;
+                        self.damage_numbers.push(DamageNumber {
+                            actor: defender,
+                            damage,
+                            shown_at: self.local,
+                        });
+                    }
+                }
+                FightEvent::Death { actor, position } => {
+                    self.mirrors.teleported(actor, position, tick);
+                    if actor == own {
+                        self.own.reset(Walk::standing(
+                            Tick::new(tick + 1),
+                            position,
+                            rol_sim::PLAYER_SPEED,
+                        ));
+                        self.click = None;
+                        self.requested = None;
+                    }
+                }
+                FightEvent::RestoreHealth { actor, health } => {
+                    if let Some((_, current)) = self.actors.get_mut(&actor) {
+                        *current = health;
+                    }
+                }
+                FightEvent::Respawn {
+                    player,
+                    position,
+                    health,
+                } => {
+                    if let Some((_, current)) = self.actors.get_mut(&player) {
+                        *current = health;
+                    }
+                    if player == own {
+                        let spawn =
+                            Walk::standing(Tick::new(tick + 1), position, rol_sim::PLAYER_SPEED);
+                        let walk = self
+                            .mirrors
+                            .own()
+                            .map(|mirror| mirror.walk())
+                            .filter(|walk| walk.start > spawn.start)
+                            .unwrap_or(spawn);
+                        self.own.reset(walk);
+                        self.click = None;
+                        self.requested = None;
+                    }
+                }
+                FightEvent::DropAppeared { id, position } => {
+                    self.drops.insert(id, position);
+                }
+                FightEvent::DropDisappeared(id) => {
+                    self.drops.remove(&id);
+                    if self.selected == Some(id) {
+                        self.select(None);
+                    }
+                }
+                FightEvent::MoneyChanged(money) => self.money = money.to_string(),
+            }
+        }
+        self.damage_numbers
+            .retain(|number| self.local - number.shown_at < Duration::from_secs(1));
+    }
+
+    /// Damage numbers at the drawn positions of the actors they follow.
+    pub fn damage_numbers(&self) -> impl Iterator<Item = (Vec3, u32, f32)> + '_ {
+        self.damage_numbers.iter().filter_map(|number| {
+            let mirror = self.mirrors.get(number.actor)?;
+            let (_, height) = self.actor_shape(number.actor)?;
+            let age = (self.local - number.shown_at).as_secs_f32().min(1.0);
+            let feet = if number.actor == self.own_id() {
+                self.own_drawn()
+            } else {
+                mirror.drawn()
+            };
+            Some((
+                feet + Vec3::Y * (height + 0.25 + age * 0.5),
+                number.damage,
+                age,
+            ))
+        })
+    }
+
     fn own_id(&self) -> u64 {
         self.mirrors.own_id()
     }
@@ -248,12 +696,12 @@ impl Online {
     /// checked first with the rule the server checks (D7), on the ground the client has: a goal
     /// the server would refuse is not sent. The last click of a tick is the one sent (D12 (a)).
     pub fn walk_to(&mut self, goal: Vec2, ground: &(impl Ground + ?Sized)) {
-        if self.state != ConnectionState::Connected {
+        if self.state != ConnectionState::Connected || self.own_health() == 0 {
             return;
         }
         let here = self.own_now();
         match check_goal(ground, here, goal) {
-            Ok(()) => self.click = Some(goal),
+            Ok(()) => self.click = Some(Intent::Walk(goal)),
             Err(refusal) => log::info!("walk to ({}, {}) refused: {refusal:?}", goal.x, goal.y),
         }
     }
@@ -286,37 +734,58 @@ impl Online {
         loaded: &impl Fn(Vec2) -> bool,
     ) {
         if self.state == ConnectionState::Connected {
-            if std::mem::take(&mut self.heard) && self.own.reconcile(ground, loaded) {
-                log::debug!(
-                    "the own prediction was corrected ({} so far)",
-                    self.own.prediction().corrections()
-                );
-            }
             if self.clock.update(self.local) {
                 log::debug!("the clock snapped to the server's tick");
             }
             self.ping_if_due();
             let now = self.clock.now(self.local);
             let own_time = now + self.clock.lead();
+            let drawn = now - self.clock.mirror_delay();
+            self.show_fight_through(drawn, own_time - 1.0);
+            if std::mem::take(&mut self.heard) && self.own.reconcile(ground, loaded) {
+                log::debug!(
+                    "the own prediction was corrected ({} so far)",
+                    self.own.prediction().corrections()
+                );
+            }
             let target = own_time.max(0.0).floor() as u64;
             let predicted = self.own.prediction().tick();
             if target > predicted
-                && let Some(goal) = self.click.take()
+                && let Some(intent) = self.click.take()
             {
                 // at most one a tick: the tick after the predicted one (D12 (a))
                 let tag = predicted + 1;
-                self.own.command(tag, goal);
-                self.link.send(&ClientMessage::WalkTo {
-                    tick: tag,
-                    x: goal.x,
-                    z: goal.y,
-                });
-                self.requested = Some((tag, goal));
+                let message = match intent {
+                    Intent::Walk(goal) => {
+                        self.own.command(tag, goal);
+                        self.following = false;
+                        self.requested = Some((tag, goal));
+                        ClientMessage::WalkTo {
+                            tick: tag,
+                            x: goal.x,
+                            z: goal.y,
+                        }
+                    }
+                    Intent::Attack(target) => {
+                        self.pending_approach = Some(tag);
+                        self.requested = None;
+                        ClientMessage::Attack { tick: tag, target }
+                    }
+                    Intent::PickUp(drop) => {
+                        self.pending_approach = Some(tag);
+                        self.requested = None;
+                        ClientMessage::PickUp { tick: tag, drop }
+                    }
+                    Intent::CancelApproach => ClientMessage::CancelApproach { tick: tag },
+                };
+                self.link.send(&message);
             }
-            self.own.advance_to(target, ground, loaded);
-            self.mirrors.place(now - self.clock.mirror_delay(), ground);
+            if self.own_health() != 0 {
+                self.own.advance_to(target, ground, loaded);
+            }
+            self.mirrors.place(drawn, ground);
             let held_at = self.mirrors.own().map(|mirror| mirror.drawn());
-            self.own.place(own_time, ground, held_at);
+            self.own.place(own_time, ground, held_at, self.following);
             self.forget_reached_goal();
         }
         self.window.0 += frame_time;
@@ -414,9 +883,21 @@ impl Online {
             self.mirrors
                 .iter()
                 .filter(|&(id, _)| id != own)
-                .map(|(_, mirror)| mirror.instance()),
+                .filter_map(|(id, mirror)| {
+                    let (kind, health) = self.actors.get(&id)?;
+                    let instance = match kind {
+                        ActorKind::Monster { kind } => self
+                            .monster_visuals
+                            .get(kind)?
+                            .look
+                            .instance(mirror.drawn()),
+                        ActorKind::Player { .. } => mirror.instance(),
+                    };
+                    Some(corpse_instance(instance, *health == 0))
+                }),
         );
-        out.push(self.own.instance());
+        out.push(corpse_instance(self.own.instance(), self.own_health() == 0));
+        out.extend(self.drops.values().copied().map(coin_instance));
     }
 
     /// The overlay's lines.
@@ -425,7 +906,7 @@ impl Online {
             server: Arc::clone(&self.server),
             lost: self.lost.clone(),
             tick: self.server_tick(),
-            players: self.mirrors.iter().len(),
+            actors: self.mirrors.iter().len(),
             bytes_in_per_second: self.rates.0,
             bytes_out_per_second: self.rates.1,
             round_trip: self.clock.round_trip(),

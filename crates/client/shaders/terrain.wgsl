@@ -194,6 +194,13 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let normal = decode_normal(textureSample(normal_map, data_sampler, splat_uv).rg);
     let albedo = terrain_albedo(splat_uv, input.node_local);
     let tinted = mix(albedo, lod_tint(input.lod), TINT_AMOUNT);
-    let color = lit(select(albedo, tinted, draw.lod_center.w > 0.5), normal, input.relative_position);
+    var color = lit(select(albedo, tinted, draw.lod_center.w > 0.5), normal, input.relative_position);
+    let ring = globals.terrain_ring;
+    if ring.z > 0.0 {
+        let offset = length(input.relative_position.xz - ring.xy) - ring.z;
+        let aa = max(fwidth(offset) * 0.5, 0.001);
+        let coverage = 1.0 - smoothstep(ring.w - aa, ring.w + aa, abs(offset));
+        color = mix(color, vec3<f32>(1.0, 0.68, 0.12), coverage);
+    }
     return vec4<f32>(fogged(color, input.relative_position), 1.0);
 }

@@ -111,13 +111,13 @@ pub struct GlyphInstance {
     /// over it (a character at scale 2 is 16 x 16; the backdrop covers the whole text).
     pub size: [f32; 2],
     pub glyph: u32,
-    /// Linear RGB.
-    pub color: [f32; 3],
+    /// Linear RGB and opacity.
+    pub color: [f32; 4],
 }
 
 impl GlyphInstance {
     const ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32x3
+        0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32x4
     ];
 
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -226,7 +226,11 @@ impl TextRenderer {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(color_format.into())],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             // the default: triangle list, no culling needed for flat quads
             primitive: wgpu::PrimitiveState::default(),
@@ -300,8 +304,8 @@ mod tests {
 
     #[test]
     fn glyph_instance_is_tightly_packed() {
-        assert_eq!(size_of::<GlyphInstance>(), 32);
-        assert_eq!(GlyphInstance::LAYOUT.array_stride, 32);
+        assert_eq!(size_of::<GlyphInstance>(), 36);
+        assert_eq!(GlyphInstance::LAYOUT.array_stride, 36);
         let offsets: Vec<u64> = GlyphInstance::ATTRIBUTES.iter().map(|a| a.offset).collect();
         assert_eq!(offsets, [0, 8, 16, 20]);
     }

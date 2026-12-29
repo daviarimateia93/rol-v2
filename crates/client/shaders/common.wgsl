@@ -35,6 +35,8 @@ struct Globals {
     // the fog: x = its density at height 0 (per meter), y = how fast it thins with height
     // (per meter), z = the distance where it is complete whatever the height; w unused
     fog: vec4<f32>,
+    // ring center relative to the render origin in x/z, radius, and half width
+    terrain_ring: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;

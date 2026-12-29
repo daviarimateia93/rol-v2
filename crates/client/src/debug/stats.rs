@@ -148,7 +148,7 @@ pub struct NetworkOverlay {
     /// The client's estimate of the server's tick (milestone 14, D3).
     pub tick: u64,
     /// Players in view, the own one included.
-    pub players: usize,
+    pub actors: usize,
     pub bytes_in_per_second: f64,
     pub bytes_out_per_second: f64,
     /// The lowest round trip measured lately, once a pong has arrived.
@@ -351,10 +351,10 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
     if let Some(network) = &report.network {
         let _ = writeln!(
             out,
-            "online {}, tick {}, {} players, {:.1}/{:.1} kB/s in/out",
+            "online {}, tick {}, {} actors, {:.1}/{:.1} kB/s in/out",
             network.server,
             network.tick,
-            network.players,
+            network.actors,
             network.bytes_in_per_second / 1000.0,
             network.bytes_out_per_second / 1000.0
         );
@@ -583,7 +583,7 @@ mod tests {
             server: "127.0.0.1:7777".into(),
             lost: None,
             tick: 123_456,
-            players: 21,
+            actors: 21,
             bytes_in_per_second: 5_360.0,
             bytes_out_per_second: 64.0,
             round_trip: Some(Duration::from_millis(152)),
@@ -597,7 +597,7 @@ mod tests {
         };
         write_overlay(&mut out, &report, "character");
         assert!(
-            out.contains("online 127.0.0.1:7777, tick 123456, 21 players, 5.4/0.1 kB/s in/out"),
+            out.contains("online 127.0.0.1:7777, tick 123456, 21 actors, 5.4/0.1 kB/s in/out"),
             "{out}"
         );
         assert!(

@@ -7,13 +7,14 @@
 //! run there: it ticks on a plain thread of its own, deterministic and without locks, and talks
 //! to the tasks through channels (PLAN 3).
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use log::{info, warn};
-use rol_server::{PlayerFactory, Space, SpaceError};
+use rol_server::{CombatProfile, MonsterFactory, PlayerFactory, SPAWN_POINT, Space, SpaceError};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 
@@ -25,6 +26,16 @@ use crate::metrics::{TickSignal, Traffic};
 use crate::outbox::Outbox;
 use crate::region::LoadedRegion;
 use crate::tick_loop::TickLoop;
+
+fn combat(data: &rol_data::Combat) -> CombatProfile {
+    CombatProfile {
+        health: data.health,
+        damage: [data.damage_min, data.damage_max],
+        interval_ticks: data.attack_interval_ms / rol_sim::TICK.as_millis() as u64,
+        range: data.attack_range,
+        radius: data.radius,
+    }
+}
 
 /// Why the server could not start.
 #[derive(Debug)]
@@ -79,17 +90,60 @@ impl Server {
     pub fn start(
         config: &Config,
         region: LoadedRegion,
+        tables: &rol_data::Tables,
         clock: impl Clock,
     ) -> Result<Self, StartError> {
         let data_hash = region.data_hash();
+        let tables_hash = tables.hash();
         let area = region.area();
-        let space = Space::new(
+        let mut space = Space::new(
             region.cells,
             area,
             config.limits.capacity,
-            PlayerFactory::default(),
+            PlayerFactory::new(SPAWN_POINT, combat(&tables.player().combat)),
         )
         .map_err(StartError::Space)?;
+        let kinds: BTreeMap<_, _> = tables
+            .monsters()
+            .iter()
+            .map(|kind| {
+                let factory = MonsterFactory {
+                    kind: kind.id,
+                    combat: combat(&kind.combat),
+                    walking_speed: kind.walking_speed,
+                    chasing_speed: kind.chasing_speed,
+                    notice_distance: match kind.temperament {
+                        rol_data::Temperament::Retaliating => None,
+                        rol_data::Temperament::Aggressive => Some(kind.notice_distance),
+                    },
+                    leash: kind.leash_distance,
+                    respawn_ticks: Some(kind.respawn_ms / rol_sim::TICK.as_millis() as u64),
+                    coins: tables
+                        .drops()
+                        .iter()
+                        .find(|drop| drop.id == kind.drop_table)
+                        .map(|drop| [drop.coins_min, drop.coins_max])
+                        .expect("validated kinds reference an existing drop table"),
+                    center: glam::Vec2::ZERO,
+                    radius: kind.leash_distance,
+                };
+                (kind.id, factory)
+            })
+            .collect();
+        let spawns = tables.spawns().iter().flat_map(|area| {
+            area.groups.iter().map(|group| {
+                let factory = MonsterFactory {
+                    center: glam::Vec2::from_array(area.center),
+                    radius: area.radius,
+                    ..kinds[&group.kind]
+                };
+                (factory, group.count)
+            })
+        });
+        space
+            .populate_monsters(spawns, config.seed)
+            .map_err(StartError::Space)?;
+        info!("simulation seed {}", config.seed);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_io()
             .enable_time()
@@ -112,6 +166,7 @@ impl Server {
         let shared = Arc::new(Shared {
             limits: config.limits.clone(),
             data_hash,
+            tables_hash,
             game_masters: config.game_masters.clone(),
             inbox: inbox.clone(),
             traffic: Arc::clone(&traffic),
@@ -128,7 +183,8 @@ impl Server {
             Arc::clone(&open),
             Arc::clone(&signal),
             config.area_of_interest,
-        );
+        )
+        .with_monster_kinds(kinds);
         let tick_thread = std::thread::Builder::new()
             .name("rol-tick".into())
             .spawn({
@@ -137,7 +193,9 @@ impl Server {
             })
             .map_err(StartError::Io)?;
         runtime.spawn(accept(listener, shared));
-        info!("listening on {local_addr} (data hash {data_hash:#x})");
+        info!(
+            "listening on {local_addr} (region hash {data_hash:#x}, tables hash {tables_hash:#x})"
+        );
         Ok(Self {
             local_addr,
             inbox,

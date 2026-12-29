@@ -34,8 +34,28 @@ const RESULT_BYTES: u64 = QUERY_COUNT as u64 * size_of::<u64>() as u64;
 /// A frame's GPU times: the whole frame's, and the shadow passes' when there were any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuTimes {
-    pub frame: Duration,
+    pub frame: Option<Duration>,
     pub shadows: Option<Duration>,
+}
+
+/// An out-of-order pair or an error sentinel cannot measure a pass. Treating reversed samples
+/// as a wrap can make a Metal frame appear to have taken hundreds of years.
+fn timestamp_duration(begin: u64, end: u64, period: f64) -> Option<Duration> {
+    if end == u64::MAX {
+        return None;
+    }
+    let ticks = end.checked_sub(begin)?;
+    Some(Duration::from_nanos((ticks as f64 * period).round() as u64))
+}
+
+#[test]
+fn reversed_or_failed_timestamps_are_unavailable() {
+    assert_eq!(
+        timestamp_duration(1000, 3000, 0.5),
+        Some(Duration::from_nanos(1000))
+    );
+    assert_eq!(timestamp_duration(3000, 1000, 1.0), None);
+    assert_eq!(timestamp_duration(3000, u64::MAX, 1.0), None);
 }
 
 // The life of a readback slot.
@@ -133,14 +153,11 @@ impl GpuTimer {
             };
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
-            // the counter may wrap around between two writes
-            let between = |begin: u64, end: u64| {
-                Duration::from_nanos((end.wrapping_sub(begin) as f64 * self.period).round() as u64)
-            };
+            let between = |begin, end| timestamp_duration(begin, end, self.period);
             let times = if slot.shadows {
                 GpuTimes {
                     frame: between(stamps[0], stamps[3]),
-                    shadows: Some(between(stamps[0], stamps[1])),
+                    shadows: between(stamps[0], stamps[1]),
                 }
             } else {
                 GpuTimes {

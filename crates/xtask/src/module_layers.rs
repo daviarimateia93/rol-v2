@@ -66,12 +66,12 @@ pub const MODULE_RULES: &[ModuleRule] = &[
         source: &["crates", "server", "src"],
         layers: &[
             // 1. ids and value types
-            &["id", "name", "area"],
+            &["id", "name", "area", "random"],
             // 2. rule contexts: who stands near whom (milestone 14, D2 (x)); milestone 15's
             // combat joins them
-            &["spatial"],
+            &["spatial", "combat"],
             // 3. aggregates
-            &["player"],
+            &["player", "monster"],
             // 4. the space, which owns the aggregates and orchestrates them
             &["space"],
         ],

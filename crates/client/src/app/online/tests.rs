@@ -1,4 +1,4 @@
-use rol_protocol::{CommandRefusal, DisconnectReason, PlayerPresent, Point};
+use rol_protocol::{ActorPresent, CommandRefusal, DisconnectReason, Point};
 use rol_world::Heightmap;
 
 use super::*;
@@ -30,11 +30,12 @@ fn walking(tick: u64, from: f32, to: f32) -> WalkState {
     }
 }
 
-fn present(id: u64, name: &str, walk: WalkState) -> PlayerPresent {
-    PlayerPresent {
+fn present(id: u64, name: &str, walk: WalkState) -> ActorPresent {
+    ActorPresent {
         id,
-        name: name.into(),
+        what: rol_protocol::ActorKind::Player { name: name.into() },
         walk,
+        health: 100,
     }
 }
 
@@ -45,7 +46,7 @@ fn joined() -> (Online, Script) {
         player: 1,
         tick: 10,
         area_of_interest: 150.0,
-        players: vec![
+        actors: vec![
             present(1, "me", standing(11, 9.0)),
             present(2, "other", standing(11, 20.0)),
         ],
@@ -54,6 +55,32 @@ fn joined() -> (Online, Script) {
         Online::new(Box::new(link), "127.0.0.1:7777".into(), &welcomed),
         script,
     )
+}
+
+#[test]
+fn selecting_an_actor_uses_the_nearest_hit_and_its_drawn_position() {
+    let (mut online, _) = joined();
+    online.apply(ServerMessage::ActorAppeared(present(
+        3,
+        "nearer",
+        standing(11, 15.0),
+    )));
+    let eye = Vec3::new(10.0, 0.9, 13.0);
+    let clicked = online.pointed_entity(eye, Vec3::X, 30.0);
+    assert_eq!(clicked, Some(3));
+    assert_eq!(online.pointed_entity(eye, Vec3::X, 2.0), None);
+    online.select(clicked);
+    let target = online.selected_target().expect("selected actor");
+    assert_eq!(
+        (target.name, target.health, target.maximum),
+        ("nearer", 100, 100)
+    );
+    let ring = online.selected_ring().expect("selection ring");
+    assert_eq!(ring.center, Vec2::new(15.0, 13.0));
+    assert_eq!(ring.radius, crate::scene::character::CHARACTER_RADIUS);
+    online.apply(ServerMessage::ActorDisappeared { id: 3 });
+    assert!(online.selected_target().is_none());
+    assert!(online.selected_ring().is_none());
 }
 
 /// One frame of `time`: what arrived is applied, then the update.
@@ -95,7 +122,7 @@ fn a_click_moves_the_own_character_at_once() {
     assert_eq!((x, z), (20.0, 13.0));
     assert_eq!(online.move_goal(), Some(Vec2::new(20.0, 13.0)));
     // the server applies it at its tick: the same walk, nothing corrected
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick, 9.0, 20.0),
     });
@@ -124,7 +151,7 @@ fn a_late_walk_is_corrected_and_counted() {
     let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).first().cloned() else {
         panic!("a walk sent");
     };
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick + 3, 9.0, 20.0),
     });
@@ -205,7 +232,7 @@ fn the_goal_marker_goes_when_the_own_player_stops() {
     let (mut online, script) = joined();
     online.walk_to(Vec2::new(10.0, 13.0), &flat());
     frame(&mut online, MS * 50);
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(12, 9.0, 10.0),
     });
@@ -235,11 +262,11 @@ fn the_goal_marker_goes_when_the_own_player_stops() {
     let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).last().cloned() else {
         panic!("sent");
     };
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick, 10.0, 40.0),
     });
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: standing(tick + 3, 10.5),
     });
@@ -254,7 +281,7 @@ fn the_goal_marker_goes_when_the_own_player_stops() {
 #[test]
 fn the_servers_events_change_the_mirrors() {
     let (mut online, script) = joined();
-    script.push(ServerMessage::PlayerAppeared(present(
+    script.push(ServerMessage::ActorAppeared(present(
         3,
         "third",
         walking(11, 30.0, 40.0),
@@ -283,7 +310,7 @@ fn the_servers_events_change_the_mirrors() {
         online.mirrors.get(3).expect("known").drawn(),
         Vec3::new(100.0, 0.0, 100.0)
     );
-    script.push(ServerMessage::PlayerDisappeared { id: 3 });
+    script.push(ServerMessage::ActorDisappeared { id: 3 });
     frame(&mut online, MS * 50);
     assert!(online.mirrors.get(3).is_none());
     let mut instances = Vec::new();
@@ -338,7 +365,7 @@ fn pings_measure_the_round_trip_and_the_servers_tick() {
 #[test]
 fn a_lost_connection_is_logged_and_shown() {
     let (mut online, script) = joined();
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 2,
         walk: walking(11, 20.0, 40.0),
     });
@@ -563,7 +590,7 @@ fn prediction_holds_at_unloaded_ground() {
     let Some(ClientMessage::WalkTo { tick, .. }) = walks_sent(&script).first().cloned() else {
         panic!("a walk sent");
     };
-    script.push(ServerMessage::PlayerWalked {
+    script.push(ServerMessage::ActorWalked {
         id: 1,
         walk: walking(tick, 9.0, 30.0),
     });
@@ -612,4 +639,236 @@ fn a_teleport_of_the_own_player_resets_the_prediction() {
         Vec3::new(100.0, 0.0, 100.0),
         "it stands there"
     );
+}
+
+#[test]
+fn events_show_at_their_subjects_drawn_time() {
+    let (mut online, _) = joined();
+    online.select(Some(2));
+    online.apply(ServerMessage::ApproachChanged {
+        active: true,
+        tick: 11,
+    });
+    online.apply(ServerMessage::Strike {
+        attacker: 1,
+        defender: 2,
+        damage: 100,
+        health: 0,
+        tick: 12,
+    });
+    online.apply(ServerMessage::Death {
+        actor: 2,
+        position: at(20.0),
+        tick: 12,
+    });
+    online.apply(ServerMessage::DropAppeared {
+        id: 3,
+        position: at(20.0),
+        tick: 12,
+    });
+    online.show_fight_through(11.9, 15.0);
+    assert!(online.following);
+    assert_eq!(online.selected_target().unwrap().health, 100);
+    assert_eq!(online.damage_numbers().count(), 0);
+    assert!(online.drops.is_empty());
+
+    online.show_fight_through(12.0, 15.0);
+    assert_eq!(online.selected_target().unwrap().health, 0);
+    assert_eq!(online.damage_numbers().next().unwrap().1, 100);
+    assert_eq!(online.drops.get(&3), Some(&vec3(at(20.0))));
+}
+
+#[test]
+fn clicking_a_drop_selects_it_then_requests_pickup() {
+    let (mut online, script) = joined();
+    online.apply(ServerMessage::DropAppeared {
+        id: 3,
+        position: at(14.0),
+        tick: 10,
+    });
+    frame(&mut online, MS * 100);
+    let eye = Vec3::new(14.0, 1.0, 13.0);
+    assert_eq!(online.pointed_entity(eye, Vec3::NEG_Y, 1.0), Some(3));
+    online.click_entity(3);
+    frame(&mut online, MS * 50);
+    assert!(online.selected_target().is_some());
+    assert!(
+        script
+            .sent()
+            .iter()
+            .all(|message| matches!(message, ClientMessage::Ping { .. }))
+    );
+    online.click_entity(3);
+    frame(&mut online, MS * 50);
+    assert!(
+        script
+            .sent()
+            .iter()
+            .any(|message| matches!(message, ClientMessage::PickUp { drop: 3, .. }))
+    );
+
+    online.apply(ServerMessage::MoneyChanged { money: 4, tick: 14 });
+    online.apply(ServerMessage::DropDisappeared { id: 3, tick: 14 });
+    online.show_fight_through(14.0, 15.0);
+    assert!(online.selected_target().is_none());
+    assert_eq!(online.player_status().coins, "4");
+}
+
+#[test]
+fn a_respawn_resets_the_prediction() {
+    let (mut online, script) = joined();
+    online.walk_to(Vec2::new(30.0, 13.0), &flat());
+    frame(&mut online, MS * 200);
+    assert!(online.own_now().x > 9.0);
+    script.push(ServerMessage::Strike {
+        attacker: 2,
+        defender: 1,
+        damage: 100,
+        health: 0,
+        tick: 14,
+    });
+    script.push(ServerMessage::Death {
+        actor: 1,
+        position: at(10.0),
+        tick: 14,
+    });
+    frame(&mut online, MS * 50);
+    assert_eq!(online.player_status().vitality.health, 0);
+    assert_eq!(online.own_now().x, 10.0);
+    online.walk_to(Vec2::new(40.0, 13.0), &flat());
+    frame(&mut online, MS * 50);
+    assert_eq!(walks_sent(&script).len(), 1);
+    assert_eq!(online.own_drawn(), vec3(at(10.0)));
+
+    script.push(ServerMessage::PlayerRespawned {
+        player: 1,
+        position: at(9.0),
+        health: 100,
+        tick: 114,
+    });
+    frame(&mut online, MS * 5100);
+    assert_eq!(online.own_drawn(), vec3(at(9.0)));
+    assert_eq!(online.player_status().vitality.health, 100);
+    assert_eq!(online.predicted().prediction().movement().move_goal(), None);
+}
+
+#[test]
+fn changing_targets_cancels_an_attack_still_in_flight() {
+    let (mut online, script) = joined();
+    online.apply(ServerMessage::ActorAppeared(ActorPresent {
+        id: 3,
+        what: ActorKind::Monster { kind: 1 },
+        walk: standing(11, 16.0),
+        health: 60,
+    }));
+    online.click_entity(3);
+    online.click_entity(3);
+    frame(&mut online, MS * 50);
+    online.click_entity(2);
+    frame(&mut online, MS * 50);
+    let commands: Vec<_> = script
+        .sent()
+        .into_iter()
+        .filter(|message| !matches!(message, ClientMessage::Ping { .. }))
+        .collect();
+    assert!(matches!(commands.as_slice(), [
+        ClientMessage::Attack { tick: attack, target: 3 },
+        ClientMessage::CancelApproach { tick: cancel },
+    ] if cancel > attack));
+}
+
+#[test]
+fn at_most_one_command_a_tick() {
+    let (mut online, script) = joined();
+    online.apply(ServerMessage::ActorAppeared(ActorPresent {
+        id: 3,
+        what: ActorKind::Monster { kind: 1 },
+        walk: standing(11, 16.0),
+        health: 60,
+    }));
+    online.walk_to(Vec2::new(30.0, 13.0), &flat());
+    online.click_entity(3);
+    online.click_entity(3);
+    frame(&mut online, MS * 10);
+    assert_eq!(walks_sent(&script), []);
+    assert_eq!(
+        script
+            .sent()
+            .into_iter()
+            .filter(|message| matches!(message, ClientMessage::Attack { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn the_own_character_during_a_chase_follows_the_rule() {
+    let (mut online, script) = joined();
+    script.push(ServerMessage::ApproachChanged {
+        active: true,
+        tick: 10,
+    });
+    script.push(ServerMessage::ActorWalked {
+        id: 1,
+        walk: walking(11, 9.0, 25.0),
+    });
+    script.push(ServerMessage::ActorWalked {
+        id: 2,
+        walk: walking(11, 20.0, 30.0),
+    });
+    for _ in 0..16 {
+        frame(&mut online, MS * 50);
+    }
+    assert_eq!(online.own_drawn(), online.mirrors.own().unwrap().drawn());
+    assert!(online.own_now().x > online.own_drawn().x);
+    let mirror_time = online.mirrors.time();
+    let expected = 20.0 + (mirror_time as f32 - 10.0) * 0.25;
+    assert!((online.mirrors.get(2).unwrap().drawn().x - expected).abs() < 1e-4);
+    online.walk_to(Vec2::new(4.0, 13.0), &flat());
+    frame(&mut online, MS * 50);
+    assert!(!online.following);
+    assert_eq!(
+        online.predicted().prediction().movement().move_goal(),
+        Some(Vec2::new(4.0, 13.0))
+    );
+}
+
+#[test]
+fn the_hud_texts_come_from_the_language() {
+    let (mut online, _) = joined();
+    let root = crate::app::assets::asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .unwrap();
+    let catalogs = Catalogs::parse(
+        &std::fs::read_to_string(root.join("text/en.ftl")).unwrap(),
+        &std::fs::read_to_string(root.join("text/pt-BR.ftl")).unwrap(),
+    )
+    .unwrap();
+    for (language, health, money, drop) in [
+        (Language::English, "Health", "Coins", "Coin drop"),
+        (
+            Language::BrazilianPortuguese,
+            "Vida",
+            "Moedas",
+            "Moedas no chão",
+        ),
+    ] {
+        online
+            .set_combat_presentation(&tables, &catalogs, language)
+            .unwrap();
+        online.drops.insert(3, vec3(at(12.0)));
+        online.select(Some(3));
+        assert_eq!(online.selected_target().unwrap().name, drop);
+        let status = online.player_status();
+        assert_eq!(
+            (
+                status.vitality.name,
+                status.vitality.health,
+                status.coins_label
+            ),
+            (health, 100, money)
+        );
+    }
 }

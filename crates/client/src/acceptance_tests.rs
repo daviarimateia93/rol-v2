@@ -1371,6 +1371,127 @@ fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
     );
 }
 
+fn capture_monster(selected: bool, struck: bool) -> (Capture, f32) {
+    use crate::app::assets::asset_root;
+    use crate::app::capture::{render_with, scripted_welcome};
+    use crate::app::online::Online;
+    use crate::net::ScriptedLink;
+    use crate::ui::{Catalogs, Language};
+
+    let root = asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .expect("combat tables");
+    let english =
+        std::fs::read_to_string(root.join("text").join("en.ftl")).expect("English catalog");
+    let portuguese =
+        std::fs::read_to_string(root.join("text").join("pt-BR.ftl")).expect("Portuguese catalog");
+    let texts = Catalogs::parse(&english, &portuguese).expect("valid catalogs");
+    let walk = RemoteWalk {
+        from: Vec2::new(5.0, 9.5),
+        to: Vec2::new(5.0, 9.5),
+        speed: 2.0,
+    };
+    let kind = &tables.monsters()[0];
+    let capture = render_with(
+        6,
+        CAPTURE_WIDTH,
+        CAPTURE_HEIGHT,
+        plain(ViewMode::Character),
+        |session| {
+            let mut welcome = scripted_welcome(session, walk);
+            let monster = &mut welcome.actors[1];
+            monster.what = rol_protocol::ActorKind::Monster { kind: kind.id };
+            monster.health = kind.combat.health;
+            let (link, script) = ScriptedLink::new();
+            let mut online = Online::new(Box::new(link), "script".into(), &welcome);
+            online.set_combat_presentation(&tables, &texts, Language::BrazilianPortuguese)?;
+            if selected {
+                online.select(Some(SCRIPTED_REMOTE));
+            }
+            if struck {
+                script.push(rol_protocol::ServerMessage::Strike {
+                    attacker: SCRIPTED_OWN,
+                    defender: SCRIPTED_REMOTE,
+                    damage: kind.combat.health / 2,
+                    health: kind.combat.health / 2,
+                    tick: SCRIPTED_WELCOME_TICK,
+                });
+            }
+            session.go_online(online);
+            Ok(())
+        },
+    )
+    .expect("the acceptance tests need a GPU");
+    (capture, kind.combat.radius)
+}
+
+/// Milestone 15, D11: the selection ring is painted on the ground where the monster is drawn.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_selection_circle_lies_under_the_target() {
+    let (selected, radius) = capture_monster(true, false);
+    let (unselected, _) = capture_monster(false, false);
+    let at = selected
+        .mirrors
+        .as_ref()
+        .unwrap()
+        .get(SCRIPTED_REMOTE)
+        .unwrap()
+        .drawn();
+    let is_ring = |color: Vec3| color.x > 0.80 && color.y > 0.48 && color.z < 0.50;
+    let hits = (0..16)
+        .filter(|index| {
+            let angle = *index as f32 * std::f32::consts::TAU / 16.0;
+            let (x, z) = angle.sin_cos();
+            let point = at + Vec3::new(x * radius, 0.0, z * radius);
+            let point = point.with_y(selected.scene.ground.height(point.x, point.z).unwrap());
+            let Some(pixel) = selected.project(point) else {
+                return false;
+            };
+            !selected.under_text(pixel)
+                && selected.any_near(pixel, 2, is_ring)
+                && !unselected.any_near(pixel, 2, is_ring)
+        })
+        .count();
+    assert!(
+        hits >= 4,
+        "only {hits} projected points on the selection ring"
+    );
+}
+
+/// Both health bars are drawn, and a strike changes the target bar and shows damage.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_hud_shows_health_and_damage() {
+    let (before, _) = capture_monster(true, false);
+    let (after, _) = capture_monster(true, true);
+    let green = |color: Vec3| color.distance(Vec3::new(0.39, 0.74, 0.30)) < 0.035;
+    let target_left = Vec2::new(CAPTURE_WIDTH as f32 - 210.0, 45.0);
+    let target_right = target_left + Vec2::X * 140.0;
+    let own_bar = Vec2::new(45.0, CAPTURE_HEIGHT as f32 - 42.0);
+    assert!(green(before.color_at(target_left)));
+    assert!(green(before.color_at(target_right)));
+    assert!(green(after.color_at(target_left)));
+    assert!(!green(after.color_at(target_right)));
+    assert!(green(after.color_at(own_bar)));
+
+    let monster = after
+        .mirrors
+        .as_ref()
+        .unwrap()
+        .get(SCRIPTED_REMOTE)
+        .unwrap();
+    let pixel = after.project(monster.drawn() + Vec3::Y * 1.45).unwrap() + Vec2::Y * 5.0;
+    let gold = |color: Vec3| color.x > 0.88 && color.y > 0.68 && color.z < 0.28;
+    assert!(
+        after.any_near(pixel, 12, gold),
+        "no damage number near {pixel}"
+    );
+    assert!(!before.any_near(pixel, 12, gold));
+}
+
 /// Milestone 14 (D4): the own character predicted ahead of the server is drawn where the
 /// prediction puts it. A capture online through a scripted link that never answers clicks
 /// towards a point: at the last frame the own capsule has walked several meters towards it,
@@ -2573,8 +2694,9 @@ fn acceptance_stress_scene_reports_its_numbers() {
     cooked_test_region();
     crate::app::props::tests::cooked_props();
     let views = stress_views(&cooked_root()).expect("the views are found");
-    // changed by design (milestone 11, D8 (a)): a fifth view, under a tree's crown
-    assert_eq!(views.len(), 5);
+    // Milestone 15 keeps the five world views and adds a combat view with the HUD.
+    assert_eq!(views.len(), 6);
+    assert_eq!(views[5].name, "combat with HUD");
     let report = measure(&views, STRESS_WIDTH, STRESS_HEIGHT, 5, 10, "test")
         .expect("the acceptance tests need a GPU");
     let timestamps = crate::render::GpuContext::headless()
@@ -2594,13 +2716,23 @@ fn acceptance_stress_scene_reports_its_numbers() {
             "{name}: {:?}",
             numbers.cpu
         );
-        assert_eq!(numbers.gpu.is_some(), timestamps, "{name}: gpu time");
+        // An adapter may support timestamps and still return invalid pairs for a pass.
         assert_eq!(
             numbers.gpu_shadows.is_some(),
             timestamps,
             "{name}: shadow time"
         );
-        assert_eq!(numbers.gpu_without_shadows.is_some(), timestamps, "{name}");
+        for timing in [numbers.gpu, numbers.gpu_without_shadows]
+            .into_iter()
+            .flatten()
+        {
+            assert!(timestamps, "{name}: timestamps were unavailable");
+            assert!((1..=10).contains(&timing.samples), "{name}: {timing:?}");
+            assert!(
+                timing.median <= timing.p95 && timing.p95 <= timing.longest,
+                "{name}: {timing:?}"
+            );
+        }
         assert!(numbers.cpu_without_shadows.median > std::time::Duration::ZERO);
         assert!(
             numbers.counts.shadow_casters().triangles > 0
@@ -2637,6 +2769,7 @@ fn acceptance_stress_scene_reports_its_numbers() {
         "resolution: 1920 x 1080",
         "## Frame times (ms)",
         "## Draws / triangles",
+        "Valid GPU timestamp samples (of 10 frames per series)",
         "## Shadow casters",
         "Without shadows",
         "## GPU memory (MiB)",
@@ -2645,7 +2778,7 @@ fn acceptance_stress_scene_reports_its_numbers() {
         assert!(text.contains(heading), "missing {heading:?} in\n{text}");
     }
     for numbers in &report.views {
-        assert_eq!(text.matches(numbers.view.name).count(), 6, "{text}");
+        assert_eq!(text.matches(numbers.view.name).count(), 7, "{text}");
     }
 }
 

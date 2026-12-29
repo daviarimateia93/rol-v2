@@ -4,9 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(test)]
-use super::ServerMessage;
-use super::{ClientMessage, Link, NetEvent, Traffic};
+use super::{ClientMessage, Link, NetEvent, ServerMessage, Traffic};
 
 #[derive(Debug, Default)]
 struct Shared {
@@ -20,10 +18,8 @@ pub struct ScriptedLink {
     shared: Arc<Mutex<Shared>>,
 }
 
-/// The script's side: what "the server" says, and what the client sent. The captures need none
-/// of it since milestone 14 (their welcome tells the walks); the tests push and read.
+/// The script's side: what "the server" says, and what the client sent.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Script {
     shared: Arc<Mutex<Shared>>,
 }
@@ -47,7 +43,6 @@ impl ScriptedLink {
 
 impl Script {
     /// The server says `message`; the client reads it at its next frame.
-    #[cfg(test)]
     pub fn push(&self, message: ServerMessage) {
         lock(&self.shared)
             .arriving

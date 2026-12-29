@@ -1,0 +1,11 @@
+(
+    version: 1,
+    data: (combat: (
+        health: 100,
+        damage_min: 8,
+        damage_max: 12,
+        attack_interval_ms: 1000,
+        attack_range: 2.0,
+        radius: 0.35,
+    )),
+)

@@ -55,6 +55,11 @@ world and art are our own.
 ## 5. Combat
 
 - **Decided:** click on the target, auto-attack, skills with casting and cooldown, authoritative server.
+- **Decided for now (milestone 15):** one click selects, a second click attacks a selected monster, and a
+  second click picks up a selected drop. Players can be inspected. PvP is still open. The server uses a
+  2 m melee reach between the actors' horizontal edges. Players have 100 health, strike every second and
+  roll 8 to 12 damage. Both test monster kinds have 60 health, strike every 1.5 s and roll 3 to 6 damage.
+  Every in-range strike hits. The timer is preserved across movement and target changes.
 - **ROSE reference:** hit, attack, range and attack speed formulas in the reference's
   `docs/reference/combat-units.md`; a 250 ms global cooldown; elements on weapons, armor and monsters.
 - **Open:** damage and hit formulas; critical hits; dodge; status effects (poison, slow, stun); area combat; PvP
@@ -69,6 +74,10 @@ world and art are our own.
 
 - **Decided:** items as data; equipment as unique instances (refining, gems, durability); every transaction is
   atomic and audited.
+- **Decided for the milestone 15 test encounter (D5, 2026-12-29):** both provisional monster kinds drop
+  1 to 5 coins. The highest damage contributor can pick them up before the drop expires.
+- **Decided for now (milestone 15):** both test monster kinds roll 1 to 5 coins per kill from their drop table.
+  The drop is reserved for the highest damage contributor for 60 seconds and can be picked up within 2 m.
 - **ROSE reference:** equipment refining, gems in sockets, durability, ammunition for ranged weapons, NPC shops,
   player trading, personal shops.
 - **Open:** rarities; equipment slots; can refining fail or break the item?; **money sources and sinks** (where
@@ -78,7 +87,11 @@ world and art are our own.
 
 - **ROSE reference:** temperaments (passive, aggressive, pack, fearful, aggressive only while at high health),
   monster skills with cooldowns, ranged attacks, a drop table per monster.
-- **Open:** monster families per biome; bosses; respawn; how drops are shared in a party.
+- **Decided for now (milestone 15):** regular monsters respawn in 15 seconds with full health. Retaliating
+  monsters first fight after a hit. Aggressive monsters also notice players within 8 m. Both keep their first
+  valid target and fall back to the highest eligible damage contributor. Beyond their 30 m leash they return
+  home immune to damage and heal on arrival.
+- **Open:** monster families per biome; bosses; how drops are shared in a party.
 
 ## 9. NPCs and quests
 
@@ -92,6 +105,9 @@ world and art are our own.
   messages.
 
 ## 11. Death and penalty
+
+- **Decided for now (milestone 15):** the player returns to the spawn point after 5 seconds with full
+  health and no penalty. Dead players cannot act.
 
 - **ROSE reference:** the reference's roadmap still had this decision pending (return point and penalty).
 - **Open:** is experience lost? durability? items? where does the player respawn?

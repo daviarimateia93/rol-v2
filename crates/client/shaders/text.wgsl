@@ -23,7 +23,7 @@ struct Character {
     // width and height on screen, in pixels: the 8 x 8 font pixels stretched over it
     @location(1) size: vec2<f32>,
     @location(2) glyph: u32,
-    @location(3) color: vec3<f32>,
+    @location(3) color: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -32,7 +32,7 @@ struct VertexOutput {
     @location(0) cell: vec2<f32>,
     // integers cannot be interpolated between vertices: `flat` passes the value as is
     @location(1) @interpolate(flat) glyph: u32,
-    @location(2) @interpolate(flat) color: vec3<f32>,
+    @location(2) @interpolate(flat) color: vec4<f32>,
 };
 
 @vertex
@@ -71,5 +71,5 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         // not part of the letter: leave the pixel as it is
         discard;
     }
-    return vec4<f32>(input.color, 1.0);
+    return input.color;
 }

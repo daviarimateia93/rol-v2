@@ -4,7 +4,7 @@
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
-use rol_protocol::{PlayerPresent, Position, Preamble, RejectReason, WalkState, encode};
+use rol_protocol::{ActorPresent, Position, Preamble, RejectReason, WalkState, encode};
 
 use super::*;
 
@@ -19,9 +19,10 @@ fn welcome() -> ServerMessage {
         player: 3,
         tick: 40,
         area_of_interest: 150.0,
-        players: vec![PlayerPresent {
+        actors: vec![ActorPresent {
             id: 3,
-            name: "me".into(),
+            what: rol_protocol::ActorKind::Player { name: "me".into() },
+            health: 100,
             walk: WalkState {
                 tick: 41,
                 from: at(9.0),
@@ -98,7 +99,7 @@ fn the_client_joins_and_reads_what_the_server_sends() {
         into_tick: 1_000,
     };
     let (addr, server) = fake_server(Preamble::ours(), vec![welcome(), state.clone()], |_| {});
-    let (mut link, welcomed) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
+    let (mut link, welcomed) = TcpLink::connect(addr, "me", 7, 11, DEADLINE).expect("joins");
     assert_eq!((welcomed.player, welcomed.tick), (3, 40));
     let events = wait_for(&mut link, |events| !events.is_empty());
     assert_eq!(events[0], NetEvent::Message(state));
@@ -110,6 +111,7 @@ fn the_client_joins_and_reads_what_the_server_sends() {
         reader.read_message::<ClientMessage>(),
         Ok(Some(ClientMessage::Hello {
             data_hash: 7,
+            tables_hash: 11,
             rules_version: rol_sim::RULES_VERSION,
             name: "me".into()
         }))
@@ -127,13 +129,13 @@ fn a_refusal_or_another_version_fails_the_join_naming_it() {
         |_| {},
     );
     assert_eq!(
-        TcpLink::connect(addr, "me", 7, DEADLINE).err(),
+        TcpLink::connect(addr, "me", 7, 11, DEADLINE).err(),
         Some(ConnectError::Handshake(HandshakeError::Rejected(
             RejectReason::NameTaken
         )))
     );
     let (addr, _server) = fake_server(Preamble { version: 9 }, Vec::new(), |_| {});
-    let refused = TcpLink::connect(addr, "me", 7, DEADLINE).err();
+    let refused = TcpLink::connect(addr, "me", 7, 11, DEADLINE).err();
     assert_eq!(
         refused,
         Some(ConnectError::Handshake(HandshakeError::OtherVersion(9)))
@@ -147,7 +149,7 @@ fn a_silent_server_fails_the_join_in_time() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let addr = listener.local_addr().expect("an address");
     let started = Instant::now();
-    let refused = TcpLink::connect(addr, "me", 7, Duration::from_millis(200)).err();
+    let refused = TcpLink::connect(addr, "me", 7, 11, Duration::from_millis(200)).err();
     assert_eq!(refused, Some(ConnectError::TimedOut));
     assert!(started.elapsed() < DEADLINE);
     drop(listener);
@@ -171,7 +173,7 @@ fn frames_never_wait(conditioned: bool) {
         let _ = held.recv();
         drop(stream);
     });
-    let (tcp, _) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
+    let (tcp, _) = TcpLink::connect(addr, "me", 7, 11, DEADLINE).expect("joins");
     let mut link: Box<dyn Link + Send> = if conditioned {
         let start = Instant::now();
         let conditions = rol_protocol::Conditions::new(
@@ -215,7 +217,7 @@ fn frames_never_wait(conditioned: bool) {
 #[test]
 fn a_lost_connection_is_an_event() {
     let (addr, _server) = fake_server(Preamble::ours(), vec![welcome()], drop);
-    let (mut link, _) = TcpLink::connect(addr, "me", 7, DEADLINE).expect("joins");
+    let (mut link, _) = TcpLink::connect(addr, "me", 7, 11, DEADLINE).expect("joins");
     let events = wait_for(&mut link, |events| {
         events
             .iter()

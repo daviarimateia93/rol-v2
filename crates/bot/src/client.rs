@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use glam::{Vec2, Vec3};
 use rol_protocol::{ClientMessage, CommandOutcome, ServerMessage};
-use rol_sim::{Prediction, ServerClock, Tick, check_goal};
+use rol_sim::{Prediction, ServerClock, TICK, Tick, check_goal};
 use rol_world::Ground;
 
 use crate::{Observed, Wanderer, walk_of};
@@ -30,6 +30,7 @@ pub const STILL_TICKS: u32 = 3;
 
 /// The bot's own clock and prediction.
 pub(crate) struct Client {
+    fighter: Option<crate::fighter::Fighter>,
     own: u64,
     clock: ServerClock,
     ground: SharedGround,
@@ -44,6 +45,7 @@ pub(crate) struct Client {
     since_goal: u32,
     wait: Option<u32>,
     /// The server's word changed since the last reconciliation.
+    following: bool,
     heard: bool,
 }
 
@@ -67,6 +69,7 @@ impl Client {
             .unwrap_or_else(|| rol_sim::Walk::standing(Tick::new(tick + 1), Vec3::ZERO, 5.0));
         Self {
             own,
+            fighter: None,
             clock: ServerClock::new(now, tick),
             ground,
             prediction: Prediction::new(walk),
@@ -77,6 +80,7 @@ impl Client {
             still: 0,
             since_goal: 0,
             wait: None,
+            following: false,
             heard: false,
         }
     }
@@ -89,6 +93,11 @@ impl Client {
         &self.clock
     }
 
+    pub fn fight(&mut self) {
+        self.fighter = Some(crate::fighter::Fighter::default());
+        self.wanderer = None;
+    }
+
     pub fn set_wanderer(&mut self, mut wanderer: Option<Wanderer>) {
         self.wait = wanderer.as_mut().and_then(Wanderer::next_wait);
         self.since_goal = 0;
@@ -97,12 +106,42 @@ impl Client {
 
     /// A message of the server, arrived at `now`, after `observed` recorded it.
     pub fn hear(&mut self, message: &ServerMessage, now: Duration, observed: &mut Observed) {
+        if self.clock.round_trip().is_some() {
+            let own = self.own;
+            let subject = match message {
+                ServerMessage::Strike { defender, tick, .. } => Some((*tick, *defender == own)),
+                ServerMessage::Death { actor, tick, .. }
+                | ServerMessage::HealthRestored { actor, tick, .. } => Some((*tick, *actor == own)),
+                ServerMessage::ApproachChanged { tick, .. }
+                | ServerMessage::DropAppeared { tick, .. }
+                | ServerMessage::DropDisappeared { tick, .. }
+                | ServerMessage::MoneyChanged { tick, .. }
+                | ServerMessage::PlayerRespawned { tick, .. } => Some((*tick, false)),
+                _ => None,
+            };
+            if let Some((tick, own_vitality)) = subject {
+                let drawn = self.clock.now(now)
+                    + if own_vitality && !self.following {
+                        self.clock.lead() - 1.0
+                    } else {
+                        -self.clock.mirror_delay()
+                    };
+                let late = drawn - tick as f64;
+                observed.fight_lateness.push(late);
+                if matches!(message, ServerMessage::ApproachChanged { active: true, .. }) {
+                    observed
+                        .visible_approaches
+                        .push(now + TICK.mul_f64((-late).max(0.0)));
+                }
+            }
+        }
         match message {
-            ServerMessage::PlayerWalked { id, walk } if *id == self.own => {
+            ServerMessage::ApproachChanged { active, .. } => self.following = *active,
+            ServerMessage::ActorWalked { id, walk } if *id == self.own => {
                 self.prediction.server_walk(walk_of(*walk));
                 self.heard = true;
             }
-            ServerMessage::PlayerWalked { walk, .. } => {
+            ServerMessage::ActorWalked { walk, .. } => {
                 // how late the walk is for a mirror drawn the delay behind (D6's measure)
                 if self.clock.round_trip().is_some() {
                     let drawn = self.clock.now(now) - self.clock.mirror_delay();
@@ -122,6 +161,16 @@ impl Client {
             ServerMessage::PlayerTeleported { id, position, tick } if *id == self.own => {
                 let at = Vec3::new(position.x, position.y, position.z);
                 self.prediction.teleported(at, *tick);
+                self.heard = true;
+            }
+            ServerMessage::PlayerRespawned {
+                player,
+                position,
+                tick,
+                ..
+            } if *player == self.own => {
+                self.prediction
+                    .teleported(Vec3::new(position.x, position.y, position.z), *tick);
                 self.heard = true;
             }
             ServerMessage::Pong {
@@ -157,7 +206,17 @@ impl Client {
             Some(wait) => self.since_goal >= wait,
             None => self.still >= STILL_TICKS,
         };
-        if let Some(wanderer) = &mut self.wanderer
+        if let Some(fighter) = &mut self.fighter {
+            if target > self.prediction.tick() {
+                let at = self.prediction.movement().position();
+                out.extend(fighter.command(
+                    self.prediction.tick() + 1,
+                    Vec2::new(at.x, at.z),
+                    self.following,
+                    observed,
+                ));
+            }
+        } else if let Some(wanderer) = &mut self.wanderer
             && due
             && target > self.prediction.tick()
         {

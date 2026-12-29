@@ -6,14 +6,14 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use glam::Vec2;
 use rol_bot::{Bot, JoinError, Observed};
 use rol_infrastructure::console::parse;
 use rol_infrastructure::test_region::{TestRegion, ramp_ground};
-use rol_infrastructure::{Config, ManualClock, Server, load_region};
+use rol_infrastructure::{Config, ManualClock, Server, load_region, load_tables};
 use rol_protocol::{
     ClientMessage, CommandOutcome, DisconnectReason, GameMasterOrder, MessageReader,
     PROTOCOL_VERSION, Position, Preamble, RejectReason, ServerMessage, encode_to_vec,
@@ -28,31 +28,73 @@ const DEADLINE: Duration = Duration::from_secs(10);
 
 const SPAWN: Vec2 = Vec2::new(9.0, 13.0);
 
+static AUDIT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn test_logs() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        env_logger::builder()
+            .is_test(true)
+            .filter_level(log::LevelFilter::Info)
+            .format(|out, record| {
+                use std::io::Write as _;
+                let message = record.args().to_string();
+                if message.starts_with("simulation seed ")
+                    || message.starts_with("game master console:")
+                    || message.contains(" picked up ")
+                {
+                    let mut entry = message.clone();
+                    if let Some(source) = record.key_values().get(log::kv::Key::from_str("monster"))
+                    {
+                        entry.push_str(&format!(" (monster {source})"));
+                    }
+                    AUDIT.lock().unwrap().push(entry);
+                }
+                writeln!(out, "{} {}: {message}", record.level(), record.target())
+            })
+            .init();
+    });
+}
+
+#[test]
+fn the_seed_is_logged() {
+    let _test = TestServer::start("audit-seed", |config| config.seed = 150_039);
+    assert!(
+        AUDIT
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == "simulation seed 150039")
+    );
+}
+
 struct TestServer {
     server: Server,
     clock: ManualClock,
     data_hash: u64,
+    tables_hash: u64,
     root: PathBuf,
     runtime: Runtime,
 }
 
 impl TestServer {
     fn start(name: &str, configure: impl FnOnce(&mut Config)) -> Self {
-        Self::start_on(name, TestRegion::small(), ramp_ground, configure)
+        Self::start_on(name, TestRegion::small(), ramp_ground, false, configure)
     }
 
     /// On the wide region, flat (milestone 14: the area of interest's tests).
     fn start_wide(name: &str, configure: impl FnOnce(&mut Config)) -> Self {
-        Self::start_on(name, TestRegion::wide(), |_, _| 0.0, configure)
+        Self::start_on(name, TestRegion::wide(), |_, _| 0.0, false, configure)
     }
 
     fn start_on(
         name: &str,
         region: TestRegion,
         ground: impl Fn(f32, f32) -> f32,
+        with_monsters: bool,
         configure: impl FnOnce(&mut Config),
     ) -> Self {
-        let _ = env_logger::builder().is_test(true).try_init();
+        test_logs();
         let root = std::env::temp_dir()
             .join(format!("rol-end-to-end-{}", std::process::id()))
             .join(name);
@@ -64,7 +106,28 @@ impl TestServer {
         configure(&mut config);
         let clock = ManualClock::new();
         let loaded = load_region(&root).expect("the region loads");
-        let server = Server::start(&config, loaded, clock.clone()).expect("the server starts");
+        let tables = if with_monsters {
+            load_tables()
+        } else {
+            // The player-only network fixtures have no monster spawns. Keep their timing and
+            // traffic assertions focused on movement and the player area of interest.
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .expect("two levels below the workspace")
+                .join("assets")
+                .join("tables");
+            rol_data::Tables::read_with(TICK, |file| {
+                if file == "spawns.ron" {
+                    Ok(b"(version: 1, data: [])".to_vec())
+                } else {
+                    std::fs::read(root.join(file))
+                }
+            })
+        }
+        .expect("the tables load");
+        let server =
+            Server::start(&config, loaded, &tables, clock.clone()).expect("the server starts");
         // the first tick runs at once, at time zero
         assert!(server.wait_for_tick(1, DEADLINE), "the first tick runs");
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -77,6 +140,7 @@ impl TestServer {
             server,
             clock,
             data_hash: region.source,
+            tables_hash: tables.hash(),
             root,
             runtime,
         }
@@ -110,11 +174,11 @@ impl TestServer {
         panic!("{what} did not happen in time");
     }
 
-    fn join_as(&self, name: &str, data_hash: u64) -> Result<Bot, JoinError> {
+    fn join_as(&self, name: &str, data_hash: u64, tables_hash: u64) -> Result<Bot, JoinError> {
         let (addr, owned) = (self.addr(), name.to_owned());
         let joining = self
             .runtime
-            .spawn(async move { Bot::join(addr, &owned, data_hash).await });
+            .spawn(async move { Bot::join(addr, &owned, data_hash, tables_hash).await });
         self.step_until(&format!("{name} joining"), || joining.is_finished());
         self.runtime
             .block_on(joining)
@@ -122,7 +186,7 @@ impl TestServer {
     }
 
     fn join(&self, name: &str) -> Bot {
-        self.join_as(name, self.data_hash)
+        self.join_as(name, self.data_hash, self.tables_hash)
             .unwrap_or_else(|error| panic!("{name} joins: {error}"))
     }
 
@@ -321,7 +385,7 @@ fn server_messages(bytes: &[u8]) -> Vec<ServerMessage> {
 #[test]
 fn a_client_of_another_data_hash_is_refused() {
     let test = TestServer::start("other-data", |_| {});
-    let refused = test.join_as("alice", test.data_hash + 1);
+    let refused = test.join_as("alice", test.data_hash + 1, test.tables_hash);
     assert_eq!(
         refused.err().and_then(|error| error.rejected()),
         Some(RejectReason::DataMismatch {
@@ -330,14 +394,153 @@ fn a_client_of_another_data_hash_is_refused() {
     );
 }
 
+#[test]
+fn a_client_with_other_tables_is_refused() {
+    let test = TestServer::start("other-tables", |_| {});
+    let refused = test.join_as("alice", test.data_hash, test.tables_hash ^ 1);
+    assert_eq!(
+        refused.err().and_then(|error| error.rejected()),
+        Some(RejectReason::TablesMismatch {
+            server_tables_hash: test.tables_hash,
+        })
+    );
+    assert_eq!(test.join("alice").name(), "alice");
+}
+
+#[test]
+fn monsters_enter_and_leave_the_area_of_interest() {
+    let test = TestServer::start_on(
+        "monsters",
+        TestRegion::wide(),
+        |_, _| 0.0,
+        true,
+        |config| {
+            config.game_masters.push("observer".to_owned());
+        },
+    );
+    let player = test.join("observer");
+    let monsters = player.observed().monsters.clone();
+    assert_eq!(monsters.len(), 5);
+    assert!(monsters.keys().all(|id| *id != player.id()));
+    test.step_until_seen(&player, "a monster's new walk", |seen| {
+        monsters
+            .keys()
+            .any(|id| seen.walks.get(id).is_some_and(|walks| walks.len() > 1))
+    });
+    teleport(&test, &player, &[&player], 205.0, 205.0);
+    test.step_until_seen(&player, "the monsters leave view", |seen| {
+        seen.monsters.is_empty()
+    });
+    teleport(&test, &player, &[&player], SPAWN.x, SPAWN.y);
+    test.step_until_seen(&player, "the monsters enter view", |seen| {
+        seen.monsters == monsters
+    });
+}
+
+#[test]
+fn a_bot_kills_a_monster_and_picks_up_its_drop() {
+    let test = TestServer::start_on("bot-attack", TestRegion::wide(), |_, _| 0.0, true, |_| {});
+    let player = test.join("looter");
+    let observer = test.join("observer");
+    let target = player.observed().monsters.keys().next().copied().unwrap();
+    let tagged = test.server.tick() + 3;
+    test.send(
+        &player,
+        ClientMessage::Attack {
+            tick: tagged,
+            target,
+        },
+    );
+    let all = [&player, &observer];
+    test.settle(&all);
+    let player_id = player.id();
+    let is_player_strike = |hit: &rol_bot::Hit| hit.attacker == player_id && hit.defender == target;
+    test.step_until_seen(&player, "the player strikes the target", |seen| {
+        seen.strikes.iter().any(is_player_strike)
+    });
+    test.settle(&all);
+    let hit = player
+        .observed()
+        .strikes
+        .iter()
+        .find(|hit| is_player_strike(hit))
+        .copied()
+        .unwrap();
+    assert!(observer.observed().strikes.contains(&hit));
+    assert!(hit.tick > tagged);
+    assert!((8..=12).contains(&hit.damage));
+    test.step_until_seen(&player, "the monster dies and drops coins", |seen| {
+        seen.deaths.iter().any(|&(id, _)| id == target) && !seen.drops.is_empty()
+    });
+    test.settle(&all);
+    let (death, drop, position) = {
+        let seen = player.observed();
+        let death = seen
+            .deaths
+            .iter()
+            .find(|&&(id, _)| id == target)
+            .copied()
+            .unwrap();
+        let (&drop, &position) = seen.drops.iter().next().unwrap();
+        (death, drop, position)
+    };
+    test.wait(&observer, "the same death and drop", |seen| {
+        seen.deaths.contains(&death) && seen.drops.get(&drop) == Some(&position)
+    });
+    let fight = |bot: &Bot| {
+        bot.observed()
+            .strikes
+            .iter()
+            .copied()
+            .filter(|hit| hit.attacker == target || hit.defender == target)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fight(&player), fight(&observer));
+    let tagged = test.server.tick() + 2;
+    let answers = observer.observed().acknowledged.len();
+    test.send(&observer, ClientMessage::PickUp { tick: tagged, drop });
+    test.settle(&all);
+    assert_eq!(
+        answer_after(&test, &observer, tagged, answers),
+        CommandOutcome::Refused(rol_protocol::CommandRefusal::NotDropOwner)
+    );
+    test.send(
+        &player,
+        ClientMessage::PickUp {
+            tick: test.server.tick() + 2,
+            drop,
+        },
+    );
+    test.settle(&all);
+    test.step_until_seen(&player, "the pickup credits the fighter", |seen| {
+        !seen.drops.contains_key(&drop) && (1..=5).contains(&seen.money)
+    });
+    test.wait(&observer, "the drop vanishes", |seen| {
+        !seen.drops.contains_key(&drop)
+    });
+    assert_eq!(observer.observed().money, 0);
+    let credit = format!(
+        "looter picked up {} coins (monster {target})",
+        player.observed().money
+    );
+    assert!(AUDIT.lock().unwrap().contains(&credit));
+}
+
 /// A client of other rules is refused by name (milestone 14, D8 (b')): it would predict walks
 /// the server does not walk.
 #[test]
 fn a_client_of_other_rules_is_refused() {
     let test = TestServer::start("other-rules", |_| {});
-    let (addr, data_hash) = (test.addr(), test.data_hash);
+    let (addr, data_hash, tables_hash) = (test.addr(), test.data_hash, test.tables_hash);
     let joining = test.runtime.spawn(async move {
-        Bot::join_with_rules(addr, "alice", data_hash, rol_sim::RULES_VERSION ^ 1).await
+        Bot::join_with_rules(
+            addr,
+            "alice",
+            data_hash,
+            tables_hash,
+            rol_sim::RULES_VERSION ^ 1,
+        )
+        .await
     });
     test.step_until("the refusal", || joining.is_finished());
     let refused = test
@@ -358,20 +561,20 @@ fn a_full_space_a_taken_name_and_an_invalid_name_are_refused() {
     let test = TestServer::start("refusals", |config| config.limits.capacity = 2);
     let _alice = test.join("Alice");
     assert_eq!(
-        test.join_as("alice", test.data_hash)
+        test.join_as("alice", test.data_hash, test.tables_hash)
             .err()
             .and_then(|error| error.rejected()),
         Some(RejectReason::NameTaken)
     );
     assert_eq!(
-        test.join_as("two words", test.data_hash)
+        test.join_as("two words", test.data_hash, test.tables_hash)
             .err()
             .and_then(|error| error.rejected()),
         Some(RejectReason::InvalidName)
     );
     let _bob = test.join("bob");
     assert_eq!(
-        test.join_as("carol", test.data_hash)
+        test.join_as("carol", test.data_hash, test.tables_hash)
             .err()
             .and_then(|error| error.rejected()),
         Some(RejectReason::ServerFull)
@@ -496,7 +699,12 @@ fn a_client_that_does_not_read_is_disconnected() {
         let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
         socket.set_recv_buffer_size(1024).expect("a small buffer");
         let mut stream = socket.connect(test.addr()).await.expect("connects");
-        let bytes = rol_protocol::hello("stalled", test.data_hash, rol_sim::RULES_VERSION);
+        let bytes = rol_protocol::hello(
+            "stalled",
+            test.data_hash,
+            test.tables_hash,
+            rol_sim::RULES_VERSION,
+        );
         stream.write_all(&bytes).await.expect("sent");
         stream
     });
@@ -709,6 +917,7 @@ fn a_reset_connection_makes_its_player_leave() {
             .write_all(&rol_protocol::hello(
                 "carol",
                 test.data_hash,
+                test.tables_hash,
                 rol_sim::RULES_VERSION,
             ))
             .await
@@ -1003,12 +1212,18 @@ fn run_under_loss(
             ..rol_bot::Setup::direct()
         };
         let bot_name = format!("bot{index}");
-        let hello = rol_protocol::hello(&bot_name, test.data_hash, rol_sim::RULES_VERSION).len();
+        let hello = rol_protocol::hello(
+            &bot_name,
+            test.data_hash,
+            test.tables_hash,
+            rol_sim::RULES_VERSION,
+        )
+        .len();
         let (handled, _) = test.server.traffic_totals();
-        let (addr, hash) = (test.addr(), test.data_hash);
+        let (addr, hash, tables_hash) = (test.addr(), test.data_hash, test.tables_hash);
         let joining = test
             .runtime
-            .spawn(async move { Bot::join_with(addr, &bot_name, hash, setup).await });
+            .spawn(async move { Bot::join_with(addr, &bot_name, hash, tables_hash, setup).await });
         let deadline = std::time::Instant::now() + DEADLINE;
         while test.server.traffic_totals().0 < handled + hello as u64 {
             assert!(
@@ -1306,10 +1521,15 @@ fn crowd(test: &TestServer, count: u32, wanderer: impl Fn(u32) -> rol_bot::Wande
             clock: std::sync::Arc::clone(&clock),
             ..rol_bot::Setup::direct()
         };
-        let (addr, hash, name) = (test.addr(), test.data_hash, format!("bot{index}"));
+        let (addr, hash, tables_hash, name) = (
+            test.addr(),
+            test.data_hash,
+            test.tables_hash,
+            format!("bot{index}"),
+        );
         let joining = test
             .runtime
-            .spawn(async move { Bot::join_with(addr, &name, hash, setup).await });
+            .spawn(async move { Bot::join_with(addr, &name, hash, tables_hash, setup).await });
         test.step_until("a bot joining", || joining.is_finished());
         let bot = test
             .runtime
@@ -1483,4 +1703,431 @@ fn a_goal_the_domain_refuses_is_answered_with_its_reason() {
     }
     let walk = alice.observed().own_walk().expect("its walk");
     assert_eq!(walk.move_goal, None, "still standing");
+}
+
+fn console(test: &TestServer, command: &str) -> String {
+    let reply = test.server.console(parse(command).unwrap().unwrap());
+    test.step();
+    reply.recv_timeout(DEADLINE).unwrap()
+}
+
+#[test]
+fn the_console_spawns_and_heals() {
+    let test = TestServer::start("spawn-and-heal", |_| {});
+    let fighter = test.join("fighter");
+    assert!(console(&test, "spawn 1 45 13").contains("NoWalkablePoint"));
+    assert!(console(&test, "spawn 99 11 13").contains("no such monster kind"));
+    assert!(console(&test, "heal missing").contains("no such player"));
+    assert!(console(&test, "spawn 2 11 13").starts_with("spawned monster"));
+    let fighter_id = fighter.id();
+    test.step_until_seen(&fighter, "the spawned monster strikes", |seen| {
+        seen.health[&fighter_id] < 100
+    });
+    assert_eq!(
+        console(&test, "heal fighter"),
+        "healed fighter to 100 health"
+    );
+    assert!(
+        AUDIT
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line == "game master console: spawn 2 11 13")
+    );
+    assert!(
+        AUDIT
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line == "game master console: heal fighter")
+    );
+    test.wait(&fighter, "health restored", |seen| {
+        seen.health[&fighter_id] == 100
+    });
+}
+
+fn join_fighter(test: &TestServer, conditions: Option<rol_protocol::Conditions>) -> Bot {
+    let name = "fighter";
+    let hello = rol_protocol::hello(
+        name,
+        test.data_hash,
+        test.tables_hash,
+        rol_sim::RULES_VERSION,
+    )
+    .len();
+    let (handled, _) = test.server.traffic_totals();
+    let setup = rol_bot::Setup {
+        conditions,
+        ground: Some(std::sync::Arc::new(load_region(&test.root).unwrap().cells)),
+        clock: std::sync::Arc::new(TestClock(test.clock.clone())),
+        ..rol_bot::Setup::direct()
+    };
+    let (addr, hash, tables) = (test.addr(), test.data_hash, test.tables_hash);
+    let joining = test
+        .runtime
+        .spawn(async move { Bot::join_with(addr, name, hash, tables, setup).await });
+    let deadline = std::time::Instant::now() + DEADLINE;
+    while test.server.traffic_totals().0 < handled + hello as u64 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fighter never sent Hello"
+        );
+        std::thread::yield_now();
+    }
+    test.step();
+    test.runtime.block_on(joining).unwrap().unwrap()
+}
+
+fn pump_fighter(test: &TestServer, fighter: &Bot, steps: u32) {
+    use rol_infrastructure::Clock;
+    for _ in 0..steps {
+        test.settle(&[fighter]);
+        test.clock.advance(Duration::from_millis(10));
+        let due = (test.clock.now().as_nanos() / TICK.as_nanos()) as u64 + 1;
+        assert!(test.server.wait_for_tick(due, DEADLINE));
+        test.settle(&[fighter]);
+        test.runtime.block_on(fighter.pump()).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct FightResult {
+    strikes: Vec<rol_bot::Hit>,
+    deaths: Vec<(u64, u64)>,
+    money: u64,
+}
+
+fn clocked_fight(
+    name: &str,
+    conditions: Option<rol_protocol::Conditions>,
+    fixed_tag: bool,
+) -> (FightResult, String) {
+    use rol_infrastructure::Clock;
+    let test = TestServer::start(name, |_| {});
+    let fighter = join_fighter(&test, conditions);
+    assert!(console(&test, "spawn 1 16 13").starts_with("spawned monster"));
+    pump_fighter(&test, &fighter, 100);
+    let target = fighter.observed().monsters.keys().next().copied().unwrap();
+    let sent = test.clock.now();
+    let tagged = if fixed_tag {
+        test.server.tick() + 9
+    } else {
+        fighter.predicted().unwrap().0 + 1
+    };
+    test.send(
+        &fighter,
+        ClientMessage::Attack {
+            tick: tagged,
+            target,
+        },
+    );
+    pump_fighter(&test, &fighter, 750);
+    let drop = fighter
+        .observed()
+        .drops
+        .keys()
+        .next()
+        .copied()
+        .expect("the monster dropped coins");
+    let tick = console(&test, "metrics");
+    let pickup = test.server.tick() + 9;
+    test.send(&fighter, ClientMessage::PickUp { tick: pickup, drop });
+    pump_fighter(&test, &fighter, 105);
+    let seen = fighter.observed();
+    assert!(!seen.closed);
+    assert!(seen.acknowledged.iter().any(|&(tag, outcome)| tag == tagged
+        && matches!(outcome, CommandOutcome::Applied { tick } if !fixed_tag || tick == tag)));
+    assert!(
+        seen.acknowledged
+            .contains(&(pickup, CommandOutcome::Applied { tick: pickup }))
+    );
+    assert!((1..=5).contains(&seen.money));
+    assert!(seen.drops.is_empty());
+    assert!(!seen.fight_lateness.is_empty());
+    let late = seen
+        .fight_lateness
+        .iter()
+        .filter(|&&delay| delay > 0.0)
+        .count();
+    let count = seen.fight_lateness.len();
+    let click_delay = (seen.visible_approaches[0] - sent).as_secs_f64() * 1000.0;
+    let report = format!(
+        "{name}: {late}/{count} late fight events ({:.1}%), attack to drawn approach {click_delay:.1} ms\n{tick}\n",
+        100.0 * late as f64 / count as f64
+    );
+    (
+        FightResult {
+            strikes: seen.strikes.clone(),
+            deaths: seen.deaths.clone(),
+            money: seen.money,
+        },
+        report,
+    )
+}
+
+fn fight_conditions() -> rol_protocol::Conditions {
+    rol_protocol::Conditions::new(
+        Duration::from_millis(150),
+        Duration::from_millis(20),
+        0.02,
+        91,
+    )
+}
+
+#[test]
+fn a_fight_behind_the_conditioner_ends_the_same() {
+    let (direct, _) = clocked_fight("direct-fight", None, true);
+    let (conditioned, _) = clocked_fight("conditioned-fight", Some(fight_conditions()), true);
+    assert_eq!(conditioned, direct);
+}
+
+#[test]
+fn the_fight_under_loss_reports_late_events() {
+    let (_, report) = clocked_fight("fight-lateness", Some(fight_conditions()), false);
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fight-lateness.txt"), &report).unwrap();
+    log::info!("{report}");
+}
+
+#[test]
+fn a_crowd_fighting_stays_under_the_bandwidth_target() {
+    let test = TestServer::start_wide("crowd-fighting", |config| {
+        config.limits.messages_per_second = 100_000;
+        config.limits.message_burst = 100_000;
+        config.game_masters = (0..100).map(|index| format!("bot{index}")).collect();
+    });
+    let bots = crowd(&test, 100, |index| {
+        rol_bot::Wanderer::restless(index + 81, (60.0, 60.0), 8.0, (10, 20))
+    });
+    let all: Vec<_> = bots.iter().collect();
+    let places = |i: usize| (18.0 + (i % 10) as f32 * 9.0, 18.0 + (i / 10) as f32 * 9.0);
+    for (i, bot) in bots.iter().enumerate() {
+        bot.set_wanderer(None);
+        let (x, z) = places(i);
+        test.send(
+            bot,
+            ClientMessage::GameMaster(GameMasterOrder::TeleportSelf { x, z }),
+        );
+    }
+    test.settle(&all);
+    test.step();
+    test.settle(&all);
+
+    let mut replies = Vec::new();
+    for i in 0..100 {
+        let (x, z) = places(i);
+        let command = format!("spawn 1 {} {z}", x + 2.0);
+        replies.push(test.server.console(parse(&command).unwrap().unwrap()));
+    }
+    test.step();
+    test.settle(&all);
+    let monsters: Vec<u64> = replies
+        .into_iter()
+        .map(|reply| {
+            reply
+                .recv_timeout(DEADLINE)
+                .unwrap()
+                .split_whitespace()
+                .nth(2)
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    let before: Vec<_> = bots.iter().map(|bot| bot.traffic().1).collect();
+    let tagged = test.server.tick() + 2;
+    for (bot, &monster) in bots.iter().zip(&monsters) {
+        assert_eq!(bot.observed().monsters.len(), 100);
+        test.send(
+            bot,
+            ClientMessage::Attack {
+                tick: tagged,
+                target: monster,
+            },
+        );
+    }
+    const TICKS: u32 = 400;
+    let mut defeated = [false; 100];
+    for _ in 0..TICKS {
+        test.settle(&all);
+        test.step();
+        test.settle(&all);
+        for (index, bot) in bots.iter().enumerate() {
+            if !defeated[index]
+                && bot
+                    .observed()
+                    .deaths
+                    .iter()
+                    .any(|&(id, _)| id == monsters[index])
+            {
+                defeated[index] = true;
+                let (x, z) = places(index);
+                bot.set_wanderer(Some(rol_bot::Wanderer::restless(
+                    index as u32 + 1,
+                    (x, z),
+                    7.0,
+                    (10, 20),
+                )));
+            }
+            test.runtime.block_on(bot.pump()).unwrap();
+        }
+    }
+    assert!(defeated.into_iter().all(|died| died));
+    assert!(
+        bots.iter()
+            .all(|bot| bot.observed().acknowledged.len() > 10)
+    );
+    let seconds = f64::from(TICKS) * TICK.as_secs_f64();
+    let rates: Vec<_> = bots
+        .iter()
+        .zip(before)
+        .map(|(bot, start)| (bot.traffic().1 - start) as f64 / seconds)
+        .collect();
+    let average = rates.iter().sum::<f64>() / rates.len() as f64;
+    let most = rates.into_iter().fold(0.0, f64::max);
+    let report = format!(
+        "100 bots and 100 monsters in view, {seconds:.0} s: {average:.0} B/s average, {most:.0} B/s maximum payload per client\n"
+    );
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("combat-crowd.txt"), &report).unwrap();
+    assert!(most <= 10_000.0, "{report}");
+}
+
+#[test]
+fn every_command_is_acknowledged_unambiguously() {
+    let test = TestServer::start("mixed-actions", |_| {});
+    let player = test.join("player");
+    let tick = test.server.tick() + 3;
+    for message in [
+        ClientMessage::WalkTo {
+            tick,
+            x: 19.0,
+            z: 13.0,
+        },
+        ClientMessage::Attack { tick, target: 999 },
+        ClientMessage::PickUp { tick, drop: 999 },
+    ] {
+        test.send(&player, message);
+    }
+    test.settle(&[&player]);
+    assert_eq!(
+        answer(&test, &player, tick),
+        CommandOutcome::Refused(rol_protocol::CommandRefusal::UnknownDrop)
+    );
+    test.step();
+    test.settle(&[&player]);
+    assert_eq!(player.observed().acknowledged.len(), 1);
+    assert_eq!(player.observed().own_walk().unwrap().move_goal, None);
+}
+
+#[test]
+fn a_strike_reaches_whoever_sees_either_actor() {
+    let test = TestServer::start("fight-view", |config| {
+        config.area_of_interest.radius = 1.25;
+        config.area_of_interest.hysteresis = 0.0;
+    });
+    let fighter = test.join("fighter");
+    let attacker_view = test.join("near_fighter");
+    let defender_view = test.join("near_monster");
+    assert!(console(&test, "teleport near_fighter 8 13").starts_with("teleported"));
+    assert!(console(&test, "teleport near_monster 12.5 13").starts_with("teleported"));
+    assert!(console(&test, "spawn 1 11.5 13").starts_with("spawned monster"));
+    let all = [&fighter, &attacker_view, &defender_view];
+    test.settle(&all);
+    let attacker = fighter.id();
+    let defender = defender_view
+        .observed()
+        .monsters
+        .keys()
+        .next()
+        .copied()
+        .unwrap();
+    assert!(attacker_view.observed().names.contains_key(&attacker));
+    assert!(!attacker_view.observed().monsters.contains_key(&defender));
+    assert!(!defender_view.observed().names.contains_key(&attacker));
+    let tick = test.server.tick() + 2;
+    test.send(
+        &fighter,
+        ClientMessage::Attack {
+            tick,
+            target: defender,
+        },
+    );
+    test.settle(&all);
+    assert_eq!(
+        answer(&test, &fighter, tick),
+        CommandOutcome::Applied { tick }
+    );
+    for observer in [&attacker_view, &defender_view] {
+        test.wait(observer, "the same strike", |seen| {
+            seen.strikes
+                .iter()
+                .any(|hit| (hit.attacker, hit.defender, hit.tick) == (attacker, defender, tick))
+        });
+    }
+    assert_eq!(
+        attacker_view.observed().strikes,
+        defender_view.observed().strikes
+    );
+}
+
+#[test]
+fn drops_are_told_only_to_those_who_see_them() {
+    let test = TestServer::start_wide("drop-view", |config| {
+        config.game_masters.push("observer".into())
+    });
+    let player = test.join("fighter");
+    let observer = test.join("observer");
+    let all = [&player, &observer];
+    teleport(&test, &observer, &all, 300.0, 13.0);
+    assert!(console(&test, "spawn 1 11 13").starts_with("spawned monster"));
+    test.settle(&all);
+    let target = player.observed().monsters.keys().next().copied().unwrap();
+    let tick = test.server.tick() + 2;
+    test.send(&player, ClientMessage::Attack { tick, target });
+    test.settle(&all);
+    test.step_until_seen(&player, "the drop appears", |seen| !seen.drops.is_empty());
+    test.settle(&all);
+    assert!(observer.observed().drops.is_empty());
+    let (&drop, &at) = player.observed().drops.iter().next().unwrap();
+    for (distance, visible) in [(160.0, false), (140.0, true), (160.0, true), (171.0, false)] {
+        teleport(&test, &observer, &all, at.x + distance, at.z);
+        assert_eq!(
+            observer.observed().drops.get(&drop).copied(),
+            visible.then_some(at)
+        );
+    }
+}
+
+#[test]
+fn the_bot_pump_fights_the_closest_monster_and_picks_up_its_drop() {
+    let test = TestServer::start("bot-fighter", |_| {});
+    let fighter = join_fighter(&test, Some(fight_conditions()));
+    assert!(console(&test, "spawn 1 24 13").starts_with("spawned monster"));
+    assert!(console(&test, "spawn 1 14 13").starts_with("spawned monster"));
+    pump_fighter(&test, &fighter, 100);
+    let seen = fighter.observed();
+    let near = seen.monsters.keys().next_back().copied().unwrap();
+    let own = seen.player;
+    drop(seen);
+    fighter.fight();
+    for _ in 0..100 {
+        pump_fighter(&test, &fighter, 10);
+        if fighter.observed().money > 0 {
+            break;
+        }
+    }
+    let seen = fighter.observed();
+    assert_eq!(
+        seen.strikes
+            .iter()
+            .find(|hit| hit.attacker == own)
+            .unwrap()
+            .defender,
+        near
+    );
+    assert!(seen.deaths.iter().any(|&(id, _)| id == near));
+    assert!((1..=5).contains(&seen.money));
 }

@@ -30,6 +30,7 @@ pub struct PredictedCharacter {
     /// The time it was last drawn at, in ticks of the prediction.
     time: f64,
     drawn: Vec3,
+    following: bool,
 }
 
 fn horizontal(at: Vec3) -> Vec2 {
@@ -45,7 +46,13 @@ impl PredictedCharacter {
             drawn: walk.from,
             prediction,
             offset: Vec2::ZERO,
+            following: false,
         }
+    }
+
+    /// Discard pre-death commands and smoothing when the server starts a new life.
+    pub fn reset(&mut self, walk: Walk) {
+        *self = Self::new(walk);
     }
 
     pub fn prediction(&self) -> &Prediction {
@@ -115,15 +122,36 @@ impl PredictedCharacter {
     /// Places it for this frame at `time` (in ticks of the prediction, the client's clock plus its
     /// lead): between its last two predicted ticks, with what is left of its correction, on the
     /// client's ground; or at `held_at` (the own mirror) while the prediction is held.
-    pub fn place(&mut self, time: f64, ground: &(impl Ground + ?Sized), held_at: Option<Vec3>) {
+    pub fn place(
+        &mut self,
+        time: f64,
+        ground: &(impl Ground + ?Sized),
+        held_at: Option<Vec3>,
+        following: bool,
+    ) {
         let elapsed = TICK.mul_f64((time - self.time).max(0.0));
         self.time = time;
         self.offset = fade(self.offset, elapsed);
-        if let (true, Some(mirror)) = (self.prediction.held(), held_at) {
+        if !following && let (true, Some(mirror)) = (self.prediction.held(), held_at) {
+            self.following = false;
             self.drawn = mirror;
             return;
         }
-        let at = self.interpolated(time);
+        let predicted = self.interpolated(time);
+        let at = if following {
+            held_at.unwrap_or(predicted)
+        } else {
+            predicted
+        };
+        if self.following != following {
+            let offset = horizontal(self.drawn - at);
+            self.offset = if offset.length() <= SNAP_DISTANCE {
+                offset
+            } else {
+                Vec2::ZERO
+            };
+            self.following = following;
+        }
         let drawn = horizontal(at) + self.offset;
         let height = ground.height(drawn.x, drawn.y).unwrap_or(at.y);
         self.drawn = Vec3::new(drawn.x, height, drawn.y);
@@ -185,7 +213,7 @@ mod tests {
         let mut own = PredictedCharacter::new(walk);
         own.command(11, Vec2::new(30.0, 10.0));
         own.advance_to(20, &ground, &everywhere);
-        own.place(20.0, &ground, None);
+        own.place(20.0, &ground, None, false);
         // 10 strides by tick 20, drawn between ticks 19 and 20: at tick 20's start, 12.25
         assert_eq!(own.drawn(), Vec3::new(12.25, 0.0, 10.0));
         // the server applied it two ticks late: from 13 it walks, from where it stood
@@ -206,7 +234,7 @@ mod tests {
         for frame in 1..=9 {
             time += 1.0 / 3.0;
             own.advance_to(time.floor() as u64, &ground, &everywhere);
-            own.place(time, &ground, None);
+            own.place(time, &ground, None, false);
             let x = own.drawn().x;
             assert!(
                 x - previous < 0.25 / 3.0 + 1e-4,
@@ -224,7 +252,7 @@ mod tests {
         // a large correction snaps: the server says it never moved
         own.server_walk(walk);
         own.reconcile(&ground, &everywhere);
-        own.place(time + 1.0 / 3.0, &ground, None);
+        own.place(time + 1.0 / 3.0, &ground, None, false);
         assert_eq!(own.offset(), Vec2::ZERO);
         assert_eq!(own.drawn(), Vec3::new(10.0, 0.0, 10.0));
     }
@@ -241,7 +269,7 @@ mod tests {
         let mut own = PredictedCharacter::new(walk);
         own.advance_to(100, &ground, &|at: Vec2| at.x < 20.0);
         assert!(own.prediction().held());
-        own.place(100.0, &ground, Some(Vec3::new(31.0, 0.0, 10.0)));
+        own.place(100.0, &ground, Some(Vec3::new(31.0, 0.0, 10.0)), false);
         assert_eq!(own.drawn(), Vec3::new(31.0, 0.0, 10.0));
         assert!(own.position().x < 20.0, "the prediction itself waits");
     }

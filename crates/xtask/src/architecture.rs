@@ -104,6 +104,9 @@ pub const RULES: &[Rule] = &[
             "rol-protocol",
             "rol-infrastructure",
             // IO belongs to rol-infrastructure: the domain stays pure and deterministic
+            "rol-data",
+            "ron",
+            "serde",
             "tokio",
             "quinn",
             "rusqlite",
@@ -154,11 +157,18 @@ pub struct DirectRule {
     pub reason: &'static str,
 }
 
-pub const DIRECT_RULES: &[DirectRule] = &[DirectRule {
-    krate: "rol-protocol",
-    allowed: &["serde", "postcard"],
-    reason: "the protocol is plain data and its codec (milestone 13, D2): anything else is a decision recorded in docs/PLAN.md",
-}];
+pub const DIRECT_RULES: &[DirectRule] = &[
+    DirectRule {
+        krate: "rol-protocol",
+        allowed: &["serde", "postcard"],
+        reason: "the protocol is plain data and its codec (milestone 13, D2): anything else is a decision recorded in docs/PLAN.md",
+    },
+    DirectRule {
+        krate: "rol-data",
+        allowed: &["ron", "serde"],
+        reason: "combat tables parse bytes without depending on the game or its adapters (milestone 15, D8)",
+    },
+];
 
 /// Checks every rule against the real dependency graph. Returns one message per violation.
 pub fn check(root: &Path) -> Vec<String> {

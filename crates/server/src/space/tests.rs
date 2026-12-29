@@ -3,6 +3,137 @@ use rol_sim::{Movement, PLAYER_SPEED, Tick, Walk};
 use rol_world::Heightmap;
 
 use super::*;
+use crate::combat::CombatProfile;
+
+fn combat(health: u32) -> CombatProfile {
+    CombatProfile {
+        health,
+        damage: [8, 12],
+        interval_ticks: 20,
+        range: 2.0,
+        radius: 0.35,
+    }
+}
+
+fn test_monster() -> MonsterFactory {
+    MonsterFactory {
+        kind: 2,
+        combat: combat(60),
+        walking_speed: 2.0,
+        chasing_speed: 4.5,
+        notice_distance: None,
+        leash: 30.0,
+        respawn_ticks: Some(300),
+        coins: [1, 5],
+        center: Vec2::new(24.0, 20.0),
+        radius: 8.0,
+    }
+}
+
+#[test]
+fn monsters_spawn_in_their_area() {
+    let mut space = space(4);
+    let factory = test_monster();
+    space.populate_monsters([(factory, 2)], 11).unwrap();
+    for number in 1..=2 {
+        let id = MonsterId::new(number);
+        let monster = space.monster(id).unwrap();
+        let position = monster.position();
+        assert!(horizontal(position).distance(factory.center) <= factory.radius);
+        assert_eq!(monster.health(), 60);
+        assert_eq!(
+            space.monsters_within(horizontal(position), 0.0),
+            vec![(id, 0.0)]
+        );
+    }
+    assert_eq!(space.enter("player").unwrap().number(), 3);
+    let events = space.take_events();
+    let monster = space.monster(MonsterId::new(1)).unwrap();
+    assert_eq!(
+        events[0],
+        DomainEvent::MonsterSpawned {
+            monster: monster.id(),
+            kind: 2,
+            position: monster.position(),
+        }
+    );
+}
+
+#[test]
+fn monsters_wander_within_their_area() {
+    let mut space = space(4);
+    let factory = test_monster();
+    space.populate_monsters([(factory, 1)], 11).unwrap();
+    let id = MonsterId::new(1);
+    let mut moved = false;
+    for _ in 0..300 {
+        space.step();
+        let monster = space.monster(id).unwrap();
+        assert!(horizontal(monster.position()).distance(factory.center) <= factory.radius + 1e-4);
+        moved |= space.take_events().iter().any(|event| {
+            matches!(event, DomainEvent::MonsterWalkChanged { monster, .. } if *monster == id)
+        });
+    }
+    assert!(moved);
+}
+
+#[test]
+fn an_attacker_closes_to_range_then_strikes() {
+    let mut space = space(4);
+    let monster = MonsterFactory {
+        center: SPAWN + Vec2::X * 5.0,
+        radius: 0.1,
+        ..test_monster()
+    };
+    space.populate_monsters([(monster, 1)], 11).unwrap();
+    let attacker = space.enter("fighter").unwrap();
+    assert_eq!(
+        space.attack(attacker, ActorId::new(attacker.number())),
+        Err(AttackDenial::NotHostile)
+    );
+    assert_eq!(
+        space.attack(attacker, ActorId::new(999)),
+        Err(AttackDenial::UnknownTarget)
+    );
+    let target = ActorId::new(1);
+    space.attack(attacker, target).unwrap();
+    space.step();
+    let events = space.take_events();
+    assert!(events.iter().any(|event| matches!(event, DomainEvent::WalkChanged { player, walk } if *player == attacker && walk.move_goal.is_some())));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, DomainEvent::Strike { .. }))
+    );
+
+    let mut strikes = Vec::new();
+    for _ in 0..70 {
+        space.attack(attacker, target).unwrap();
+        space.step();
+        for event in space.take_events() {
+            if let DomainEvent::Strike {
+                attacker: id,
+                defender,
+                damage,
+                tick,
+                ..
+            } = event
+                && id.number() == attacker.number()
+            {
+                assert_eq!(defender, target);
+                assert!((8..=12).contains(&damage));
+                strikes.push(tick.number());
+            }
+        }
+    }
+    assert!(strikes.len() >= 2);
+    assert!(strikes.windows(2).all(|window| window[1] - window[0] >= 20));
+    space.walk_to(attacker, SPAWN).unwrap();
+    space.step();
+    assert_eq!(space.player(attacker).unwrap().melee_target(), None);
+}
+
+mod fight;
 
 /// `side` x `side` samples 1 m apart from the origin, heights `f(x, z)`.
 fn ground(side: u32, f: impl Fn(f32, f32) -> f32) -> Heightmap {
@@ -26,7 +157,13 @@ const REGION: Area = Area {
 const SPAWN: Vec2 = Vec2::new(9.0, 13.0);
 
 fn space(capacity: usize) -> Space<Heightmap> {
-    Space::new(test_ground(), REGION, capacity, PlayerFactory::new(SPAWN)).expect("a valid space")
+    Space::new(
+        test_ground(),
+        REGION,
+        capacity,
+        PlayerFactory::new(SPAWN, combat(100)),
+    )
+    .expect("a valid space")
 }
 
 fn entered(space: &mut Space<Heightmap>, name: &str) -> PlayerId {
@@ -37,14 +174,14 @@ fn entered(space: &mut Space<Heightmap>, name: &str) -> PlayerId {
 
 #[test]
 fn a_space_needs_ground_at_its_spawn_point_inside_its_region() {
-    let outside = PlayerFactory::new(Vec2::new(90.0, 1.0));
+    let outside = PlayerFactory::new(Vec2::new(90.0, 1.0), combat(100));
     assert_eq!(
         Space::new(test_ground(), REGION, 4, outside).err(),
         Some(SpaceError::SpawnOutsideRegion {
             spawn: Vec2::new(90.0, 1.0)
         })
     );
-    let no_ground = PlayerFactory::new(Vec2::new(70.0, 1.0));
+    let no_ground = PlayerFactory::new(Vec2::new(70.0, 1.0), combat(100));
     assert_eq!(
         Space::new(test_ground(), REGION, 4, no_ground).err(),
         Some(SpaceError::NoGroundAtSpawn {
@@ -219,8 +356,13 @@ fn walking_beyond_the_maximum_distance_is_denied() {
         min: Vec2::ZERO,
         max: Vec2::splat(4000.0),
     };
-    let mut space =
-        Space::new(test_ground(), wide, 4, PlayerFactory::new(SPAWN)).expect("a valid space");
+    let mut space = Space::new(
+        test_ground(),
+        wide,
+        4,
+        PlayerFactory::new(SPAWN, combat(100)),
+    )
+    .expect("a valid space");
     let id = entered(&mut space, "a");
     let beyond = SPAWN + Vec2::new(rol_sim::MAX_GOAL_DISTANCE + 1.0, 0.0);
     assert_eq!(space.walk_to(id, beyond), Err(WalkToDenial::GoalTooFar));
@@ -414,8 +556,13 @@ fn run_seeded(seed: u32) -> (Vec<PlayerBits>, Vec<DomainEvent>) {
         min: Vec2::ZERO,
         max: Vec2::splat(96.0),
     };
-    let mut space =
-        Space::new(ground, region, 8, PlayerFactory::new(Vec2::new(48.0, 48.0))).expect("valid");
+    let mut space = Space::new(
+        ground,
+        region,
+        8,
+        PlayerFactory::new(Vec2::new(48.0, 48.0), combat(100)),
+    )
+    .expect("valid");
     let mut script = Hash(seed ^ 0xA5A5);
     let mut events = Vec::new();
     for _ in 0..400 {
@@ -508,7 +655,7 @@ fn the_spatial_index_finds_what_a_full_scan_finds() {
         ground,
         region,
         40,
-        PlayerFactory::new(Vec2::new(150.0, 150.0)),
+        PlayerFactory::new(Vec2::new(150.0, 150.0), combat(100)),
     )
     .expect("valid");
     let mut script = Hash(77);

@@ -59,11 +59,12 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 | `rol-world` | map and cell format, `height(x, z)`, later navmesh and zones; interprets bytes, never opens files | data and queries | `glam` | renderer, protocol, rules, cooker, server, file decoders (`png`) |
 | `rol-sim` | deterministic rules shared by the client (prediction) and the server, and the predicting side's pure core (milestone 14: a client's estimate of the server's clock, `ServerClock`, and its prediction, `Prediction`, shared by the game client and the bots, never used by the server) | functional core | `rol-world`, `glam` | renderer, protocol, server, file decoders (`png`) |
 | `rol-cooked` | the cooked data's formats (meshes, materials, textures, the region's far props) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | nothing (at most `glam`, `bytemuck`) | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`), the texture encoder (`block_compression`) |
+| `rol-data` | versioned combat tables, their validation and their stable hash (milestone 15, D8) | pure readers over bytes; opens no file | `ron`, `serde` only | renderer, simulation, domain, protocol, infrastructure, cooker |
 | `rol-assets` | cooker: sources (glTF, the region's generator) in, the game format with LODs and HLOD out; a program, `cargo xtask cook` | pure offline functions | `rol-world`, `rol-cooked` | renderer, server |
-| `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world`, `glam` | renderer, protocol, infrastructure, network (`tokio`), database |
-| `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim`, `rol-cooked` (the cooked files' keys), `glam`, `tokio` (`rol-bot` only as a dev-dependency: its tests run bots) | renderer |
-| `rol-bot` | a client without a window driven by code, for the end-to-end tests and load: a library and a program | a client like any other | `rol-protocol`, `rol-sim` and `glam` (it follows walks and predicts with the client's rules, milestone 14), `rol-world` and `rol-cooked` (the manifest's data hash), `tokio` | `rol-server`, `rol-infrastructure`, renderer |
-| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets`, `png` (it reads cooked textures, milestone 10), `block_compression`, `tokio` (one connection on two plain threads, milestone 13) |
+| `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world`, `glam` | renderer, protocol, infrastructure, network (`tokio`), database, `rol-data`, `ron`, `serde` |
+| `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim`, `rol-cooked` (the cooked files' keys), `rol-data` (validates combat tables), `glam`, `tokio` (`rol-bot` only as a dev-dependency: its tests run bots) | renderer |
+| `rol-bot` | a client without a window driven by code, for the end-to-end tests and load: a library and a program | a client like any other | `rol-protocol`, `rol-sim` and `glam` (it follows walks and predicts with the client's rules, milestone 14), `rol-world` and `rol-cooked` (the manifest's data hash), `rol-data` (the tables hash), `tokio` | `rol-server`, `rol-infrastructure`, renderer |
+| `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked`, `rol-data` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets`, `png` (it reads cooked textures, milestone 10), `block_compression`, `tokio` (one connection on two plain threads, milestone 13) |
 | `xtask` | project automation | tool | only the standard library | — |
 
 The "never depends on" column is encoded in `crates/xtask/src/architecture.rs`; the rules for crates that do
@@ -80,12 +81,12 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
    (`crates/xtask/src/module_layers.rs`, the reference's `ServerArchitectureTest`): a module uses only modules of
    lower layers, and modules of one layer are independent. The layers by role, lowest first (milestone 13,
    D11 (c)):
-   1. **ids and value types** (`id`, `name`, `area`): what aggregates refer to each other by, and values with
-      rules of their own;
+   1. **ids and value types** (`id`, `name`, `area`, `random`): what aggregates refer to each other by,
+      values with rules of their own and the seeded arithmetic that produces rolls (milestone 15);
    2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
-      interest and later the rules; next, the damage calculation of milestone 15): rules over values, shared
+      interest and the rules; `combat`, strike timing for milestone 15): rules over values, shared
       by several aggregates, owning no entity;
-   3. **aggregates** (`player`; later monsters, items): each protects its own data and refers to others only
+   3. **aggregates** (`player`, `monster`; later items): each protects its own data and refers to others only
       by id;
    4. **the `Space`** (`space`), on top: it owns every aggregate of a map and orchestrates the operations
       between them, so there are no cycles (the reference's `map` orchestrator had seven).
@@ -166,7 +167,7 @@ refuses a top-level module that belongs to no layer.
 | Layer | Modules | Role | May not name |
 |---|---|---|---|
 | 4. application | `app` | the program: command line, modes (window, capture), the frame loop, input handling, wiring, profiler | — |
-| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, the visual mirrors (milestone 13) and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
+| 3. presentation | `scene`, `ui` | what the world looks like: scene objects, camera controllers, visual mirrors and terrain presentation; `ui` holds localized text, views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
 | 2. tools | `debug` | developer tools on top of the renderer: debug lines, debug text, frame statistics | `wgpu`, `winit` |
 | 1. platform | `render`, `net`; later `input`, `audio` | the GPU (contexts, pipelines, shaders, readback); the network adapter (milestone 13: the only module that knows sockets, behind the `Link` seam, on two plain threads, no `tokio`); later raw input to actions, sound | — |
 
@@ -387,7 +388,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | prop kind | `PropKind` | what a prop is an instance of: its cooked mesh and materials, named in the region's prop table (milestone 9) |
 | ring | `Ring` | the cells within a distance of a center, loaded and kept as a unit of streaming |
 | horizon map | `HorizonMap` | the whole region's heights and splat at a low resolution, always loaded, drawn where the full-resolution cells are not |
-| area of interest | `AreaOfInterest` (AoI) | the players a client is told about: those within a radius of its own (~150 m), kept until beyond the radius plus a hysteresis; found through the domain's spatial index, a finer grid than the cells (milestone 14, D2) |
+| area of interest | `AreaOfInterest` (AoI) | the actors and drops a client is told about: those within a radius of its own (~150 m), kept until beyond the radius plus a hysteresis; found through the domain's spatial index, a finer grid than the cells (milestone 14, D2) |
 | walk | `Walk` | what the server tells of a character's movement instead of its position every tick: from a tick, from where it stands to its move goal at its speed; every client follows it with `rol-sim`'s arithmetic (milestone 14) |
 | prediction | `Prediction` | the client's own character stepped by the walking rule at once on a click, ahead of the server by its lead, before the server's word arrives |
 | reconciliation | `reconcile` | taking the server's word about a past tick and replaying the commands not yet acknowledged from it; a difference beyond a tolerance is a correction |
@@ -396,7 +397,17 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | network conditioner | `Conditioner` | a model of a connection's latency, jitter and loss put around a link, for the tests and the owner's window |
 | player | `Player` | the aggregate of a player's character |
 | monster | `Monster` | the aggregate of an enemy controlled by the server |
-| actor | `Actor` | what players and monsters have in common (the reference's `Animate`) |
+| actor | `ActorId` | the shared identity space of players and monsters (the reference's `Animate`) |
+| health | `health` | how much damage an actor can take before dying |
+| target | `selected` | the actor or drop locally selected for inspection or an action |
+| auto-attack | `attack` | a server-managed melee action repeated at its strike interval |
+| chase | `Chase` | the approach towards melee range |
+| temperament | `Temperament` | what makes a monster notice a target |
+| leash | `leash` | the distance from home beyond which a monster gives up the chase |
+| evade | `returning` | the immune state while returning home |
+| respawn | `respawn_if_due` | returning to play after the death timer, at full health |
+| drop | `GroundDrop` | loot visible on the ground until collected or expired |
+| pathfinding grid | `Grid` | the local view of terrain squares that monster routes can cross |
 | denial | `Denial` | a named reason why the domain refused an operation |
 | domain event | `DomainEvent` | something that happened in the domain, later translated into a network message |
 | caster | `caster` | whoever performs a skill |
@@ -414,11 +425,12 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | space transfer | `SpaceTransfer` | moving a player from one space to another, with a single-use token |
 | game master | `GameMaster` | a game operator with audited administrative commands |
 | bot | `rol-bot` | a client without a window driven by code, for the end-to-end tests and load tests |
-| data hash | `data_hash` | what the handshake compares besides the protocol version: the cooked region's `source` stamp (later the data tables' hash too), so both sides walk on the same ground |
+| data hash | `data_hash` | what the handshake compares besides the protocol version: the cooked region's `source` stamp, so both sides walk on the same ground |
+| tables hash | `tables_hash` | a digest of the versioned shared combat tables, checked separately during the handshake |
 | preamble | `Preamble` | the fixed bytes each side sends before any message (magic bytes and the protocol version), readable by every version |
 | message | `ClientMessage`, `ServerMessage` | what travels on a connection, behind a length prefix; never called a "frame", which is the render frame |
 | connection | `Connection` | the server's link with one client (never a session: the client's `Session` is one run of its frame loop) |
-| text key | `TextKey` | the identifier of a visible text, translated per language |
+| text key | `TextKey` | the identifier of a visible text, written as a Fluent message id and translated per language |
 
 ## 15. Changing a rule
 

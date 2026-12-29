@@ -7,7 +7,7 @@
 
 use crate::codec::{MessageReader, ReadError, encode};
 use crate::messages::{
-    ClientMessage, DisconnectReason, PlayerId, PlayerPresent, RejectReason, ServerMessage,
+    ActorId, ActorPresent, ClientMessage, DisconnectReason, RejectReason, ServerMessage,
 };
 use crate::preamble::{Preamble, PreambleError};
 
@@ -15,13 +15,13 @@ use crate::preamble::{Preamble, PreambleError};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Welcome {
     /// The client's own player.
-    pub player: PlayerId,
+    pub player: ActorId,
     /// The server's tick.
     pub tick: u64,
     /// The radius of the area of interest, in meters (D2): for the debug drawing.
     pub area_of_interest: f32,
     /// Who is in view, the client's own player included.
-    pub players: Vec<PlayerPresent>,
+    pub actors: Vec<ActorPresent>,
 }
 
 /// Why the handshake failed.
@@ -57,6 +57,11 @@ impl std::fmt::Display for HandshakeError {
                 "the server has other data (data hash {server_data_hash:#x}): both sides must \
                  cook the same region (`cargo xtask cook`)"
             ),
+            Self::Rejected(RejectReason::TablesMismatch { server_tables_hash }) => write!(
+                f,
+                "the server has other combat tables (hash {server_tables_hash:#x}): both sides \
+                 must use the same files under assets/tables"
+            ),
             Self::RulesMismatch {
                 server_rules_version,
             } => write!(
@@ -75,13 +80,14 @@ impl std::fmt::Display for HandshakeError {
 impl std::error::Error for HandshakeError {}
 
 /// The bytes a client opens a connection with: its preamble, then `Hello` with its name, the
-/// data hash of its region and the version of its rules (`rol_sim::RULES_VERSION`, which this
+/// region and combat-table hashes and the version of its rules (`rol_sim::RULES_VERSION`, which this
 /// crate cannot name: it knows no rules).
-pub fn hello(name: &str, data_hash: u64, rules_version: u64) -> Vec<u8> {
+pub fn hello(name: &str, data_hash: u64, tables_hash: u64, rules_version: u64) -> Vec<u8> {
     let mut bytes = Preamble::ours().encode().to_vec();
     encode(
         &ClientMessage::Hello {
             data_hash,
+            tables_hash,
             rules_version,
             name: name.to_owned(),
         },
@@ -119,12 +125,12 @@ pub fn read_answer(
             player,
             tick,
             area_of_interest,
-            players,
+            actors,
         }) => Ok(Some(Welcome {
             player,
             tick,
             area_of_interest,
-            players,
+            actors,
         })),
         Some(ServerMessage::Rejected {
             reason:
@@ -151,9 +157,12 @@ mod tests {
             player: 4,
             tick: 114,
             area_of_interest: 150.0,
-            players: vec![PlayerPresent {
+            actors: vec![ActorPresent {
                 id: 4,
-                name: "Owner".into(),
+                what: crate::ActorKind::Player {
+                    name: "Owner".into(),
+                },
+                health: 100,
                 walk: WalkState {
                     tick: 114,
                     from: Position {
@@ -192,12 +201,13 @@ mod tests {
     #[test]
     fn the_client_opens_with_its_preamble_and_hello() {
         let mut reader = MessageReader::new(1024);
-        reader.push(&hello("Owner", 0xB16F, 0x5EED));
+        reader.push(&hello("Owner", 0xB16F, 0xC01A, 0x5EED));
         assert_eq!(reader.read_preamble(), Ok(Some(Preamble::ours())));
         assert_eq!(
             reader.read_message::<ClientMessage>(),
             Ok(Some(ClientMessage::Hello {
                 data_hash: 0xB16F,
+                tables_hash: 0xC01A,
                 rules_version: 0x5EED,
                 name: "Owner".into()
             }))
@@ -210,7 +220,7 @@ mod tests {
             panic!("welcomed");
         };
         assert_eq!((welcomed.player, welcomed.tick), (4, 114));
-        assert_eq!(welcomed.players.len(), 1);
+        assert_eq!(welcomed.actors.len(), 1);
     }
 
     /// The handshake's refusals, each named: another version (whatever follows the preamble),

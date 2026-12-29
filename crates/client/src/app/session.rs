@@ -44,6 +44,7 @@ use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
 use super::cli::WorldOptions;
+use super::click::{ClickTarget, pick_target};
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
 use super::online::Online;
@@ -55,6 +56,7 @@ use crate::debug::stats::{
     CellStats, FarOverlay, FrameReport, FrameTimes, PropOverlay, ShadowOverlay, write_overlay,
 };
 use crate::debug::{DebugLines, DebugText};
+use crate::render::GlyphInstance;
 use crate::render::MeshInstance;
 use crate::render::shadow::{
     Cascade, MAX_CASCADES, ShadowUniform, ShadowView, fit_cascades, sun_at_elevation,
@@ -77,6 +79,9 @@ use crate::scene::terrain::{
 };
 use crate::scene::{
     Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
+};
+use crate::ui::{
+    draw_damage, draw_player, draw_target, player_panel_contains, target_panel_contains,
 };
 
 /// Debug text color, linear RGB.
@@ -177,6 +182,7 @@ pub struct Session {
     image_size: Vec2,
     lines: DebugLines,
     text: DebugText,
+    frame_glyphs: Vec<GlyphInstance>,
     text_scale: u32,
     frame_times: FrameTimes,
     report: FrameReport,
@@ -373,6 +379,7 @@ impl Session {
             image_size: Vec2::new(width as f32, height as f32),
             lines: DebugLines::default(),
             text: DebugText::default(),
+            frame_glyphs: Vec::new(),
             text_scale,
             frame_times: FrameTimes::default(),
             report: FrameReport::default(),
@@ -550,9 +557,44 @@ impl Session {
         }
     }
 
-    /// The ground point under the cursor, found by the last update: what a click walks to.
-    pub fn pointed(&self) -> Option<Vec3> {
-        self.pointed
+    /// Resolve a press against the frame that the cursor is over.
+    pub fn click_target(&self, cursor: Vec2) -> Option<ClickTarget> {
+        let on_hud = self.online.as_ref().is_some_and(|online| {
+            player_panel_contains(cursor, self.image_size)
+                || (online.selected_target().is_some()
+                    && target_panel_contains(cursor, self.image_size))
+        });
+        pick_target(on_hud, || {
+            let view = self.cameras.active().viewpoint();
+            let ray = view.ray_through_pixel(cursor, self.image_size);
+            let ground = self
+                .scene
+                .ground
+                .raycast(view.eye, ray, 0.0, f32::INFINITY)
+                .map(|hit| hit.position);
+            let limit = ground.map_or(f32::INFINITY, |hit| view.eye.distance(hit));
+            let entity = self
+                .online
+                .as_ref()
+                .and_then(|online| online.pointed_entity(view.eye, ray, limit));
+            (ground, entity)
+        })
+    }
+
+    pub fn click(&mut self, target: ClickTarget) {
+        match target {
+            ClickTarget::Ground(goal) => {
+                if let Some(online) = &mut self.online {
+                    online.select(None);
+                }
+                self.walk_to(goal);
+            }
+            ClickTarget::Entity(id) => {
+                if let Some(online) = &mut self.online {
+                    online.click_entity(id);
+                }
+            }
+        }
     }
 
     /// Advances the world by `frame_time`, the time since the previous frame: the animated
@@ -689,7 +731,7 @@ impl Session {
         self.report.average = self.frame_times.average();
         self.report.worst = self.frame_times.worst();
         let gpu = self.renderer.gpu_time(device);
-        self.report.gpu = gpu.map(|times| times.frame);
+        self.report.gpu = gpu.and_then(|times| times.frame);
         self.report.gpu_shadows = gpu.and_then(|times| times.shadows);
         self.report.mipmaps = self.mipmaps;
         self.report.ground = self.pointed;
@@ -824,6 +866,26 @@ impl Session {
             (TEXT_BACKDROP_PADDING * self.text_scale) as f32,
             TEXT_BACKDROP_COLOR,
         );
+        let glyphs = if let Some(online) = &self.online {
+            self.frame_glyphs.clear();
+            self.frame_glyphs.extend_from_slice(self.text.instances());
+            if let Some(target) = online.selected_target() {
+                draw_target(target, self.image_size, &mut self.frame_glyphs);
+            }
+            draw_player(
+                online.player_status(),
+                self.image_size,
+                &mut self.frame_glyphs,
+            );
+            for (at, damage, age) in online.damage_numbers() {
+                if let Some(pixel) = viewpoint.project(at, self.image_size) {
+                    draw_damage(pixel, damage, age, &mut self.frame_glyphs);
+                }
+            }
+            self.frame_glyphs.as_slice()
+        } else {
+            self.text.instances()
+        };
 
         // extract: plain data only, the renderer sees nothing else of the game. The
         // character is not one of the scene's objects (cubes): it joins them here
@@ -960,12 +1022,13 @@ impl Session {
                     nodes: self.lod.nodes(),
                     lod_center: position,
                     tint_lod: self.show_lod,
+                    ring: self.online.as_ref().and_then(Online::selected_ring),
                 },
                 meshes: self.meshes.batch(),
                 far: self.props.far_frame(),
                 shadows,
                 lines: self.lines.vertices(),
-                glyphs: self.text.instances(),
+                glyphs,
                 mipmaps: self.mipmaps,
             },
         );

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use glam::Vec2;
 
 use crate::scene::ViewMode;
+use crate::ui::Language;
 
 pub const USAGE: &str = "\
 usage: rol-client [world options]                  open the window, offline
@@ -50,6 +51,7 @@ usage: rol-client [world options]                  open the window, offline
                       --simulate-latency <ms>      a round trip added, half each way
                       --simulate-jitter <ms>       at most this much more each way
                       --simulate-loss <percent>    segments lost and sent again (TCP)
+       window option: --language <en|pt-BR>         interface language (default en)
        rol-client --stress <report.md> [--commit <text>]
                                                    the world stress scene: renders its views
                                                    offscreen, measures each frame and writes
@@ -60,7 +62,7 @@ usage: rol-client [world options]                  open the window, offline
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     /// The window, online with the server's options (milestone 13), offline without.
-    Window(WorldOptions, Option<OnlineOptions>),
+    Window(WorldOptions, Option<OnlineOptions>, Language),
     Capture(CaptureOptions),
     /// The world stress scene (milestone 10, D11).
     Stress(StressOptions),
@@ -148,6 +150,8 @@ pub enum CliError {
     OutOfRange(&'static str, String),
     /// `--connect` needs an address and a port.
     BadAddress(String),
+    BadLanguage(String),
+    LanguageNeedsWindow,
     /// `--connect` and `--name` go together, and only with the window.
     Online,
 }
@@ -195,6 +199,8 @@ impl fmt::Display for CliError {
                 f,
                 "--connect needs the server's address and port, as 127.0.0.1:7777, got {value:?}"
             ),
+            Self::BadLanguage(value) => write!(f, "--language needs en or pt-BR, got {value:?}"),
+            Self::LanguageNeedsWindow => write!(f, "--language goes with the interactive window"),
             Self::Online => write!(
                 f,
                 "--connect and --name go together (each window needs a name of its own), and \
@@ -251,6 +257,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut connect = None;
     let mut simulate: Option<SimulatedNetwork> = None;
     let mut name = None;
+    let mut language = None;
     let mut commit = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -364,6 +371,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                     return Err(CliError::Repeated("--name"));
                 }
             }
+            "--language" => {
+                let value = args.next().ok_or(CliError::MissingValue("--language"))?;
+                let text = value.to_string_lossy();
+                let choice = Language::from_code(&text)
+                    .ok_or_else(|| CliError::BadLanguage(text.into_owned()))?;
+                if language.replace(choice).is_some() {
+                    return Err(CliError::Repeated("--language"));
+                }
+            }
             "--simulate-latency" => {
                 let ms = parse_number("--simulate-latency", args.next(), 0.0, 10_000.0)?;
                 simulate.get_or_insert_default().round_trip = milliseconds(ms);
@@ -403,6 +419,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
         || no_props
         || no_shadows
         || cascade_tint;
+    if language.is_some() && (capture_options || stress.is_some()) {
+        return Err(CliError::LanguageNeedsWindow);
+    }
     let world_options = world != WorldOptions::default();
     let online = match (connect, name) {
         (None, None) if simulate.is_none() => None,
@@ -429,7 +448,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     }
     let view = views.first().map_or(ViewMode::Main, |&(_, view)| view);
     match (frames, path) {
-        (None, None) if !capture_options => Ok(Mode::Window(world, online)),
+        (None, None) if !capture_options => {
+            Ok(Mode::Window(world, online, language.unwrap_or_default()))
+        }
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
             frames,
             path,
@@ -492,7 +513,27 @@ mod tests {
     fn no_options_open_the_window() {
         assert_eq!(
             parse_str(""),
-            Ok(Mode::Window(WorldOptions::default(), None))
+            Ok(Mode::Window(
+                WorldOptions::default(),
+                None,
+                Language::English
+            ))
+        );
+    }
+
+    #[test]
+    fn the_language_option_selects_the_windows_catalog() {
+        assert!(matches!(
+            parse_str("--language pt-BR"),
+            Ok(Mode::Window(_, None, Language::BrazilianPortuguese))
+        ));
+        assert_eq!(
+            parse_str("--language de"),
+            Err(CliError::BadLanguage("de".into()))
+        );
+        assert_eq!(
+            parse_str("--language en --language pt-BR"),
+            Err(CliError::Repeated("--language"))
         );
     }
 
@@ -500,7 +541,7 @@ mod tests {
     /// too; without it they are refused; their values are checked.
     #[test]
     fn the_simulated_network_options_condition_the_link() {
-        let Ok(Mode::Window(_, Some(online))) = parse_str(
+        let Ok(Mode::Window(_, Some(online), _)) = parse_str(
             "--connect 127.0.0.1:7777 --name Owner --simulate-latency 150 --simulate-jitter 20 \
              --simulate-loss 2",
         ) else {
@@ -514,7 +555,7 @@ mod tests {
                 loss: 0.02,
             })
         );
-        let Ok(Mode::Window(_, Some(online))) =
+        let Ok(Mode::Window(_, Some(online), _)) =
             parse_str("--connect 127.0.0.1:7777 --name Owner --simulate-loss 5")
         else {
             panic!("online");
@@ -542,7 +583,8 @@ mod tests {
                     server: "127.0.0.1:7777".parse().expect("an address"),
                     name: "Owner".into(),
                     simulate: None,
-                })
+                }),
+                Language::English,
             ))
         );
         for refused in [
@@ -574,7 +616,7 @@ mod tests {
         };
         assert_eq!(
             parse_str("--sun-elevation 35 --shadow-reach 150 --impostor-distance 170"),
-            Ok(Mode::Window(world, None))
+            Ok(Mode::Window(world, None, Language::English))
         );
         let Ok(Mode::Capture(options)) = parse_str(
             "--frames 1 --capture a.bmp --impostor-distance 170 --shadow-reach 150 \
@@ -614,6 +656,7 @@ mod tests {
                     ..WorldOptions::default()
                 },
                 None,
+                Language::English,
             ))
         });
         for option in ["--sun-elevation", "--shadow-reach", "--impostor-distance"] {

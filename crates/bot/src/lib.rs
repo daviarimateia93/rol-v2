@@ -10,6 +10,7 @@
 //! so it can only do what the protocol lets any client do.
 
 mod client;
+mod fighter;
 mod ground;
 mod wanderer;
 
@@ -20,8 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rol_protocol::{
-    ClientMessage, CommandOutcome, Conditioner, Conditions, DisconnectReason, HandshakeError,
-    MessageReader, Position, RejectReason, ServerMessage, WalkState, encode_to_vec,
+    ActorKind, ActorPresent, ClientMessage, CommandOutcome, Conditioner, Conditions,
+    DisconnectReason, HandshakeError, MessageReader, Position, RejectReason, ServerMessage,
+    WalkState, encode_to_vec,
 };
 use rol_sim::{Movement, RULES_VERSION, Tick, Walk};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -125,6 +127,15 @@ pub fn walk_of(walk: WalkState) -> Walk {
 }
 
 /// What a bot was told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
+    pub attacker: u64,
+    pub defender: u64,
+    pub damage: u32,
+    pub health: u32,
+    pub tick: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Observed {
     /// Its own player's id.
@@ -135,6 +146,18 @@ pub struct Observed {
     pub area_of_interest: f32,
     /// The players it knows, by id: their names.
     pub names: BTreeMap<u64, String>,
+    /// Monster kind ids and the health last received for the actors in view.
+    pub monsters: BTreeMap<u64, u16>,
+    pub health: BTreeMap<u64, u32>,
+    pub strikes: Vec<Hit>,
+    /// Arrival relative to each fight event's drawn time, in ticks (negative is early).
+    pub fight_lateness: Vec<f64>,
+    /// When each confirmed approach would first be drawn by the online client.
+    pub visible_approaches: Vec<Duration>,
+    pub deaths: Vec<(u64, u64)>,
+    pub drops: BTreeMap<u64, Position>,
+    pub money: u64,
+    pub respawned: Vec<(u64, u64)>,
     /// Every walk it was told of each player, oldest first (a teleport is a walk standing where
     /// it landed, from the tick after it): where the player is at any tick follows from them.
     pub walks: BTreeMap<u64, Vec<Walk>>,
@@ -196,23 +219,37 @@ impl Observed {
         self.walks.entry(id).or_default().push(walk);
     }
 
+    fn present(&mut self, present: ActorPresent) {
+        match present.what {
+            ActorKind::Player { name } => {
+                self.names.insert(present.id, name);
+            }
+            ActorKind::Monster { kind } => {
+                self.monsters.insert(present.id, kind);
+            }
+        }
+        self.health.insert(present.id, present.health);
+        self.walks.remove(&present.id);
+        self.walked(present.id, walk_of(present.walk));
+    }
+
     fn apply(&mut self, message: ServerMessage) {
         self.messages += 1;
         match message {
-            ServerMessage::PlayerAppeared(present) => {
+            ServerMessage::ActorAppeared(present) => {
                 self.entered.push(present.id);
-                self.names.insert(present.id, present.name);
-                self.walks.remove(&present.id);
-                self.walked(present.id, walk_of(present.walk));
+                self.present(present);
             }
-            ServerMessage::PlayerDisappeared { id } => {
+            ServerMessage::ActorDisappeared { id } => {
                 self.left.push(id);
                 self.names.remove(&id);
+                self.monsters.remove(&id);
+                self.health.remove(&id);
                 self.walks.remove(&id);
             }
-            ServerMessage::PlayerWalked { id, walk } => {
-                // a walk of a player never announced is ignored (milestone 13, D7)
-                if self.names.contains_key(&id) {
+            ServerMessage::ActorWalked { id, walk } => {
+                // A walk of an actor never announced is ignored (milestone 13, D7).
+                if self.walks.contains_key(&id) {
                     self.walked(id, walk_of(walk));
                 }
             }
@@ -231,6 +268,83 @@ impl Observed {
                     self.heard(tick.saturating_sub(1));
                 }
                 self.acknowledged.push((tagged, outcome));
+            }
+            ServerMessage::ApproachChanged { tick, .. } => self.heard(tick),
+            ServerMessage::Strike {
+                attacker,
+                defender,
+                damage,
+                health,
+                tick,
+            } => {
+                self.heard(tick);
+                if let Some(known) = self.health.get_mut(&defender) {
+                    *known = health;
+                }
+                self.strikes.push(Hit {
+                    attacker,
+                    defender,
+                    damage,
+                    health,
+                    tick,
+                });
+            }
+            ServerMessage::Death {
+                actor,
+                position,
+                tick,
+            } => {
+                self.heard(tick);
+                self.deaths.push((actor, tick));
+                if let Some(walk) = self.walk(actor) {
+                    self.walked(
+                        actor,
+                        Walk::standing(
+                            Tick::new(tick + 1),
+                            glam::Vec3::new(position.x, position.y, position.z),
+                            walk.speed,
+                        ),
+                    );
+                }
+            }
+            ServerMessage::HealthRestored {
+                actor,
+                health,
+                tick,
+            } => {
+                self.heard(tick);
+                if let Some(current) = self.health.get_mut(&actor) {
+                    *current = health;
+                }
+            }
+            ServerMessage::PlayerRespawned {
+                player,
+                position,
+                health,
+                tick,
+            } => {
+                self.heard(tick);
+                self.respawned.push((player, tick));
+                if let Some(current) = self.health.get_mut(&player) {
+                    *current = health;
+                }
+                let at = glam::Vec3::new(position.x, position.y, position.z);
+                self.walked(
+                    player,
+                    Walk::standing(Tick::new(tick + 1), at, rol_sim::PLAYER_SPEED),
+                );
+            }
+            ServerMessage::DropAppeared { id, position, tick } => {
+                self.heard(tick);
+                self.drops.insert(id, position);
+            }
+            ServerMessage::DropDisappeared { id, tick } => {
+                self.heard(tick);
+                self.drops.remove(&id);
+            }
+            ServerMessage::MoneyChanged { money, tick } => {
+                self.heard(tick);
+                self.money = money;
             }
             ServerMessage::Pong {
                 id,
@@ -353,8 +467,13 @@ impl Drop for Bot {
 impl Bot {
     /// Connects to `server` as `name` with this `data_hash`, directly (no conditions, no
     /// prediction), and waits for the welcome.
-    pub async fn join(server: SocketAddr, name: &str, data_hash: u64) -> Result<Self, JoinError> {
-        Self::join_with(server, name, data_hash, Setup::direct()).await
+    pub async fn join(
+        server: SocketAddr,
+        name: &str,
+        data_hash: u64,
+        tables_hash: u64,
+    ) -> Result<Self, JoinError> {
+        Self::join_with(server, name, data_hash, tables_hash, Setup::direct()).await
     }
 
     /// [`Self::join`] with another rules' version: for the test of a client of other rules.
@@ -362,13 +481,14 @@ impl Bot {
         server: SocketAddr,
         name: &str,
         data_hash: u64,
+        tables_hash: u64,
         rules_version: u64,
     ) -> Result<Self, JoinError> {
         let setup = Setup {
             rules_version,
             ..Setup::direct()
         };
-        Self::join_with(server, name, data_hash, setup).await
+        Self::join_with(server, name, data_hash, tables_hash, setup).await
     }
 
     /// Connects as `setup` says and waits for the welcome (the handshake is never conditioned).
@@ -377,13 +497,14 @@ impl Bot {
         server: SocketAddr,
         name: &str,
         data_hash: u64,
+        tables_hash: u64,
         setup: Setup,
     ) -> Result<Self, JoinError> {
         let io = |error: std::io::Error| JoinError::Io(error.to_string());
         let stream = TcpStream::connect(server).await.map_err(io)?;
         stream.set_nodelay(true).map_err(io)?;
         let (mut read, mut write) = stream.into_split();
-        let hello = rol_protocol::hello(name, data_hash, setup.rules_version);
+        let hello = rol_protocol::hello(name, data_hash, tables_hash, setup.rules_version);
         write.write_all(&hello).await.map_err(io)?;
 
         let mut reader = MessageReader::new(MAX_SERVER_MESSAGE);
@@ -404,9 +525,8 @@ impl Bot {
             last_tick: welcome.tick,
             ..Observed::default()
         };
-        for present in welcome.players {
-            observed.names.insert(present.id, present.name);
-            observed.walked(present.id, walk_of(present.walk));
+        for present in welcome.actors {
+            observed.present(present);
         }
         let now = setup.clock.now();
         let client = setup
@@ -480,6 +600,13 @@ impl Bot {
     pub fn set_wanderer(&self, wanderer: Option<Wanderer>) {
         if let Some(client) = &mut self.shared.link().client {
             client.set_wanderer(wanderer);
+        }
+    }
+
+    /// Fight the nearest visible monster and try to collect the drop from its death.
+    pub fn fight(&self) {
+        if let Some(client) = &mut self.shared.link().client {
+            client.fight();
         }
     }
 

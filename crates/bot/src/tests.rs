@@ -1,5 +1,5 @@
 use glam::{Vec2, Vec3};
-use rol_protocol::{CommandRefusal, PlayerPresent, Point, WalkState};
+use rol_protocol::{ActorPresent, CommandRefusal, Point, WalkState};
 
 use super::*;
 
@@ -26,13 +26,16 @@ fn a_bot_records_what_it_is_told() {
     };
     observed.names.insert(1, "me".into());
     observed.walked(1, walk_of(walk(1, 9.0, None)));
-    observed.apply(ServerMessage::PlayerAppeared(PlayerPresent {
+    observed.apply(ServerMessage::ActorAppeared(ActorPresent {
         id: 2,
-        name: "other".into(),
+        what: ActorKind::Player {
+            name: "other".into(),
+        },
         walk: walk(5, 9.0, None),
+        health: 100,
     }));
     // from tick 6, player 2 walks 2 m along x: 8 strides of 0.25 m, arriving at tick 13
-    observed.apply(ServerMessage::PlayerWalked {
+    observed.apply(ServerMessage::ActorWalked {
         id: 2,
         walk: walk(6, 9.0, Some(11.0)),
     });
@@ -44,7 +47,7 @@ fn a_bot_records_what_it_is_told() {
     assert_eq!(observed.horizontal_at(1, 99), Some(Vec2::new(9.0, 13.0)));
     assert_eq!(observed.last_tick, 5);
     // a walk of a player never announced is ignored (milestone 13, D7)
-    observed.apply(ServerMessage::PlayerWalked {
+    observed.apply(ServerMessage::ActorWalked {
         id: 7,
         walk: walk(6, 1.0, Some(3.0)),
     });
@@ -81,7 +84,7 @@ fn a_bot_records_what_it_is_told() {
     assert_eq!(observed.acknowledged.len(), 2);
     assert_eq!(observed.pongs, [(1, 30, 120)]);
     assert_eq!(observed.last_tick, 30);
-    observed.apply(ServerMessage::PlayerDisappeared { id: 2 });
+    observed.apply(ServerMessage::ActorDisappeared { id: 2 });
     assert_eq!(observed.teleported, [(2, at(30.0), 20)]);
     assert_eq!(observed.left, [2]);
     assert!(!observed.names.contains_key(&2));

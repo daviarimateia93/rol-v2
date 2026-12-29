@@ -111,6 +111,17 @@ impl Viewpoint {
         // camera-relative: the eye is at the origin, so the point is also the direction
         (on_near_plane.truncate() / on_near_plane.w).normalize()
     }
+
+    /// The screen position in pixels of a world point in front of the eye.
+    pub fn project(&self, world: Vec3, image_size: Vec2) -> Option<Vec2> {
+        let clip =
+            self.view_proj_relative(image_size.x / image_size.y) * (world - self.eye).extend(1.0);
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        Some(Vec2::new(ndc.x + 1.0, 1.0 - ndc.y) * image_size * 0.5)
+    }
 }
 
 /// Makes an object's model matrix relative to `origin` (the eye, or the render origin): the

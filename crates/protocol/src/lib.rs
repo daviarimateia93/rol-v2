@@ -32,12 +32,14 @@ pub use codec::{LENGTH_PREFIX_SIZE, MessageReader, ReadError, encode, encode_to_
 pub use conditioner::{Conditioner, Conditions};
 pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
-    ClientMessage, CommandOutcome, CommandRefusal, DisconnectReason, GameMasterOrder, PlayerId,
-    PlayerPresent, Point, Position, RejectReason, ServerMessage, WalkState,
+    ActorId, ActorKind, ActorPresent, ClientMessage, CommandOutcome, CommandRefusal,
+    DisconnectReason, DropId, GameMasterOrder, Point, Position, RejectReason, ServerMessage,
+    WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 
 /// The protocol's version, carried by the [`Preamble`]. Bumped on every incompatible change to
 /// the messages: 1 was the skeleton before a codec; 2 is milestone 13's; 3 is milestone 14's
-/// (walks instead of states, commands tagged with their tick, pings, the rules' version).
-pub const PROTOCOL_VERSION: u32 = 3;
+/// (walks instead of states, commands tagged with their tick, pings, the rules' version);
+/// 4 checks the combat tables during the handshake.
+pub const PROTOCOL_VERSION: u32 = 4;

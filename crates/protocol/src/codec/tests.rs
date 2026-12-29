@@ -41,16 +41,19 @@ fn client_messages() -> Vec<ClientMessage> {
     vec![
         ClientMessage::Hello {
             data_hash: 0,
+            tables_hash: 0,
             rules_version: 0,
             name: "a".into(),
         },
         ClientMessage::Hello {
             data_hash: u64::MAX,
+            tables_hash: u64::MAX,
             rules_version: u64::MAX,
             name: LONGEST_NAME.into(),
         },
         ClientMessage::Hello {
             data_hash: 0x1234_5678_9ABC_DEF0,
+            tables_hash: 0x8FE3,
             rules_version: 0x6448_6099_D0DB_5542,
             name: String::new(),
         },
@@ -76,6 +79,15 @@ fn client_messages() -> Vec<ClientMessage> {
         ClientMessage::KeepAlive,
         ClientMessage::Ping { id: 0 },
         ClientMessage::Ping { id: u32::MAX },
+        ClientMessage::Attack {
+            tick: u64::MAX,
+            target: u64::MAX,
+        },
+        ClientMessage::CancelApproach { tick: u64::MAX },
+        ClientMessage::PickUp {
+            tick: u64::MAX,
+            drop: u64::MAX,
+        },
     ]
 }
 
@@ -90,23 +102,24 @@ fn server_messages() -> Vec<ServerMessage> {
         }),
         f32::MAX,
     );
-    let present = |id, name: &str, walk| PlayerPresent {
+    let present = |id, name: &str, walk| ActorPresent {
         id,
-        name: name.into(),
+        what: crate::ActorKind::Player { name: name.into() },
         walk,
+        health: 100,
     };
     vec![
         ServerMessage::Welcome {
             player: 1,
             tick: 0,
             area_of_interest: 150.0,
-            players: vec![present(1, "a", standing)],
+            actors: vec![present(1, "a", standing)],
         },
         ServerMessage::Welcome {
             player: u64::MAX,
             tick: u64::MAX,
             area_of_interest: f32::MAX,
-            players: (0..500)
+            actors: (0..500)
                 .map(|id| present(id, LONGEST_NAME, walking))
                 .collect(),
         },
@@ -129,14 +142,25 @@ fn server_messages() -> Vec<ServerMessage> {
                 server_rules_version: u64::MAX,
             },
         },
-        ServerMessage::PlayerAppeared(present(7, LONGEST_NAME, walking)),
-        ServerMessage::PlayerDisappeared { id: 0 },
-        ServerMessage::PlayerDisappeared { id: u64::MAX },
-        ServerMessage::PlayerWalked {
+        ServerMessage::Rejected {
+            reason: RejectReason::TablesMismatch {
+                server_tables_hash: u64::MAX,
+            },
+        },
+        ServerMessage::ActorAppeared(present(7, LONGEST_NAME, walking)),
+        ServerMessage::ActorAppeared(ActorPresent {
+            id: 8,
+            what: crate::ActorKind::Monster { kind: u16::MAX },
+            walk: walking,
+            health: u32::MAX,
+        }),
+        ServerMessage::ActorDisappeared { id: 0 },
+        ServerMessage::ActorDisappeared { id: u64::MAX },
+        ServerMessage::ActorWalked {
             id: 3,
             walk: standing,
         },
-        ServerMessage::PlayerWalked {
+        ServerMessage::ActorWalked {
             id: u64::MAX,
             walk: walking,
         },
@@ -179,8 +203,48 @@ fn server_messages() -> Vec<ServerMessage> {
             tick: u64::MAX,
             into_tick: u32::MAX,
         },
+        ServerMessage::ApproachChanged {
+            active: true,
+            tick: u64::MAX,
+        },
+        ServerMessage::Strike {
+            attacker: u64::MAX,
+            defender: 1,
+            damage: u32::MAX,
+            health: 0,
+            tick: u64::MAX,
+        },
+        ServerMessage::HealthRestored {
+            actor: 7,
+            health: 60,
+            tick: 102,
+        },
+        ServerMessage::Death {
+            actor: u64::MAX,
+            position: position(9.0, 1.0, 13.0),
+            tick: u64::MAX,
+        },
         ServerMessage::Disconnected {
             reason: DisconnectReason::Kicked,
+        },
+        ServerMessage::PlayerRespawned {
+            player: u64::MAX,
+            position: position(9.0, 1.0, 13.0),
+            health: u32::MAX,
+            tick: u64::MAX,
+        },
+        ServerMessage::DropAppeared {
+            id: u64::MAX,
+            position: position(9.0, 1.0, 13.0),
+            tick: u64::MAX,
+        },
+        ServerMessage::DropDisappeared {
+            id: u64::MAX,
+            tick: u64::MAX,
+        },
+        ServerMessage::MoneyChanged {
+            money: u64::MAX,
+            tick: u64::MAX,
         },
         ServerMessage::Disconnected {
             reason: DisconnectReason::MalformedMessage,
@@ -231,16 +295,17 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 3, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 4, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
             encode_to_vec(&ClientMessage::Hello {
                 data_hash: 300,
+                tables_hash: 129,
                 rules_version: 1,
                 name: "Ab_1".into(),
             }),
-            &[9, 0, 0, 0, 0, 172, 2, 1, 4, b'A', b'b', b'_', b'1'],
+            &[11, 0, 0, 0, 0, 172, 2, 129, 1, 1, 4, b'A', b'b', b'_', b'1'],
         ),
         (
             encode_to_vec(&ClientMessage::WalkTo {
@@ -263,7 +328,7 @@ fn messages_encode_to_their_recorded_bytes() {
             &[3, 0, 0, 0, 4, 172, 2],
         ),
         (
-            encode_to_vec(&ServerMessage::PlayerWalked {
+            encode_to_vec(&ServerMessage::ActorWalked {
                 id: 5,
                 walk: walk(
                     129,
@@ -373,8 +438,9 @@ fn an_oversized_message_is_refused_unread() {
     let mut reader = MessageReader::new(1024);
     let hello = ClientMessage::Hello {
         data_hash: 1,
+        tables_hash: 1,
         rules_version: 1,
-        name: "x".repeat(1024 - 5),
+        name: "x".repeat(1024 - 6),
     };
     let encoded = encode_to_vec(&hello);
     assert_eq!(encoded.len(), LENGTH_PREFIX_SIZE + 1024);
@@ -410,7 +476,7 @@ fn a_declared_length_larger_than_the_bytes_left_is_refused() {
         reader.read_message::<ClientMessage>(),
         Err(ReadError::Malformed(_))
     ));
-    // Welcome: variant 0, player 0, tick 0, a radius, a list declaring 2^35 players, then
+    // Welcome: variant 0, player 0, tick 0, a radius, a list declaring 2^35 actors, then
     // nothing
     let body = [
         0, 0, 0, 0, 0, 0x16, 0x43, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01,

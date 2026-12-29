@@ -1,0 +1,11 @@
+(
+    version: 1,
+    data: [
+        (
+            id: 1,
+            center: (49.0, 13.0),
+            radius: 20.0,
+            groups: [(kind: 1, count: 3), (kind: 2, count: 2)],
+        ),
+    ],
+)

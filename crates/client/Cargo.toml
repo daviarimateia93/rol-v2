@@ -19,6 +19,7 @@ rol-protocol.workspace = true
 rol-world.workspace = true
 rol-sim.workspace = true
 rol-cooked.workspace = true
+rol-data.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 pollster.workspace = true

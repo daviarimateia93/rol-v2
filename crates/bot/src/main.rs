@@ -30,6 +30,7 @@ options:
   --spread <meters>        how far the groups are from the center (default 400: beyond the
                            area of interest, 150 m and 20 m of hysteresis)
   --center <x>,<z>         the first group's center (default the spawn, 9,13)
+  --fight                  pursue monsters and pick up their drops
   --restless               a new goal every 0.5 to 1 s instead of once arrived (a crowd
                            clicking at a player's pace)
   --simulate-latency <ms>  a simulated round trip, half each way (default 0: none)
@@ -50,6 +51,7 @@ struct Options {
     spread: f32,
     center: (f32, f32),
     restless: bool,
+    fight: bool,
 }
 
 impl Options {
@@ -69,6 +71,13 @@ impl Options {
     }
 }
 
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crates/bot is two levels below the workspace root")
+}
+
 fn parse(arguments: &[String]) -> Result<Options, String> {
     let mut options = Options {
         server: SocketAddr::from(([127, 0, 0, 1], 7777)),
@@ -76,12 +85,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         seed: 1,
         name: "bot".into(),
         radius: 30.0,
-        cooked: Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("crates/bot is two levels below the workspace root")
-            .join("target")
-            .join("cooked"),
+        cooked: workspace_root().join("target").join("cooked"),
         latency: 0,
         jitter: 0,
         loss: 0.0,
@@ -89,9 +93,14 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         spread: 400.0,
         center: (9.0, 13.0),
         restless: false,
+        fight: false,
     };
     let mut arguments = arguments.iter();
     while let Some(option) = arguments.next() {
+        if option == "--fight" {
+            options.fight = true;
+            continue;
+        }
         if option == "--restless" {
             options.restless = true;
             continue;
@@ -148,6 +157,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let tables_root = workspace_root().join("assets").join("tables");
+    let tables_hash = match rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(tables_root.join(file))
+    }) {
+        Ok(tables) => tables.hash(),
+        Err(reason) => {
+            error!("cannot read the combat tables: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_io()
         .enable_time()
@@ -193,27 +212,35 @@ fn main() -> ExitCode {
                 };
                 tokio::spawn(async move {
                     let name = format!("{}-{index}", options.name);
-                    let bot = match Bot::join_with(options.server, &name, data_hash, setup).await {
-                        Ok(bot) => bot,
-                        Err(reason) => {
-                            warn!("{name} could not join: {reason}");
-                            return;
-                        }
-                    };
-                    let center = options.group_center(index);
-                    info!(
-                        "{name} joined as player {}, wandering around ({:.0}, {:.0})",
-                        bot.id(),
-                        center.0,
-                        center.1
-                    );
-                    let seed = options.seed.wrapping_mul(1000).wrapping_add(index);
-                    let wanderer = if options.restless {
-                        Wanderer::restless(seed, center, options.radius, (10, 20))
+                    let bot =
+                        match Bot::join_with(options.server, &name, data_hash, tables_hash, setup)
+                            .await
+                        {
+                            Ok(bot) => bot,
+                            Err(reason) => {
+                                warn!("{name} could not join: {reason}");
+                                return;
+                            }
+                        };
+                    if options.fight {
+                        info!("{name} joined as player {}, looking for monsters", bot.id());
+                        bot.fight();
                     } else {
-                        Wanderer::new(seed, center, options.radius)
-                    };
-                    bot.set_wanderer(Some(wanderer));
+                        let center = options.group_center(index);
+                        info!(
+                            "{name} joined as player {}, wandering around ({:.0}, {:.0})",
+                            bot.id(),
+                            center.0,
+                            center.1
+                        );
+                        let seed = options.seed.wrapping_mul(1000).wrapping_add(index);
+                        let wanderer = if options.restless {
+                            Wanderer::restless(seed, center, options.radius, (10, 20))
+                        } else {
+                            Wanderer::new(seed, center, options.radius)
+                        };
+                        bot.set_wanderer(Some(wanderer));
+                    }
                     bot.drive().await;
                     info!("{name}: the connection closed");
                 })
@@ -239,13 +266,14 @@ mod tests {
     #[test]
     fn the_options_are_read() {
         let options = parse(&arguments(
-            "--count 8 --groups 3 --spread 200 --center 10,20 --restless --simulate-latency 150 \
+            "--count 8 --groups 3 --spread 200 --center 10,20 --restless --fight --simulate-latency 150 \
              --simulate-jitter 20 --simulate-loss 2",
         ))
         .expect("valid");
         assert_eq!((options.count, options.groups), (8, 3));
         assert_eq!((options.spread, options.center), (200.0, (10.0, 20.0)));
         assert!(options.restless);
+        assert!(options.fight);
         assert_eq!(
             (options.latency, options.jitter, options.loss),
             (150, 20, 0.02)

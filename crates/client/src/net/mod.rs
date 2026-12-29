@@ -20,7 +20,7 @@ mod tcp;
 
 pub use conditioned::ConditionedLink;
 pub use rol_protocol::{
-    ClientMessage, CommandOutcome, GameMasterOrder, PlayerPresent, Point, Position, ServerMessage,
+    ActorPresent, ClientMessage, CommandOutcome, GameMasterOrder, Point, Position, ServerMessage,
     WalkState,
 };
 #[cfg(test)]

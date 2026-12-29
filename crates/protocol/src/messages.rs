@@ -1,8 +1,9 @@
-//! The messages, version 3 (milestone 14). Plain data with primitives and ids only: the server
+//! The messages, version 4 (milestone 15). Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
-//! What changed from version 2: the server no longer sends every player's position every tick;
+//! Version 4 checks the combat tables independently of the region and rules. Since version 3,
+//! the server no longer sends every player's position every tick;
 //! it tells **walks** (D1 (b)), once each, and every client follows them with `rol-sim`'s
 //! arithmetic. A client's `WalkTo` carries the server's tick it should apply at (D3 (a)), and is
 //! acknowledged; `Ping` and `Pong` measure the round trip and the server's clock; `Hello` carries
@@ -15,9 +16,10 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A player's id on the wire: the server's ids only go up and are never reused, so a late
-/// message about a player who left never reaches another one.
-pub type PlayerId = u64;
+/// An actor's id on the wire. The space never reuses ids (milestone 15, D12).
+pub type ActorId = u64;
+/// A ground drop's id from the same space counter as actor ids.
+pub type DropId = u64;
 
 /// A point in the region, in meters: the server's `f32` exactly, never rounded (D5 (a)), so a
 /// client replays from the very numbers the server has.
@@ -55,6 +57,8 @@ pub enum ClientMessage {
         /// The cooked region's `source` stamp (milestone 13, D8 (a)): both sides must walk on
         /// the same ground.
         data_hash: u64,
+        /// The versioned combat tables' hash (milestone 15, D8).
+        tables_hash: u64,
         /// `rol_sim::RULES_VERSION` (D8 (b')): both sides must walk by the same rules.
         rules_version: u64,
         name: String,
@@ -62,14 +66,33 @@ pub enum ClientMessage {
     /// Walk to this point on the ground (x, z), from the server's tick `tick` (D3 (a)): the
     /// `move_goal`, movement as intent, never a position. The client sends at most one a tick,
     /// so the tick identifies it (D12 (a)); the server answers `Acknowledged`.
-    WalkTo { tick: u64, x: f32, z: f32 },
+    WalkTo {
+        tick: u64,
+        x: f32,
+        z: f32,
+    },
     /// A game master's order, accepted only from a name the server lists (milestone 13, D9).
     GameMaster(GameMasterOrder),
     /// Nothing to say, but still here: sent after a while without any other message, so the
     /// server's idle limit tells a silent client from a lost one.
     KeepAlive,
     /// Asks for a `Pong` with the same `id` (D3): the round trip and the server's tick.
-    Ping { id: u32 },
+    Ping {
+        id: u32,
+    },
+    /// Start auto-attacking the selected actor (milestone 15, D6).
+    Attack {
+        tick: u64,
+        target: ActorId,
+    },
+    /// Cancel an active approach when selection changes.
+    CancelApproach {
+        tick: u64,
+    },
+    PickUp {
+        tick: u64,
+        drop: DropId,
+    },
 }
 
 /// What a game master may order from the game (milestone 13, D9); the console has more.
@@ -82,39 +105,53 @@ pub enum GameMasterOrder {
 /// A player as a client is told about it when it comes into view: everything a mirror needs to
 /// draw it at once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PlayerPresent {
-    pub id: PlayerId,
-    pub name: String,
+pub struct ActorPresent {
+    pub id: ActorId,
+    pub what: ActorKind,
     pub walk: WalkState,
+    pub health: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActorKind {
+    Player { name: String },
+    Monster { kind: u16 },
 }
 
 /// Messages sent by the server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     /// The answer to an accepted `Hello`: the client's own player, the server's tick, the radius
-    /// of its area of interest (D2, for the debug drawing) and the players in view, the newcomer
+    /// of its area of interest (D2, for the debug drawing) and the actors in view, the newcomer
     /// included.
     Welcome {
-        player: PlayerId,
+        player: ActorId,
         tick: u64,
         area_of_interest: f32,
-        players: Vec<PlayerPresent>,
+        actors: Vec<ActorPresent>,
     },
     /// The answer to a refused `Hello`; the server closes the connection after it.
-    Rejected { reason: RejectReason },
+    Rejected {
+        reason: RejectReason,
+    },
     /// A player came into this client's view (D2): it entered the space nearby, or walked or was
     /// teleported within the area of interest.
-    PlayerAppeared(PlayerPresent),
+    ActorAppeared(ActorPresent),
     /// A player went out of this client's view: it left the space, or went beyond the area of
     /// interest.
-    PlayerDisappeared { id: PlayerId },
+    ActorDisappeared {
+        id: ActorId,
+    },
     /// A player's walk changed (D1 (b)): it started one, was told a new goal, or stopped short of
     /// its goal (a walk without a goal). Arriving at the goal is implied by the walk itself.
-    PlayerWalked { id: PlayerId, walk: WalkState },
+    ActorWalked {
+        id: ActorId,
+        walk: WalkState,
+    },
     /// Someone was teleported (milestone 13, D17): a discontinuity, so a mirror jumps to
     /// `position` at `tick` instead of flying across the map; it stands there.
     PlayerTeleported {
-        id: PlayerId,
+        id: ActorId,
         position: Position,
         tick: u64,
     },
@@ -126,9 +163,55 @@ pub enum ServerMessage {
     },
     /// The answer to `Ping { id }` (D3): the server's last tick run, and how long ago it ran, in
     /// microseconds, when the `Pong` left.
-    Pong { id: u32, tick: u64, into_tick: u32 },
+    Pong {
+        id: u32,
+        tick: u64,
+        into_tick: u32,
+    },
     /// The server is closing this connection, and why.
-    Disconnected { reason: DisconnectReason },
+    Disconnected {
+        reason: DisconnectReason,
+    },
+    ApproachChanged {
+        active: bool,
+        tick: u64,
+    },
+    Strike {
+        attacker: ActorId,
+        defender: ActorId,
+        damage: u32,
+        health: u32,
+        tick: u64,
+    },
+    Death {
+        actor: ActorId,
+        position: Position,
+        tick: u64,
+    },
+    PlayerRespawned {
+        player: ActorId,
+        position: Position,
+        health: u32,
+        tick: u64,
+    },
+    DropAppeared {
+        id: DropId,
+        position: Position,
+        tick: u64,
+    },
+    DropDisappeared {
+        id: DropId,
+        tick: u64,
+    },
+    HealthRestored {
+        actor: ActorId,
+        health: u32,
+        tick: u64,
+    },
+    MoneyChanged {
+        money: u64,
+        tick: u64,
+    },
 }
 
 /// What became of a `WalkTo`.
@@ -152,6 +235,14 @@ pub enum CommandRefusal {
     /// Its tick is further ahead of the server's than the server holds commands for (D3 (2)): a
     /// clock that ran ahead for a moment, not a misbehaving client.
     TickTooFarAhead,
+    Dead,
+    UnknownTarget,
+    TargetDead,
+    NotHostile,
+    TargetTooFar,
+    UnknownDrop,
+    NotDropOwner,
+    MoneyLimit,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's
@@ -168,6 +259,8 @@ pub enum RejectReason {
     InvalidName,
     /// The client walks by other rules (D8 (b')): another `rol_sim::RULES_VERSION`.
     RulesMismatch { server_rules_version: u64 },
+    /// The client has a different set of combat tables (milestone 15, D8).
+    TablesMismatch { server_tables_hash: u64 },
 }
 
 /// Why the server closes a connection.

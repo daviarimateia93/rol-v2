@@ -1,0 +1,386 @@
+//! Combat tables shared by the server adapter, client and bots (milestone 15, D8).
+//!
+//! Callers read the files. The reader validates their contents and computes the
+//! compatibility hash without opening files or knowing the game domain.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+const PLAYER_FILE: &str = "player.ron";
+const MONSTERS_FILE: &str = "monsters.ron";
+const SPAWNS_FILE: &str = "spawns.ron";
+const DROPS_FILE: &str = "drops.ron";
+
+const VERSION: u16 = 1;
+
+/// Original bytes of each file, in the order used for the tables hash.
+#[derive(Clone, Copy)]
+pub struct TableBytes<'a> {
+    pub player: &'a [u8],
+    pub monsters: &'a [u8],
+    pub spawns: &'a [u8],
+    pub drops: &'a [u8],
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Versioned<T> {
+    version: u16,
+    data: T,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Combat {
+    pub health: u32,
+    pub damage_min: u32,
+    pub damage_max: u32,
+    pub attack_interval_ms: u64,
+    pub attack_range: f32,
+    pub radius: f32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Player {
+    pub combat: Combat,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum Temperament {
+    Retaliating,
+    Aggressive,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonsterKind {
+    pub id: u16,
+    pub name: String,
+    pub visual_id: u16,
+    pub combat: Combat,
+    pub temperament: Temperament,
+    pub notice_distance: f32,
+    pub walking_speed: f32,
+    pub chasing_speed: f32,
+    pub leash_distance: f32,
+    pub respawn_ms: u64,
+    pub drop_table: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpawnGroup {
+    pub kind: u16,
+    pub count: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpawnArea {
+    pub id: u16,
+    pub center: [f32; 2],
+    pub radius: f32,
+    pub groups: Vec<SpawnGroup>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DropTable {
+    pub id: u16,
+    pub coins_min: u64,
+    pub coins_max: u64,
+}
+
+#[derive(Debug)]
+pub enum TableError {
+    Read {
+        file: &'static str,
+        source: std::io::Error,
+    },
+    Decode {
+        file: &'static str,
+        source: ron::error::SpannedError,
+    },
+    Invalid {
+        file: &'static str,
+        key: String,
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for TableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { file, source } => write!(f, "{file}: {source}"),
+            Self::Decode { file, source } => write!(f, "{file}: {source}"),
+            Self::Invalid { file, key, reason } => write!(f, "{file}: {key}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for TableError {}
+
+/// Validated tables. The hash describes the original file bytes.
+#[derive(Debug)]
+pub struct Tables {
+    player: Player,
+    monsters: Vec<MonsterKind>,
+    spawns: Vec<SpawnArea>,
+    drops: Vec<DropTable>,
+    hash: u64,
+}
+
+impl Tables {
+    /// Load the required files through the caller's reader, then validate them as one set.
+    pub fn read_with(
+        tick: Duration,
+        mut read: impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+    ) -> Result<Self, TableError> {
+        let mut required = |file| read(file).map_err(|source| TableError::Read { file, source });
+        Self::parse(
+            TableBytes {
+                player: &required(PLAYER_FILE)?,
+                monsters: &required(MONSTERS_FILE)?,
+                spawns: &required(SPAWNS_FILE)?,
+                drops: &required(DROPS_FILE)?,
+            },
+            tick,
+        )
+    }
+
+    /// Loads version 1 tables. Intervals must be exact multiples of the simulation's tick.
+    pub fn parse(bytes: TableBytes<'_>, tick: Duration) -> Result<Self, TableError> {
+        let player: Player = parse_file(PLAYER_FILE, bytes.player)?;
+        validate_combat(PLAYER_FILE, "player", &player.combat, tick)?;
+        let drops: Vec<DropTable> = parse_file(DROPS_FILE, bytes.drops)?;
+        let drop_ids = validate_ids(DROPS_FILE, drops.iter().map(|drop| drop.id))?;
+        for drop in &drops {
+            require(
+                DROPS_FILE,
+                &drop.id.to_string(),
+                drop.coins_min > 0 && drop.coins_min <= drop.coins_max,
+                "coin bounds must be positive and ordered",
+            )?;
+        }
+        let monsters: Vec<MonsterKind> = parse_file(MONSTERS_FILE, bytes.monsters)?;
+        let monster_ids = validate_ids(MONSTERS_FILE, monsters.iter().map(|kind| kind.id))?;
+        for kind in &monsters {
+            validate_monster(kind, &drop_ids, tick)?;
+        }
+        let spawns: Vec<SpawnArea> = parse_file(SPAWNS_FILE, bytes.spawns)?;
+        validate_ids(SPAWNS_FILE, spawns.iter().map(|area| area.id))?;
+        for area in &spawns {
+            validate_spawn(area, &monster_ids)?;
+        }
+        Ok(Self {
+            player,
+            monsters,
+            spawns,
+            drops,
+            hash: tables_hash(bytes),
+        })
+    }
+
+    pub fn player(&self) -> &Player {
+        &self.player
+    }
+
+    pub fn monsters(&self) -> &[MonsterKind] {
+        &self.monsters
+    }
+
+    pub fn spawns(&self) -> &[SpawnArea] {
+        &self.spawns
+    }
+
+    pub fn drops(&self) -> &[DropTable] {
+        &self.drops
+    }
+
+    pub fn hash(&self) -> u64 {
+        self.hash
+    }
+}
+
+fn parse_file<T: DeserializeOwned>(file: &'static str, bytes: &[u8]) -> Result<T, TableError> {
+    let table: Versioned<T> =
+        ron::de::from_bytes(bytes).map_err(|source| TableError::Decode { file, source })?;
+    require(
+        file,
+        "version",
+        table.version == VERSION,
+        "unsupported table version",
+    )?;
+    Ok(table.data)
+}
+
+fn require(
+    file: &'static str,
+    key: &str,
+    condition: bool,
+    reason: &'static str,
+) -> Result<(), TableError> {
+    if condition {
+        Ok(())
+    } else {
+        Err(TableError::Invalid {
+            file,
+            key: key.to_owned(),
+            reason,
+        })
+    }
+}
+
+fn validate_ids(
+    file: &'static str,
+    ids: impl Iterator<Item = u16>,
+) -> Result<BTreeSet<u16>, TableError> {
+    let mut unique = BTreeSet::new();
+    for id in ids {
+        require(file, &id.to_string(), unique.insert(id), "duplicate id")?;
+    }
+    Ok(unique)
+}
+
+fn validate_combat(
+    file: &'static str,
+    key: &str,
+    combat: &Combat,
+    tick: Duration,
+) -> Result<(), TableError> {
+    require(file, key, combat.health > 0, "health must be positive")?;
+    require(
+        file,
+        key,
+        combat.damage_min > 0 && combat.damage_min <= combat.damage_max,
+        "damage bounds must be positive and ordered",
+    )?;
+    require(
+        file,
+        key,
+        tick_interval(combat.attack_interval_ms, tick),
+        "attack interval must be a positive number of whole ticks",
+    )?;
+    require(
+        file,
+        key,
+        positive(combat.attack_range) && positive(combat.radius),
+        "attack range and radius must be positive and finite",
+    )
+}
+
+fn validate_monster(
+    kind: &MonsterKind,
+    drop_ids: &BTreeSet<u16>,
+    tick: Duration,
+) -> Result<(), TableError> {
+    let key = kind.id.to_string();
+    validate_combat(MONSTERS_FILE, &key, &kind.combat, tick)?;
+    require(
+        MONSTERS_FILE,
+        &key,
+        text_key(&kind.name),
+        "invalid name text key",
+    )?;
+    require(
+        MONSTERS_FILE,
+        &key,
+        positive(kind.walking_speed) && positive(kind.chasing_speed),
+        "walking and chasing speeds must be positive and finite",
+    )?;
+    let valid_notice = kind.notice_distance.is_finite()
+        && match kind.temperament {
+            Temperament::Retaliating => kind.notice_distance >= 0.0,
+            Temperament::Aggressive => kind.notice_distance > 0.0,
+        };
+    require(
+        MONSTERS_FILE,
+        &key,
+        valid_notice && positive(kind.leash_distance),
+        "invalid notice or leash distance",
+    )?;
+    require(
+        MONSTERS_FILE,
+        &key,
+        tick_interval(kind.respawn_ms, tick),
+        "respawn interval must be a positive number of whole ticks",
+    )?;
+    require(
+        MONSTERS_FILE,
+        &key,
+        drop_ids.contains(&kind.drop_table),
+        "unknown drop table id",
+    )
+}
+
+fn validate_spawn(area: &SpawnArea, monster_ids: &BTreeSet<u16>) -> Result<(), TableError> {
+    let key = area.id.to_string();
+    require(
+        SPAWNS_FILE,
+        &key,
+        area.center.into_iter().all(f32::is_finite) && positive(area.radius),
+        "spawn center must be finite and radius must be positive and finite",
+    )?;
+    require(
+        SPAWNS_FILE,
+        &key,
+        !area.groups.is_empty(),
+        "spawn has no groups",
+    )?;
+    for group in &area.groups {
+        require(
+            SPAWNS_FILE,
+            &key,
+            group.count > 0,
+            "spawn count must be positive",
+        )?;
+        require(
+            SPAWNS_FILE,
+            &key,
+            monster_ids.contains(&group.kind),
+            "unknown monster kind id",
+        )?;
+    }
+    Ok(())
+}
+
+fn positive(value: f32) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+fn tick_interval(milliseconds: u64, tick: Duration) -> bool {
+    milliseconds > 0
+        && !tick.is_zero()
+        && Duration::from_millis(milliseconds)
+            .as_nanos()
+            .is_multiple_of(tick.as_nanos())
+}
+
+fn text_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// FNV-1a, as used for the region source stamp. Length prefixes keep file boundaries unambiguous.
+fn tables_hash(bytes: TableBytes<'_>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for file in [bytes.player, bytes.monsters, bytes.spawns, bytes.drops] {
+        for byte in (file.len() as u64)
+            .to_le_bytes()
+            .into_iter()
+            .chain(file.iter().copied())
+        {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests;

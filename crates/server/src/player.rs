@@ -4,15 +4,19 @@
 //! owns it.
 
 use glam::{Vec2, Vec3};
-use rol_sim::{Movement, PLAYER_SPEED, Tick, Walk, is_walkable};
+use rol_sim::{
+    Chase, ChaseWalk, Movement, PLAYER_SPEED, TICKS_PER_SECOND, Tick, Walk, is_walkable,
+};
 use rol_world::Ground;
 
-use crate::id::PlayerId;
+use crate::combat::{Combat, CombatProfile};
+use crate::id::{DropId, MonsterId, PlayerId};
 use crate::name::PlayerName;
 
 /// Where players enter the space (milestone 13, D8 (α)): every player at the same point, on the
 /// flat area of the test region, until regions describe their spawn points (milestone 20).
 pub const SPAWN_POINT: Vec2 = Vec2::new(9.0, 13.0);
+const RESPAWN_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
 
 /// A player's character: its id, its name and where it stands and walks.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +24,11 @@ pub struct Player {
     id: PlayerId,
     name: PlayerName,
     movement: Movement,
+    combat: Combat,
+    attack: Option<(MonsterId, Chase)>,
+    pickup: Option<(DropId, Chase)>,
+    respawn_at: Option<Tick>,
+    money: u64,
 }
 
 /// Why a teleport was refused.
@@ -35,6 +44,13 @@ pub enum TeleportDenial {
     /// nobody where they could not walk (D9; docs/DESIGN.md, section 3, allows standing there,
     /// so this is the tool's choice, not a rule of the design).
     NotWalkable,
+    Dead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealDenial {
+    UnknownPlayer,
+    Dead,
 }
 
 impl Player {
@@ -44,6 +60,155 @@ impl Player {
 
     pub fn name(&self) -> &PlayerName {
         &self.name
+    }
+
+    pub fn health(&self) -> u32 {
+        self.combat.health()
+    }
+
+    pub fn money(&self) -> u64 {
+        self.money
+    }
+
+    pub(crate) fn has_approach(&self) -> bool {
+        self.attack.is_some() || self.pickup.is_some()
+    }
+
+    pub(crate) fn pickup_target(&self) -> Option<DropId> {
+        self.pickup.map(|(id, _)| id)
+    }
+
+    pub(crate) fn begin_pickup(&mut self, target: DropId) -> bool {
+        if self.pickup_target() == Some(target) {
+            return false;
+        }
+        self.attack = None;
+        self.pickup = Some((target, Chase::default()));
+        true
+    }
+
+    pub(crate) fn credit_drop(&mut self, coins: u64) -> Option<u64> {
+        self.money = self.money.checked_add(coins)?;
+        Some(self.money)
+    }
+
+    pub(crate) fn take_damage(&mut self, damage: u32, tick: Tick) -> u32 {
+        let applied = self.combat.take_damage(damage);
+        if self.health() == 0 {
+            let position = self.position();
+            self.movement = Movement::described(position, None, self.movement.speed());
+            self.respawn_at = Some(Tick::new(tick.number() + RESPAWN_TICKS));
+        }
+        applied
+    }
+
+    pub(crate) fn heal(&mut self) -> Result<u32, HealDenial> {
+        if self.health() == 0 {
+            return Err(HealDenial::Dead);
+        }
+        self.combat.restore();
+        Ok(self.health())
+    }
+
+    pub(crate) fn respawn_if_due(
+        &mut self,
+        ground: &(impl Ground + ?Sized),
+        spawn: Vec2,
+        tick: Tick,
+    ) -> Option<Vec3> {
+        if tick < self.respawn_at? {
+            return None;
+        }
+        self.movement = Movement::standing(ground, spawn, PLAYER_SPEED).ok()?;
+        self.respawn_at = None;
+        self.combat.restore();
+        Some(self.position())
+    }
+
+    pub fn radius(&self) -> f32 {
+        self.combat.radius()
+    }
+
+    pub(crate) fn melee_target(&self) -> Option<MonsterId> {
+        self.attack.map(|(id, _)| id)
+    }
+
+    pub(crate) fn attack(&mut self, target: MonsterId) -> bool {
+        if self.melee_target() == Some(target) {
+            return false;
+        }
+        self.attack = Some((target, Chase::default()));
+        self.pickup = None;
+        true
+    }
+
+    pub(crate) fn cancel_approach(&mut self) -> bool {
+        let active = self.has_approach();
+        if active {
+            self.attack = None;
+            self.pickup = None;
+            let at = self.position();
+            self.movement = self.movement.walk_to(Vec2::new(at.x, at.z));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn approach(&mut self, tick: Tick, at: Vec2, defender_radius: f32) -> bool {
+        let from = self.position();
+        let from = Vec2::new(from.x, from.z);
+        let Some((_, chase)) = self.attack.as_mut() else {
+            return false;
+        };
+        let goal = match chase.approach(
+            tick,
+            from,
+            at,
+            self.combat.reach(defender_radius),
+            self.movement.is_walking(),
+        ) {
+            ChaseWalk::Hold => return false,
+            ChaseWalk::Stop => from,
+            ChaseWalk::MoveTo(goal) => goal,
+        };
+        let before = self.movement.move_goal();
+        self.movement = self.movement.walk_to(goal);
+        before != self.movement.move_goal()
+    }
+
+    pub(crate) fn approach_drop(&mut self, tick: Tick, at: Vec2, range: f32) -> bool {
+        let from = self.position();
+        let from = Vec2::new(from.x, from.z);
+        let Some((_, chase)) = self.pickup.as_mut() else {
+            return false;
+        };
+        let goal = match chase.approach(tick, from, at, range, self.movement.is_walking()) {
+            ChaseWalk::Hold => return false,
+            ChaseWalk::Stop => from,
+            ChaseWalk::MoveTo(goal) => goal,
+        };
+        let before = self.movement.move_goal();
+        self.movement = self.movement.walk_to(goal);
+        before != self.movement.move_goal()
+    }
+
+    pub(crate) fn strike(
+        &mut self,
+        seed: u64,
+        tick: Tick,
+        target: MonsterId,
+        distance_squared: f32,
+        radius: f32,
+    ) -> Option<u32> {
+        self.combat.strike(
+            seed,
+            self.id.number(),
+            target.number(),
+            tick,
+            distance_squared,
+            radius,
+        )
     }
 
     /// Where it stands, on the ground.
@@ -96,6 +261,9 @@ impl Player {
         ground: &(impl Ground + ?Sized),
         to: Vec2,
     ) -> Result<Vec3, TeleportDenial> {
+        if self.health() == 0 {
+            return Err(TeleportDenial::Dead);
+        }
         let gradient = ground
             .gradient(to.x, to.y)
             .ok_or(TeleportDenial::NoGround)?;
@@ -103,7 +271,7 @@ impl Player {
             return Err(TeleportDenial::NotWalkable);
         }
         let movement = Movement::standing(ground, to, self.movement.speed())
-            .ok_or(TeleportDenial::NoGround)?;
+            .map_err(|_| TeleportDenial::NoGround)?;
         self.movement = movement;
         Ok(movement.position())
     }
@@ -114,12 +282,13 @@ impl Player {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerFactory {
     spawn: Vec2,
+    combat: CombatProfile,
 }
 
 impl PlayerFactory {
     /// Players standing at `spawn` (x, z) when they enter.
-    pub fn new(spawn: Vec2) -> Self {
-        Self { spawn }
+    pub fn new(spawn: Vec2, combat: CombatProfile) -> Self {
+        Self { spawn, combat }
     }
 
     /// The spawn point (x, z).
@@ -138,14 +307,12 @@ impl PlayerFactory {
         Some(Player {
             id,
             name,
-            movement: Movement::standing(ground, self.spawn, PLAYER_SPEED)?,
+            movement: Movement::standing(ground, self.spawn, PLAYER_SPEED).ok()?,
+            combat: Combat::new(self.combat),
+            attack: None,
+            pickup: None,
+            respawn_at: None,
+            money: 0,
         })
-    }
-}
-
-impl Default for PlayerFactory {
-    /// Players standing at [`SPAWN_POINT`].
-    fn default() -> Self {
-        Self::new(SPAWN_POINT)
     }
 }

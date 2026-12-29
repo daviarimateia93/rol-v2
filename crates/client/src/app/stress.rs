@@ -66,6 +66,7 @@ pub const WARMUP_FRAMES: u32 = 120;
 pub const MEASURED_FRAMES: u32 = 300;
 /// Debug text scale (the window's at scale factor 1).
 const TEXT_SCALE: u32 = 2;
+const COMBAT_HUD: &str = "combat with HUD";
 /// The chase camera's pitch on the summit: a little above level (looking slightly down), as
 /// milestone 8's horizon test looks.
 const SUMMIT_PITCH: f32 = 0.05;
@@ -226,6 +227,11 @@ pub fn stress_views(root: &Path) -> Result<Vec<StressView>, String> {
             pitch: CHASE_MIN_PITCH,
             ..character("under a tree's crown", under, CHASE_MIN_DISTANCE)
         },
+        character(
+            COMBAT_HUD,
+            SPAWN,
+            crate::scene::camera::CHASE_START_DISTANCE,
+        ),
     ])
 }
 
@@ -262,6 +268,7 @@ fn region_props(root: &Path, manifest: &RegionManifest) -> Result<Vec<CellProps>
 /// The median, a high percentile and the longest of a series of times.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Timing {
+    pub samples: usize,
     pub median: Duration,
     pub p95: Duration,
     pub longest: Duration,
@@ -279,6 +286,7 @@ impl Timing {
         };
         let longest = *sorted.last()?;
         Some(Self {
+            samples: sorted.len(),
             median: rank(0.5),
             p95: rank(0.95),
             longest,
@@ -409,6 +417,27 @@ impl StressReport {
                 gpu[0],
                 gpu[1],
                 gpu[2]
+            );
+        }
+        let _ = writeln!(
+            out,
+            "\nValid GPU timestamp samples (of {} frames per series):\n",
+            self.measured_frames
+        );
+        let _ = writeln!(
+            out,
+            "| view | with shadows | shadow passes | without shadows |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|");
+        let samples = |timing: Option<Timing>| timing.map_or(0, |timing| timing.samples);
+        for numbers in &self.views {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
+                numbers.view.name,
+                samples(numbers.gpu),
+                samples(numbers.gpu_shadows),
+                samples(numbers.gpu_without_shadows)
             );
         }
         let _ = writeln!(out, "\n## Draws / triangles\n");
@@ -552,6 +581,53 @@ pub fn measure(
     })
 }
 
+/// Add the online HUD to its own view so the previous views remain comparable.
+fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
+    use super::capture::{
+        RemoteWalk, SCRIPTED_OWN, SCRIPTED_REMOTE, SCRIPTED_WELCOME_TICK, scripted_welcome,
+    };
+    use crate::net::ScriptedLink;
+    use crate::ui::{Catalogs, Language};
+
+    let root = super::assets::asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .map_err(|error| error.to_string())?;
+    let catalog = |name| {
+        std::fs::read_to_string(root.join("text").join(name)).map_err(|error| error.to_string())
+    };
+    let texts = Catalogs::parse(&catalog("en.ftl")?, &catalog("pt-BR.ftl")?)?;
+    let at = SPAWN - Vec2::new(4.0, 3.5);
+    let mut welcome = scripted_welcome(
+        session,
+        RemoteWalk {
+            from: at,
+            to: at,
+            speed: 2.0,
+        },
+    );
+    let kind = &tables.monsters()[0];
+    welcome.actors[1].what = rol_protocol::ActorKind::Monster { kind: kind.id };
+    welcome.actors[1].health = kind.combat.health;
+    let (link, script) = ScriptedLink::new();
+    let mut online = super::online::Online::new(Box::new(link), "stress".into(), &welcome);
+    online.set_combat_presentation(&tables, &texts, Language::English)?;
+    online.select(Some(SCRIPTED_REMOTE));
+    let ticks = u64::from(frames) * FRAME_STEP.as_nanos() as u64 / rol_sim::TICK.as_nanos() as u64;
+    for offset in (0..=ticks).step_by(12) {
+        script.push(rol_protocol::ServerMessage::Strike {
+            attacker: SCRIPTED_OWN,
+            defender: SCRIPTED_REMOTE,
+            damage: kind.combat.damage_min,
+            health: kind.combat.health / 2,
+            tick: SCRIPTED_WELCOME_TICK + offset,
+        });
+    }
+    session.go_online(online);
+    Ok(())
+}
+
 fn measure_view(
     context: &GpuContext,
     target: &OffscreenTarget,
@@ -571,6 +647,9 @@ fn measure_view(
         &WorldOptions::default(),
     )?;
     view.configure(&mut session.cameras);
+    if view.name == COMBAT_HUD {
+        show_combat_hud(&mut session, warmup + 2 * (measured + 1))?;
+    }
     // every frame waits for the cells in flight, so a view is measured with its ring loaded
     session.make_reproducible();
     let frame = |session: &mut Session, step: Duration| {
@@ -603,7 +682,7 @@ fn measure_view(
         for _ in 0..measured {
             let (cpu_time, gpu_time) = frame(session, FRAME_STEP);
             cpu.push(cpu_time);
-            gpu.extend(gpu_time.map(|times| times.frame));
+            gpu.extend(gpu_time.and_then(|times| times.frame));
             gpu_shadows.extend(gpu_time.and_then(|times| times.shadows));
         }
         (cpu, gpu, gpu_shadows)
@@ -718,7 +797,8 @@ mod tests {
                 "densest spot, farthest zoom",
                 "summit, towards the horizon",
                 "overview",
-                "under a tree's crown"
+                "under a tree's crown",
+                COMBAT_HUD
             ]
         );
         let dense = views[0].start;
@@ -799,6 +879,7 @@ mod tests {
         assert_eq!(
             Timing::of(&times),
             Some(Timing {
+                samples: 10,
                 median: MS * 5,
                 p95: MS * 10,
                 longest: MS * 10
@@ -878,26 +959,31 @@ mod tests {
                     eye: Vec3::new(1.0, 2.0, 3.0),
                     forward: Vec3::NEG_Z,
                     cpu: Timing {
+                        samples: 300,
                         median: MS,
                         p95: MS * 2,
                         longest: MS * 3,
                     },
                     gpu: Some(Timing {
+                        samples: 300,
                         median: MS * 4,
                         p95: MS * 5,
                         longest: MS * 6,
                     }),
                     gpu_shadows: Some(Timing {
+                        samples: 300,
                         median: MS,
                         p95: MS * 2,
                         longest: MS * 3,
                     }),
                     cpu_without_shadows: Timing {
+                        samples: 300,
                         median: MS / 2,
                         p95: MS,
                         longest: MS * 2,
                     },
                     gpu_without_shadows: Some(Timing {
+                        samples: 300,
                         median: MS * 3,
                         p95: MS * 4,
                         longest: MS * 5,

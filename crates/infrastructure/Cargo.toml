@@ -16,6 +16,7 @@ rol-protocol.workspace = true
 rol-world.workspace = true
 rol-sim.workspace = true
 rol-cooked.workspace = true
+rol-data.workspace = true
 glam.workspace = true
 tokio.workspace = true
 # key-value fields on log lines (milestone 13, D10 (a)): the connection's and the player's ids
