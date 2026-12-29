@@ -61,6 +61,11 @@ pub enum Inbound {
         connection: ConnectionId,
         tick: u64,
     },
+    PickUp {
+        connection: ConnectionId,
+        tick: u64,
+        drop: u64,
+    },
     TeleportSelf {
         connection: ConnectionId,
         x: f32,
@@ -450,6 +455,11 @@ impl Connection<'_> {
                     ClientMessage::CancelApproach { tick } => {
                         Inbound::CancelApproach { connection, tick }
                     }
+                    ClientMessage::PickUp { tick, drop } => Inbound::PickUp {
+                        connection,
+                        tick,
+                        drop,
+                    },
                     ClientMessage::Ping { id } => {
                         // answered here, not by the tick loop, so the answer never waits for
                         // a tick: the tick it names and how far into it the server is

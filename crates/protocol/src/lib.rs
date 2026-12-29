@@ -33,7 +33,8 @@ pub use conditioner::{Conditioner, Conditions};
 pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
     ActorId, ActorKind, ActorPresent, ClientMessage, CommandOutcome, CommandRefusal,
-    DisconnectReason, GameMasterOrder, Point, Position, RejectReason, ServerMessage, WalkState,
+    DisconnectReason, DropId, GameMasterOrder, Point, Position, RejectReason, ServerMessage,
+    WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 

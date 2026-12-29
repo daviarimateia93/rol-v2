@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 /// An actor's id on the wire. The space never reuses ids (milestone 15, D12).
 pub type ActorId = u64;
+/// A ground drop's id from the same space counter as actor ids.
+pub type DropId = u64;
 
 /// A point in the region, in meters: the server's `f32` exactly, never rounded (D5 (a)), so a
 /// client replays from the very numbers the server has.
@@ -64,18 +66,33 @@ pub enum ClientMessage {
     /// Walk to this point on the ground (x, z), from the server's tick `tick` (D3 (a)): the
     /// `move_goal`, movement as intent, never a position. The client sends at most one a tick,
     /// so the tick identifies it (D12 (a)); the server answers `Acknowledged`.
-    WalkTo { tick: u64, x: f32, z: f32 },
+    WalkTo {
+        tick: u64,
+        x: f32,
+        z: f32,
+    },
     /// A game master's order, accepted only from a name the server lists (milestone 13, D9).
     GameMaster(GameMasterOrder),
     /// Nothing to say, but still here: sent after a while without any other message, so the
     /// server's idle limit tells a silent client from a lost one.
     KeepAlive,
     /// Asks for a `Pong` with the same `id` (D3): the round trip and the server's tick.
-    Ping { id: u32 },
+    Ping {
+        id: u32,
+    },
     /// Start auto-attacking the selected actor (milestone 15, D6).
-    Attack { tick: u64, target: ActorId },
+    Attack {
+        tick: u64,
+        target: ActorId,
+    },
     /// Cancel an active approach when selection changes.
-    CancelApproach { tick: u64 },
+    CancelApproach {
+        tick: u64,
+    },
+    PickUp {
+        tick: u64,
+        drop: DropId,
+    },
 }
 
 /// What a game master may order from the game (milestone 13, D9); the console has more.
@@ -171,6 +188,30 @@ pub enum ServerMessage {
         position: Position,
         tick: u64,
     },
+    PlayerRespawned {
+        player: ActorId,
+        position: Position,
+        health: u32,
+        tick: u64,
+    },
+    DropAppeared {
+        id: DropId,
+        position: Position,
+        tick: u64,
+    },
+    DropDisappeared {
+        id: DropId,
+        tick: u64,
+    },
+    HealthRestored {
+        actor: ActorId,
+        health: u32,
+        tick: u64,
+    },
+    MoneyChanged {
+        money: u64,
+        tick: u64,
+    },
 }
 
 /// What became of a `WalkTo`.
@@ -199,6 +240,9 @@ pub enum CommandRefusal {
     TargetDead,
     NotHostile,
     TargetTooFar,
+    UnknownDrop,
+    NotDropOwner,
+    MoneyLimit,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

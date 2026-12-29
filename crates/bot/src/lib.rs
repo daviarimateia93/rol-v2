@@ -150,6 +150,9 @@ pub struct Observed {
     pub health: BTreeMap<u64, u32>,
     pub strikes: Vec<Hit>,
     pub deaths: Vec<(u64, u64)>,
+    pub drops: BTreeMap<u64, Position>,
+    pub money: u64,
+    pub respawned: Vec<(u64, u64)>,
     /// Every walk it was told of each player, oldest first (a teleport is a walk standing where
     /// it landed, from the tick after it): where the player is at any tick follows from them.
     pub walks: BTreeMap<u64, Vec<Walk>>,
@@ -298,6 +301,45 @@ impl Observed {
                         ),
                     );
                 }
+            }
+            ServerMessage::HealthRestored {
+                actor,
+                health,
+                tick,
+            } => {
+                self.heard(tick);
+                if let Some(current) = self.health.get_mut(&actor) {
+                    *current = health;
+                }
+            }
+            ServerMessage::PlayerRespawned {
+                player,
+                position,
+                health,
+                tick,
+            } => {
+                self.heard(tick);
+                self.respawned.push((player, tick));
+                if let Some(current) = self.health.get_mut(&player) {
+                    *current = health;
+                }
+                let at = glam::Vec3::new(position.x, position.y, position.z);
+                self.walked(
+                    player,
+                    Walk::standing(Tick::new(tick + 1), at, rol_sim::PLAYER_SPEED),
+                );
+            }
+            ServerMessage::DropAppeared { id, position, tick } => {
+                self.heard(tick);
+                self.drops.insert(id, position);
+            }
+            ServerMessage::DropDisappeared { id, tick } => {
+                self.heard(tick);
+                self.drops.remove(&id);
+            }
+            ServerMessage::MoneyChanged { money, tick } => {
+                self.heard(tick);
+                self.money = money;
             }
             ServerMessage::Pong {
                 id,

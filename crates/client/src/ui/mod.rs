@@ -4,4 +4,7 @@ mod localization;
 mod target;
 
 pub use localization::{Catalogs, Language, WINDOW_TITLE};
-pub use target::{Target, draw_damage, draw_target, target_panel_contains};
+pub use target::{
+    PlayerStatus, Target, draw_damage, draw_player, draw_target, player_panel_contains,
+    target_panel_contains,
+};

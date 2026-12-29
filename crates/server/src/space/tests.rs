@@ -20,6 +20,11 @@ fn test_monster() -> MonsterFactory {
         kind: 2,
         combat: combat(60),
         walking_speed: 2.0,
+        chasing_speed: 4.5,
+        notice_distance: None,
+        leash: 30.0,
+        respawn_ticks: Some(300),
+        coins: [1, 5],
         center: Vec2::new(24.0, 20.0),
         radius: 8.0,
     }
@@ -113,8 +118,8 @@ fn an_attacker_closes_to_range_then_strikes() {
                 tick,
                 ..
             } = event
+                && id.number() == attacker.number()
             {
-                assert_eq!(id.number(), attacker.number());
                 assert_eq!(defender, target);
                 assert!((8..=12).contains(&damage));
                 strikes.push(tick.number());
@@ -127,6 +132,8 @@ fn an_attacker_closes_to_range_then_strikes() {
     space.step();
     assert_eq!(space.player(attacker).unwrap().melee_target(), None);
 }
+
+mod fight;
 
 /// `side` x `side` samples 1 m apart from the origin, heights `f(x, z)`.
 fn ground(side: u32, f: impl Fn(f32, f32) -> f32) -> Heightmap {

@@ -200,7 +200,10 @@ mod tests {
         .unwrap();
         let keys = tables.monsters().iter().map(|kind| kind.name.as_str());
         catalogs.require_keys(keys).unwrap();
-        assert_eq!(catalogs.english.len(), tables.monsters().len() + 1);
+        catalogs
+            .require_keys(["loot-coins", "hud-health", "hud-respawning", "hud-coins"])
+            .unwrap();
+        assert_eq!(catalogs.english.len(), tables.monsters().len() + 5);
         assert_eq!(
             catalogs.text(
                 Language::BrazilianPortuguese,

@@ -10,6 +10,26 @@ pub(crate) fn roll(seed: u64, subject: u64, tick: u64, purpose: u64) -> u64 {
     mix(mix(mix(mix(seed) ^ subject) ^ tick) ^ purpose)
 }
 
+/// Rejection sampling on an inclusive range whose width fits in a u64.
+pub(crate) fn inclusive(
+    seed: u64,
+    subject: u64,
+    tick: u64,
+    purpose: u64,
+    min: u64,
+    max: u64,
+) -> u64 {
+    let width = max - min + 1;
+    let threshold = width.wrapping_neg() % width;
+    let mut counter = 0;
+    loop {
+        let sample = roll(seed, subject, tick, mix(purpose ^ counter));
+        if sample >= threshold {
+            return min + sample % width;
+        }
+        counter += 1;
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

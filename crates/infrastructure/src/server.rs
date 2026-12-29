@@ -113,6 +113,19 @@ impl Server {
                     kind: kind.id,
                     combat: combat(&kind.combat),
                     walking_speed: kind.walking_speed,
+                    chasing_speed: kind.chasing_speed,
+                    notice_distance: match kind.temperament {
+                        rol_data::Temperament::Retaliating => None,
+                        rol_data::Temperament::Aggressive => Some(kind.notice_distance),
+                    },
+                    leash: kind.leash_distance,
+                    respawn_ticks: Some(kind.respawn_ms / rol_sim::TICK.as_millis() as u64),
+                    coins: tables
+                        .drops()
+                        .iter()
+                        .find(|drop| drop.id == kind.drop_table)
+                        .map(|drop| [drop.coins_min, drop.coins_max])
+                        .expect("validated kinds reference an existing drop table"),
                     center: glam::Vec2::from_array(area.center),
                     radius: area.radius,
                 };

@@ -42,6 +42,19 @@ impl fmt::Display for PlayerId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MonsterId(u64);
 
+/// A drop's id, from the same space counter as the actors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DropId(u64);
+
+impl DropId {
+    pub fn new(number: u64) -> Self {
+        Self(number)
+    }
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 impl MonsterId {
     pub fn new(number: u64) -> Self {
         Self(number)

@@ -84,6 +84,10 @@ fn client_messages() -> Vec<ClientMessage> {
             target: u64::MAX,
         },
         ClientMessage::CancelApproach { tick: u64::MAX },
+        ClientMessage::PickUp {
+            tick: u64::MAX,
+            drop: u64::MAX,
+        },
     ]
 }
 
@@ -210,6 +214,11 @@ fn server_messages() -> Vec<ServerMessage> {
             health: 0,
             tick: u64::MAX,
         },
+        ServerMessage::HealthRestored {
+            actor: 7,
+            health: 60,
+            tick: 102,
+        },
         ServerMessage::Death {
             actor: u64::MAX,
             position: position(9.0, 1.0, 13.0),
@@ -217,6 +226,25 @@ fn server_messages() -> Vec<ServerMessage> {
         },
         ServerMessage::Disconnected {
             reason: DisconnectReason::Kicked,
+        },
+        ServerMessage::PlayerRespawned {
+            player: u64::MAX,
+            position: position(9.0, 1.0, 13.0),
+            health: u32::MAX,
+            tick: u64::MAX,
+        },
+        ServerMessage::DropAppeared {
+            id: u64::MAX,
+            position: position(9.0, 1.0, 13.0),
+            tick: u64::MAX,
+        },
+        ServerMessage::DropDisappeared {
+            id: u64::MAX,
+            tick: u64::MAX,
+        },
+        ServerMessage::MoneyChanged {
+            money: u64::MAX,
+            tick: u64::MAX,
         },
         ServerMessage::Disconnected {
             reason: DisconnectReason::MalformedMessage,

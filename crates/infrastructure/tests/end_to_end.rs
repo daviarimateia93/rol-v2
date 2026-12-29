@@ -398,11 +398,11 @@ fn monsters_enter_and_leave_the_area_of_interest() {
 }
 
 #[test]
-fn a_bot_auto_attacks_and_an_observer_sees_the_strike() {
+fn a_bot_kills_a_monster_and_picks_up_its_drop() {
     let test = TestServer::start_on("bot-attack", TestRegion::wide(), |_, _| 0.0, true, |_| {});
     let player = test.join("fighter");
     let observer = test.join("observer");
-    let target = *player.observed().monsters.keys().next().unwrap();
+    let target = player.observed().monsters.keys().next().copied().unwrap();
     let tagged = test.server.tick() + 3;
     test.send(
         &player,
@@ -411,18 +411,74 @@ fn a_bot_auto_attacks_and_an_observer_sees_the_strike() {
             target,
         },
     );
-    test.step_until_seen(&player, "a strike", |seen| !seen.strikes.is_empty());
-    test.step_until_seen(&observer, "the observed strike", |seen| {
-        !seen.strikes.is_empty()
+    let all = [&player, &observer];
+    test.settle(&all);
+    let player_id = player.id();
+    let is_player_strike = |hit: &rol_bot::Hit| hit.attacker == player_id && hit.defender == target;
+    test.step_until_seen(&player, "the player strikes the target", |seen| {
+        seen.strikes.iter().any(is_player_strike)
     });
-    let hit = player.observed().strikes[0];
-    assert_eq!(hit, observer.observed().strikes[0]);
-    assert_eq!((hit.attacker, hit.defender), (player.id(), target));
+    test.settle(&all);
+    let hit = player
+        .observed()
+        .strikes
+        .iter()
+        .find(|hit| is_player_strike(hit))
+        .copied()
+        .unwrap();
+    assert!(observer.observed().strikes.contains(&hit));
     assert!(hit.tick > tagged);
     assert!((8..=12).contains(&hit.damage));
-    test.step_until_seen(&player, "the monster dies", |seen| {
-        seen.deaths.iter().any(|&(id, _)| id == target)
+    test.step_until_seen(&player, "the monster dies and drops coins", |seen| {
+        seen.deaths.iter().any(|&(id, _)| id == target) && !seen.drops.is_empty()
     });
+    test.settle(&all);
+    let (death, drop, position) = {
+        let seen = player.observed();
+        let death = seen
+            .deaths
+            .iter()
+            .find(|&&(id, _)| id == target)
+            .copied()
+            .unwrap();
+        let (&drop, &position) = seen.drops.iter().next().unwrap();
+        (death, drop, position)
+    };
+    test.wait(&observer, "the same death and drop", |seen| {
+        seen.deaths.contains(&death) && seen.drops.get(&drop) == Some(&position)
+    });
+    let fight = |bot: &Bot| {
+        bot.observed()
+            .strikes
+            .iter()
+            .copied()
+            .filter(|hit| hit.attacker == target || hit.defender == target)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fight(&player), fight(&observer));
+    let tagged = test.server.tick() + 2;
+    let answers = observer.observed().acknowledged.len();
+    test.send(&observer, ClientMessage::PickUp { tick: tagged, drop });
+    test.settle(&all);
+    assert_eq!(
+        answer_after(&test, &observer, tagged, answers),
+        CommandOutcome::Refused(rol_protocol::CommandRefusal::NotDropOwner)
+    );
+    test.send(
+        &player,
+        ClientMessage::PickUp {
+            tick: test.server.tick() + 2,
+            drop,
+        },
+    );
+    test.settle(&all);
+    test.step_until_seen(&player, "the pickup credits the fighter", |seen| {
+        !seen.drops.contains_key(&drop) && (1..=5).contains(&seen.money)
+    });
+    test.wait(&observer, "the drop vanishes", |seen| {
+        !seen.drops.contains_key(&drop)
+    });
+    assert_eq!(observer.observed().money, 0);
 }
 
 /// A client of other rules is refused by name (milestone 14, D8 (b')): it would predict walks

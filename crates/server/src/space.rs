@@ -20,13 +20,15 @@ use glam::{Vec2, Vec3};
 use rol_sim::{GoalRefusal, Tick, Walk, check_goal};
 use rol_world::Ground;
 
+pub use self::drop::GroundDrop;
 use crate::area::Area;
-use crate::id::{ActorId, MonsterId, PlayerId};
+use crate::id::{ActorId, DropId, MonsterId, PlayerId};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
 use crate::player::{Player, PlayerFactory, TeleportDenial};
 use crate::spatial::SpatialIndex;
 
+mod drop;
 mod fight;
 
 /// Something that happened in the space (glossary), recorded by its operations and taken by the
@@ -65,6 +67,32 @@ pub enum DomainEvent {
     Death {
         actor: ActorId,
         position: Vec3,
+        tick: Tick,
+    },
+    HealthRestored {
+        actor: ActorId,
+        health: u32,
+        tick: Tick,
+    },
+    PlayerRespawned {
+        player: PlayerId,
+        position: Vec3,
+        health: u32,
+        tick: Tick,
+    },
+    CoinsPickedUp {
+        drop: DropId,
+        player: PlayerId,
+        source: MonsterId,
+        coins: u64,
+        money: u64,
+        tick: Tick,
+    },
+    DropCreated {
+        drop: GroundDrop,
+    },
+    DropExpired {
+        drop: DropId,
         tick: Tick,
     },
     /// A player's walk changed at the walk's `start` tick (D1 (b)): told a goal (none if it was
@@ -117,6 +145,15 @@ pub enum AttackDenial {
     TargetTooFar,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickupDenial {
+    UnknownPlayer,
+    Dead,
+    UnknownDrop,
+    NotOwner,
+    MoneyLimit,
+}
+
 /// Why a player could not leave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaveDenial {
@@ -165,6 +202,8 @@ pub struct Space<G> {
     /// section 6).
     players: BTreeMap<PlayerId, Player>,
     monsters: BTreeMap<MonsterId, Monster>,
+    respawns: BTreeMap<(Tick, MonsterId), MonsterFactory>,
+    drops: BTreeMap<DropId, GroundDrop>,
     /// The next entity id: only goes up, never reused.
     next_id: u64,
     seed: u64,
@@ -177,6 +216,7 @@ pub struct Space<G> {
     /// Where every player stands, for questions of distance (D2 (x)).
     spatial: SpatialIndex,
     monster_positions: SpatialIndex<MonsterId>,
+    drop_positions: SpatialIndex<DropId>,
 }
 
 fn horizontal(at: Vec3) -> Vec2 {
@@ -206,6 +246,8 @@ impl<G: Ground> Space<G> {
             factory,
             players: BTreeMap::new(),
             monsters: BTreeMap::new(),
+            respawns: BTreeMap::new(),
+            drops: BTreeMap::new(),
             next_id: 1,
             seed: 0,
             tick: Tick::ZERO,
@@ -213,6 +255,7 @@ impl<G: Ground> Space<G> {
             walked: BTreeSet::new(),
             spatial: SpatialIndex::new(),
             monster_positions: SpatialIndex::new(),
+            drop_positions: SpatialIndex::new(),
         })
     }
 
@@ -257,6 +300,14 @@ impl<G: Ground> Space<G> {
 
     pub fn monsters_within(&self, center: Vec2, distance: f32) -> Vec<(MonsterId, f32)> {
         self.monster_positions.within(center, distance)
+    }
+
+    pub fn drop(&self, id: DropId) -> Option<&GroundDrop> {
+        self.drops.get(&id)
+    }
+
+    pub fn drops_within(&self, center: Vec2, distance: f32) -> Vec<(DropId, f32)> {
+        self.drop_positions.within(center, distance)
     }
 
     /// The last tick stepped.
@@ -359,6 +410,7 @@ impl<G: Ground> Space<G> {
             return Err(TeleportDenial::OutsideRegion);
         }
         let position = target.teleport(&self.ground, to)?;
+        self.end_approach(player, self.tick.next());
         self.spatial.place(player, horizontal(position));
         self.events.push(DomainEvent::PlayerTeleported {
             player,
@@ -375,6 +427,9 @@ impl<G: Ground> Space<G> {
             .ok_or(LeaveDenial::UnknownPlayer)?;
         self.walked.remove(&player);
         self.spatial.remove(player);
+        for monster in self.monsters.values_mut() {
+            monster.forget_attacker(player);
+        }
         self.events.push(DomainEvent::PlayerLeft { player });
         Ok(())
     }
@@ -385,6 +440,7 @@ impl<G: Ground> Space<G> {
     /// where it stopped, which is where it stood before the step (a stopped tick does not move).
     pub fn step(&mut self) {
         let tick = self.tick.next();
+        self.advance_lifecycles(tick);
         self.prepare_player_approaches(tick);
         let mut blocked = Vec::new();
         for player in self.players.values_mut() {
@@ -392,7 +448,7 @@ impl<G: Ground> Space<G> {
             // the walk it was told this tick, from where it stands before the step
             let told = self.walked.contains(&id).then(|| player.walk(tick));
             let stopped = player.step(&self.ground, tick);
-            if stopped.is_some() && player.melee_target().is_some() {
+            if stopped.is_some() && player.has_approach() {
                 blocked.push(id);
             }
             self.spatial.place(id, horizontal(player.position()));
@@ -408,14 +464,39 @@ impl<G: Ground> Space<G> {
         }
         for monster in self.monsters.values_mut() {
             let id = monster.id();
-            if let Some(walk) = monster.step(&self.ground, self.region, tick) {
+            let here = horizontal(monster.position());
+            let nearby = monster.notice_distance().map_or_else(Vec::new, |distance| {
+                let mut nearby = self.spatial.within(here, distance);
+                nearby.sort_by(|(left_id, left), (right_id, right)| {
+                    left.total_cmp(right).then(left_id.cmp(right_id))
+                });
+                nearby
+            });
+            let live = |id| self.players.get(&id).filter(|player| player.health() > 0);
+            monster.notice(
+                |id| live(id).map(|player| horizontal(player.position())),
+                nearby.into_iter().map(|(id, _)| id),
+            );
+            let focus = monster
+                .melee_target()
+                .and_then(live)
+                .map(|player| (horizontal(player.position()), player.radius()));
+            let previous_health = monster.health();
+            if let Some(walk) = monster.step(&self.ground, self.region, tick, focus) {
                 self.events
                     .push(DomainEvent::MonsterWalkChanged { monster: id, walk });
+            }
+            if monster.health() > previous_health {
+                self.events.push(DomainEvent::HealthRestored {
+                    actor: ActorId::new(id.number()),
+                    health: monster.health(),
+                    tick,
+                });
             }
             self.monster_positions
                 .place(id, horizontal(monster.position()));
         }
-        self.resolve_player_strikes(tick);
+        self.resolve_fight(tick);
         self.tick = tick;
     }
 

@@ -32,7 +32,7 @@ pub struct ClickOrDrag<T = Vec3> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ClickTarget {
     Ground(Vec3),
-    Actor(u64),
+    Entity(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

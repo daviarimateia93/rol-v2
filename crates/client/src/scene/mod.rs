@@ -64,6 +64,7 @@ pub const CHARACTER_MATERIAL: usize = OBJECT_COUNT;
 pub const LEAF_CARD_MATERIAL: usize = CHARACTER_MATERIAL + 1;
 const RETALIATING_MATERIAL: usize = LEAF_CARD_MATERIAL + 1;
 const AGGRESSIVE_MATERIAL: usize = RETALIATING_MATERIAL + 1;
+const COIN_MATERIAL: usize = AGGRESSIVE_MATERIAL + 1;
 
 /// The mesh table's rows: the 2 m cube every test object is made of, and the character's
 /// capsule.
@@ -71,6 +72,26 @@ pub const CUBE_MESH: MeshId = MeshId::from_index(0);
 pub const CAPSULE_MESH: MeshId = MeshId::from_index(1);
 /// The leaf card's quad (milestone 11).
 pub const CARD_MESH: MeshId = MeshId::from_index(2);
+pub const COIN_PICK_RADIUS: f32 = 0.22;
+pub const COIN_PICK_HEIGHT: f32 = 0.18;
+
+/// A provisional corpse rests low enough that the coin pile is visible above it.
+pub fn corpse_instance(mut actor: MeshInstance, dead: bool) -> MeshInstance {
+    if dead {
+        actor.model *= Mat4::from_scale(Vec3::new(1.0, 0.08, 1.0));
+    }
+    actor
+}
+
+/// The provisional ground-drop representation until items have their own models.
+pub fn coin_instance(at: Vec3) -> MeshInstance {
+    MeshInstance {
+        mesh: CUBE_MESH,
+        model: Mat4::from_translation(at + Vec3::Y * (COIN_PICK_HEIGHT * 0.5))
+            * Mat4::from_scale(Vec3::new(0.13, COIN_PICK_HEIGHT * 0.5, 0.13)),
+        material: material_id(COIN_MATERIAL),
+    }
+}
 
 /// A monster's provisional capsule, chosen by the kind's visual id (milestone 15, D3).
 #[derive(Debug, Clone, Copy)]
@@ -307,6 +328,7 @@ impl Default for Scene {
         ));
         materials.push(MaterialDescription::flat(Vec3::new(0.36, 0.13, 0.085)));
         materials.push(MaterialDescription::flat(Vec3::new(0.54, 0.055, 0.035)));
+        materials.push(MaterialDescription::flat(Vec3::new(0.83, 0.56, 0.11)));
         let mut scene = Self {
             objects: objects.to_vec(),
             leaf_card: MeshInstance {
@@ -565,7 +587,7 @@ mod tests {
             scene.materials[CHARACTER_MATERIAL],
             MaterialDescription::flat(CHARACTER_COLOR)
         );
-        assert_eq!(scene.materials.len(), AGGRESSIVE_MATERIAL + 1);
+        assert_eq!(scene.materials.len(), COIN_MATERIAL + 1);
     }
 
     /// The leaf card (milestone 11, build step 1): the card mesh with the leaf texture's

@@ -50,6 +50,11 @@ impl PredictedCharacter {
         }
     }
 
+    /// Discard pre-death commands and smoothing when the server starts a new life.
+    pub fn reset(&mut self, walk: Walk) {
+        *self = Self::new(walk);
+    }
+
     pub fn prediction(&self) -> &Prediction {
         &self.prediction
     }

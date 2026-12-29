@@ -2,7 +2,7 @@
 
 use rol_sim::Tick;
 
-use crate::random::roll;
+use crate::random::inclusive;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CombatProfile {
@@ -60,11 +60,11 @@ impl Combat {
         }
         self.next_strike = Tick::new(tick.number() + self.profile.interval_ticks);
         let [minimum, maximum] = self.profile.damage;
-        Some(sample_inclusive(
+        Some(inclusive(
             seed,
             attacker,
-            defender,
             tick.number(),
+            0x4100_0000_0000_0000 ^ defender,
             minimum.into(),
             maximum.into(),
         ) as u32)
@@ -75,19 +75,9 @@ impl Combat {
         self.health -= applied;
         applied
     }
-}
 
-fn sample_inclusive(seed: u64, subject: u64, target: u64, tick: u64, min: u64, max: u64) -> u64 {
-    let width = max - min + 1;
-    let threshold = width.wrapping_neg() % width;
-    let mut counter = 0_u64;
-    loop {
-        let purpose = roll(0x4100_0000_0000_0000, target, 0, counter);
-        let sample = roll(seed, subject, tick, purpose);
-        if sample >= threshold {
-            return min + sample % width;
-        }
-        counter += 1;
+    pub fn restore(&mut self) {
+        self.health = self.profile.health;
     }
 }
 

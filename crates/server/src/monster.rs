@@ -1,7 +1,10 @@
 //! The monster aggregate owns its position, wander timing and spawn area (milestone 15, D3).
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use glam::{Vec2, Vec3};
-use rol_sim::{Movement, TICKS_PER_SECOND, Tick, Walk, is_walkable};
+use rol_sim::{Chase, ChaseWalk, Movement, TICKS_PER_SECOND, Tick, Walk, is_walkable};
 use rol_world::Ground;
 
 use crate::area::Area;
@@ -23,6 +26,12 @@ pub struct MonsterFactory {
     pub kind: u16,
     pub combat: CombatProfile,
     pub walking_speed: f32,
+    pub chasing_speed: f32,
+    /// An aggressive kind notices players nearby. Retaliating kinds have no notice radius.
+    pub notice_distance: Option<f32>,
+    pub leash: f32,
+    pub respawn_ticks: Option<u64>,
+    pub coins: [u64; 2],
     pub center: Vec2,
     pub radius: f32,
 }
@@ -41,11 +50,15 @@ pub struct Monster {
     kind: u16,
     combat: Combat,
     home: MonsterFactory,
+    home_point: Vec2,
     movement: Movement,
     seed: u64,
     wander_at: Tick,
     died_at: Option<Tick>,
-    damage_by: std::collections::BTreeMap<PlayerId, u32>,
+    damage_by: BTreeMap<PlayerId, u32>,
+    melee: Option<(PlayerId, Chase)>,
+    /// While evading, true once the return walk has been issued.
+    returning: Option<bool>,
 }
 
 impl MonsterFactory {
@@ -60,7 +73,10 @@ impl MonsterFactory {
         if !self.center.is_finite() || !self.radius.is_finite() || self.radius <= 0.0 {
             return Err(SpawnMonsterDenial::InvalidArea);
         }
-        if !self.walking_speed.is_finite() || self.walking_speed <= 0.0 {
+        if [self.walking_speed, self.chasing_speed]
+            .into_iter()
+            .any(|speed| !speed.is_finite() || speed <= 0.0)
+        {
             return Err(SpawnMonsterDenial::InvalidSpeed);
         }
         let point = self
@@ -73,11 +89,14 @@ impl MonsterFactory {
             kind: self.kind,
             combat: Combat::new(self.combat),
             home: self,
+            home_point: point,
             movement,
             seed,
             wander_at: next_wander(seed, id, tick),
             died_at: None,
-            damage_by: std::collections::BTreeMap::new(),
+            damage_by: BTreeMap::new(),
+            melee: None,
+            returning: None,
         })
     }
 
@@ -147,13 +166,112 @@ impl Monster {
         self.combat.radius()
     }
 
+    pub(crate) fn is_vulnerable(&self) -> bool {
+        self.combat.alive() && self.returning.is_none()
+    }
+
+    pub(crate) fn corpse_since(&self) -> Option<Tick> {
+        self.died_at
+    }
+
+    pub(crate) fn home(&self) -> MonsterFactory {
+        self.home
+    }
+
+    pub(crate) fn notice_distance(&self) -> Option<f32> {
+        self.home.notice_distance
+    }
+
+    pub(crate) fn melee_target(&self) -> Option<PlayerId> {
+        self.melee.map(|(target, _)| target)
+    }
+
+    pub(crate) fn within_leash(&self, at: Vec2) -> bool {
+        at.distance_squared(self.home.center) <= self.home.leash * self.home.leash
+    }
+
+    fn return_home(&mut self) {
+        self.melee = None;
+        self.returning = Some(false);
+    }
+
+    /// Keep a living target inside the leash. On loss, prefer a valid contributor before noticing
+    /// someone else. The space supplies positions; the monster decides whom to fight.
+    pub(crate) fn notice(
+        &mut self,
+        player_position: impl Fn(PlayerId) -> Option<Vec2>,
+        nearby: impl IntoIterator<Item = PlayerId>,
+    ) {
+        if !self.is_vulnerable() {
+            return;
+        }
+        let at = self.position();
+        if !self.within_leash(Vec2::new(at.x, at.z)) {
+            self.return_home();
+            return;
+        }
+        let can_fight =
+            |id| player_position(id).is_some_and(|position| self.within_leash(position));
+        if self.melee_target().is_some_and(can_fight) {
+            return;
+        }
+        let fallback = self
+            .damage_by
+            .iter()
+            .filter(|(id, _)| can_fight(**id))
+            .max_by_key(|(id, damage)| (**damage, Reverse(**id)))
+            .map(|(&id, _)| id);
+        let target = fallback.or_else(|| nearby.into_iter().find(|&id| can_fight(id)));
+        if let Some(target) = target {
+            self.melee = Some((target, Chase::default()));
+        } else if self.melee.is_some() {
+            self.return_home();
+        }
+    }
+
+    pub(crate) fn strike(
+        &mut self,
+        target: PlayerId,
+        tick: Tick,
+        squared: f32,
+        radius: f32,
+    ) -> Option<u32> {
+        if !self.is_vulnerable() || self.melee_target() != Some(target) {
+            return None;
+        }
+        self.combat.strike(
+            self.seed,
+            self.id.number(),
+            target.number(),
+            tick,
+            squared,
+            radius,
+        )
+    }
+
+    pub(crate) fn forget_attacker(&mut self, player: PlayerId) {
+        self.damage_by.remove(&player);
+    }
+
+    pub(crate) fn top_contributor(&self) -> Option<PlayerId> {
+        self.damage_by
+            .iter()
+            .max_by_key(|(id, damage)| (**damage, Reverse(**id)))
+            .map(|(&id, _)| id)
+    }
+
     pub(crate) fn take_damage(&mut self, attacker: PlayerId, damage: u32, tick: Tick) -> u32 {
+        if !self.is_vulnerable() {
+            return 0;
+        }
         let dealt = self.combat.take_damage(damage);
         *self.damage_by.entry(attacker).or_default() += dealt;
+        self.melee.get_or_insert((attacker, Chase::default()));
         if !self.combat.alive() {
             let at = self.position();
             self.movement = self.movement.walk_to(Vec2::new(at.x, at.z));
             self.died_at = Some(tick);
+            self.melee = None;
         }
         dealt
     }
@@ -176,12 +294,29 @@ impl Monster {
         ground: &(impl Ground + ?Sized),
         region: Area,
         tick: Tick,
+        target: Option<(Vec2, f32)>,
     ) -> Option<Walk> {
         if self.died_at.is_some() {
             return None;
         }
-        let prior = self.movement.move_goal();
-        if tick >= self.wander_at {
+        let prior = self.walk(tick);
+        if self.returning == Some(false) {
+            self.returning = Some(true);
+            self.movement = Movement::described(
+                self.position(),
+                Some(self.home_point),
+                self.home.walking_speed,
+            );
+        } else if let (Some((_, chase)), Some((target, radius))) = (&mut self.melee, target) {
+            let from = self.movement.position();
+            let from_xz = Vec2::new(from.x, from.z);
+            let goal = match chase.approach(tick, from_xz, target, self.combat.reach(radius)) {
+                ChaseWalk::MoveTo(goal) => Some(goal),
+                ChaseWalk::Stop => None,
+                ChaseWalk::Hold => self.movement.move_goal(),
+            };
+            self.movement = Movement::described(from, goal, self.home.chasing_speed);
+        } else if self.returning.is_none() && tick >= self.wander_at {
             self.wander_at = next_wander(self.seed, self.id, tick);
             if let Some(goal) =
                 self.home
@@ -193,15 +328,24 @@ impl Monster {
         let walk = self.walk(tick);
         self.movement = self.movement.step(ground);
         let at = self.position();
+        if self.returning.is_some() && Vec2::new(at.x, at.z) == self.home_point {
+            self.returning = None;
+            self.damage_by.clear();
+            self.combat.restore();
+            self.wander_at = next_wander(self.seed, self.id, tick);
+        }
         let stopped = walk.move_goal.is_some_and(|goal| {
             self.movement.move_goal().is_none() && goal != Vec2::new(at.x, at.z)
         });
         if stopped {
+            if self.melee.is_some() {
+                self.return_home();
+            }
             return Some(Walk {
                 move_goal: None,
                 ..walk
             });
         }
-        (prior != walk.move_goal).then_some(walk)
+        (prior != walk).then_some(walk)
     }
 }

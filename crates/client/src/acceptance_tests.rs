@@ -1371,10 +1371,7 @@ fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
     );
 }
 
-/// Milestone 15, D11: the selection ring is painted on the ground where the monster is drawn.
-#[test]
-#[ignore = "needs a GPU: run with cargo xtask accept"]
-fn acceptance_selection_circle_lies_under_the_target() {
+fn capture_monster(selected: bool, struck: bool) -> (Capture, f32) {
     use crate::app::assets::asset_root;
     use crate::app::capture::{render_with, scripted_welcome};
     use crate::app::online::Online;
@@ -1396,33 +1393,46 @@ fn acceptance_selection_circle_lies_under_the_target() {
         to: Vec2::new(5.0, 9.5),
         speed: 2.0,
     };
-    let draw = |selected| {
-        render_with(
-            1,
-            CAPTURE_WIDTH,
-            CAPTURE_HEIGHT,
-            plain(ViewMode::Character),
-            |session| {
-                let mut welcome = scripted_welcome(session, walk);
-                let monster = &mut welcome.actors[1];
-                monster.what = rol_protocol::ActorKind::Monster {
-                    kind: tables.monsters()[0].id,
-                };
-                monster.health = tables.monsters()[0].combat.health;
-                let (link, _) = ScriptedLink::new();
-                let mut online = Online::new(Box::new(link), "script".into(), &welcome);
-                online.set_combat_presentation(&tables, &texts, Language::BrazilianPortuguese)?;
-                if selected {
-                    online.select(Some(SCRIPTED_REMOTE));
-                }
-                session.go_online(online);
-                Ok(())
-            },
-        )
-        .expect("the acceptance tests need a GPU")
-    };
-    let selected = draw(true);
-    let unselected = draw(false);
+    let kind = &tables.monsters()[0];
+    let capture = render_with(
+        6,
+        CAPTURE_WIDTH,
+        CAPTURE_HEIGHT,
+        plain(ViewMode::Character),
+        |session| {
+            let mut welcome = scripted_welcome(session, walk);
+            let monster = &mut welcome.actors[1];
+            monster.what = rol_protocol::ActorKind::Monster { kind: kind.id };
+            monster.health = kind.combat.health;
+            let (link, script) = ScriptedLink::new();
+            let mut online = Online::new(Box::new(link), "script".into(), &welcome);
+            online.set_combat_presentation(&tables, &texts, Language::BrazilianPortuguese)?;
+            if selected {
+                online.select(Some(SCRIPTED_REMOTE));
+            }
+            if struck {
+                script.push(rol_protocol::ServerMessage::Strike {
+                    attacker: SCRIPTED_OWN,
+                    defender: SCRIPTED_REMOTE,
+                    damage: kind.combat.health / 2,
+                    health: kind.combat.health / 2,
+                    tick: SCRIPTED_WELCOME_TICK,
+                });
+            }
+            session.go_online(online);
+            Ok(())
+        },
+    )
+    .expect("the acceptance tests need a GPU");
+    (capture, kind.combat.radius)
+}
+
+/// Milestone 15, D11: the selection ring is painted on the ground where the monster is drawn.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_selection_circle_lies_under_the_target() {
+    let (selected, radius) = capture_monster(true, false);
+    let (unselected, _) = capture_monster(false, false);
     let at = selected
         .mirrors
         .as_ref()
@@ -1430,7 +1440,6 @@ fn acceptance_selection_circle_lies_under_the_target() {
         .get(SCRIPTED_REMOTE)
         .unwrap()
         .drawn();
-    let radius = tables.monsters()[0].combat.radius;
     let is_ring = |color: Vec3| color.x > 0.80 && color.y > 0.48 && color.z < 0.50;
     let hits = (0..16)
         .filter(|index| {
@@ -1450,6 +1459,37 @@ fn acceptance_selection_circle_lies_under_the_target() {
         hits >= 4,
         "only {hits} projected points on the selection ring"
     );
+}
+
+/// Both health bars are drawn, and a strike changes the target bar and shows damage.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_hud_shows_health_and_damage() {
+    let (before, _) = capture_monster(true, false);
+    let (after, _) = capture_monster(true, true);
+    let green = |color: Vec3| color.distance(Vec3::new(0.39, 0.74, 0.30)) < 0.035;
+    let target_left = Vec2::new(CAPTURE_WIDTH as f32 - 210.0, 45.0);
+    let target_right = target_left + Vec2::X * 140.0;
+    let own_bar = Vec2::new(45.0, CAPTURE_HEIGHT as f32 - 42.0);
+    assert!(green(before.color_at(target_left)));
+    assert!(green(before.color_at(target_right)));
+    assert!(green(after.color_at(target_left)));
+    assert!(!green(after.color_at(target_right)));
+    assert!(green(after.color_at(own_bar)));
+
+    let monster = after
+        .mirrors
+        .as_ref()
+        .unwrap()
+        .get(SCRIPTED_REMOTE)
+        .unwrap();
+    let pixel = after.project(monster.drawn() + Vec3::Y * 1.45).unwrap() + Vec2::Y * 5.0;
+    let gold = |color: Vec3| color.x > 0.88 && color.y > 0.68 && color.z < 0.28;
+    assert!(
+        after.any_near(pixel, 12, gold),
+        "no damage number near {pixel}"
+    );
+    assert!(!before.any_near(pixel, 12, gold));
 }
 
 /// Milestone 14 (D4): the own character predicted ahead of the server is drawn where the

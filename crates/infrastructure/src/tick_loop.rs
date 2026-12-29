@@ -26,7 +26,9 @@ use rol_protocol::{
     ActorId, ActorKind, ActorPresent, CommandOutcome, CommandRefusal, Point, Position,
     RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
-use rol_server::{AttackDenial, DomainEvent, EnterDenial, PlayerId, Space, WalkToDenial};
+use rol_server::{
+    AttackDenial, DomainEvent, DropId, EnterDenial, PickupDenial, PlayerId, Space, WalkToDenial,
+};
 use rol_sim::Walk;
 use rol_world::LoadedCells;
 
@@ -49,6 +51,7 @@ struct Registered {
     written_at_window: u64,
     /// The players its client sees: its area of interest (D2).
     in_view: BTreeSet<ActorId>,
+    drops_in_view: BTreeSet<DropId>,
 }
 
 /// The most ticks ahead of the server a command is held for (milestone 14, D3 (a)): 500 ms, far
@@ -71,6 +74,7 @@ enum Intent {
     Walk(Vec2),
     Attack(ActorId),
     CancelApproach,
+    PickUp(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -150,6 +154,16 @@ fn attack_refusal(denial: AttackDenial) -> Option<CommandRefusal> {
         AttackDenial::TargetDead => Some(CommandRefusal::TargetDead),
         AttackDenial::NotHostile => Some(CommandRefusal::NotHostile),
         AttackDenial::TargetTooFar => Some(CommandRefusal::TargetTooFar),
+    }
+}
+
+fn pickup_refusal(denial: PickupDenial) -> Option<CommandRefusal> {
+    match denial {
+        PickupDenial::UnknownPlayer => None,
+        PickupDenial::Dead => Some(CommandRefusal::Dead),
+        PickupDenial::UnknownDrop => Some(CommandRefusal::UnknownDrop),
+        PickupDenial::NotOwner => Some(CommandRefusal::NotDropOwner),
+        PickupDenial::MoneyLimit => Some(CommandRefusal::MoneyLimit),
     }
 }
 
@@ -358,6 +372,7 @@ impl<C: Clock> TickLoop<C> {
                             welcomed: false,
                             written_at_window: 0,
                             in_view: BTreeSet::new(),
+                            drops_in_view: BTreeSet::new(),
                         },
                     );
                     self.by_player.insert(player, connection);
@@ -391,6 +406,11 @@ impl<C: Clock> TickLoop<C> {
             Inbound::CancelApproach { connection, tick } => {
                 self.hold(connection, tick, Intent::CancelApproach);
             }
+            Inbound::PickUp {
+                connection,
+                tick,
+                drop,
+            } => self.hold(connection, tick, Intent::PickUp(drop)),
             Inbound::TeleportSelf { connection, x, z } => {
                 if let Some(player) = self.player_of(connection)
                     && let Err(denial) = self.space.teleport(player, Vec2::new(x, z))
@@ -472,6 +492,10 @@ impl<C: Clock> TickLoop<C> {
                 .attack(player, rol_server::ActorId::new(target))
                 .map_err(attack_refusal),
             Intent::CancelApproach => self.space.cancel_approach(player).map_err(attack_refusal),
+            Intent::PickUp(drop) => self
+                .space
+                .pick_up(player, DropId::new(drop))
+                .map_err(pickup_refusal),
         };
         let outcome = match result {
             Ok(()) => CommandOutcome::Applied {
@@ -608,6 +632,25 @@ impl<C: Clock> TickLoop<C> {
                         tick: tick.number(),
                     }),
                 )),
+                DomainEvent::HealthRestored { actor, health, tick } => Some((
+                    Audience::Actor(actor.number()),
+                    bytes(&ServerMessage::HealthRestored {
+                        actor: actor.number(), health: *health, tick: tick.number(),
+                    }),
+                )),
+                DomainEvent::PlayerRespawned { player, position: at, health, tick } => Some((
+                    Audience::Actor(player.number()),
+                    bytes(&ServerMessage::PlayerRespawned {
+                        player: player.number(), position: position(*at), health: *health, tick: tick.number(),
+                    }),
+                )),
+                DomainEvent::CoinsPickedUp { player, source, coins, money, tick, .. } => {
+                    let who = self.space.player(*player).map(|actor| actor.name().as_str()).unwrap_or("?");
+                    info!(player = player.number(), monster = source.number(); "{who} picked up {coins} coins");
+                    Some((Audience::Owner(player.number()), bytes(&ServerMessage::MoneyChanged {
+                        money: *money, tick: tick.number(),
+                    })))
+                }
                 _ => None,
             })
             .collect();
@@ -621,7 +664,16 @@ impl<C: Clock> TickLoop<C> {
             else {
                 continue;
             };
-            let view = self.view_of(known, Vec2::new(here.x, here.z));
+            let horizontal = Vec2::new(here.x, here.z);
+            let view = self.view_of(known, horizontal);
+            let AreaOfInterest { radius, hysteresis } = self.area_of_interest;
+            let drops: BTreeSet<_> = self
+                .space
+                .drops_within(horizontal, radius + hysteresis)
+                .into_iter()
+                .filter(|(id, gap)| *gap <= radius || known.drops_in_view.contains(id))
+                .map(|(id, _)| id)
+                .collect();
             let own = known.player.number();
             let known = self
                 .connections
@@ -629,6 +681,7 @@ impl<C: Clock> TickLoop<C> {
                 .expect("a connection listed now");
             let outbox = Arc::clone(&known.outbox);
             let old = std::mem::replace(&mut known.in_view, view.clone());
+            let old_drops = std::mem::replace(&mut known.drops_in_view, drops.clone());
             if !known.welcomed {
                 known.welcomed = true;
                 let actors = view
@@ -641,7 +694,11 @@ impl<C: Clock> TickLoop<C> {
                     area_of_interest: self.area_of_interest.radius,
                     actors,
                 };
-                if outbox.send_event(bytes(&welcome)).is_err() {
+                if outbox.send_event(bytes(&welcome)).is_err()
+                    || self
+                        .send_drop_changes(&outbox, &old_drops, &drops, tick)
+                        .is_err()
+                {
                     broken.push(connection);
                 }
                 continue;
@@ -674,13 +731,41 @@ impl<C: Clock> TickLoop<C> {
                     sent = sent.and(outbox.send_event(Arc::clone(message)));
                 }
             }
-            if sent.is_err() {
+            if sent.is_err()
+                || self
+                    .send_drop_changes(&outbox, &old_drops, &drops, tick)
+                    .is_err()
+            {
                 broken.push(connection);
             }
         }
         self.drop_overflowed(broken);
     }
 
+    fn send_drop_changes(
+        &self,
+        outbox: &Outbox,
+        old: &BTreeSet<DropId>,
+        view: &BTreeSet<DropId>,
+        tick: u64,
+    ) -> Result<(), Overflow> {
+        for &id in old.difference(view) {
+            outbox.send_event(bytes(&ServerMessage::DropDisappeared {
+                id: id.number(),
+                tick,
+            }))?;
+        }
+        for &id in view.difference(old) {
+            if let Some(drop) = self.space.drop(id) {
+                outbox.send_event(bytes(&ServerMessage::DropAppeared {
+                    id: id.number(),
+                    position: position(drop.position),
+                    tick,
+                }))?;
+            }
+        }
+        Ok(())
+    }
     /// The players in view of a connection whose player stands at `here` (D2 (b) with (ii)):
     /// those within the radius, and those it already saw within the radius plus the hysteresis;
     /// its own player always.

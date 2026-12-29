@@ -10,7 +10,14 @@ pub struct Target<'a> {
     pub maximum: u32,
 }
 
+pub struct PlayerStatus<'a> {
+    pub vitality: Target<'a>,
+    pub coins_label: &'a str,
+    pub coins: &'a str,
+}
+
 const SIZE: Vec2 = Vec2::new(228.0, 46.0);
+const PLAYER_SIZE: Vec2 = Vec2::new(260.0, 63.0);
 const MARGIN: Vec2 = Vec2::splat(12.0);
 
 fn origin(image_size: Vec2) -> Vec2 {
@@ -22,42 +29,80 @@ pub fn target_panel_contains(cursor: Vec2, image_size: Vec2) -> bool {
     offset.cmpge(Vec2::ZERO).all() && offset.cmplt(SIZE).all()
 }
 
+fn player_origin(image_size: Vec2) -> Vec2 {
+    Vec2::new(MARGIN.x, (image_size.y - MARGIN.y - PLAYER_SIZE.y).max(0.0))
+}
+
+pub fn player_panel_contains(cursor: Vec2, image_size: Vec2) -> bool {
+    let offset = cursor - player_origin(image_size);
+    offset.cmpge(Vec2::ZERO).all() && offset.cmplt(PLAYER_SIZE).all()
+}
+
 fn rectangle(out: &mut Vec<GlyphInstance>, position: Vec2, size: Vec2, color: [f32; 3]) {
     out.push(GlyphInstance {
         position: position.to_array(),
         size: size.to_array(),
         glyph: SOLID_GLYPH,
-        color,
+        color: [color[0], color[1], color[2], 1.0],
     });
 }
 
 pub fn draw_target(target: Target<'_>, image_size: Vec2, out: &mut Vec<GlyphInstance>) {
-    let at = origin(image_size);
-    rectangle(out, at, SIZE, [0.025, 0.034, 0.047]);
+    draw_panel(target, origin(image_size), SIZE, out);
+}
+
+pub fn draw_player(status: PlayerStatus<'_>, image_size: Vec2, out: &mut Vec<GlyphInstance>) {
+    let at = player_origin(image_size);
+    draw_panel(status.vitality, at, PLAYER_SIZE, out);
+    let coins = status
+        .coins_label
+        .chars()
+        .chain([':', ' '])
+        .chain(status.coins.chars());
+    line(
+        at + Vec2::new(10.0, 45.0),
+        coins,
+        ((PLAYER_SIZE.x - 20.0) / GLYPH_SIZE as f32) as usize,
+        out,
+    );
+}
+
+fn draw_panel(target: Target<'_>, at: Vec2, size: Vec2, out: &mut Vec<GlyphInstance>) {
+    rectangle(out, at, size, [0.025, 0.034, 0.047]);
     let bar = at + Vec2::new(10.0, 31.0);
-    let width = SIZE.x - 20.0;
-    rectangle(out, bar, Vec2::new(width, 5.0), [0.17, 0.20, 0.24]);
-    let fraction = (target.health.min(target.maximum) as f32) / (target.maximum.max(1) as f32);
-    if fraction > 0.0 {
-        rectangle(
-            out,
-            bar,
-            Vec2::new(width * fraction, 5.0),
-            [0.39, 0.74, 0.30],
-        );
+    let width = size.x - 20.0;
+    if target.maximum > 0 {
+        rectangle(out, bar, Vec2::new(width, 5.0), [0.17, 0.20, 0.24]);
+        let fraction = target.health.min(target.maximum) as f32 / target.maximum as f32;
+        if fraction > 0.0 {
+            rectangle(
+                out,
+                bar,
+                Vec2::new(width * fraction, 5.0),
+                [0.39, 0.74, 0.30],
+            );
+        }
     }
 
     let at = at + Vec2::new(10.0, 12.0);
+    line(
+        at,
+        target.name.chars(),
+        (width / GLYPH_SIZE as f32) as usize,
+        out,
+    );
+}
+
+fn line(at: Vec2, text: impl Iterator<Item = char>, columns: usize, out: &mut Vec<GlyphInstance>) {
     let glyph_size = GLYPH_SIZE as f32;
-    let columns = (width / glyph_size) as usize;
-    for (column, character) in target.name.chars().take(columns).enumerate() {
+    for (column, character) in text.take(columns).enumerate() {
         let glyph = glyph_index(character);
         if glyph_is_visible(glyph) {
             out.push(GlyphInstance {
                 position: (at + Vec2::X * (column as f32 * glyph_size)).to_array(),
                 size: [glyph_size; 2],
                 glyph,
-                color: [0.92, 0.92, 0.88],
+                color: [0.92, 0.92, 0.88, 1.0],
             });
         }
     }
@@ -67,13 +112,13 @@ pub fn draw_damage(at: Vec2, damage: u32, age: f32, out: &mut Vec<GlyphInstance>
     let number = damage.to_string();
     let size = GLYPH_SIZE as f32 * 1.5;
     let left = at.x - size * number.len() as f32 * 0.5;
-    let light = 1.0 - age * 0.75;
+    let opacity = 1.0 - age;
     for (column, digit) in number.chars().enumerate() {
         out.push(GlyphInstance {
             position: [left + column as f32 * size, at.y],
             size: [size, size],
             glyph: glyph_index(digit),
-            color: [light, light * 0.78, light * 0.23],
+            color: [1.0, 0.78, 0.23, opacity],
         });
     }
 }

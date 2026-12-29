@@ -80,7 +80,9 @@ use crate::scene::terrain::{
 use crate::scene::{
     Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
 };
-use crate::ui::{draw_damage, draw_target, target_panel_contains};
+use crate::ui::{
+    draw_damage, draw_player, draw_target, player_panel_contains, target_panel_contains,
+};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -558,7 +560,9 @@ impl Session {
     /// Resolve a press against the frame that the cursor is over.
     pub fn click_target(&self, cursor: Vec2) -> Option<ClickTarget> {
         if let Some(online) = &self.online {
-            if online.selected_target().is_some() && target_panel_contains(cursor, self.image_size)
+            if player_panel_contains(cursor, self.image_size)
+                || (online.selected_target().is_some()
+                    && target_panel_contains(cursor, self.image_size))
             {
                 return None;
             }
@@ -567,8 +571,8 @@ impl Session {
             let limit = self
                 .pointed
                 .map_or(f32::INFINITY, |hit| view.eye.distance(hit));
-            if let Some(id) = online.pointed_actor(view.eye, ray, limit) {
-                return Some(ClickTarget::Actor(id));
+            if let Some(id) = online.pointed_entity(view.eye, ray, limit) {
+                return Some(ClickTarget::Entity(id));
             }
         }
         self.pointed.map(ClickTarget::Ground)
@@ -582,9 +586,9 @@ impl Session {
                 }
                 self.walk_to(goal);
             }
-            ClickTarget::Actor(id) => {
+            ClickTarget::Entity(id) => {
                 if let Some(online) = &mut self.online {
-                    online.click_actor(id);
+                    online.click_entity(id);
                 }
             }
         }
@@ -865,6 +869,11 @@ impl Session {
             if let Some(target) = online.selected_target() {
                 draw_target(target, self.image_size, &mut self.frame_glyphs);
             }
+            draw_player(
+                online.player_status(),
+                self.image_size,
+                &mut self.frame_glyphs,
+            );
             for (at, damage, age) in online.damage_numbers() {
                 if let Some(pixel) = viewpoint.project(at, self.image_size) {
                     draw_damage(pixel, damage, age, &mut self.frame_glyphs);

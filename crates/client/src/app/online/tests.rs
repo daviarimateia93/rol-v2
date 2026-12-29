@@ -66,9 +66,9 @@ fn selecting_an_actor_uses_the_nearest_hit_and_its_drawn_position() {
         standing(11, 15.0),
     )));
     let eye = Vec3::new(10.0, 0.9, 13.0);
-    let clicked = online.pointed_actor(eye, Vec3::X, 30.0);
+    let clicked = online.pointed_entity(eye, Vec3::X, 30.0);
     assert_eq!(clicked, Some(3));
-    assert_eq!(online.pointed_actor(eye, Vec3::X, 2.0), None);
+    assert_eq!(online.pointed_entity(eye, Vec3::X, 2.0), None);
     online.select(clicked);
     let target = online.selected_target().expect("selected actor");
     assert_eq!(
@@ -639,4 +639,140 @@ fn a_teleport_of_the_own_player_resets_the_prediction() {
         Vec3::new(100.0, 0.0, 100.0),
         "it stands there"
     );
+}
+
+#[test]
+fn events_show_at_their_subjects_drawn_time() {
+    let (mut online, _) = joined();
+    online.select(Some(2));
+    online.apply(ServerMessage::ApproachChanged {
+        active: true,
+        tick: 11,
+    });
+    online.apply(ServerMessage::Strike {
+        attacker: 1,
+        defender: 2,
+        damage: 100,
+        health: 0,
+        tick: 12,
+    });
+    online.apply(ServerMessage::Death {
+        actor: 2,
+        position: at(20.0),
+        tick: 12,
+    });
+    online.apply(ServerMessage::DropAppeared {
+        id: 3,
+        position: at(20.0),
+        tick: 12,
+    });
+    online.show_fight_through(11.9, 15.0);
+    assert!(online.following);
+    assert_eq!(online.selected_target().unwrap().health, 100);
+    assert_eq!(online.damage_numbers().count(), 0);
+    assert!(online.drops.is_empty());
+
+    online.show_fight_through(12.0, 15.0);
+    assert_eq!(online.selected_target().unwrap().health, 0);
+    assert_eq!(online.damage_numbers().next().unwrap().1, 100);
+    assert_eq!(online.drops.get(&3), Some(&vec3(at(20.0))));
+}
+
+#[test]
+fn clicking_a_drop_selects_it_then_requests_pickup() {
+    let (mut online, script) = joined();
+    online.apply(ServerMessage::DropAppeared {
+        id: 3,
+        position: at(14.0),
+        tick: 10,
+    });
+    frame(&mut online, MS * 100);
+    let eye = Vec3::new(14.0, 1.0, 13.0);
+    assert_eq!(online.pointed_entity(eye, Vec3::NEG_Y, 1.0), Some(3));
+    online.click_entity(3);
+    frame(&mut online, MS * 50);
+    assert!(online.selected_target().is_some());
+    assert!(
+        script
+            .sent()
+            .iter()
+            .all(|message| matches!(message, ClientMessage::Ping { .. }))
+    );
+    online.click_entity(3);
+    frame(&mut online, MS * 50);
+    assert!(
+        script
+            .sent()
+            .iter()
+            .any(|message| matches!(message, ClientMessage::PickUp { drop: 3, .. }))
+    );
+
+    online.apply(ServerMessage::MoneyChanged { money: 4, tick: 14 });
+    online.apply(ServerMessage::DropDisappeared { id: 3, tick: 14 });
+    online.show_fight_through(14.0, 15.0);
+    assert!(online.selected_target().is_none());
+    assert_eq!(online.player_status().coins, "4");
+}
+
+#[test]
+fn a_respawn_resets_the_prediction() {
+    let (mut online, script) = joined();
+    online.walk_to(Vec2::new(30.0, 13.0), &flat());
+    frame(&mut online, MS * 200);
+    assert!(online.own_now().x > 9.0);
+    script.push(ServerMessage::Strike {
+        attacker: 2,
+        defender: 1,
+        damage: 100,
+        health: 0,
+        tick: 14,
+    });
+    script.push(ServerMessage::Death {
+        actor: 1,
+        position: at(10.0),
+        tick: 14,
+    });
+    frame(&mut online, MS * 50);
+    assert_eq!(online.player_status().vitality.health, 0);
+    assert_eq!(online.own_now().x, 10.0);
+    online.walk_to(Vec2::new(40.0, 13.0), &flat());
+    frame(&mut online, MS * 50);
+    assert_eq!(walks_sent(&script).len(), 1);
+    assert_eq!(online.own_drawn(), vec3(at(10.0)));
+
+    script.push(ServerMessage::PlayerRespawned {
+        player: 1,
+        position: at(9.0),
+        health: 100,
+        tick: 114,
+    });
+    frame(&mut online, MS * 5100);
+    assert_eq!(online.own_drawn(), vec3(at(9.0)));
+    assert_eq!(online.player_status().vitality.health, 100);
+    assert_eq!(online.predicted().prediction().movement().move_goal(), None);
+}
+
+#[test]
+fn changing_targets_cancels_an_attack_still_in_flight() {
+    let (mut online, script) = joined();
+    online.apply(ServerMessage::ActorAppeared(ActorPresent {
+        id: 3,
+        what: ActorKind::Monster { kind: 1 },
+        walk: standing(11, 16.0),
+        health: 60,
+    }));
+    online.click_entity(3);
+    online.click_entity(3);
+    frame(&mut online, MS * 50);
+    online.click_entity(2);
+    frame(&mut online, MS * 50);
+    let commands: Vec<_> = script
+        .sent()
+        .into_iter()
+        .filter(|message| !matches!(message, ClientMessage::Ping { .. }))
+        .collect();
+    assert!(matches!(commands.as_slice(), [
+        ClientMessage::Attack { tick: attack, target: 3 },
+        ClientMessage::CancelApproach { tick: cancel },
+    ] if cancel > attack));
 }

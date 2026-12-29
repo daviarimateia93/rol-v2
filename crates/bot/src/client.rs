@@ -124,6 +124,16 @@ impl Client {
                 self.prediction.teleported(at, *tick);
                 self.heard = true;
             }
+            ServerMessage::PlayerRespawned {
+                player,
+                position,
+                tick,
+                ..
+            } if *player == self.own => {
+                self.prediction
+                    .teleported(Vec3::new(position.x, position.y, position.z), *tick);
+                self.heard = true;
+            }
             ServerMessage::Pong {
                 id,
                 tick,

@@ -45,7 +45,7 @@ impl DebugText {
                     position: pen.to_array(),
                     size,
                     glyph,
-                    color: color.to_array(),
+                    color: color.extend(1.0).to_array(),
                 });
             }
             pen.x += advance;
@@ -82,7 +82,7 @@ impl DebugText {
                 position: min.to_array(),
                 size: (max - min).to_array(),
                 glyph: SOLID_GLYPH,
-                color: color.to_array(),
+                color: color.extend(1.0).to_array(),
             },
         );
     }
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(backdrop.glyph, SOLID_GLYPH);
         assert_eq!(backdrop.position, [6.0, 16.0]);
         assert_eq!(backdrop.size, [40.0, 44.0]);
-        assert_eq!(backdrop.color, [0.1, 0.1, 0.1]);
+        assert_eq!(backdrop.color, [0.1, 0.1, 0.1, 1.0]);
         // the characters come after it, and the bounds still describe only them
         assert_eq!(text.instances().len(), 4);
         assert_eq!(text.glyph_bounds(), bounds);
