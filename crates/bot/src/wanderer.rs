@@ -8,6 +8,10 @@ pub struct Wanderer {
     state: u32,
     center: (f32, f32),
     radius: f32,
+    /// A restless wanderer's pace: a new goal every so many ticks, drawn between the two, whether
+    /// it arrived or not (milestone 14, D10: a crowd clicking at a player's pace). Without, a new
+    /// goal once it stands still.
+    pace: Option<(u32, u32)>,
 }
 
 impl Wanderer {
@@ -16,7 +20,27 @@ impl Wanderer {
             state: seed,
             center,
             radius,
+            pace: None,
         }
+    }
+
+    /// A wanderer choosing a new goal every `low` to `high` ticks.
+    pub fn restless(seed: u32, center: (f32, f32), radius: f32, (low, high): (u32, u32)) -> Self {
+        Self {
+            pace: Some((low, high.max(low))),
+            ..Self::new(seed, center, radius)
+        }
+    }
+
+    /// The ticks to wait before the next goal, if restless.
+    pub fn next_wait(&mut self) -> Option<u32> {
+        let (low, high) = self.pace?;
+        Some(low + self.next() % (high - low + 1))
+    }
+
+    /// The center it wanders around.
+    pub fn center(&self) -> (f32, f32) {
+        self.center
     }
 
     fn next(&mut self) -> u32 {

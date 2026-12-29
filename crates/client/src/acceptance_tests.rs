@@ -1294,9 +1294,10 @@ fn acceptance_character_stands_on_the_ground() {
 
 /// Milestone 13: a remote player is drawn where the server puts it. A capture online, fed by
 /// a script instead of a server (the client may not start one), has a remote player walk in
-/// front of the chase camera; at the last frame its mirror stands where the walk is at the
-/// time drawn (the capture's own fixed step, two ticks behind the newest state), on the ground,
-/// and the pixels up its axis show the capsule.
+/// front of the chase camera; since milestone 14 the script's welcome tells the walk once (D1
+/// (b)) and nothing more arrives. At the last frame its mirror stands where the walk is at the
+/// time drawn (the welcome's tick plus the capture's fixed time, no pong ever arriving, minus the
+/// mirrors' delay), on the ground, and the pixels up its axis show the capsule.
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
@@ -1304,20 +1305,29 @@ fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
     let walk = RemoteWalk {
         from: Vec2::new(5.0, 9.5),
         to: Vec2::new(7.0, 7.0),
-        ticks: 40,
+        speed: 2.0,
     };
     let capture = capture_setup(Setup {
         online: Some(walk),
         ..plain(ViewMode::Character)
     });
     let mirrors = capture.mirrors.as_ref().expect("the capture is online");
-    // the time drawn at the last frame: the fixed step's ticks and fraction, 2 ticks behind
-    let elapsed = (FRAME_STEP * (FRAMES - 1)).as_nanos();
-    let tick = rol_sim::TICK.as_nanos();
-    let time = (SCRIPTED_WELCOME_TICK - 2) as f64
-        + (elapsed / tick) as f64
-        + (elapsed % tick) as f64 / tick as f64;
-    let along = walk.at(time);
+    // the time drawn at the last frame: the clock never moved off the welcome, so the
+    // welcome's tick, the fixed step's time and the delay without a measured network
+    let elapsed = (FRAME_STEP * (FRAMES - 1)).as_secs_f64() / rol_sim::TICK.as_secs_f64();
+    let time = SCRIPTED_WELCOME_TICK as f64 + elapsed - (1.0 + rol_sim::MIRROR_MARGIN);
+    assert!(
+        (mirrors.time() - time).abs() < 1e-6,
+        "{} drawn",
+        mirrors.time()
+    );
+    // the walk at that time, by rol-sim's arithmetic: between its two ticks around it
+    let followed = walk.walk(0.0);
+    let tick = time.floor() as u64;
+    let fraction = (time - tick as f64) as f32;
+    let along = followed
+        .horizontal_at(tick)
+        .lerp(followed.horizontal_at(tick + 1), fraction);
     assert!(along != walk.from && along != walk.to, "mid-walk: {along}");
     let height = capture
         .scene
@@ -1337,17 +1347,88 @@ fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
     let own = mirrors.get(SCRIPTED_OWN).expect("the own player").drawn();
     let spawn = crate::scene::character::SPAWN;
     assert_eq!((own.x, own.z), (spawn.x, spawn.y));
+    // up its axis, the points not under the debug text (its backdrop reaches down to the
+    // capsule's head since milestone 14's network line)
+    let mut checked = 0;
     for k in 0..=8 {
         let point = feet + Vec3::Y * (0.2 + 1.4 * k as f32 / 8.0);
         let pixel = capture
             .project(point)
             .expect("the remote player is in view");
+        if capture.under_text(pixel) {
+            continue;
+        }
+        checked += 1;
         let color = capture.color_at(pixel);
         assert!(
             looks_like_the_capsule(color),
             "{point}: pixel {pixel} shows {color}, not the capsule"
         );
     }
+    assert!(
+        checked >= 5,
+        "only {checked} points of the capsule out of the text"
+    );
+}
+
+/// Milestone 14 (D4): the own character predicted ahead of the server is drawn where the
+/// prediction puts it. A capture online through a scripted link that never answers clicks
+/// towards a point: at the last frame the own capsule has walked several meters towards it,
+/// drawn there (the pixels up its axis show the capsule), while the server's word, the own
+/// mirror, still stands at the spawn.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_own_character_moves_before_the_server_answers() {
+    let spawn = crate::scene::character::SPAWN;
+    let goal = Vec2::new(spawn.x, spawn.y + 20.0);
+    // the remote player stands far aside
+    let aside = Vec2::new(spawn.x + 30.0, spawn.y - 20.0);
+    let capture = capture_setup(Setup {
+        online: Some(RemoteWalk {
+            from: aside,
+            to: aside,
+            speed: 1.0,
+        }),
+        walk_to: Some(goal),
+        ..plain(ViewMode::Character)
+    });
+    let own = capture.own.expect("the capture is online");
+    let walked = Vec2::new(own.x, own.z) - spawn;
+    assert!(
+        walked.y > 3.0 && walked.x.abs() < 1e-3,
+        "the own capsule walked {walked} towards {goal}"
+    );
+    let height = capture
+        .scene
+        .ground
+        .height(own.x, own.z)
+        .expect("loaded ground");
+    assert!((own.y - height).abs() < 1e-3, "on the ground: {own}");
+    let mirrors = capture.mirrors.as_ref().expect("online");
+    let word = mirrors.get(SCRIPTED_OWN).expect("the own mirror").drawn();
+    assert_eq!(
+        (word.x, word.z),
+        (spawn.x, spawn.y),
+        "the server never answered"
+    );
+    let mut checked = 0;
+    for k in 0..=8 {
+        let point = own + Vec3::Y * (0.2 + 1.4 * k as f32 / 8.0);
+        let pixel = capture.project(point).expect("the own capsule is in view");
+        if capture.under_text(pixel) {
+            continue;
+        }
+        checked += 1;
+        let color = capture.color_at(pixel);
+        assert!(
+            looks_like_the_capsule(color),
+            "{point}: pixel {pixel} shows {color}, not the capsule"
+        );
+    }
+    assert!(
+        checked >= 5,
+        "only {checked} points of the capsule out of the text"
+    );
 }
 
 /// After a scripted walk that leaves a hill between the character and where the camera

@@ -1,6 +1,6 @@
 # Milestone 14: Authoritative movement
 
-Status: Approved (2026-12-29)
+Status: Done (2026-12-29, PR #30)
 
 ## Goal
 

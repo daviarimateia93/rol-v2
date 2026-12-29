@@ -3,34 +3,28 @@
 //! events, and advances one tick at a time when told to (docs/CONVENTIONS.md, sections 5.5,
 //! 5.6 and 5.8).
 //!
-//! Its loop, as `rol-infrastructure` drives it: between two ticks, the operations received
-//! (entering, walking, teleporting, leaving) are applied **in arrival order**, each answered at
-//! once with its result; then [`Space::step`] advances every player one tick; then the events
-//! are taken ([`Space::take_events`]) and the players' positions read for the state.
+//! Its loop, as `rol-infrastructure` drives it: between two ticks, the operations due at the next
+//! tick (entering, walking, teleporting, leaving) are applied, each answered at once with its
+//! result; then [`Space::step`] advances every player one tick and tells the walks that changed;
+//! then the events are taken ([`Space::take_events`]).
+//!
+//! **Walks, not positions** (milestone 14, D1 (b)): the space records a player's walk when it
+//! changes, never where it is every tick, and every observer follows the walk with `rol-sim`'s
+//! arithmetic. A walk changes when the player is told a goal, or when the ground stops it short
+//! of its goal; arriving is implied by the walk itself. At most one walk a player a tick is told,
+//! taken from the state after the tick's operations (D12 (a)), however many goals it was given.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Vec2, Vec3};
-use rol_sim::Tick;
+use rol_sim::{GoalRefusal, Tick, Walk, check_goal};
 use rol_world::Ground;
 
+use crate::area::Area;
 use crate::id::PlayerId;
 use crate::name::PlayerName;
 use crate::player::{Player, PlayerFactory, TeleportDenial};
-
-/// A rectangle of the map seen from above: the region a space covers.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Area {
-    pub min: Vec2,
-    pub max: Vec2,
-}
-
-impl Area {
-    /// Whether `point` (x, z) is a finite point inside the area, its edges included.
-    pub fn contains(&self, point: Vec2) -> bool {
-        point.is_finite() && point.cmpge(self.min).all() && point.cmple(self.max).all()
-    }
-}
+use crate::spatial::SpatialIndex;
 
 /// Something that happened in the space (glossary), recorded by its operations and taken by the
 /// infrastructure after each tick, which decides who is told and how.
@@ -44,10 +38,11 @@ pub enum DomainEvent {
     PlayerLeft {
         player: PlayerId,
     },
-    /// A player was told to walk: the goal it now walks to (none if it was where it stands).
-    MoveGoalSet {
+    /// A player's walk changed at the walk's `start` tick (D1 (b)): told a goal (none if it was
+    /// where it stands), or stopped short of its goal by the ground (a walk without a goal).
+    WalkChanged {
         player: PlayerId,
-        move_goal: Option<Vec2>,
+        walk: Walk,
     },
     /// A player was moved at once: a discontinuity from `tick`, the first tick that shows it.
     PlayerTeleported {
@@ -68,13 +63,17 @@ pub enum EnterDenial {
     NameTaken,
 }
 
-/// Why a walk was refused.
+/// Why a walk was refused (milestone 14, D7 (b) with (i)). A goal on ground too steep is not
+/// refused: the walking rule stops the player at its foot (docs/DESIGN.md, section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalkToDenial {
     UnknownPlayer,
-    /// The goal is outside the region, or not a point. (Whether it is walkable is not checked:
-    /// the walking rule stops the player where it cannot go on; milestone 14 checks it first.)
+    /// The goal is outside the region, or not a point.
     GoalOutsideRegion,
+    /// There is no ground at the goal.
+    GoalWithoutGround,
+    /// The goal is farther from the player than `rol_sim::MAX_GOAL_DISTANCE`.
+    GoalTooFar,
 }
 
 /// Why a player could not leave.
@@ -122,6 +121,15 @@ pub struct Space<G> {
     /// The last tick stepped; the state read now is this tick's.
     tick: Tick,
     events: Vec<DomainEvent>,
+    /// Players told a goal since the last step: their walks are recorded by the next step, once
+    /// each (D12 (a)).
+    walked: BTreeSet<PlayerId>,
+    /// Where every player stands, for questions of distance (D2 (x)).
+    spatial: SpatialIndex,
+}
+
+fn horizontal(at: Vec3) -> Vec2 {
+    Vec2::new(at.x, at.z)
 }
 
 impl<G: Ground> Space<G> {
@@ -149,6 +157,8 @@ impl<G: Ground> Space<G> {
             next_id: 1,
             tick: Tick::ZERO,
             events: Vec::new(),
+            walked: BTreeSet::new(),
+            spatial: SpatialIndex::new(),
         })
     }
 
@@ -208,11 +218,13 @@ impl<G: Ground> Space<G> {
             name,
             position: player.position(),
         });
+        self.spatial.place(id, horizontal(player.position()));
         self.players.insert(id, player);
         Ok(id)
     }
 
-    /// The player walks to `goal` (x, z) from the next tick.
+    /// The player walks to `goal` (x, z) from the next tick, if the goal passes the rule both
+    /// sides check (`rol_sim::check_goal`). Its new walk is recorded by the next step.
     pub fn walk_to(&mut self, player: PlayerId, goal: Vec2) -> Result<(), WalkToDenial> {
         if !self.region.contains(goal) {
             return Err(WalkToDenial::GoalOutsideRegion);
@@ -221,9 +233,14 @@ impl<G: Ground> Space<G> {
             .players
             .get_mut(&player)
             .ok_or(WalkToDenial::UnknownPlayer)?;
-        let move_goal = walker.walk_to(goal);
-        self.events
-            .push(DomainEvent::MoveGoalSet { player, move_goal });
+        let at = walker.position();
+        check_goal(&self.ground, Vec2::new(at.x, at.z), goal).map_err(|refusal| match refusal {
+            GoalRefusal::NotAPoint => WalkToDenial::GoalOutsideRegion,
+            GoalRefusal::NoGround => WalkToDenial::GoalWithoutGround,
+            GoalRefusal::TooFar => WalkToDenial::GoalTooFar,
+        })?;
+        walker.walk_to(goal);
+        self.walked.insert(player);
         Ok(())
     }
 
@@ -238,6 +255,7 @@ impl<G: Ground> Space<G> {
             return Err(TeleportDenial::OutsideRegion);
         }
         let position = target.teleport(&self.ground, to)?;
+        self.spatial.place(player, horizontal(position));
         self.events.push(DomainEvent::PlayerTeleported {
             player,
             position,
@@ -251,16 +269,37 @@ impl<G: Ground> Space<G> {
         self.players
             .remove(&player)
             .ok_or(LeaveDenial::UnknownPlayer)?;
+        self.walked.remove(&player);
+        self.spatial.remove(player);
         self.events.push(DomainEvent::PlayerLeft { player });
         Ok(())
     }
 
-    /// One tick: every player walks one step by the walking rule, in id order.
+    /// One tick: every player walks one step by the walking rule, in id order. Then the walks
+    /// that changed this tick are recorded, one a player (D12 (a)): a player told a goal walks
+    /// from where it stood before the step; a player the ground stopped short of its goal stands
+    /// where it stopped, which is where it stood before the step (a stopped tick does not move).
     pub fn step(&mut self) {
+        let tick = self.tick.next();
         for player in self.players.values_mut() {
-            player.step(&self.ground);
+            let id = player.id();
+            // the walk it was told this tick, from where it stands before the step
+            let told = self.walked.contains(&id).then(|| player.walk(tick));
+            let stopped = player.step(&self.ground, tick);
+            self.spatial.place(id, horizontal(player.position()));
+            if let Some(walk) = stopped.or(told) {
+                self.events
+                    .push(DomainEvent::WalkChanged { player: id, walk });
+            }
         }
-        self.tick = self.tick.next();
+        self.walked.clear();
+        self.tick = tick;
+    }
+
+    /// Every player within `distance` of `center` (x, z), with its distance, by id (D2): through
+    /// the spatial index, never a scan of every player.
+    pub fn players_within(&self, center: Vec2, distance: f32) -> Vec<(PlayerId, f32)> {
+        self.spatial.within(center, distance)
     }
 
     /// The events recorded since they were last taken, in the order they happened.

@@ -1862,9 +1862,11 @@ name = "rol-bot"
 version = "0.1.0"
 dependencies = [
  "env_logger",
+ "glam",
  "log",
  "rol-cooked",
  "rol-protocol",
+ "rol-sim",
  "rol-world",
  "tokio",
 ]

@@ -5,16 +5,21 @@
 //! [`DomainEvent`]s it records into messages, at its boundary (docs/PLAN.md, section 2).
 //!
 //! The modules are layers (D11 (c); docs/CONVENTIONS.md, section 5.1, checked by
-//! `cargo xtask arch`), lowest first: ids and value types (`id`, `name`), then rule contexts
-//! (none yet: the walking rule lives in `rol-sim`), then aggregates (`player`), then the
-//! [`Space`] on top, which owns every aggregate and orchestrates the operations between them.
+//! `cargo xtask arch`), lowest first: ids and value types (`id`, `name`, `area`), then rule
+//! contexts (`spatial`, milestone 14: who stands near whom; the walking rule lives in
+//! `rol-sim`), then aggregates (`player`), then the [`Space`] on top, which owns every aggregate
+//! and orchestrates the operations between them.
 
+mod area;
 mod id;
 mod name;
 mod player;
 mod space;
+mod spatial;
 
+pub use area::Area;
 pub use id::PlayerId;
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};
 pub use player::{Player, PlayerFactory, SPAWN_POINT, TeleportDenial};
-pub use space::{Area, DomainEvent, EnterDenial, LeaveDenial, Space, SpaceError, WalkToDenial};
+pub use space::{DomainEvent, EnterDenial, LeaveDenial, Space, SpaceError, WalkToDenial};
+pub use spatial::{BUCKET, SpatialIndex};

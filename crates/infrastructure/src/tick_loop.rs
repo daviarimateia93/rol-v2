@@ -4,10 +4,12 @@
 //!
 //! Each tick, in order: the connections that broke their outbox's bound leave; what arrived
 //! since the last tick is applied in arrival order (entering, walking, teleporting, leaving);
-//! the space steps; its domain events become messages (`Welcome` to a newcomer, `PlayerEntered`,
-//! `PlayerLeft` and `PlayerTeleported` to the others); the state is encoded **once** and its
-//! bytes shared by every connection. This is the boundary of PLAN 2: messages become domain
-//! operations, and domain events and state become messages, here and nowhere else.
+//! the space steps; its domain events become messages, each encoded **once** and its bytes
+//! shared by every connection told (`Welcome` to a newcomer, `PlayerAppeared`,
+//! `PlayerDisappeared`, `PlayerWalked` and `PlayerTeleported` to the others); then each client's
+//! walks are acknowledged, after the walk they changed so a client reads the walk first. Nothing
+//! is sent every tick (milestone 14, D1 (b)): only what changed. This is the boundary of PLAN 2:
+//! messages become domain operations, and domain events become messages, here and nowhere else.
 //!
 //! When it runs is the [`Scheduler`]'s, from the injected [`Clock`]; how long each tick takes is
 //! measured and logged once per window ([`TickMetrics`]).
@@ -16,18 +18,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
+use std::time::Duration;
+
 use glam::{Vec2, Vec3};
 use log::{debug, info, warn};
 use rol_protocol::{
-    PlayerPresent, PlayerState, Position, RejectReason, ServerMessage, encode_to_vec,
+    CommandOutcome, CommandRefusal, PlayerPresent, Point, Position, RejectReason, ServerMessage,
+    WalkState, encode_to_vec,
 };
-use rol_server::{DomainEvent, EnterDenial, PlayerId, Space};
+use rol_server::{DomainEvent, EnterDenial, PlayerId, Space, WalkToDenial};
+use rol_sim::Walk;
 use rol_world::LoadedCells;
 
 use crate::clock::Clock;
+use crate::config::AreaOfInterest;
 use crate::connection::{ConnectionId, Inbound};
 use crate::console::{CONSOLE_HELP, ConsoleCommand};
-use crate::metrics::{TickMetrics, TickSignal, Traffic, WindowReport};
+use crate::metrics::{ClientBytes, TickMetrics, TickSignal, Traffic, WindowReport, metrics_line};
 use crate::outbox::{Bytes, Outbox, Overflow};
 use crate::scheduler::Scheduler;
 
@@ -36,8 +43,27 @@ use crate::scheduler::Scheduler;
 struct Registered {
     player: PlayerId,
     outbox: Arc<Outbox>,
-    /// Told `Welcome`: from then on it receives the others' events and the state.
+    /// Told `Welcome`: from then on it receives the others' events.
     welcomed: bool,
+    /// Bytes written to it when the metrics' window started.
+    written_at_window: u64,
+    /// The players its client sees: its area of interest (D2).
+    in_view: BTreeSet<PlayerId>,
+}
+
+/// The most ticks ahead of the server a command is held for (milestone 14, D3 (a)): 500 ms, far
+/// beyond any honest client's lead (its one-way latency, jitter and a tick).
+pub const MAX_TICKS_AHEAD: u64 = 10;
+/// A command tagged further ahead than this (a minute) is not a clock that ran ahead for a
+/// moment: the connection is closed (D3 (2); docs/CONVENTIONS.md, section 10).
+pub const ABSURD_TICKS_AHEAD: u64 = 60 * rol_sim::TICKS_PER_SECOND as u64;
+
+/// A `WalkTo` waiting in the jitter buffer for its tick.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    connection: ConnectionId,
+    tagged: u64,
+    goal: Vec2,
 }
 
 /// The loop's state: the space and who is connected to it.
@@ -53,6 +79,16 @@ pub struct TickLoop<C> {
     traffic: Arc<Traffic>,
     open: Arc<AtomicUsize>,
     signal: Arc<TickSignal>,
+    /// When the tick under way started, on the clock.
+    tick_started: Duration,
+    /// This tick's answers to `WalkTo`, sent after its events.
+    acknowledgements: Vec<(ConnectionId, ServerMessage)>,
+    /// Each client's area of interest (D2).
+    area_of_interest: AreaOfInterest,
+    /// The **jitter buffer** (D3 (a), D13 (a)): walks held until the tick they are tagged with,
+    /// by tick, each tick's in the order they arrived. The domain never sees a tag: the tick
+    /// loop calls the space's operation when the tick comes.
+    waiting: BTreeMap<u64, Vec<Waiting>>,
 }
 
 fn position(at: Vec3) -> Position {
@@ -67,6 +103,30 @@ fn bytes(message: &ServerMessage) -> Bytes {
     encode_to_vec(message).into()
 }
 
+/// A domain walk as the protocol tells it.
+fn walk_state(walk: Walk) -> WalkState {
+    WalkState {
+        tick: walk.start.number(),
+        from: position(walk.from),
+        goal: walk.move_goal.map(|goal| Point {
+            x: goal.x,
+            z: goal.y,
+        }),
+        speed: walk.speed,
+    }
+}
+
+/// Why a walk was refused, as the client is told.
+fn refusal(denial: WalkToDenial) -> Option<CommandRefusal> {
+    match denial {
+        // the connection's player is always in the space: nothing to answer
+        WalkToDenial::UnknownPlayer => None,
+        WalkToDenial::GoalOutsideRegion => Some(CommandRefusal::GoalOutsideRegion),
+        WalkToDenial::GoalWithoutGround => Some(CommandRefusal::GoalWithoutGround),
+        WalkToDenial::GoalTooFar => Some(CommandRefusal::GoalTooFar),
+    }
+}
+
 impl<C: Clock> TickLoop<C> {
     pub fn new(
         space: Space<LoadedCells>,
@@ -75,6 +135,7 @@ impl<C: Clock> TickLoop<C> {
         traffic: Arc<Traffic>,
         open: Arc<AtomicUsize>,
         signal: Arc<TickSignal>,
+        area_of_interest: AreaOfInterest,
     ) -> Self {
         Self {
             space,
@@ -87,6 +148,10 @@ impl<C: Clock> TickLoop<C> {
             traffic,
             open,
             signal,
+            tick_started: Duration::ZERO,
+            acknowledgements: Vec::new(),
+            waiting: BTreeMap::new(),
+            area_of_interest,
         }
     }
 
@@ -105,6 +170,7 @@ impl<C: Clock> TickLoop<C> {
             }
             for _ in 0..plan.run {
                 let start = self.clock.now();
+                self.tick_started = start;
                 self.tick();
                 let took = self.clock.now().saturating_sub(start);
                 if self.metrics.record_tick(took) {
@@ -124,28 +190,45 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
-    /// One line per window (D10 (i)): the tick's measures, the players and connections, and the
-    /// bytes per second.
+    /// One line per window (milestone 13, D10 (i)): the tick's measures, the players and
+    /// connections, the bytes per second, and each client's (milestone 14, D10).
     fn log_window(&mut self) {
         let report = self.metrics.take_window();
         let traffic = self.traffic.take();
-        info!("{}", self.metrics_line(&report, traffic));
+        let clients = self.client_bytes(true);
+        info!("{}", self.metrics_line(&report, traffic, clients));
     }
 
-    fn metrics_line(&self, report: &WindowReport, (bytes_in, bytes_out): (u64, u64)) -> String {
-        let seconds = f64::from(report.ticks) / f64::from(rol_sim::TICKS_PER_SECOND);
-        format!(
-            "tick {}: {:.2} ms average, {:.2} ms worst, {} over budget, {} dropped; {} players, \
-             {} connections; {:.0} B/s in, {:.0} B/s out",
-            self.space.tick(),
-            report.average.as_secs_f64() * 1000.0,
-            report.worst.as_secs_f64() * 1000.0,
-            report.overruns,
-            report.dropped,
-            self.space.players().len(),
-            self.open.load(Ordering::Relaxed),
-            bytes_in as f64 / seconds.max(f64::EPSILON),
-            bytes_out as f64 / seconds.max(f64::EPSILON),
+    /// What every welcomed client received since the window started; `restart` starts a new
+    /// window.
+    fn client_bytes(&mut self, restart: bool) -> ClientBytes {
+        let mut clients = ClientBytes::default();
+        for known in self.connections.values_mut().filter(|known| known.welcomed) {
+            let written = known.outbox.written();
+            let received = written.saturating_sub(known.written_at_window);
+            clients.add(received);
+            if restart {
+                known.written_at_window = written;
+            }
+        }
+        clients
+    }
+
+    fn metrics_line(
+        &self,
+        report: &WindowReport,
+        traffic: (u64, u64),
+        clients: ClientBytes,
+    ) -> String {
+        metrics_line(
+            self.space.tick().number(),
+            report,
+            traffic,
+            (
+                self.space.players().len(),
+                self.open.load(Ordering::Relaxed),
+            ),
+            clients,
         )
     }
 
@@ -207,7 +290,8 @@ impl<C: Clock> TickLoop<C> {
                 }
             }
             ConsoleCommand::Metrics => {
-                let line = self.metrics_line(&self.metrics.current(), self.traffic.peek());
+                let clients = self.client_bytes(false);
+                let line = self.metrics_line(&self.metrics.current(), self.traffic.peek(), clients);
                 answer(line);
             }
             ConsoleCommand::Help => answer(CONSOLE_HELP.to_owned()),
@@ -222,11 +306,13 @@ impl<C: Clock> TickLoop<C> {
         while let Ok(inbound) = self.inbox.try_recv() {
             self.apply(inbound);
         }
+        self.walk_the_tick();
         self.space.step();
         let events = self.space.take_events();
         self.send_events(&events);
-        self.send_state();
-        self.signal.publish(self.space.tick().number());
+        self.send_acknowledgements();
+        self.signal
+            .publish(self.space.tick().number(), self.tick_started);
     }
 
     fn apply(&mut self, inbound: Inbound) {
@@ -244,6 +330,8 @@ impl<C: Clock> TickLoop<C> {
                             player,
                             outbox,
                             welcomed: false,
+                            written_at_window: 0,
+                            in_view: BTreeSet::new(),
                         },
                     );
                     self.by_player.insert(player, connection);
@@ -261,13 +349,12 @@ impl<C: Clock> TickLoop<C> {
                     let _ = verdict.send(None);
                 }
             },
-            Inbound::WalkTo { connection, x, z } => {
-                if let Some(player) = self.player_of(connection)
-                    && let Err(denial) = self.space.walk_to(player, Vec2::new(x, z))
-                {
-                    debug!(conn = connection, player = player.number(); "walk refused: {denial:?}");
-                }
-            }
+            Inbound::WalkTo {
+                connection,
+                tick: tagged,
+                x,
+                z,
+            } => self.hold(connection, tagged, Vec2::new(x, z)),
             Inbound::TeleportSelf { connection, x, z } => {
                 if let Some(player) = self.player_of(connection)
                     && let Err(denial) = self.space.teleport(player, Vec2::new(x, z))
@@ -283,6 +370,81 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
+    /// A `WalkTo` into the jitter buffer: held until its tick, or the next tick if that has run
+    /// (a late command); refused when tagged too far ahead, the connection closed when absurdly
+    /// far.
+    fn hold(&mut self, connection: ConnectionId, tagged: u64, goal: Vec2) {
+        let next = self.space.tick().next().number();
+        let ahead = tagged.saturating_sub(next);
+        if ahead > ABSURD_TICKS_AHEAD {
+            warn!(conn = connection; "disconnected: a walk tagged for tick {tagged}, {ahead} ticks ahead");
+            if let Some(known) = self.connections.get(&connection) {
+                let absurd = ServerMessage::Disconnected {
+                    reason: rol_protocol::DisconnectReason::AbsurdTick,
+                };
+                let _ = known.outbox.send_event(bytes(&absurd));
+                known.outbox.finish();
+            }
+            self.leave(connection);
+        } else if ahead > MAX_TICKS_AHEAD {
+            debug!(conn = connection; "walk refused: tagged {ahead} ticks ahead");
+            self.acknowledgements.push((
+                connection,
+                ServerMessage::Acknowledged {
+                    tagged,
+                    outcome: CommandOutcome::Refused(CommandRefusal::TickTooFarAhead),
+                },
+            ));
+        } else {
+            self.waiting
+                .entry(tagged.max(next))
+                .or_default()
+                .push(Waiting {
+                    connection,
+                    tagged,
+                    goal,
+                });
+        }
+    }
+
+    /// The walks due at the tick about to run, in the order they arrived, each acknowledged.
+    fn walk_the_tick(&mut self) {
+        let next = self.space.tick().next().number();
+        while let Some(entry) = self.waiting.first_entry() {
+            if *entry.key() > next {
+                break;
+            }
+            for waiting in entry.remove() {
+                self.walk(waiting);
+            }
+        }
+    }
+
+    fn walk(&mut self, waiting: Waiting) {
+        let Waiting {
+            connection,
+            tagged,
+            goal,
+        } = waiting;
+        let Some(player) = self.player_of(connection) else {
+            return;
+        };
+        let outcome = match self.space.walk_to(player, goal) {
+            Ok(()) => CommandOutcome::Applied {
+                tick: self.space.tick().next().number(),
+            },
+            Err(denial) => {
+                debug!(conn = connection, player = player.number(); "walk refused: {denial:?}");
+                match refusal(denial) {
+                    Some(refused) => CommandOutcome::Refused(refused),
+                    None => return,
+                }
+            }
+        };
+        self.acknowledgements
+            .push((connection, ServerMessage::Acknowledged { tagged, outcome }));
+    }
+
     fn player_of(&self, connection: ConnectionId) -> Option<PlayerId> {
         self.connections.get(&connection).map(|known| known.player)
     }
@@ -295,27 +457,13 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
+    /// A player as a client coming to see it is told: its walk from the next tick on.
     fn present(&self, player: PlayerId) -> Option<PlayerPresent> {
         self.space.player(player).map(|found| PlayerPresent {
             id: player.number(),
             name: found.name().to_string(),
-            position: position(found.position()),
+            walk: walk_state(found.walk(self.space.tick().next())),
         })
-    }
-
-    /// Sends to every welcomed connection but `except`.
-    fn send_to_welcomed(&mut self, message: &ServerMessage, except: Option<ConnectionId>) {
-        let encoded = bytes(message);
-        let mut broken = Vec::new();
-        for (&connection, known) in &self.connections {
-            if known.welcomed
-                && Some(connection) != except
-                && let Err(Overflow) = known.outbox.send_event(Arc::clone(&encoded))
-            {
-                broken.push(connection);
-            }
-        }
-        self.drop_overflowed(broken);
     }
 
     fn drop_overflowed(&mut self, broken: Vec<ConnectionId>) {
@@ -325,89 +473,130 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
-    /// The tick's events, as messages.
+    /// The tick's events, as messages, to the connections that see them (D2): every
+    /// connection's area of interest is recomputed from where the players now stand; a newcomer
+    /// is welcomed with the players in its view; to the others, the players gone out of view are
+    /// told gone and those come into view described in full; then the tick's walks and teleports
+    /// go to the connections that see the player (and did not just have it described).
     fn send_events(&mut self, events: &[DomainEvent]) {
         let tick = self.space.tick().number();
-        // players who entered and left within this tick were never announced
-        let mut unannounced = BTreeSet::new();
-        for event in events {
-            match event {
-                DomainEvent::PlayerEntered { player, .. } => {
-                    let (Some(&connection), Some(present)) =
-                        (self.by_player.get(player), self.present(*player))
-                    else {
-                        unannounced.insert(*player);
-                        continue;
-                    };
-                    let mut players: Vec<PlayerPresent> = self
-                        .connections
-                        .values()
-                        .filter(|known| known.welcomed)
-                        .filter_map(|known| self.present(known.player))
-                        .collect();
-                    players.push(present.clone());
-                    let welcome = ServerMessage::Welcome {
-                        player: player.number(),
-                        tick,
-                        players,
-                    };
-                    let known = self
-                        .connections
-                        .get_mut(&connection)
-                        .expect("a player's connection is registered");
-                    if let Err(Overflow) = known.outbox.send_event(bytes(&welcome)) {
-                        self.drop_overflowed(vec![connection]);
-                        continue;
-                    }
-                    known.welcomed = true;
-                    self.send_to_welcomed(&ServerMessage::PlayerEntered(present), Some(connection));
-                }
-                DomainEvent::PlayerLeft { player } => {
-                    if !unannounced.contains(player) {
-                        let left = ServerMessage::PlayerLeft {
-                            id: player.number(),
-                        };
-                        self.send_to_welcomed(&left, None);
-                    }
-                }
+        let mut broken = Vec::new();
+        // each player's description and each walk or teleport, encoded once for everyone
+        let mut presents: BTreeMap<PlayerId, Bytes> = BTreeMap::new();
+        let told: Vec<(PlayerId, Bytes)> = events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::WalkChanged { player, walk } => Some((
+                    *player,
+                    bytes(&ServerMessage::PlayerWalked {
+                        id: player.number(),
+                        walk: walk_state(*walk),
+                    }),
+                )),
                 DomainEvent::PlayerTeleported {
                     player,
                     position: at,
                     tick,
-                } => {
-                    let teleported = ServerMessage::PlayerTeleported {
+                } => Some((
+                    *player,
+                    bytes(&ServerMessage::PlayerTeleported {
                         id: player.number(),
                         position: position(*at),
                         tick: tick.number(),
-                    };
-                    self.send_to_welcomed(&teleported, None);
+                    }),
+                )),
+                _ => None,
+            })
+            .collect();
+        let connections: Vec<ConnectionId> = self.connections.keys().copied().collect();
+        for connection in connections {
+            let known = &self.connections[&connection];
+            let Some(here) = self
+                .space
+                .player(known.player)
+                .map(|player| player.position())
+            else {
+                continue;
+            };
+            let view = self.view_of(known, Vec2::new(here.x, here.z));
+            let known = self
+                .connections
+                .get_mut(&connection)
+                .expect("a connection listed now");
+            let outbox = Arc::clone(&known.outbox);
+            let old = std::mem::replace(&mut known.in_view, view.clone());
+            if !known.welcomed {
+                known.welcomed = true;
+                let players = view
+                    .iter()
+                    .filter_map(|&player| self.present(player))
+                    .collect();
+                let welcome = ServerMessage::Welcome {
+                    player: self.connections[&connection].player.number(),
+                    tick,
+                    area_of_interest: self.area_of_interest.radius,
+                    players,
+                };
+                if outbox.send_event(bytes(&welcome)).is_err() {
+                    broken.push(connection);
                 }
-                DomainEvent::MoveGoalSet { .. } => {}
+                continue;
+            }
+            let mut sent = Ok(());
+            for gone in old.difference(&view) {
+                let message = ServerMessage::PlayerDisappeared { id: gone.number() };
+                sent = sent.and(outbox.send_event(bytes(&message)));
+            }
+            let came: BTreeSet<PlayerId> = view.difference(&old).copied().collect();
+            for &player in &came {
+                if !presents.contains_key(&player)
+                    && let Some(present) = self.present(player)
+                {
+                    presents.insert(player, bytes(&ServerMessage::PlayerAppeared(present)));
+                }
+                if let Some(present) = presents.get(&player) {
+                    sent = sent.and(outbox.send_event(Arc::clone(present)));
+                }
+            }
+            for (player, message) in &told {
+                if view.contains(player) && !came.contains(player) {
+                    sent = sent.and(outbox.send_event(Arc::clone(message)));
+                }
+            }
+            if sent.is_err() {
+                broken.push(connection);
             }
         }
+        self.drop_overflowed(broken);
     }
 
-    /// The tick's state, encoded once, its bytes shared by every welcomed connection.
-    fn send_state(&mut self) {
-        let state = ServerMessage::State {
-            tick: self.space.tick().number(),
-            players: self
-                .space
-                .players()
-                .map(|player| PlayerState {
-                    id: player.id().number(),
-                    position: position(player.position()),
-                })
-                .collect(),
-        };
-        let encoded = bytes(&state);
-        let broken: Vec<ConnectionId> = self
-            .connections
-            .iter()
-            .filter(|(_, known)| known.welcomed)
-            .filter(|(_, known)| known.outbox.send_state(Arc::clone(&encoded)).is_err())
-            .map(|(&connection, _)| connection)
-            .collect();
+    /// The players in view of a connection whose player stands at `here` (D2 (b) with (ii)):
+    /// those within the radius, and those it already saw within the radius plus the hysteresis;
+    /// its own player always.
+    fn view_of(&self, known: &Registered, here: Vec2) -> BTreeSet<PlayerId> {
+        let AreaOfInterest { radius, hysteresis } = self.area_of_interest;
+        self.space
+            .players_within(here, radius + hysteresis)
+            .into_iter()
+            .filter(|&(player, distance)| {
+                distance <= radius || known.in_view.contains(&player) || player == known.player
+            })
+            .map(|(player, _)| player)
+            .chain([known.player])
+            .collect()
+    }
+
+    /// This tick's answers to `WalkTo`, each to its client, after the walks they changed.
+    fn send_acknowledgements(&mut self) {
+        let mut broken = Vec::new();
+        for (connection, acknowledged) in std::mem::take(&mut self.acknowledgements) {
+            if let Some(known) = self.connections.get(&connection)
+                && known.welcomed
+                && let Err(Overflow) = known.outbox.send_event(bytes(&acknowledged))
+            {
+                broken.push(connection);
+            }
+        }
         self.drop_overflowed(broken);
     }
 }

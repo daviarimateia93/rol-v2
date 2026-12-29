@@ -9,17 +9,23 @@
 //!   into a channel, one writing what the frame thread queues; the frame thread only drains the
 //!   channel (`try_recv`), so a frame never waits for the network;
 //! - [`ScriptedLink`], fed by code: the tests and the captures give it the server's messages,
-//!   since the client may not start a real server (docs/CONVENTIONS.md, section 4).
+//!   since the client may not start a real server (docs/CONVENTIONS.md, section 4);
+//! - [`ConditionedLink`], around either: a simulated bad connection (milestone 14, D9 (α)).
 //!
 //! The reading of bytes into messages is `rol-protocol`'s, the same the server and the bots use.
 
+mod conditioned;
 mod scripted;
 mod tcp;
 
+pub use conditioned::ConditionedLink;
 pub use rol_protocol::{
-    ClientMessage, GameMasterOrder, PlayerPresent, PlayerState, Position, ServerMessage,
+    ClientMessage, CommandOutcome, GameMasterOrder, PlayerPresent, Point, Position, ServerMessage,
+    WalkState,
 };
-pub use scripted::{Script, ScriptedLink};
+#[cfg(test)]
+pub use scripted::Script;
+pub use scripted::ScriptedLink;
 pub use tcp::TcpLink;
 
 /// What arrived from the network.

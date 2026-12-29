@@ -72,7 +72,9 @@ use crate::scene::props::{
     with_impostor_distance,
 };
 use crate::scene::shadows::{shadow_reach, smallest};
-use crate::scene::terrain::{MARKER_COLOR, draw_cell_outlines, draw_ground_marker, horizon_source};
+use crate::scene::terrain::{
+    MARKER_COLOR, draw_area_of_interest, draw_cell_outlines, draw_ground_marker, horizon_source,
+};
 use crate::scene::{
     Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
 };
@@ -112,6 +114,8 @@ pub struct Session {
     pub show_unwalkable: bool,
     /// Debug setting (`C` in the window): outline the cells near the character, by state.
     pub show_cells: bool,
+    /// `I` (milestone 14): the area of interest drawn around the own character, online.
+    pub show_interest: bool,
     /// Debug setting (`L` in the window): tint the terrain and the props by level of detail.
     pub show_lod: bool,
     /// Whether the region's props are drawn (`--no-props` in captures: the bare terrain).
@@ -334,6 +338,7 @@ impl Session {
             mipmaps: true,
             show_unwalkable: false,
             show_cells: false,
+            show_interest: false,
             show_lod: false,
             show_props: true,
             show_shadows: true,
@@ -507,7 +512,7 @@ impl Session {
     pub fn walk_to(&mut self, goal: Vec3) {
         let goal = Vec2::new(goal.x, goal.z);
         match &mut self.online {
-            Some(online) => online.walk_to(goal),
+            Some(online) => online.walk_to(goal, &self.scene.ground),
             None => self.scene.character.walk_to(goal),
         }
     }
@@ -523,21 +528,24 @@ impl Session {
     }
 
     /// Where the own character is now: offline, where the simulation has it; online, where the
-    /// server last had it. The streaming's and the terrain's level of detail's center.
+    /// server has it now by the client's clock. The streaming's and the terrain's level of
+    /// detail's center.
     fn own_position(&self) -> Vec3 {
-        match &self.online {
-            Some(online) => online.own().map_or_else(
-                || self.scene.character.simulation().character().position(),
-                |own| own.newest(),
+        let offline = self.scene.character.simulation().character().position();
+        match self.online.as_ref().map(Online::own_now) {
+            Some(own) => Vec3::new(
+                own.x,
+                self.scene.ground.height(own.x, own.y).unwrap_or(offline.y),
+                own.y,
             ),
-            None => self.scene.character.simulation().character().position(),
+            None => offline,
         }
     }
 
     /// The point the chase camera aims at: the own character's head, as drawn.
     fn own_aim_point(&self) -> Vec3 {
-        match self.online.as_ref().and_then(Online::own) {
-            Some(own) => own.aim_point(),
+        match &self.online {
+            Some(online) => online.own_aim_point(),
             None => self.scene.character.aim_point(),
         }
     }
@@ -560,7 +568,7 @@ impl Session {
         // online, what arrived from the server since the last frame (the input phase: the
         // frame never waits for the network)
         if let Some(online) = &mut self.online {
-            online.receive();
+            online.receive(frame_time);
         }
         let ticks = self.fixed_step.advance(frame_time);
         if self.online.is_none() {
@@ -575,7 +583,13 @@ impl Session {
             .update(Vec2::new(position.x, position.z), &mut self.scene.ground);
         let alpha = self.fixed_step.alpha();
         match &mut self.online {
-            Some(online) => online.update(ticks, alpha, frame_time, &self.scene.ground),
+            Some(online) => {
+                let ground = &self.scene.ground;
+                // a point is on loaded ground, or outside the region where no ground is the truth
+                let loaded =
+                    |at: Vec2| !matches!(ground.locate(at.x, at.y), CellLookup::NotLoaded(_));
+                online.update(frame_time, ground, &loaded);
+            }
             None => self.scene.character.place(alpha, &self.scene.ground),
         }
         self.cameras
@@ -680,7 +694,7 @@ impl Session {
         self.report.mipmaps = self.mipmaps;
         self.report.ground = self.pointed;
         self.report.character = Some(match &self.online {
-            Some(online) => (position, online.mirrors.newest_tick()),
+            Some(online) => (position, online.server_tick()),
             None => {
                 let simulation = self.scene.character.simulation();
                 (
@@ -771,7 +785,7 @@ impl Session {
                 &self.scene.ground,
                 viewpoint.eye,
                 online.move_goal(),
-                online.own().map_or(position, |own| own.drawn()),
+                online.own_drawn(),
                 self.show_unwalkable,
             ),
             None => self.scene.character.draw_debug(
@@ -780,6 +794,15 @@ impl Session {
                 viewpoint.eye,
                 self.show_unwalkable,
             ),
+        }
+        if let (true, Some(online)) = (self.show_interest, &self.online) {
+            draw_area_of_interest(
+                &mut self.lines,
+                &self.scene.ground,
+                online.own_now(),
+                online.area_of_interest(),
+                position.y,
+            );
         }
         if self.show_cells {
             draw_cell_outlines(

@@ -31,6 +31,16 @@ impl TestRegion {
         }
     }
 
+    /// 5 x 5 cells of 256 m from the origin (1 280 m a side): room for the area of interest
+    /// (milestone 14, D2) and groups of players far apart.
+    pub fn wide() -> Self {
+        Self {
+            extent: CellRect::new(CellCoord::new(0, 0), 5, 5),
+            samples_per_side: 257,
+            source: 0x5EED_0014,
+        }
+    }
+
     /// The manifest of this region.
     pub fn manifest(&self) -> RegionManifest {
         RegionManifest {

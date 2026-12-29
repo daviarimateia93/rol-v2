@@ -1,30 +1,47 @@
 //! The client online (milestone 13, D6 (a)): the connection's link, every player as a mirror,
-//! the own one included, and the wiring between them. The boundary of the client: the server's
-//! messages become mirrors' states here, and clicks become messages.
+//! the own one included, the client's clock, and the wiring between them. The boundary of the
+//! client: the server's messages become mirrors' walks here, and clicks become messages.
 //!
-//! Its frame, inside the session's: in the **input** phase, what arrived is drained from the
-//! link (never waiting) and applied to the mirrors; in the **update**, the playback advances
-//! with the fixed step and the mirrors are placed. A click sends `WalkTo` and nothing moves
-//! until the server's states say so: about one tick plus the interpolation delay later, the
-//! latency milestone 14's prediction removes. A lost connection is logged and shown; the world
-//! stays drawn and the characters stand still (no reconnection before milestone 22).
+//! Its frame, inside the session's: in the **input** phase ([`Online::receive`]), what arrived is
+//! drained from the link (never waiting) and applied: walks to the mirrors and the own
+//! prediction, pongs to the clock; in the **update** ([`Online::update`]), the own prediction is
+//! reconciled with the server's word (milestone 14, D4), the clock moves towards the server's
+//! (D3), a ping goes when one is due, the click of the tick is applied **at once** to the own
+//! prediction and sent as `WalkTo` tagged with the tick it applies at, the prediction steps up to
+//! the clock plus the lead, and the mirrors are placed at the clock minus their delay (D1 (ii)):
+//! the own character in the future, the others in the past. A lost connection is logged and
+//! shown; the world stays drawn and the characters stand still (no reconnection before
+//! milestone 22).
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{Vec2, Vec3};
+use rol_sim::{ServerClock, Tick, Walk, check_goal};
 use rol_world::Ground;
 
 use crate::debug::stats::NetworkOverlay;
 use crate::net::{
-    ClientMessage, GameMasterOrder, Link, NetEvent, Position, ServerMessage, Traffic, Welcomed,
+    ClientMessage, CommandOutcome, GameMasterOrder, Link, NetEvent, Position, ServerMessage,
+    Traffic, WalkState, Welcomed,
 };
 use crate::render::MeshInstance;
 use crate::scene::Mirrors;
-use crate::scene::mirror::Mirror;
+use crate::scene::predicted::PredictedCharacter;
 
 fn vec3(position: Position) -> Vec3 {
     Vec3::new(position.x, position.y, position.z)
+}
+
+/// A walk as the protocol tells it, as `rol-sim` follows it.
+pub fn walk_of(walk: WalkState) -> Walk {
+    Walk {
+        start: Tick::new(walk.tick),
+        from: vec3(walk.from),
+        move_goal: walk.goal.map(|goal| Vec2::new(goal.x, goal.z)),
+        speed: walk.speed,
+    }
 }
 
 /// The connection's state, as the overlay shows it.
@@ -36,6 +53,13 @@ pub enum ConnectionState {
 
 /// How often the overlay's bytes per second are measured.
 const RATE_WINDOW: Duration = Duration::from_secs(1);
+/// How often a ping goes once the clock has settled: twice a second (D3).
+pub const PING_INTERVAL: Duration = Duration::from_millis(500);
+/// The first pings go faster, so the clock settles within half a second of the welcome.
+const FIRST_PING_INTERVAL: Duration = Duration::from_millis(100);
+const FIRST_PINGS: u32 = 5;
+/// Pings older than this are forgotten unanswered.
+const MAX_PINGS_WAITING: usize = 32;
 
 /// The client online.
 pub struct Online {
@@ -43,36 +67,64 @@ pub struct Online {
     /// The server's address, as the overlay shows it.
     server: Arc<str>,
     pub mirrors: Mirrors,
+    /// The own character, predicted (D4).
+    own: PredictedCharacter,
+    /// The server's word about the own character changed: reconcile at the next update.
+    heard: bool,
     state: ConnectionState,
     /// Why the connection was lost, as the overlay shows it.
     lost: Option<Arc<str>>,
     /// What arrived this frame, in memory reused between frames.
     events: Vec<NetEvent>,
-    /// The goal of the last click, marked on the ground until the own player stops.
-    move_goal: Option<Vec2>,
-    /// States since the own player last moved.
-    still: u32,
+    /// The client's own time since it went online: the frames' times added up.
+    local: Duration,
+    /// The client's estimate of the server's clock (D3).
+    clock: ServerClock,
+    /// Pings waiting for their pong: (id, when sent).
+    pings: VecDeque<(u32, Duration)>,
+    next_ping: u32,
+    last_ping: Option<Duration>,
+    /// The goal of the last click not sent yet: at most one `WalkTo` leaves a tick (D12 (a)).
+    click: Option<Vec2>,
+    /// The last click sent: its tag and its goal, marked on the ground until the own player
+    /// stops or the server refuses it.
+    requested: Option<(u64, Vec2)>,
+    /// The radius of the area of interest, from the welcome (D2): `I` draws it.
+    area_of_interest: f32,
     /// The bytes per second of the last window, and the window under way.
     rates: (f64, f64),
     window: (Duration, Traffic),
 }
 
-/// States without moving after which the own player's goal marker goes.
-const STILL_STATES: u32 = 3;
-
 impl Online {
-    /// Online from a welcome: every player present becomes a mirror.
+    /// Online from a welcome: every player in view becomes a mirror, and the clock starts at the
+    /// welcome's tick.
     pub fn new(link: Box<dyn Link>, server: String, welcomed: &Welcomed) -> Self {
+        let clock = ServerClock::new(Duration::ZERO, welcomed.tick);
+        let own_walk = welcomed
+            .players
+            .iter()
+            .find(|present| present.id == welcomed.player)
+            .map_or_else(
+                || {
+                    Walk::standing(
+                        Tick::new(welcomed.tick + 1),
+                        Vec3::ZERO,
+                        rol_sim::PLAYER_SPEED,
+                    )
+                },
+                |present| walk_of(present.walk),
+            );
         let mirrors = Mirrors::welcome(
             welcomed.player,
-            welcomed.tick,
+            welcomed.tick as f64 - clock.mirror_delay(),
             welcomed
                 .players
                 .iter()
-                .map(|present| (present.id, vec3(present.position))),
+                .map(|present| (present.id, walk_of(present.walk))),
         );
         log::info!(
-            "online at {server} as player {}, tick {}, {} player(s) present",
+            "online at {server} as player {}, tick {}, {} player(s) in view",
             welcomed.player,
             welcomed.tick,
             welcomed.players.len()
@@ -81,11 +133,19 @@ impl Online {
             link,
             server: server.into(),
             mirrors,
+            own: PredictedCharacter::new(own_walk),
+            heard: false,
             state: ConnectionState::Connected,
             lost: None,
             events: Vec::new(),
-            move_goal: None,
-            still: 0,
+            local: Duration::ZERO,
+            clock,
+            pings: VecDeque::new(),
+            next_ping: 0,
+            last_ping: None,
+            click: None,
+            requested: None,
+            area_of_interest: welcomed.area_of_interest,
             rates: (0.0, 0.0),
             window: (Duration::ZERO, Traffic::default()),
         }
@@ -96,8 +156,10 @@ impl Online {
         &self.state
     }
 
-    /// The input phase: what arrived since the last frame, applied to the mirrors.
-    pub fn receive(&mut self) {
+    /// The input phase: `frame_time` passed since the last frame, and what arrived since is
+    /// applied.
+    pub fn receive(&mut self, frame_time: Duration) {
+        self.local += frame_time;
         let mut events = std::mem::take(&mut self.events);
         self.link.receive(&mut events);
         for event in events.drain(..) {
@@ -117,38 +179,56 @@ impl Online {
     fn lose(&mut self, reason: String) {
         self.lost = Some(reason.as_str().into());
         self.state = ConnectionState::Lost(reason);
-        self.move_goal = None;
+        self.requested = None;
+        self.click = None;
     }
 
     fn apply(&mut self, message: ServerMessage) {
         match message {
-            ServerMessage::State { tick, players } => {
-                let before = self.mirrors.own_newest();
-                self.mirrors.state(
-                    tick,
-                    players
-                        .iter()
-                        .map(|player| (player.id, vec3(player.position))),
-                );
-                if self.mirrors.own_newest() == before {
-                    self.still += 1;
-                } else {
-                    self.still = 0;
+            ServerMessage::PlayerWalked { id, walk } => {
+                let walk = walk_of(walk);
+                if id == self.own_id() {
+                    self.own.server_walk(walk);
+                    self.heard = true;
                 }
-                if self.still >= STILL_STATES {
-                    self.move_goal = None;
-                }
+                self.mirrors.walked(id, walk);
             }
-            ServerMessage::PlayerEntered(present) => {
-                log::info!("{} entered as player {}", present.name, present.id);
-                self.mirrors.entered(present.id, vec3(present.position));
+            ServerMessage::PlayerAppeared(present) => {
+                log::info!("{} came into view as player {}", present.name, present.id);
+                self.mirrors.appeared(present.id, walk_of(present.walk));
             }
-            ServerMessage::PlayerLeft { id } => {
-                log::info!("player {id} left");
-                self.mirrors.left(id);
+            ServerMessage::PlayerDisappeared { id } => {
+                log::info!("player {id} went out of view");
+                self.mirrors.disappeared(id);
             }
             ServerMessage::PlayerTeleported { id, position, tick } => {
                 self.mirrors.teleported(id, vec3(position), tick);
+                if id == self.own_id() {
+                    // never predicted: the prediction restarts where the server put it, and the
+                    // commands tagged after it are replayed on it at the next update
+                    self.own.teleported(vec3(position), tick);
+                    self.heard = true;
+                    self.requested = None;
+                }
+            }
+            ServerMessage::Acknowledged { tagged, outcome } => {
+                if let CommandOutcome::Refused(refusal) = outcome {
+                    log::info!("the walk of tick {tagged} was refused: {refusal:?}");
+                }
+                self.own.acknowledged(tagged);
+                self.heard = true;
+            }
+            ServerMessage::Pong {
+                id,
+                tick,
+                into_tick,
+            } => {
+                if let Some(index) = self.pings.iter().position(|&(sent, _)| sent == id) {
+                    let (_, sent) = self.pings[index];
+                    self.pings.drain(..=index);
+                    let into = Duration::from_micros(u64::from(into_tick));
+                    self.clock.pong(sent, self.local, tick, into);
+                }
             }
             ServerMessage::Disconnected { reason } => {
                 log::error!("the server disconnected this client: {reason:?}");
@@ -160,20 +240,26 @@ impl Online {
         }
     }
 
-    /// A click: the own player walks to `goal` (x, z), once the server says so.
-    pub fn walk_to(&mut self, goal: Vec2) {
-        if self.state == ConnectionState::Connected {
-            self.link.send(&ClientMessage::WalkTo {
-                x: goal.x,
-                z: goal.y,
-            });
-            self.move_goal = Some(goal);
-            self.still = 0;
+    fn own_id(&self) -> u64 {
+        self.mirrors.own_id()
+    }
+
+    /// A click: the own player walks to `goal` (x, z), once the server says so. The goal is
+    /// checked first with the rule the server checks (D7), on the ground the client has: a goal
+    /// the server would refuse is not sent. The last click of a tick is the one sent (D12 (a)).
+    pub fn walk_to(&mut self, goal: Vec2, ground: &(impl Ground + ?Sized)) {
+        if self.state != ConnectionState::Connected {
+            return;
+        }
+        let here = self.own_now();
+        match check_goal(ground, here, goal) {
+            Ok(()) => self.click = Some(goal),
+            Err(refusal) => log::info!("walk to ({}, {}) refused: {refusal:?}", goal.x, goal.y),
         }
     }
 
-    /// The `T` key (D9 (iii)): asks the server to teleport the own player to `to` (x, z). The
-    /// server refuses, by disconnecting, a name its configuration does not list.
+    /// The `T` key (milestone 13, D9): asks the server to teleport the own player to `to`
+    /// (x, z). The server refuses, by disconnecting, a name its configuration does not list.
     pub fn teleport(&mut self, to: Vec2) {
         if self.state == ConnectionState::Connected {
             log::info!("game master: teleport to ({}, {})", to.x, to.y);
@@ -182,17 +268,56 @@ impl Online {
                     x: to.x,
                     z: to.y,
                 }));
-            self.move_goal = None;
+            self.requested = None;
+            self.click = None;
         }
     }
 
-    /// The update: the playback advances by the fixed step's `ticks` (not once the connection
-    /// is lost: the characters then stand still), the mirrors are placed `alpha` past it, and
-    /// the overlay's rates measured over `frame_time`.
-    pub fn update(&mut self, ticks: u32, alpha: f32, frame_time: Duration, ground: &impl Ground) {
+    /// The update: the own prediction reconciles with what was heard, the clock moves towards the
+    /// server's, a ping goes when due, the tick's click is applied to the prediction and sent,
+    /// the prediction steps up to the clock plus the lead on the loaded ground (`loaded` says
+    /// whether a point is on a loaded cell), and every character is placed (not once the
+    /// connection is lost: the characters then stand still); the overlay's rates are measured
+    /// over `frame_time`.
+    pub fn update(
+        &mut self,
+        frame_time: Duration,
+        ground: &(impl Ground + ?Sized),
+        loaded: &impl Fn(Vec2) -> bool,
+    ) {
         if self.state == ConnectionState::Connected {
-            self.mirrors.advance(ticks);
-            self.mirrors.place(alpha, ground);
+            if std::mem::take(&mut self.heard) && self.own.reconcile(ground, loaded) {
+                log::debug!(
+                    "the own prediction was corrected ({} so far)",
+                    self.own.prediction().corrections()
+                );
+            }
+            if self.clock.update(self.local) {
+                log::debug!("the clock snapped to the server's tick");
+            }
+            self.ping_if_due();
+            let now = self.clock.now(self.local);
+            let own_time = now + self.clock.lead();
+            let target = own_time.max(0.0).floor() as u64;
+            let predicted = self.own.prediction().tick();
+            if target > predicted
+                && let Some(goal) = self.click.take()
+            {
+                // at most one a tick: the tick after the predicted one (D12 (a))
+                let tag = predicted + 1;
+                self.own.command(tag, goal);
+                self.link.send(&ClientMessage::WalkTo {
+                    tick: tag,
+                    x: goal.x,
+                    z: goal.y,
+                });
+                self.requested = Some((tag, goal));
+            }
+            self.own.advance_to(target, ground, loaded);
+            self.mirrors.place(now - self.clock.mirror_delay(), ground);
+            let held_at = self.mirrors.own().map(|mirror| mirror.drawn());
+            self.own.place(own_time, ground, held_at);
+            self.forget_reached_goal();
         }
         self.window.0 += frame_time;
         if self.window.0 >= RATE_WINDOW {
@@ -206,30 +331,107 @@ impl Online {
         }
     }
 
-    /// The own player's mirror.
-    pub fn own(&self) -> Option<&Mirror> {
-        self.mirrors.own()
+    fn ping_if_due(&mut self) {
+        let interval = if self.next_ping < FIRST_PINGS {
+            FIRST_PING_INTERVAL
+        } else {
+            PING_INTERVAL
+        };
+        if self
+            .last_ping
+            .is_some_and(|last| self.local.saturating_sub(last) < interval)
+        {
+            return;
+        }
+        let id = self.next_ping;
+        self.next_ping = self.next_ping.wrapping_add(1);
+        self.link.send(&ClientMessage::Ping { id });
+        if self.pings.len() == MAX_PINGS_WAITING {
+            self.pings.pop_front();
+        }
+        self.pings.push_back((id, self.local));
+        self.last_ping = Some(self.local);
     }
 
-    /// The goal of the last click, while the own player has not stopped.
+    /// The goal's marker goes once the prediction no longer walks to it: arrived, stopped short,
+    /// refused by the server (the reconciliation then put it back), or replaced by a new click.
+    fn forget_reached_goal(&mut self) {
+        if let Some((tag, goal)) = self.requested {
+            let prediction = self.own.prediction();
+            if prediction.tick() >= tag && prediction.movement().move_goal() != Some(goal) {
+                self.requested = None;
+            }
+        }
+    }
+
+    /// Where the own character is drawn.
+    pub fn own_drawn(&self) -> Vec3 {
+        self.own.drawn()
+    }
+
+    /// The point the chase camera aims at: the own character's head, as drawn.
+    pub fn own_aim_point(&self) -> Vec3 {
+        self.own.aim_point()
+    }
+
+    /// Where the own character is predicted now (x, z): the streaming's center.
+    pub fn own_now(&self) -> Vec2 {
+        let at = self.own.position();
+        Vec2::new(at.x, at.z)
+    }
+
+    /// The own character's prediction.
+    #[cfg(test)]
+    pub fn predicted(&self) -> &PredictedCharacter {
+        &self.own
+    }
+
+    /// The radius of the area of interest (D2), from the welcome.
+    pub fn area_of_interest(&self) -> f32 {
+        self.area_of_interest
+    }
+
+    /// The goal of the last click, while the own player has not reached it.
     pub fn move_goal(&self) -> Option<Vec2> {
-        self.move_goal
+        self.requested.map(|(_, goal)| goal)
     }
 
-    /// Every player's capsule, appended to `out`.
+    /// The client's clock now, in ticks (a fraction into the server's tick).
+    #[cfg(test)]
+    pub fn clock_now(&self) -> f64 {
+        self.clock.now(self.local)
+    }
+
+    /// The client's estimate of the server's tick now.
+    pub fn server_tick(&self) -> u64 {
+        self.clock.now(self.local).max(0.0).floor() as u64
+    }
+
+    /// Every player's capsule, appended to `out`: the others' mirrors and the own prediction.
     pub fn instances(&self, out: &mut Vec<MeshInstance>) {
-        out.extend(self.mirrors.iter().map(|(_, mirror)| mirror.instance()));
+        let own = self.own_id();
+        out.extend(
+            self.mirrors
+                .iter()
+                .filter(|&(id, _)| id != own)
+                .map(|(_, mirror)| mirror.instance()),
+        );
+        out.push(self.own.instance());
     }
 
-    /// The overlay's line.
+    /// The overlay's lines.
     pub fn overlay(&self) -> NetworkOverlay {
         NetworkOverlay {
             server: Arc::clone(&self.server),
             lost: self.lost.clone(),
-            tick: self.mirrors.newest_tick(),
+            tick: self.server_tick(),
             players: self.mirrors.iter().len(),
             bytes_in_per_second: self.rates.0,
             bytes_out_per_second: self.rates.1,
+            round_trip: self.clock.round_trip(),
+            lead: self.clock.lead(),
+            mirror_delay: self.clock.mirror_delay(),
+            corrections: self.own.prediction().corrections(),
         }
     }
 }
