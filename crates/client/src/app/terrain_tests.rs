@@ -15,7 +15,7 @@ use crate::render::{TerrainCellId, TerrainHorizonId};
 use crate::scene::character::SPAWN;
 use crate::scene::lod::{Frustum, LodSettings, LodSources, TerrainLod};
 use crate::scene::terrain::cell_pyramid;
-use crate::scene::{Cameras, Character};
+use crate::scene::{Cameras, OfflineCharacter};
 
 /// Milestone 7's spawn ring drew every loaded cell whole: 18 cells of 131 072 triangles.
 const MILESTONE_7_TRIANGLES: u32 = 2_359_296;
@@ -76,7 +76,7 @@ fn the_spawns_terrain_draws_under_a_quarter_of_milestone_7s_triangles() {
         horizon_pyramid: &horizon,
         cell: |cell: CellCoord| loaded.get(&cell).map(|(id, pyramid)| (*id, pyramid)),
     };
-    let character = Character::spawn(&ground).expect("ground at the spawn");
+    let character = OfflineCharacter::spawn(&ground).expect("ground at the spawn");
     let mut cameras = Cameras::default();
     cameras
         .character
@@ -439,7 +439,7 @@ fn the_props_draw_under_the_budget_in_the_test_and_stress_views() {
     let mut over = Vec::new();
     for (name, start, mut cameras) in views {
         let (ground, _, _) = ring_around(start);
-        let character = Character::spawn_at(&ground, start).expect("ground at the start");
+        let character = OfflineCharacter::spawn_at(&ground, start).expect("ground at the start");
         cameras
             .character
             .follow(character.aim_point(), &ground, 1.0 / 60.0);

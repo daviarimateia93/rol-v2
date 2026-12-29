@@ -138,8 +138,23 @@ pub struct ShadowOverlay {
     pub tinted: bool,
 }
 
+/// The connection's line of the overlay (milestone 13), when the client is online.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkOverlay {
+    /// The server's address.
+    pub server: std::sync::Arc<str>,
+    /// Why the connection was lost, if it was.
+    pub lost: Option<std::sync::Arc<str>>,
+    /// The server's newest tick.
+    pub tick: u64,
+    /// Players known, the own one included.
+    pub players: usize,
+    pub bytes_in_per_second: f64,
+    pub bytes_out_per_second: f64,
+}
+
 /// Everything the overlay shows about one frame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FrameReport {
     pub average: Duration,
     pub worst: Duration,
@@ -168,6 +183,8 @@ pub struct FrameReport {
     pub far: Option<FarOverlay>,
     /// The shadows (milestone 12): `None` when they are off.
     pub shadows: Option<ShadowOverlay>,
+    /// The connection (milestone 13): `None` offline.
+    pub network: Option<NetworkOverlay>,
     /// A fixed-step capture: the CPU and GPU times are left out, because they
     /// change from run to run and a capture of frame N must always be the same.
     pub reproducible: bool,
@@ -323,6 +340,20 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             }
         );
     }
+    if let Some(network) = &report.network {
+        let _ = writeln!(
+            out,
+            "online {}, tick {}, {} players, {:.1}/{:.1} kB/s in/out",
+            network.server,
+            network.tick,
+            network.players,
+            network.bytes_in_per_second / 1000.0,
+            network.bytes_out_per_second / 1000.0
+        );
+        if let Some(reason) = &network.lost {
+            let _ = writeln!(out, "CONNECTION LOST: {reason}");
+        }
+    }
     if let Some(props) = report.props {
         let drawn: u32 = props.per_level.iter().sum();
         // the levels up to the coarsest drawn, at least one
@@ -406,6 +437,7 @@ mod tests {
             props: None,
             far: None,
             shadows: None,
+            network: None,
             reproducible: false,
         };
         let mut out = String::new();
@@ -522,6 +554,46 @@ mod tests {
         assert!(out.contains("cpu, gpu not in captures"), "{out}");
         write_overlay(&mut out, &FrameReport::default(), "character");
         assert!(out.contains("ground: none; shadows off"), "{out}");
+    }
+
+    /// Milestone 13: online, the server's address, its tick, the players and the bytes per
+    /// second; a lost connection says so on a line of its own; offline, no such line.
+    #[test]
+    fn overlay_shows_the_connection() {
+        let mut out = String::new();
+        let network = NetworkOverlay {
+            server: "127.0.0.1:7777".into(),
+            lost: None,
+            tick: 123_456,
+            players: 21,
+            bytes_in_per_second: 5_360.0,
+            bytes_out_per_second: 64.0,
+        };
+        let report = FrameReport {
+            network: Some(network.clone()),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &report, "character");
+        assert!(
+            out.contains("online 127.0.0.1:7777, tick 123456, 21 players, 5.4/0.1 kB/s in/out"),
+            "{out}"
+        );
+        assert!(!out.contains("LOST"), "{out}");
+        assert!(out.lines().all(|line| line.chars().count() <= 71), "{out}");
+        let lost = FrameReport {
+            network: Some(NetworkOverlay {
+                lost: Some("the server closed the connection".into()),
+                ..network
+            }),
+            ..FrameReport::default()
+        };
+        write_overlay(&mut out, &lost, "character");
+        assert!(
+            out.contains("CONNECTION LOST: the server closed the connection"),
+            "{out}"
+        );
+        write_overlay(&mut out, &FrameReport::default(), "character");
+        assert!(!out.contains("online"), "{out}");
     }
 
     /// Milestone 5: the ground point under the cursor, or "none" when there is no hit.

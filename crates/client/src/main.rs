@@ -8,6 +8,7 @@
 
 mod app;
 mod debug;
+mod net;
 mod render;
 mod scene;
 

@@ -8,6 +8,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use glam::Vec2;
@@ -15,7 +16,12 @@ use glam::Vec2;
 use crate::scene::ViewMode;
 
 pub const USAGE: &str = "\
-usage: rol-client [world options]                  open the window
+usage: rol-client [world options]                  open the window, offline
+       rol-client --connect <address:port> --name <name> [world options]
+                                                  open the window, online: every character
+                                                  a mirror of the server's (milestone 13);
+                                                  the name is 1 to 24 ASCII letters, digits,
+                                                  _ or -
        rol-client --frames <N> --capture <file.bmp> [--character | --far | --overview]
                   [--walk-to <x>,<z>] [--no-mipmaps] [--lod-tint] [--no-props]
                   [--no-shadows] [--cascade-tint] [world options]
@@ -49,7 +55,8 @@ usage: rol-client [world options]                  open the window
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
-    Window(WorldOptions),
+    /// The window, online with the server's options (milestone 13), offline without.
+    Window(WorldOptions, Option<OnlineOptions>),
     Capture(CaptureOptions),
     /// The world stress scene (milestone 10, D11).
     Stress(StressOptions),
@@ -61,6 +68,13 @@ pub struct StressOptions {
     pub path: PathBuf,
     /// The code measured, named in the report (`cargo xtask stress` passes the commit).
     pub commit: String,
+}
+
+/// `--connect <address:port> --name <name>` (milestone 13): the window plays online.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnlineOptions {
+    pub server: SocketAddr,
+    pub name: String,
 }
 
 /// The options of the world shown, in the window and in captures (milestone 12).
@@ -114,6 +128,10 @@ pub enum CliError {
     StressOptions,
     /// An option's value is not a number in its range: the option and the value given.
     OutOfRange(&'static str, String),
+    /// `--connect` needs an address and a port.
+    BadAddress(String),
+    /// `--connect` and `--name` go together, and only with the window.
+    Online,
 }
 
 impl fmt::Display for CliError {
@@ -154,6 +172,15 @@ impl fmt::Display for CliError {
             Self::StressOptions => write!(
                 f,
                 "--stress takes no other option than --commit, which only goes with --stress"
+            ),
+            Self::BadAddress(value) => write!(
+                f,
+                "--connect needs the server's address and port, as 127.0.0.1:7777, got {value:?}"
+            ),
+            Self::Online => write!(
+                f,
+                "--connect and --name go together (each window needs a name of its own), and \
+                 only with the window, not with --frames or --stress"
             ),
         }
     }
@@ -198,6 +225,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     let mut cascade_tint = false;
     let mut world = WorldOptions::default();
     let mut stress = None;
+    let mut connect = None;
+    let mut name = None;
     let mut commit = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -294,6 +323,23 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                     return Err(CliError::Repeated("--impostor-distance"));
                 }
             }
+            "--connect" => {
+                let value = args.next().ok_or(CliError::MissingValue("--connect"))?;
+                let text = value.to_string_lossy().into_owned();
+                let server = text
+                    .trim()
+                    .parse::<SocketAddr>()
+                    .map_err(|_| CliError::BadAddress(text))?;
+                if connect.replace(server).is_some() {
+                    return Err(CliError::Repeated("--connect"));
+                }
+            }
+            "--name" => {
+                let value = args.next().ok_or(CliError::MissingValue("--name"))?;
+                if name.replace(value.to_string_lossy().into_owned()).is_some() {
+                    return Err(CliError::Repeated("--name"));
+                }
+            }
             "--stress" => {
                 let value = PathBuf::from(args.next().ok_or(CliError::MissingValue("--stress"))?);
                 if stress.replace(value).is_some() {
@@ -322,6 +368,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
         || no_shadows
         || cascade_tint;
     let world_options = world != WorldOptions::default();
+    let online = match (connect, name) {
+        (None, None) => None,
+        (Some(server), Some(name)) if stress.is_none() && !capture_options => {
+            Some(OnlineOptions { server, name })
+        }
+        _ => return Err(CliError::Online),
+    };
     match (stress, capture_options) {
         (Some(path), false) if !world_options => {
             return Ok(Mode::Stress(StressOptions {
@@ -338,7 +391,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
     }
     let view = views.first().map_or(ViewMode::Main, |&(_, view)| view);
     match (frames, path) {
-        (None, None) if !capture_options => Ok(Mode::Window(world)),
+        (None, None) if !capture_options => Ok(Mode::Window(world, online)),
         (Some(frames), Some(path)) => Ok(Mode::Capture(CaptureOptions {
             frames,
             path,
@@ -399,7 +452,45 @@ mod tests {
 
     #[test]
     fn no_options_open_the_window() {
-        assert_eq!(parse_str(""), Ok(Mode::Window(WorldOptions::default())));
+        assert_eq!(
+            parse_str(""),
+            Ok(Mode::Window(WorldOptions::default(), None))
+        );
+    }
+
+    /// Milestone 13: `--connect` and `--name` together open the window online; either alone,
+    /// or with a capture or the stress scene, is refused; a bad address is named.
+    #[test]
+    fn connect_and_name_open_the_window_online() {
+        assert_eq!(
+            parse_str("--connect 127.0.0.1:7777 --name Owner --sun-elevation 35"),
+            Ok(Mode::Window(
+                WorldOptions {
+                    sun_elevation: Some(35.0),
+                    ..WorldOptions::default()
+                },
+                Some(OnlineOptions {
+                    server: "127.0.0.1:7777".parse().expect("an address"),
+                    name: "Owner".into(),
+                })
+            ))
+        );
+        for refused in [
+            "--connect 127.0.0.1:7777",
+            "--name Owner",
+            "--connect 127.0.0.1:7777 --name Owner --frames 1 --capture a.bmp",
+            "--connect 127.0.0.1:7777 --name Owner --stress r.md",
+        ] {
+            assert_eq!(parse_str(refused), Err(CliError::Online), "{refused}");
+        }
+        assert_eq!(
+            parse_str("--connect localhost --name Owner"),
+            Err(CliError::BadAddress("localhost".into()))
+        );
+        assert_eq!(
+            parse_str("--connect 127.0.0.1:1 --connect 127.0.0.1:2 --name a"),
+            Err(CliError::Repeated("--connect"))
+        );
     }
 
     /// `[check: command line tests]` (milestone 12): the world's options are taken in the window
@@ -413,7 +504,7 @@ mod tests {
         };
         assert_eq!(
             parse_str("--sun-elevation 35 --shadow-reach 150 --impostor-distance 170"),
-            Ok(Mode::Window(world))
+            Ok(Mode::Window(world, None))
         );
         let Ok(Mode::Capture(options)) = parse_str(
             "--frames 1 --capture a.bmp --impostor-distance 170 --shadow-reach 150 \
@@ -447,10 +538,13 @@ mod tests {
                 .contains("at most 90")
         );
         assert_eq!(parse_str("--sun-elevation 90"), {
-            Ok(Mode::Window(WorldOptions {
-                sun_elevation: Some(90.0),
-                ..WorldOptions::default()
-            }))
+            Ok(Mode::Window(
+                WorldOptions {
+                    sun_elevation: Some(90.0),
+                    ..WorldOptions::default()
+                },
+                None,
+            ))
         });
         for option in ["--sun-elevation", "--shadow-reach", "--impostor-distance"] {
             assert_eq!(

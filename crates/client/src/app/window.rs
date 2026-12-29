@@ -4,7 +4,12 @@
 //! The left button clicks on the ground to walk and drags to turn the camera, told apart
 //! by [`ClickOrDrag`]; the wheel zooms; `F` cycles the views (the character's first), `M`
 //! turns mipmaps off and on, `G` outlines the ground too steep to walk on, `C` outlines
-//! the cells near the character (loaded or still loading).
+//! the cells near the character (loaded or still loading), `T` asks the server (online, as a
+//! game master) to teleport the character to the ground under the cursor.
+//!
+//! Online (`--connect`, milestone 13), the window joins the server before its first frame:
+//! the only time it may wait for the network (docs/CONVENTIONS.md, section 9). A refusal or a
+//! silent server stops the start naming why.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,9 +24,11 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use super::cli::WorldOptions;
+use super::cli::{OnlineOptions, WorldOptions};
 use super::click::ClickOrDrag;
+use super::online::Online;
 use super::session::Session;
+use crate::net::TcpLink;
 use crate::render::{GpuContext, WindowSurface};
 
 /// Trackpads report scroll in pixels, mouse wheels in lines; this many pixels = 1 line.
@@ -30,17 +37,41 @@ const PIXELS_PER_SCROLL_LINE: f32 = 40.0;
 /// (so 3 on a Retina display: 8 px glyphs become 24 physical pixels, 12 points).
 const TEXT_SCALE_PER_SCALE_FACTOR: f64 = 1.5;
 
-#[derive(Default)]
 pub struct App {
     state: Option<Running>,
     /// The world's options from the command line (milestone 12).
     world: WorldOptions,
+    /// The server to join, if online (milestone 13).
+    online: Option<OnlineOptions>,
 }
 
 impl App {
-    pub fn new(world: WorldOptions) -> Self {
-        Self { state: None, world }
+    pub fn new(world: WorldOptions, online: Option<OnlineOptions>) -> Self {
+        Self {
+            state: None,
+            world,
+            online,
+        }
     }
+}
+
+/// How long the window waits for the server's welcome before giving up.
+const JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Joins the server before the first frame: its data hash is the cooked region's (the server
+/// must have cooked the same region), and the welcome says where the character stands.
+fn join(options: &OnlineOptions) -> Result<(TcpLink, crate::net::Welcomed), String> {
+    let manifest =
+        super::cooked::read_manifest(&super::assets::cooked_root(), super::cooked::REGION)
+            .map_err(|error| error.to_string())?;
+    log::info!(
+        "joining {} as {} (data hash {:#x})",
+        options.server,
+        options.name,
+        manifest.source
+    );
+    TcpLink::connect(options.server, &options.name, manifest.source, JOIN_TIMEOUT)
+        .map_err(|error| format!("cannot join the server at {}: {error}", options.server))
 }
 
 /// Everything that exists once the window is open.
@@ -65,16 +96,38 @@ impl Running {
         surface: WindowSurface,
         context: GpuContext,
         world: &WorldOptions,
+        online: Option<&OnlineOptions>,
     ) -> Result<Self, String> {
         let (width, height) = surface.size();
-        let session = Session::new(
+        let joined = online.map(join).transpose()?;
+        // online, the ring of cells loads where the server has the character
+        let start = joined
+            .as_ref()
+            .and_then(|(_, welcomed)| {
+                welcomed
+                    .players
+                    .iter()
+                    .find(|present| present.id == welcomed.player)
+            })
+            .map_or(crate::scene::character::SPAWN, |own| {
+                Vec2::new(own.position.x, own.position.z)
+            });
+        let mut session = Session::new_at(
             &context,
             surface.color_format(),
             width,
             height,
             text_scale(surface.scale_factor()),
+            start,
             world,
         )?;
+        if let (Some((link, welcomed)), Some(options)) = (joined, online) {
+            session.go_online(Online::new(
+                Box::new(link),
+                options.server.to_string(),
+                &welcomed,
+            ));
+        }
         let scale_factor = surface.scale_factor();
         Ok(Self {
             surface,
@@ -146,6 +199,8 @@ impl Running {
                 self.session.show_cells = !self.session.show_cells;
                 log::info!("cells outlined: {}", self.session.show_cells);
             }
+            // game master (milestone 13, D9 (iii)): teleport to the ground under the cursor
+            KeyCode::KeyT => self.session.teleport_to_pointed(),
             // debug: the receivers tinted by the shadow cascade they read (milestone 12)
             KeyCode::KeyK => {
                 self.session.show_cascades = !self.session.show_cascades;
@@ -221,7 +276,7 @@ impl ApplicationHandler for App {
 
         let (surface, context) = WindowSurface::new(event_loop, window);
         surface.request_redraw();
-        match Running::new(surface, context, &self.world) {
+        match Running::new(surface, context, &self.world, self.online.as_ref()) {
             Ok(running) => self.state = Some(running),
             Err(error) => {
                 log::error!("{error}");

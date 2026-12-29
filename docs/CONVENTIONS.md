@@ -132,7 +132,12 @@ Applies to `rol-sim` and to the domain in `rol-server`.
 ## 7. Client and renderer
 
 - **The client does not decide rules.** It projects the state authorized by the server, predicts its own
-  movement with `rol-sim` and accepts the server's correction.
+  movement with `rol-sim` (from milestone 14) and accepts the server's correction. **One deliberate
+  exception** (milestone 13, D6 (i)): without `--connect` the client runs **offline**, its
+  `OfflineCharacter` running `rol-sim` as the authority of a single player, so the captures, the GPU
+  acceptance tests and the stress scene work without a server; never online. It ends when the captures
+  are fed through `net`'s seam (a scripted link, as `acceptance_remote_player_is_drawn_where_the_server_puts_it`
+  already is).
 - Client entities are **visual mirrors** of the server's (interpolated position, animation, effects), not
   domain contexts. Client types never use DDD vocabulary (aggregate, domain event, repository).
 - **Before writing `wgpu` or `winit` code, read the official example for the pinned version** (the API changes
@@ -158,9 +163,9 @@ refuses a top-level module that belongs to no layer.
 | Layer | Modules | Role | May not name |
 |---|---|---|---|
 | 4. application | `app` | the program: command line, modes (window, capture), the frame loop, input handling, wiring, profiler | — |
-| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, later the visual mirrors and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
+| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, the visual mirrors (milestone 13) and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
 | 2. tools | `debug` | developer tools on top of the renderer: debug lines, debug text, frame statistics | `wgpu`, `winit` |
-| 1. platform | `render`; later `input`, `net`, `audio` | the GPU (contexts, pipelines, shaders, readback); later raw input to actions, the network adapter (knows `rol-protocol`), sound | — |
+| 1. platform | `render`, `net`; later `input`, `audio` | the GPU (contexts, pipelines, shaders, readback); the network adapter (milestone 13: the only module that knows sockets, behind the `Link` seam, on two plain threads, no `tokio`); later raw input to actions, sound | — |
 
 Planned modules are already listed in the check, so they land in the right layer the day they are created. A
 new top-level module is added to a layer here and in the check, in the same commit (section 15).
@@ -194,7 +199,8 @@ Rules that go with the layers:
    they cost nothing when nothing is drawn.
 6. **Names by role**, so a type's job is clear from its name: `Renderer` (draws data that is already decided),
    `Viewpoint`, `RenderFrame` and `*Instance`/`*Vertex` (render data), `Scene` (what is shown), `Mirror` (the
-   client's visual copy of a server entity, from milestone 13), `View` and `ViewModel` (UI, MVVM: views draw,
+   client's visual copy of a server entity, drawn between the server's states; milestone 13), `OfflineCharacter`
+   (the offline stand-in for the server, never a mirror), `View` and `ViewModel` (UI, MVVM: views draw,
    view models hold presentation state and never import wgpu or winit; game rules never live in the UI),
    `Session` (one run of the frame loop).
 
@@ -243,7 +249,9 @@ Rules that go with the layers:
 - A test involving time advances the simulation's tick; it never sleeps waiting for the clock.
 - Protocol messages: a round-trip test (serialize and deserialize) and fuzzing of the decoder.
 - **End-to-end**: a real windowless server and bot clients that connect, walk and attack, with assertions on the
-  state (from milestone 13). Recorded replays become regression tests.
+  state (since milestone 13: `crates/infrastructure/tests/end_to_end.rs`, the server in the test's process on
+  a test clock the test advances, real sockets, `rol-bot`'s bots). Every wait is on a condition with a
+  deadline, never a fixed sleep. Recorded replays become regression tests.
 - **Every acceptance criterion of a milestone spec is either an automated test or an explicit owner check**
   (tags `[check: ...]`, `[accept: acceptance_...]`, `[owner]`; see `docs/milestones/README.md`). A feature is
   delivered when a machine says so: a criterion with no test and no `[owner]` tag is incomplete.
