@@ -1,27 +1,27 @@
 //! What the server sends to one connection, waiting to be written: the **seam** of the transport
 //! (milestone 13, D1) and its **back-pressure** (D18).
 //!
-//! The seam has **two ways to send** from the start: [`Outbox::send_event`], for what must
-//! arrive (a player entering or leaving, a teleport, a refusal), and [`Outbox::send_state`],
-//! for the state, where the newest replaces the older. Over TCP both are reliable and in order;
-//! milestone 14 can move the state to a channel that may lose it without touching any caller.
+//! Everything sent must arrive, in order ([`Outbox::send_event`]): since milestone 14 the server
+//! tells walks as events (D1 (b)) and sends no state every tick, so the second way to send of
+//! milestone 13 (state where the newest wins, ready for a channel that may lose it) lost its
+//! caller and went. An unreliable channel returns with combat if its events need it (D6).
 //!
 //! The outbox is **bounded in bytes**: a client that does not read what it is sent (a stalled
-//! machine, a malicious client) would otherwise grow the server's memory without end, since the
-//! whole state goes out every tick. Over the bound, the connection is closed.
+//! machine, a malicious client) would otherwise grow the server's memory without end. Over the
+//! bound, the connection is closed.
 //!
 //! Shared by the tick loop's thread (which sends) and the connection's writing task (which
 //! writes), so its queue sits behind a lock and the task is woken through a `Notify`.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 
-/// Bytes ready to be written: one encoded message or several, shared (the state of a tick is
-/// encoded once and its bytes shared by every connection).
+/// Bytes ready to be written: one encoded message or several, shared (a walk is encoded once
+/// and its bytes shared by every connection told).
 pub type Bytes = Arc<[u8]>;
 
 /// The outbox is over its bound: the connection is being closed.
@@ -45,6 +45,8 @@ pub struct Outbox {
     aborted: AtomicBool,
     /// The connection's tasks, aborted when the connection is dropped.
     tasks: Mutex<Vec<AbortHandle>>,
+    /// Bytes written to the connection so far: what this client received (milestone 14, D10).
+    written: AtomicU64,
 }
 
 impl Outbox {
@@ -56,6 +58,7 @@ impl Outbox {
             wake: Notify::new(),
             aborted: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
+            written: AtomicU64::new(0),
         })
     }
 
@@ -84,11 +87,6 @@ impl Outbox {
 
     /// Sends something that must arrive: an event, a refusal, the preamble.
     pub fn send_event(&self, bytes: Bytes) -> Result<(), Overflow> {
-        self.push(bytes)
-    }
-
-    /// Sends a state, which the next one replaces (reliable too, over TCP).
-    pub fn send_state(&self, bytes: Bytes) -> Result<(), Overflow> {
         self.push(bytes)
     }
 
@@ -126,6 +124,17 @@ impl Outbox {
                 .expect("an outbox's lock is never poisoned")
                 .push(task);
         }
+    }
+
+    /// The writing task wrote `bytes` more to the connection.
+    pub fn add_written(&self, bytes: usize) {
+        self.written.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    /// Bytes written to the connection since it opened: the payload this client received, its
+    /// messages with their length prefixes (milestone 14, D10 (a)).
+    pub fn written(&self) -> u64 {
+        self.written.load(Ordering::Relaxed)
     }
 
     /// Bytes waiting.
@@ -171,10 +180,10 @@ mod tests {
     }
 
     #[test]
-    fn events_and_states_come_out_in_order_then_it_finishes() {
+    fn events_come_out_in_order_then_it_finishes() {
         let outbox = Outbox::new(100);
         outbox.send_event(bytes(10)).expect("room");
-        outbox.send_state(bytes(20)).expect("room");
+        outbox.send_event(bytes(20)).expect("room");
         assert_eq!(outbox.queued_bytes(), 30);
         outbox.finish();
         // nothing is queued after finishing
@@ -195,9 +204,9 @@ mod tests {
     fn an_outbox_over_its_bound_aborts_the_connection() {
         let outbox = Outbox::new(100);
         for _ in 0..4 {
-            outbox.send_state(bytes(25)).expect("room");
+            outbox.send_event(bytes(25)).expect("room");
         }
-        assert_eq!(outbox.send_state(bytes(1)), Err(Overflow));
+        assert_eq!(outbox.send_event(bytes(1)), Err(Overflow));
         assert!(outbox.is_aborted());
         assert_eq!(block_on(outbox.next()), None);
     }

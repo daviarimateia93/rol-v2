@@ -507,7 +507,7 @@ impl Session {
     pub fn walk_to(&mut self, goal: Vec3) {
         let goal = Vec2::new(goal.x, goal.z);
         match &mut self.online {
-            Some(online) => online.walk_to(goal),
+            Some(online) => online.walk_to(goal, &self.scene.ground),
             None => self.scene.character.walk_to(goal),
         }
     }
@@ -523,14 +523,17 @@ impl Session {
     }
 
     /// Where the own character is now: offline, where the simulation has it; online, where the
-    /// server last had it. The streaming's and the terrain's level of detail's center.
+    /// server has it now by the client's clock. The streaming's and the terrain's level of
+    /// detail's center.
     fn own_position(&self) -> Vec3 {
-        match &self.online {
-            Some(online) => online.own().map_or_else(
-                || self.scene.character.simulation().character().position(),
-                |own| own.newest(),
+        let offline = self.scene.character.simulation().character().position();
+        match self.online.as_ref().and_then(Online::own_now) {
+            Some(own) => Vec3::new(
+                own.x,
+                self.scene.ground.height(own.x, own.y).unwrap_or(offline.y),
+                own.y,
             ),
-            None => self.scene.character.simulation().character().position(),
+            None => offline,
         }
     }
 
@@ -560,7 +563,7 @@ impl Session {
         // online, what arrived from the server since the last frame (the input phase: the
         // frame never waits for the network)
         if let Some(online) = &mut self.online {
-            online.receive();
+            online.receive(frame_time);
         }
         let ticks = self.fixed_step.advance(frame_time);
         if self.online.is_none() {
@@ -575,7 +578,7 @@ impl Session {
             .update(Vec2::new(position.x, position.z), &mut self.scene.ground);
         let alpha = self.fixed_step.alpha();
         match &mut self.online {
-            Some(online) => online.update(ticks, alpha, frame_time, &self.scene.ground),
+            Some(online) => online.update(frame_time, &self.scene.ground),
             None => self.scene.character.place(alpha, &self.scene.ground),
         }
         self.cameras
@@ -680,7 +683,7 @@ impl Session {
         self.report.mipmaps = self.mipmaps;
         self.report.ground = self.pointed;
         self.report.character = Some(match &self.online {
-            Some(online) => (position, online.mirrors.newest_tick()),
+            Some(online) => (position, online.server_tick()),
             None => {
                 let simulation = self.scene.character.simulation();
                 (

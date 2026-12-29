@@ -17,9 +17,12 @@ mod scripted;
 mod tcp;
 
 pub use rol_protocol::{
-    ClientMessage, GameMasterOrder, PlayerPresent, PlayerState, Position, ServerMessage,
+    ClientMessage, CommandOutcome, GameMasterOrder, PlayerPresent, Point, Position, ServerMessage,
+    WalkState,
 };
-pub use scripted::{Script, ScriptedLink};
+#[cfg(test)]
+pub use scripted::Script;
+pub use scripted::ScriptedLink;
 pub use tcp::TcpLink;
 
 /// What arrived from the network.

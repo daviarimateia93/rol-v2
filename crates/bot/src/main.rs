@@ -97,15 +97,15 @@ fn main() -> ExitCode {
                 let options = Arc::clone(&options);
                 tokio::spawn(async move {
                     let name = format!("{}-{index}", options.name);
-                    let bot = match Bot::join(options.server, &name, data_hash, false).await {
+                    let bot = match Bot::join(options.server, &name, data_hash).await {
                         Ok(bot) => bot,
                         Err(reason) => {
                             warn!("{name} could not join: {reason}");
                             return;
                         }
                     };
-                    let spawn = bot.observed().own_position();
-                    let center = spawn.map_or((9.0, 13.0), |at| (at.x, at.z));
+                    let spawn = bot.observed().own_walk();
+                    let center = spawn.map_or((9.0, 13.0), |walk| (walk.from.x, walk.from.z));
                     info!("{name} joined as player {}", bot.id());
                     let seed = options.seed.wrapping_mul(1000).wrapping_add(index);
                     bot.wander(&mut Wanderer::new(seed, center, options.radius))

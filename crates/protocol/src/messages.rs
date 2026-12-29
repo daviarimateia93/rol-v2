@@ -1,6 +1,12 @@
-//! The messages, version 2 (milestone 13). Plain data with primitives and ids only: the server
-//! translates them into domain commands, and domain events and state into them, at its boundary
+//! The messages, version 3 (milestone 14). Plain data with primitives and ids only: the server
+//! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
+//!
+//! What changed from version 2: the server no longer sends every player's position every tick;
+//! it tells **walks** (D1 (b)), once each, and every client follows them with `rol-sim`'s
+//! arithmetic. A client's `WalkTo` carries the server's tick it should apply at (D3 (a)), and is
+//! acknowledged; `Ping` and `Pong` measure the round trip and the server's clock; `Hello` carries
+//! the rules' version (D8 (b')); players come into and go out of a client's view (D2).
 //!
 //! **Changing a message changes the wire format**: bump [`crate::PROTOCOL_VERSION`], and the
 //! fixed-bytes test (`messages_encode_to_their_recorded_bytes`) fails until its recorded bytes
@@ -13,7 +19,8 @@ use serde::{Deserialize, Serialize};
 /// message about a player who left never reaches another one.
 pub type PlayerId = u64;
 
-/// A point in the region, in meters (positions are `f32` until milestone 14 quantizes them).
+/// A point in the region, in meters: the server's `f32` exactly, never rounded (D5 (a)), so a
+/// client replays from the very numbers the server has.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Position {
     pub x: f32,
@@ -21,84 +28,134 @@ pub struct Position {
     pub z: f32,
 }
 
+/// A point on the ground seen from above (x, z), in meters: a move goal.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f32,
+    pub z: f32,
+}
+
+/// A player's walk (D1 (b); `rol_sim::Walk`): from tick `tick`, it walks from `from`, where it
+/// stands before that tick's step, to `goal` at `speed` meters per second; without a goal it
+/// stands at `from`. Every client computes the walk tick by tick from these numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WalkState {
+    pub tick: u64,
+    pub from: Position,
+    pub goal: Option<Point>,
+    pub speed: f32,
+}
+
 /// Messages sent by a client (the game or a bot).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
-    /// The first message, after the preamble: who the client is and which data it has. The
-    /// server answers `Welcome` or `Rejected`.
+    /// The first message, after the preamble: who the client is, which data and which rules it
+    /// has. The server answers `Welcome` or `Rejected`.
     Hello {
         /// The cooked region's `source` stamp (milestone 13, D8 (a)): both sides must walk on
         /// the same ground.
         data_hash: u64,
+        /// `rol_sim::RULES_VERSION` (D8 (b')): both sides must walk by the same rules.
+        rules_version: u64,
         name: String,
     },
-    /// Walk to this point on the ground (x, z): the `move_goal`, movement as intent, never a
-    /// position. The server applies it at its next tick.
-    WalkTo { x: f32, z: f32 },
-    /// A game master's order, accepted only from a name the server lists (D9 (iii)).
+    /// Walk to this point on the ground (x, z), from the server's tick `tick` (D3 (a)): the
+    /// `move_goal`, movement as intent, never a position. The client sends at most one a tick,
+    /// so the tick identifies it (D12 (a)); the server answers `Acknowledged`.
+    WalkTo { tick: u64, x: f32, z: f32 },
+    /// A game master's order, accepted only from a name the server lists (milestone 13, D9).
     GameMaster(GameMasterOrder),
     /// Nothing to say, but still here: sent after a while without any other message, so the
-    /// server's idle limit tells a silent client from a lost one (D8).
+    /// server's idle limit tells a silent client from a lost one.
     KeepAlive,
+    /// Asks for a `Pong` with the same `id` (D3): the round trip and the server's tick.
+    Ping { id: u32 },
 }
 
-/// What a game master may order from the game (D9 (iii)); the server's console has more.
+/// What a game master may order from the game (milestone 13, D9); the console has more.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GameMasterOrder {
     /// Teleport oneself to this point (x, z), on walkable ground.
     TeleportSelf { x: f32, z: f32 },
 }
 
-/// A player as others are told about it.
+/// A player as a client is told about it when it comes into view: everything a mirror needs to
+/// draw it at once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerPresent {
     pub id: PlayerId,
     pub name: String,
-    pub position: Position,
-}
-
-/// A player's part of the state: where it stands at the state's tick.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct PlayerState {
-    pub id: PlayerId,
-    pub position: Position,
+    pub walk: WalkState,
 }
 
 /// Messages sent by the server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
-    /// The answer to an accepted `Hello`: the client's own player, the server's tick and who is
-    /// already there (the newcomer included).
+    /// The answer to an accepted `Hello`: the client's own player, the server's tick, the radius
+    /// of its area of interest (D2, for the debug drawing) and the players in view, the newcomer
+    /// included.
     Welcome {
         player: PlayerId,
         tick: u64,
+        area_of_interest: f32,
         players: Vec<PlayerPresent>,
     },
     /// The answer to a refused `Hello`; the server closes the connection after it.
     Rejected { reason: RejectReason },
-    /// Someone entered the space.
-    PlayerEntered(PlayerPresent),
-    /// Someone left the space.
-    PlayerLeft { id: PlayerId },
-    /// Someone was teleported (D17): a discontinuity, so a mirror drops the states before
-    /// `tick` and starts again at `position` instead of flying across the map.
+    /// A player came into this client's view (D2): it entered the space nearby, or walked or was
+    /// teleported within the area of interest.
+    PlayerAppeared(PlayerPresent),
+    /// A player went out of this client's view: it left the space, or went beyond the area of
+    /// interest.
+    PlayerDisappeared { id: PlayerId },
+    /// A player's walk changed (D1 (b)): it started one, was told a new goal, or stopped short of
+    /// its goal (a walk without a goal). Arriving at the goal is implied by the walk itself.
+    PlayerWalked { id: PlayerId, walk: WalkState },
+    /// Someone was teleported (milestone 13, D17): a discontinuity, so a mirror jumps to
+    /// `position` at `tick` instead of flying across the map; it stands there.
     PlayerTeleported {
         id: PlayerId,
         position: Position,
         tick: u64,
     },
-    /// Every player's position after a tick (D7 (a)): self-contained, the newest replaces the
-    /// older ones.
-    State {
-        tick: u64,
-        players: Vec<PlayerState>,
+    /// The answer to this client's `WalkTo` tagged `tagged` (D3): applied at a tick, or refused
+    /// with a reason. Cumulative: it answers every older `WalkTo` too.
+    Acknowledged {
+        tagged: u64,
+        outcome: CommandOutcome,
     },
+    /// The answer to `Ping { id }` (D3): the server's last tick run, and how long ago it ran, in
+    /// microseconds, when the `Pong` left.
+    Pong { id: u32, tick: u64, into_tick: u32 },
     /// The server is closing this connection, and why.
     Disconnected { reason: DisconnectReason },
 }
 
+/// What became of a `WalkTo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandOutcome {
+    /// Applied at this tick: its own tick, or a later one when it arrived late.
+    Applied { tick: u64 },
+    /// Refused; the player goes on as before.
+    Refused(CommandRefusal),
+}
+
+/// Why a `WalkTo` was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandRefusal {
+    /// The goal is outside the region, or not a point.
+    GoalOutsideRegion,
+    /// There is no ground at the goal (D7).
+    GoalWithoutGround,
+    /// The goal is farther than the rules allow (D7 (i)).
+    GoalTooFar,
+    /// Its tick is further ahead of the server's than the server holds commands for (D3 (2)): a
+    /// clock that ran ahead for a moment, not a misbehaving client.
+    TickTooFarAhead,
+}
+
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's
-/// preamble, before any message: D15.)
+/// preamble, before any message: milestone 13, D15.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RejectReason {
     /// The client's data hash is not the server's: another cooked region.
@@ -109,6 +166,8 @@ pub enum RejectReason {
     NameTaken,
     /// The name is not 1 to 24 ASCII letters, digits, `_` or `-`.
     InvalidName,
+    /// The client walks by other rules (D8 (b')): another `rol_sim::RULES_VERSION`.
+    RulesMismatch { server_rules_version: u64 },
 }
 
 /// Why the server closes a connection.
@@ -128,4 +187,7 @@ pub enum DisconnectReason {
     Idle,
     /// A game master's order from a name the server does not list.
     NotAGameMaster,
+    /// A command tagged absurdly far from the server's tick (more than a minute ahead): no clock
+    /// overshoots that far (D3 (2)).
+    AbsurdTick,
 }

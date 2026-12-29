@@ -19,6 +19,7 @@ use rol_protocol::{
     ClientMessage, DisconnectReason, GameMasterOrder, MessageReader, Preamble, ReadError,
     RejectReason, ServerMessage, encode_to_vec,
 };
+use rol_sim::RULES_VERSION;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -26,7 +27,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::config::Limits;
-use crate::metrics::Traffic;
+use crate::metrics::{TickSignal, Traffic};
 use crate::outbox::Outbox;
 use crate::rate::RateLimit;
 
@@ -44,8 +45,10 @@ pub enum Inbound {
         outbox: Arc<Outbox>,
         verdict: oneshot::Sender<Option<u64>>,
     },
+    /// A walk asked for the server's tick `tick` (milestone 14, D3 (a)).
     WalkTo {
         connection: ConnectionId,
+        tick: u64,
         x: f32,
         z: f32,
     },
@@ -64,8 +67,10 @@ pub enum Inbound {
     },
 }
 
+/// The server's clock as the connections read it: the time now.
+pub type Now = Arc<dyn Fn() -> Duration + Send + Sync>;
+
 /// What every connection shares.
-#[derive(Debug)]
 pub struct Shared {
     pub limits: Limits,
     pub data_hash: u64,
@@ -74,6 +79,20 @@ pub struct Shared {
     pub traffic: Arc<Traffic>,
     /// Connections open now, those in their handshake included.
     pub open: Arc<AtomicUsize>,
+    /// The last tick run and when it started, for the pings' answers (milestone 14, D3).
+    pub signal: Arc<TickSignal>,
+    /// The server's clock, the tick loop's own.
+    pub now: Now,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("limits", &self.limits)
+            .field("data_hash", &self.data_hash)
+            .field("game_masters", &self.game_masters)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Shared {
@@ -200,6 +219,7 @@ async fn write_all(mut write: OwnedWriteHalf, outbox: Arc<Outbox>, traffic: Arc<
             return;
         }
         traffic.add_out(bytes.len());
+        outbox.add_written(bytes.len());
     }
     let _ = write.shutdown().await;
     outbox.abort();
@@ -284,9 +304,28 @@ impl Connection<'_> {
                 Err(()) => return Err(End::Disconnect(DisconnectReason::HandshakeTimedOut)),
             }
         };
-        let ClientMessage::Hello { data_hash, name } = hello else {
+        let ClientMessage::Hello {
+            data_hash,
+            rules_version,
+            name,
+        } = hello
+        else {
             return Err(End::Disconnect(DisconnectReason::UnexpectedMessage));
         };
+        if rules_version != RULES_VERSION {
+            info!(
+                conn = connection;
+                "refused {peer}: rules version {rules_version:#x}, this server's {RULES_VERSION:#x}"
+            );
+            let reason = RejectReason::RulesMismatch {
+                server_rules_version: RULES_VERSION,
+            };
+            let _ = self
+                .outbox
+                .send_event(message(&ServerMessage::Rejected { reason }));
+            self.outbox.finish();
+            return Err(End::Quiet);
+        }
         if data_hash != self.shared.data_hash {
             info!(
                 conn = connection;
@@ -351,7 +390,27 @@ impl Connection<'_> {
                     return End::Disconnect(DisconnectReason::TooManyMessages);
                 }
                 let inbound = match message {
-                    ClientMessage::WalkTo { x, z } => Inbound::WalkTo { connection, x, z },
+                    ClientMessage::WalkTo { tick, x, z } => Inbound::WalkTo {
+                        connection,
+                        tick,
+                        x,
+                        z,
+                    },
+                    ClientMessage::Ping { id } => {
+                        // answered here, not by the tick loop, so the answer never waits for
+                        // a tick: the tick it names and how far into it the server is
+                        let (tick, started) = self.shared.signal.last();
+                        let into = (self.shared.now)().saturating_sub(started);
+                        let pong = ServerMessage::Pong {
+                            id,
+                            tick,
+                            into_tick: u32::try_from(into.as_micros()).unwrap_or(u32::MAX),
+                        };
+                        if self.outbox.send_event(encode_to_vec(&pong).into()).is_err() {
+                            return End::Quiet;
+                        }
+                        continue;
+                    }
                     ClientMessage::GameMaster(order) => {
                         if !self.shared.is_game_master(name) {
                             return End::Disconnect(DisconnectReason::NotAGameMaster);

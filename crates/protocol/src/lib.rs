@@ -27,11 +27,12 @@ mod preamble;
 pub use codec::{LENGTH_PREFIX_SIZE, MessageReader, ReadError, encode, encode_to_vec};
 pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
-    ClientMessage, DisconnectReason, GameMasterOrder, PlayerId, PlayerPresent, PlayerState,
-    Position, RejectReason, ServerMessage,
+    ClientMessage, CommandOutcome, CommandRefusal, DisconnectReason, GameMasterOrder, PlayerId,
+    PlayerPresent, Point, Position, RejectReason, ServerMessage, WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 
 /// The protocol's version, carried by the [`Preamble`]. Bumped on every incompatible change to
-/// the messages: 1 was the skeleton before a codec; 2 is milestone 13's.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// the messages: 1 was the skeleton before a codec; 2 is milestone 13's; 3 is milestone 14's
+/// (walks instead of states, commands tagged with their tick, pings, the rules' version).
+pub const PROTOCOL_VERSION: u32 = 3;

@@ -145,12 +145,20 @@ pub struct NetworkOverlay {
     pub server: std::sync::Arc<str>,
     /// Why the connection was lost, if it was.
     pub lost: Option<std::sync::Arc<str>>,
-    /// The server's newest tick.
+    /// The client's estimate of the server's tick (milestone 14, D3).
     pub tick: u64,
-    /// Players known, the own one included.
+    /// Players in view, the own one included.
     pub players: usize,
     pub bytes_in_per_second: f64,
     pub bytes_out_per_second: f64,
+    /// The lowest round trip measured lately, once a pong has arrived.
+    pub round_trip: Option<Duration>,
+    /// How far ahead of the server the own character is predicted, in ticks.
+    pub lead: f64,
+    /// How far behind the server the others are drawn, in ticks.
+    pub mirror_delay: f64,
+    /// Corrections of the own character's prediction so far (milestone 14, D4).
+    pub corrections: u64,
 }
 
 /// Everything the overlay shows about one frame.
@@ -349,6 +357,14 @@ pub fn write_overlay(out: &mut String, report: &FrameReport, context: &str) {
             network.players,
             network.bytes_in_per_second / 1000.0,
             network.bytes_out_per_second / 1000.0
+        );
+        let round_trip = network
+            .round_trip
+            .map_or_else(|| "?".to_owned(), |rtt| format!("{:.0}", milliseconds(rtt)));
+        let _ = writeln!(
+            out,
+            "round trip {round_trip} ms, ahead {:.1}, behind {:.1} ticks, {} corrections",
+            network.lead, network.mirror_delay, network.corrections
         );
         if let Some(reason) = &network.lost {
             let _ = writeln!(out, "CONNECTION LOST: {reason}");
@@ -556,10 +572,12 @@ mod tests {
         assert!(out.contains("ground: none; shadows off"), "{out}");
     }
 
-    /// Milestone 13: online, the server's address, its tick, the players and the bytes per
-    /// second; a lost connection says so on a line of its own; offline, no such line.
+    /// Online, the server's address, its tick, the players in view and the bytes per second
+    /// (milestone 13), and the round trip, how far ahead and behind the server the client draws
+    /// and the corrections (milestone 14); a lost connection says so on a line of its own;
+    /// offline, no such lines.
     #[test]
-    fn overlay_shows_the_connection() {
+    fn the_overlay_shows_the_network_numbers() {
         let mut out = String::new();
         let network = NetworkOverlay {
             server: "127.0.0.1:7777".into(),
@@ -568,6 +586,10 @@ mod tests {
             players: 21,
             bytes_in_per_second: 5_360.0,
             bytes_out_per_second: 64.0,
+            round_trip: Some(Duration::from_millis(152)),
+            lead: 3.54,
+            mirror_delay: 3.04,
+            corrections: 7,
         };
         let report = FrameReport {
             network: Some(network.clone()),
@@ -576,6 +598,10 @@ mod tests {
         write_overlay(&mut out, &report, "character");
         assert!(
             out.contains("online 127.0.0.1:7777, tick 123456, 21 players, 5.4/0.1 kB/s in/out"),
+            "{out}"
+        );
+        assert!(
+            out.contains("round trip 152 ms, ahead 3.5, behind 3.0 ticks, 7 corrections"),
             "{out}"
         );
         assert!(!out.contains("LOST"), "{out}");

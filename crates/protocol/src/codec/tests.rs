@@ -28,26 +28,44 @@ fn position(x: f32, y: f32, z: f32) -> Position {
     Position { x, y, z }
 }
 
+fn walk(tick: u64, from: Position, goal: Option<Point>, speed: f32) -> WalkState {
+    WalkState {
+        tick,
+        from,
+        goal,
+        speed,
+    }
+}
+
 fn client_messages() -> Vec<ClientMessage> {
     vec![
         ClientMessage::Hello {
             data_hash: 0,
+            rules_version: 0,
             name: "a".into(),
         },
         ClientMessage::Hello {
             data_hash: u64::MAX,
+            rules_version: u64::MAX,
             name: LONGEST_NAME.into(),
         },
         ClientMessage::Hello {
             data_hash: 0x1234_5678_9ABC_DEF0,
+            rules_version: 0x6448_6099_D0DB_5542,
             name: String::new(),
         },
-        ClientMessage::WalkTo { x: 9.0, z: 13.0 },
         ClientMessage::WalkTo {
+            tick: 0,
+            x: 9.0,
+            z: 13.0,
+        },
+        ClientMessage::WalkTo {
+            tick: 7_000_000,
             x: -4096.0,
             z: 4096.0,
         },
         ClientMessage::WalkTo {
+            tick: u64::MAX,
             x: f32::MAX,
             z: f32::MIN_POSITIVE,
         },
@@ -56,25 +74,41 @@ fn client_messages() -> Vec<ClientMessage> {
             z: 4095.75,
         }),
         ClientMessage::KeepAlive,
+        ClientMessage::Ping { id: 0 },
+        ClientMessage::Ping { id: u32::MAX },
     ]
 }
 
 fn server_messages() -> Vec<ServerMessage> {
-    let present = |id, name: &str| PlayerPresent {
+    let standing = walk(0, position(9.0, 0.0, 13.0), None, 5.0);
+    let walking = walk(
+        u64::MAX,
+        position(f32::MAX, f32::MIN, -0.0),
+        Some(Point {
+            x: -4096.0,
+            z: f32::MIN_POSITIVE,
+        }),
+        f32::MAX,
+    );
+    let present = |id, name: &str, walk| PlayerPresent {
         id,
         name: name.into(),
-        position: position(9.0, 0.0, 13.0),
+        walk,
     };
     vec![
         ServerMessage::Welcome {
             player: 1,
             tick: 0,
-            players: vec![present(1, "a")],
+            area_of_interest: 150.0,
+            players: vec![present(1, "a", standing)],
         },
         ServerMessage::Welcome {
             player: u64::MAX,
             tick: u64::MAX,
-            players: (0..500).map(|id| present(id, LONGEST_NAME)).collect(),
+            area_of_interest: f32::MAX,
+            players: (0..500)
+                .map(|id| present(id, LONGEST_NAME, walking))
+                .collect(),
         },
         ServerMessage::Rejected {
             reason: RejectReason::DataMismatch {
@@ -90,26 +124,60 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerMessage::Rejected {
             reason: RejectReason::InvalidName,
         },
-        ServerMessage::PlayerEntered(present(7, LONGEST_NAME)),
-        ServerMessage::PlayerLeft { id: 0 },
-        ServerMessage::PlayerLeft { id: u64::MAX },
+        ServerMessage::Rejected {
+            reason: RejectReason::RulesMismatch {
+                server_rules_version: u64::MAX,
+            },
+        },
+        ServerMessage::PlayerAppeared(present(7, LONGEST_NAME, walking)),
+        ServerMessage::PlayerDisappeared { id: 0 },
+        ServerMessage::PlayerDisappeared { id: u64::MAX },
+        ServerMessage::PlayerWalked {
+            id: 3,
+            walk: standing,
+        },
+        ServerMessage::PlayerWalked {
+            id: u64::MAX,
+            walk: walking,
+        },
         ServerMessage::PlayerTeleported {
             id: 3,
             position: position(-4096.0, -64.0, 4096.0),
             tick: u64::MAX,
         },
-        ServerMessage::State {
-            tick: 0,
-            players: Vec::new(),
+        ServerMessage::Acknowledged {
+            tagged: 0,
+            outcome: CommandOutcome::Applied { tick: 0 },
         },
-        ServerMessage::State {
+        ServerMessage::Acknowledged {
+            tagged: u64::MAX,
+            outcome: CommandOutcome::Applied { tick: u64::MAX },
+        },
+        ServerMessage::Acknowledged {
+            tagged: 12,
+            outcome: CommandOutcome::Refused(CommandRefusal::GoalOutsideRegion),
+        },
+        ServerMessage::Acknowledged {
+            tagged: 13,
+            outcome: CommandOutcome::Refused(CommandRefusal::GoalWithoutGround),
+        },
+        ServerMessage::Acknowledged {
+            tagged: 14,
+            outcome: CommandOutcome::Refused(CommandRefusal::GoalTooFar),
+        },
+        ServerMessage::Acknowledged {
+            tagged: 15,
+            outcome: CommandOutcome::Refused(CommandRefusal::TickTooFarAhead),
+        },
+        ServerMessage::Pong {
+            id: 0,
+            tick: 0,
+            into_tick: 0,
+        },
+        ServerMessage::Pong {
+            id: u32::MAX,
             tick: u64::MAX,
-            players: (0..500)
-                .map(|id| PlayerState {
-                    id: u64::MAX - id,
-                    position: position(f32::MAX, f32::MIN, -0.0),
-                })
-                .collect(),
+            into_tick: u32::MAX,
         },
         ServerMessage::Disconnected {
             reason: DisconnectReason::Kicked,
@@ -131,6 +199,9 @@ fn server_messages() -> Vec<ServerMessage> {
         },
         ServerMessage::Disconnected {
             reason: DisconnectReason::NotAGameMaster,
+        },
+        ServerMessage::Disconnected {
+            reason: DisconnectReason::AbsurdTick,
         },
     ]
 }
@@ -160,19 +231,24 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 2, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 3, 0, 0, 0]
     );
-    let cases: [(Vec<u8>, &[u8]); 6] = [
+    let cases: [(Vec<u8>, &[u8]); 9] = [
         (
             encode_to_vec(&ClientMessage::Hello {
                 data_hash: 300,
+                rules_version: 1,
                 name: "Ab_1".into(),
             }),
-            &[8, 0, 0, 0, 0, 172, 2, 4, b'A', b'b', b'_', b'1'],
+            &[9, 0, 0, 0, 0, 172, 2, 1, 4, b'A', b'b', b'_', b'1'],
         ),
         (
-            encode_to_vec(&ClientMessage::WalkTo { x: 9.0, z: -13.5 }),
-            &[9, 0, 0, 0, 1, 0, 0, 16, 65, 0, 0, 88, 193],
+            encode_to_vec(&ClientMessage::WalkTo {
+                tick: 129,
+                x: 9.0,
+                z: -13.5,
+            }),
+            &[11, 0, 0, 0, 1, 129, 1, 0, 0, 16, 65, 0, 0, 88, 193],
         ),
         (
             encode_to_vec(&ClientMessage::GameMaster(GameMasterOrder::TeleportSelf {
@@ -183,15 +259,22 @@ fn messages_encode_to_their_recorded_bytes() {
         ),
         (encode_to_vec(&ClientMessage::KeepAlive), &[1, 0, 0, 0, 3]),
         (
-            encode_to_vec(&ServerMessage::State {
-                tick: 129,
-                players: vec![PlayerState {
-                    id: 5,
-                    position: position(0.5, -1.0, 256.0),
-                }],
+            encode_to_vec(&ClientMessage::Ping { id: 300 }),
+            &[3, 0, 0, 0, 4, 172, 2],
+        ),
+        (
+            encode_to_vec(&ServerMessage::PlayerWalked {
+                id: 5,
+                walk: walk(
+                    129,
+                    position(0.5, -1.0, 256.0),
+                    Some(Point { x: 1.0, z: 2.0 }),
+                    5.0,
+                ),
             }),
             &[
-                17, 0, 0, 0, 5, 129, 1, 1, 5, 0, 0, 0, 63, 0, 0, 128, 191, 0, 0, 128, 67,
+                29, 0, 0, 0, 4, 5, 129, 1, 0, 0, 0, 63, 0, 0, 128, 191, 0, 0, 128, 67, 1, 0, 0,
+                128, 63, 0, 0, 0, 64, 0, 0, 160, 64,
             ],
         ),
         (
@@ -201,6 +284,21 @@ fn messages_encode_to_their_recorded_bytes() {
                 },
             }),
             &[3, 0, 0, 0, 1, 0, 1],
+        ),
+        (
+            encode_to_vec(&ServerMessage::Acknowledged {
+                tagged: 129,
+                outcome: CommandOutcome::Applied { tick: 130 },
+            }),
+            &[6, 0, 0, 0, 6, 129, 1, 0, 130, 1],
+        ),
+        (
+            encode_to_vec(&ServerMessage::Pong {
+                id: 1,
+                tick: 2,
+                into_tick: 300,
+            }),
+            &[5, 0, 0, 0, 7, 1, 2, 172, 2],
         ),
     ];
     for (index, (encoded, recorded)) in cases.iter().enumerate() {
@@ -271,11 +369,12 @@ fn an_oversized_message_is_refused_unread() {
         reader.read_message::<ClientMessage>(),
         Err(ReadError::TooLong { .. })
     ));
-    // exactly the limit is accepted: a 1 024-byte name in a Hello
+    // exactly the limit is accepted: a Hello of 1 024 bytes
     let mut reader = MessageReader::new(1024);
     let hello = ClientMessage::Hello {
         data_hash: 1,
-        name: "x".repeat(1024 - 4),
+        rules_version: 1,
+        name: "x".repeat(1024 - 5),
     };
     let encoded = encode_to_vec(&hello);
     assert_eq!(encoded.len(), LENGTH_PREFIX_SIZE + 1024);
@@ -311,8 +410,11 @@ fn a_declared_length_larger_than_the_bytes_left_is_refused() {
         reader.read_message::<ClientMessage>(),
         Err(ReadError::Malformed(_))
     ));
-    // State: variant 5, tick 0, a list declaring 2^35 players, then nothing
-    let body = [5, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    // Welcome: variant 0, player 0, tick 0, a radius, a list declaring 2^35 players, then
+    // nothing
+    let body = [
+        0, 0, 0, 0, 0, 0x16, 0x43, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01,
+    ];
     let mut reader = MessageReader::new(1024);
     reader.push(&(body.len() as u32).to_le_bytes());
     reader.push(&body);
@@ -346,7 +448,10 @@ fn decoding_arbitrary_bytes_never_panics() {
         encode(&message, &mut valid);
     }
     let mut valid_server = Vec::new();
-    for message in server_messages().into_iter().take(12) {
+    for message in server_messages()
+        .into_iter()
+        .filter(|message| encode_to_vec(message).len() < 1024)
+    {
         encode(&message, &mut valid_server);
     }
     let mut decoded = 0;

@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// A monotonic clock: time since the clock started, never going back.
-pub trait Clock: Send + 'static {
+/// A monotonic clock: time since the clock started, never going back. Shared by the tick loop and
+/// the connections' tasks, which answer pings with how far into its tick the server is
+/// (milestone 14, D3), so it is cheap to clone and safe to read from any thread.
+pub trait Clock: Clone + Send + Sync + 'static {
     /// The time now.
     fn now(&self) -> Duration;
 

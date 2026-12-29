@@ -1,4 +1,5 @@
-use rol_protocol::{PlayerPresent, PlayerState};
+use glam::{Vec2, Vec3};
+use rol_protocol::{CommandRefusal, PlayerPresent, Point, WalkState};
 
 use super::*;
 
@@ -6,20 +7,17 @@ fn at(x: f32) -> Position {
     Position { x, y: 0.0, z: 13.0 }
 }
 
-fn state(tick: u64, players: &[(u64, f32)]) -> ServerMessage {
-    ServerMessage::State {
+fn walk(tick: u64, from: f32, goal: Option<f32>) -> WalkState {
+    WalkState {
         tick,
-        players: players
-            .iter()
-            .map(|&(id, x)| PlayerState {
-                id,
-                position: at(x),
-            })
-            .collect(),
+        from: at(from),
+        goal: goal.map(|x| Point { x, z: 13.0 }),
+        speed: rol_sim::PLAYER_SPEED,
     }
 }
 
-/// What a bot records from the messages it is sent, as the tests read it.
+/// What a bot records from the messages it is sent, and where it reckons each player is from
+/// the walks it was told (milestone 14, D1 (b)).
 #[test]
 fn a_bot_records_what_it_is_told() {
     let mut observed = Observed {
@@ -27,49 +25,70 @@ fn a_bot_records_what_it_is_told() {
         ..Observed::default()
     };
     observed.names.insert(1, "me".into());
-    observed.apply(
-        ServerMessage::PlayerEntered(PlayerPresent {
-            id: 2,
-            name: "other".into(),
-            position: at(9.0),
-        }),
-        true,
-    );
-    observed.apply(state(5, &[(1, 9.0), (2, 9.25)]), true);
-    observed.apply(state(6, &[(1, 9.0), (2, 9.5), (7, 1.0)]), true);
+    observed.walked(1, walk_of(walk(1, 9.0, None)));
+    observed.apply(ServerMessage::PlayerAppeared(PlayerPresent {
+        id: 2,
+        name: "other".into(),
+        walk: walk(5, 9.0, None),
+    }));
+    // from tick 6, player 2 walks 2 m along x: 8 strides of 0.25 m, arriving at tick 13
+    observed.apply(ServerMessage::PlayerWalked {
+        id: 2,
+        walk: walk(6, 9.0, Some(11.0)),
+    });
     assert_eq!(observed.entered, [2]);
-    assert_eq!(observed.own_position(), Some(at(9.0)));
-    assert_eq!(observed.positions.get(&2), Some(&at(9.5)));
+    assert_eq!(observed.horizontal_at(2, 5), Some(Vec2::new(9.0, 13.0)));
+    assert_eq!(observed.horizontal_at(2, 6), Some(Vec2::new(9.25, 13.0)));
+    assert_eq!(observed.horizontal_at(2, 13), Some(Vec2::new(11.0, 13.0)));
+    assert_eq!(observed.horizontal_at(2, 99), Some(Vec2::new(11.0, 13.0)));
+    assert_eq!(observed.horizontal_at(1, 99), Some(Vec2::new(9.0, 13.0)));
+    assert_eq!(observed.last_tick, 5);
+    // a walk of a player never announced is ignored (milestone 13, D7)
+    observed.apply(ServerMessage::PlayerWalked {
+        id: 7,
+        walk: walk(6, 1.0, Some(3.0)),
+    });
+    assert!(!observed.walks.contains_key(&7));
+    // a teleport: standing where it landed from its tick on
+    observed.apply(ServerMessage::PlayerTeleported {
+        id: 2,
+        position: at(30.0),
+        tick: 20,
+    });
+    assert_eq!(observed.horizontal_at(2, 19), Some(Vec2::new(11.0, 13.0)));
+    assert_eq!(observed.horizontal_at(2, 20), Some(Vec2::new(30.0, 13.0)));
     assert_eq!(
-        observed.history.get(&2).map(Vec::as_slice),
-        Some([(5, at(9.25)), (6, at(9.5))].as_slice())
+        observed.walk(2),
+        Some(Walk::standing(
+            Tick::new(21),
+            Vec3::new(30.0, 0.0, 13.0),
+            rol_sim::PLAYER_SPEED
+        ))
     );
-    // a player never announced is ignored (D7)
-    assert!(!observed.positions.contains_key(&7));
-    assert_eq!(
-        (observed.states, observed.last_tick, observed.out_of_order),
-        (2, Some(6), 0)
-    );
-    observed.apply(state(8, &[]), false);
-    assert_eq!(observed.out_of_order, 1);
-    observed.apply(
-        ServerMessage::PlayerTeleported {
-            id: 2,
-            position: at(30.0),
-            tick: 9,
-        },
-        true,
-    );
-    observed.apply(ServerMessage::PlayerLeft { id: 2 }, true);
-    assert_eq!(observed.teleported, [(2, at(30.0), 9)]);
+    observed.apply(ServerMessage::Acknowledged {
+        tagged: 22,
+        outcome: CommandOutcome::Applied { tick: 23 },
+    });
+    observed.apply(ServerMessage::Acknowledged {
+        tagged: 24,
+        outcome: CommandOutcome::Refused(CommandRefusal::GoalTooFar),
+    });
+    observed.apply(ServerMessage::Pong {
+        id: 1,
+        tick: 30,
+        into_tick: 120,
+    });
+    assert_eq!(observed.acknowledged.len(), 2);
+    assert_eq!(observed.pongs, [(1, 30, 120)]);
+    assert_eq!(observed.last_tick, 30);
+    observed.apply(ServerMessage::PlayerDisappeared { id: 2 });
+    assert_eq!(observed.teleported, [(2, at(30.0), 20)]);
     assert_eq!(observed.left, [2]);
     assert!(!observed.names.contains_key(&2));
-    observed.apply(
-        ServerMessage::Disconnected {
-            reason: DisconnectReason::Kicked,
-        },
-        true,
-    );
+    assert_eq!(observed.horizontal_at(2, 30), None);
+    observed.apply(ServerMessage::Disconnected {
+        reason: DisconnectReason::Kicked,
+    });
     assert_eq!(observed.disconnected, Some(DisconnectReason::Kicked));
 }
 

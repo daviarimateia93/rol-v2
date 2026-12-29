@@ -4,10 +4,12 @@
 //!
 //! Each tick, in order: the connections that broke their outbox's bound leave; what arrived
 //! since the last tick is applied in arrival order (entering, walking, teleporting, leaving);
-//! the space steps; its domain events become messages (`Welcome` to a newcomer, `PlayerEntered`,
-//! `PlayerLeft` and `PlayerTeleported` to the others); the state is encoded **once** and its
-//! bytes shared by every connection. This is the boundary of PLAN 2: messages become domain
-//! operations, and domain events and state become messages, here and nowhere else.
+//! the space steps; its domain events become messages, each encoded **once** and its bytes
+//! shared by every connection told (`Welcome` to a newcomer, `PlayerAppeared`,
+//! `PlayerDisappeared`, `PlayerWalked` and `PlayerTeleported` to the others); then each client's
+//! walks are acknowledged, after the walk they changed so a client reads the walk first. Nothing
+//! is sent every tick (milestone 14, D1 (b)): only what changed. This is the boundary of PLAN 2:
+//! messages become domain operations, and domain events become messages, here and nowhere else.
 //!
 //! When it runs is the [`Scheduler`]'s, from the injected [`Clock`]; how long each tick takes is
 //! measured and logged once per window ([`TickMetrics`]).
@@ -16,18 +18,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
+use std::time::Duration;
+
 use glam::{Vec2, Vec3};
 use log::{debug, info, warn};
 use rol_protocol::{
-    PlayerPresent, PlayerState, Position, RejectReason, ServerMessage, encode_to_vec,
+    CommandOutcome, CommandRefusal, PlayerPresent, Point, Position, RejectReason, ServerMessage,
+    WalkState, encode_to_vec,
 };
-use rol_server::{DomainEvent, EnterDenial, PlayerId, Space};
+use rol_server::{DomainEvent, EnterDenial, PlayerId, Space, WalkToDenial};
+use rol_sim::Walk;
 use rol_world::LoadedCells;
 
 use crate::clock::Clock;
 use crate::connection::{ConnectionId, Inbound};
 use crate::console::{CONSOLE_HELP, ConsoleCommand};
-use crate::metrics::{TickMetrics, TickSignal, Traffic, WindowReport};
+use crate::metrics::{ClientBytes, TickMetrics, TickSignal, Traffic, WindowReport, metrics_line};
 use crate::outbox::{Bytes, Outbox, Overflow};
 use crate::scheduler::Scheduler;
 
@@ -36,9 +42,14 @@ use crate::scheduler::Scheduler;
 struct Registered {
     player: PlayerId,
     outbox: Arc<Outbox>,
-    /// Told `Welcome`: from then on it receives the others' events and the state.
+    /// Told `Welcome`: from then on it receives the others' events.
     welcomed: bool,
+    /// Bytes written to it when the metrics' window started.
+    written_at_window: u64,
 }
+
+/// The radius of the area of interest, in meters (D2; docs/PLAN.md, section 1).
+pub const AREA_OF_INTEREST: f32 = 150.0;
 
 /// The loop's state: the space and who is connected to it.
 pub struct TickLoop<C> {
@@ -53,6 +64,10 @@ pub struct TickLoop<C> {
     traffic: Arc<Traffic>,
     open: Arc<AtomicUsize>,
     signal: Arc<TickSignal>,
+    /// When the tick under way started, on the clock.
+    tick_started: Duration,
+    /// This tick's answers to `WalkTo`, sent after its events.
+    acknowledgements: Vec<(ConnectionId, ServerMessage)>,
 }
 
 fn position(at: Vec3) -> Position {
@@ -65,6 +80,30 @@ fn position(at: Vec3) -> Position {
 
 fn bytes(message: &ServerMessage) -> Bytes {
     encode_to_vec(message).into()
+}
+
+/// A domain walk as the protocol tells it.
+fn walk_state(walk: Walk) -> WalkState {
+    WalkState {
+        tick: walk.start.number(),
+        from: position(walk.from),
+        goal: walk.move_goal.map(|goal| Point {
+            x: goal.x,
+            z: goal.y,
+        }),
+        speed: walk.speed,
+    }
+}
+
+/// Why a walk was refused, as the client is told.
+fn refusal(denial: WalkToDenial) -> Option<CommandRefusal> {
+    match denial {
+        // the connection's player is always in the space: nothing to answer
+        WalkToDenial::UnknownPlayer => None,
+        WalkToDenial::GoalOutsideRegion => Some(CommandRefusal::GoalOutsideRegion),
+        WalkToDenial::GoalWithoutGround => Some(CommandRefusal::GoalWithoutGround),
+        WalkToDenial::GoalTooFar => Some(CommandRefusal::GoalTooFar),
+    }
 }
 
 impl<C: Clock> TickLoop<C> {
@@ -87,6 +126,8 @@ impl<C: Clock> TickLoop<C> {
             traffic,
             open,
             signal,
+            tick_started: Duration::ZERO,
+            acknowledgements: Vec::new(),
         }
     }
 
@@ -105,6 +146,7 @@ impl<C: Clock> TickLoop<C> {
             }
             for _ in 0..plan.run {
                 let start = self.clock.now();
+                self.tick_started = start;
                 self.tick();
                 let took = self.clock.now().saturating_sub(start);
                 if self.metrics.record_tick(took) {
@@ -124,28 +166,45 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
-    /// One line per window (D10 (i)): the tick's measures, the players and connections, and the
-    /// bytes per second.
+    /// One line per window (milestone 13, D10 (i)): the tick's measures, the players and
+    /// connections, the bytes per second, and each client's (milestone 14, D10).
     fn log_window(&mut self) {
         let report = self.metrics.take_window();
         let traffic = self.traffic.take();
-        info!("{}", self.metrics_line(&report, traffic));
+        let clients = self.client_bytes(true);
+        info!("{}", self.metrics_line(&report, traffic, clients));
     }
 
-    fn metrics_line(&self, report: &WindowReport, (bytes_in, bytes_out): (u64, u64)) -> String {
-        let seconds = f64::from(report.ticks) / f64::from(rol_sim::TICKS_PER_SECOND);
-        format!(
-            "tick {}: {:.2} ms average, {:.2} ms worst, {} over budget, {} dropped; {} players, \
-             {} connections; {:.0} B/s in, {:.0} B/s out",
-            self.space.tick(),
-            report.average.as_secs_f64() * 1000.0,
-            report.worst.as_secs_f64() * 1000.0,
-            report.overruns,
-            report.dropped,
-            self.space.players().len(),
-            self.open.load(Ordering::Relaxed),
-            bytes_in as f64 / seconds.max(f64::EPSILON),
-            bytes_out as f64 / seconds.max(f64::EPSILON),
+    /// What every welcomed client received since the window started; `restart` starts a new
+    /// window.
+    fn client_bytes(&mut self, restart: bool) -> ClientBytes {
+        let mut clients = ClientBytes::default();
+        for known in self.connections.values_mut().filter(|known| known.welcomed) {
+            let written = known.outbox.written();
+            let received = written.saturating_sub(known.written_at_window);
+            clients.add(received);
+            if restart {
+                known.written_at_window = written;
+            }
+        }
+        clients
+    }
+
+    fn metrics_line(
+        &self,
+        report: &WindowReport,
+        traffic: (u64, u64),
+        clients: ClientBytes,
+    ) -> String {
+        metrics_line(
+            self.space.tick().number(),
+            report,
+            traffic,
+            (
+                self.space.players().len(),
+                self.open.load(Ordering::Relaxed),
+            ),
+            clients,
         )
     }
 
@@ -207,7 +266,8 @@ impl<C: Clock> TickLoop<C> {
                 }
             }
             ConsoleCommand::Metrics => {
-                let line = self.metrics_line(&self.metrics.current(), self.traffic.peek());
+                let clients = self.client_bytes(false);
+                let line = self.metrics_line(&self.metrics.current(), self.traffic.peek(), clients);
                 answer(line);
             }
             ConsoleCommand::Help => answer(CONSOLE_HELP.to_owned()),
@@ -225,8 +285,9 @@ impl<C: Clock> TickLoop<C> {
         self.space.step();
         let events = self.space.take_events();
         self.send_events(&events);
-        self.send_state();
-        self.signal.publish(self.space.tick().number());
+        self.send_acknowledgements();
+        self.signal
+            .publish(self.space.tick().number(), self.tick_started);
     }
 
     fn apply(&mut self, inbound: Inbound) {
@@ -244,6 +305,7 @@ impl<C: Clock> TickLoop<C> {
                             player,
                             outbox,
                             welcomed: false,
+                            written_at_window: 0,
                         },
                     );
                     self.by_player.insert(player, connection);
@@ -261,12 +323,29 @@ impl<C: Clock> TickLoop<C> {
                     let _ = verdict.send(None);
                 }
             },
-            Inbound::WalkTo { connection, x, z } => {
-                if let Some(player) = self.player_of(connection)
-                    && let Err(denial) = self.space.walk_to(player, Vec2::new(x, z))
-                {
-                    debug!(conn = connection, player = player.number(); "walk refused: {denial:?}");
-                }
+            Inbound::WalkTo {
+                connection,
+                tick: tagged,
+                x,
+                z,
+            } => {
+                let Some(player) = self.player_of(connection) else {
+                    return;
+                };
+                let outcome = match self.space.walk_to(player, Vec2::new(x, z)) {
+                    Ok(()) => CommandOutcome::Applied {
+                        tick: self.space.tick().next().number(),
+                    },
+                    Err(denial) => {
+                        debug!(conn = connection, player = player.number(); "walk refused: {denial:?}");
+                        match refusal(denial) {
+                            Some(refused) => CommandOutcome::Refused(refused),
+                            None => return,
+                        }
+                    }
+                };
+                self.acknowledgements
+                    .push((connection, ServerMessage::Acknowledged { tagged, outcome }));
             }
             Inbound::TeleportSelf { connection, x, z } => {
                 if let Some(player) = self.player_of(connection)
@@ -295,11 +374,12 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
+    /// A player as a client coming to see it is told: its walk from the next tick on.
     fn present(&self, player: PlayerId) -> Option<PlayerPresent> {
         self.space.player(player).map(|found| PlayerPresent {
             id: player.number(),
             name: found.name().to_string(),
-            position: position(found.position()),
+            walk: walk_state(found.walk(self.space.tick().next())),
         })
     }
 
@@ -349,6 +429,7 @@ impl<C: Clock> TickLoop<C> {
                     let welcome = ServerMessage::Welcome {
                         player: player.number(),
                         tick,
+                        area_of_interest: AREA_OF_INTEREST,
                         players,
                     };
                     let known = self
@@ -360,11 +441,14 @@ impl<C: Clock> TickLoop<C> {
                         continue;
                     }
                     known.welcomed = true;
-                    self.send_to_welcomed(&ServerMessage::PlayerEntered(present), Some(connection));
+                    self.send_to_welcomed(
+                        &ServerMessage::PlayerAppeared(present),
+                        Some(connection),
+                    );
                 }
                 DomainEvent::PlayerLeft { player } => {
                     if !unannounced.contains(player) {
-                        let left = ServerMessage::PlayerLeft {
+                        let left = ServerMessage::PlayerDisappeared {
                             id: player.number(),
                         };
                         self.send_to_welcomed(&left, None);
@@ -382,32 +466,28 @@ impl<C: Clock> TickLoop<C> {
                     };
                     self.send_to_welcomed(&teleported, None);
                 }
-                DomainEvent::MoveGoalSet { .. } => {}
+                DomainEvent::WalkChanged { player, walk } => {
+                    let walked = ServerMessage::PlayerWalked {
+                        id: player.number(),
+                        walk: walk_state(*walk),
+                    };
+                    self.send_to_welcomed(&walked, None);
+                }
             }
         }
     }
 
-    /// The tick's state, encoded once, its bytes shared by every welcomed connection.
-    fn send_state(&mut self) {
-        let state = ServerMessage::State {
-            tick: self.space.tick().number(),
-            players: self
-                .space
-                .players()
-                .map(|player| PlayerState {
-                    id: player.id().number(),
-                    position: position(player.position()),
-                })
-                .collect(),
-        };
-        let encoded = bytes(&state);
-        let broken: Vec<ConnectionId> = self
-            .connections
-            .iter()
-            .filter(|(_, known)| known.welcomed)
-            .filter(|(_, known)| known.outbox.send_state(Arc::clone(&encoded)).is_err())
-            .map(|(&connection, _)| connection)
-            .collect();
+    /// This tick's answers to `WalkTo`, each to its client, after the walks they changed.
+    fn send_acknowledgements(&mut self) {
+        let mut broken = Vec::new();
+        for (connection, acknowledged) in std::mem::take(&mut self.acknowledgements) {
+            if let Some(known) = self.connections.get(&connection)
+                && known.welcomed
+                && let Err(Overflow) = known.outbox.send_event(bytes(&acknowledged))
+            {
+                broken.push(connection);
+            }
+        }
         self.drop_overflowed(broken);
     }
 }

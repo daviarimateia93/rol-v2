@@ -4,7 +4,7 @@
 //! owns it.
 
 use glam::{Vec2, Vec3};
-use rol_sim::{Movement, PLAYER_SPEED, is_walkable};
+use rol_sim::{Movement, PLAYER_SPEED, Tick, Walk, is_walkable};
 use rol_world::Ground;
 
 use crate::id::PlayerId;
@@ -56,11 +56,20 @@ impl Player {
         self.movement.move_goal()
     }
 
+    /// Its walk from tick `start`, as it stands now: where it is, its goal and its speed.
+    pub fn walk(&self, start: Tick) -> Walk {
+        Walk {
+            start,
+            from: self.movement.position(),
+            move_goal: self.movement.move_goal(),
+            speed: self.movement.speed(),
+        }
+    }
+
     /// Told to walk to `goal` (x, z): the walking rule's `walk_to`, the new goal replacing any
-    /// previous one. Returns the goal it now walks to (none if the goal is where it stands).
-    pub(crate) fn walk_to(&mut self, goal: Vec2) -> Option<Vec2> {
+    /// previous one (none if the goal is where it stands).
+    pub(crate) fn walk_to(&mut self, goal: Vec2) {
         self.movement = self.movement.walk_to(goal);
-        self.movement.move_goal()
     }
 
     /// One tick of walking on `ground`, by the walking rule (`rol-sim`).

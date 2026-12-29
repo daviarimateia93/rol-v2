@@ -1,5 +1,5 @@
 use glam::{Vec2, Vec3};
-use rol_sim::{Movement, PLAYER_SPEED, Tick};
+use rol_sim::{Movement, PLAYER_SPEED, Tick, Walk};
 use rol_world::Heightmap;
 
 use super::*;
@@ -118,29 +118,51 @@ fn ids_only_go_up_and_are_never_reused() {
     );
 }
 
+/// A walk is recorded by the step after it was asked, once a player a tick, from the state after
+/// the tick's operations: two goals in one tick are one walk, to the last (D12 (a)). It starts at
+/// that step's tick, from where the player stood before it.
 #[test]
 fn walking_sets_the_move_goal_and_records_it() {
     let mut space = space(4);
     let id = entered(&mut space, "a");
     space.walk_to(id, Vec2::new(20.0, 13.0)).expect("walks");
+    space.walk_to(id, Vec2::new(9.0, 30.0)).expect("walks");
     assert_eq!(
         space.player(id).and_then(Player::move_goal),
-        Some(Vec2::new(20.0, 13.0))
+        Some(Vec2::new(9.0, 30.0))
     );
-    // a goal where it stands is no movement
-    space.walk_to(id, SPAWN).expect("walks");
+    assert_eq!(space.take_events(), Vec::new(), "recorded by the step");
+    space.step();
     assert_eq!(
         space.take_events(),
-        vec![
-            DomainEvent::MoveGoalSet {
-                player: id,
-                move_goal: Some(Vec2::new(20.0, 13.0)),
+        vec![DomainEvent::WalkChanged {
+            player: id,
+            walk: Walk {
+                start: Tick::new(1),
+                from: Vec3::new(9.0, 2.0, 13.0),
+                move_goal: Some(Vec2::new(9.0, 30.0)),
+                speed: PLAYER_SPEED,
             },
-            DomainEvent::MoveGoalSet {
-                player: id,
-                move_goal: None,
-            },
-        ]
+        }]
+    );
+    // walking on records nothing: the walk is known; arriving is implied
+    for _ in 0..100 {
+        space.step();
+    }
+    assert_eq!(space.take_events(), Vec::new());
+    assert_eq!(
+        space.player(id).map(Player::position),
+        Some(Vec3::new(9.0, 2.0, 30.0))
+    );
+    // a goal where it stands is no movement: a walk without a goal
+    space.walk_to(id, Vec2::new(9.0, 30.0)).expect("walks");
+    space.step();
+    assert_eq!(
+        space.take_events(),
+        vec![DomainEvent::WalkChanged {
+            player: id,
+            walk: Walk::standing(Tick::new(102), Vec3::new(9.0, 2.0, 30.0), PLAYER_SPEED),
+        }]
     );
 }
 
@@ -164,7 +186,80 @@ fn walking_is_denied_to_an_unknown_player_or_outside_the_region() {
             "{goal}"
         );
     }
+    space.step();
     assert_eq!(space.take_events(), Vec::new());
+    assert_eq!(space.player(id).and_then(Player::move_goal), None);
+}
+
+/// A goal in the region without ground under it is refused by the rule both sides check (D7),
+/// and the walk under way goes on.
+#[test]
+fn walking_to_a_goal_without_ground_is_denied() {
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    space.walk_to(id, Vec2::new(30.0, 13.0)).expect("walks");
+    space.step();
+    space.take_events();
+    assert_eq!(
+        space.walk_to(id, Vec2::new(70.0, 70.0)),
+        Err(WalkToDenial::GoalWithoutGround)
+    );
+    space.step();
+    assert_eq!(space.take_events(), Vec::new());
+    assert_eq!(
+        space.player(id).and_then(Player::move_goal),
+        Some(Vec2::new(30.0, 13.0))
+    );
+}
+
+/// A goal farther than `rol_sim::MAX_GOAL_DISTANCE` is refused (D7 (i)), whatever is there.
+#[test]
+fn walking_beyond_the_maximum_distance_is_denied() {
+    let wide = Area {
+        min: Vec2::ZERO,
+        max: Vec2::splat(4000.0),
+    };
+    let mut space =
+        Space::new(test_ground(), wide, 4, PlayerFactory::new(SPAWN)).expect("a valid space");
+    let id = entered(&mut space, "a");
+    let beyond = SPAWN + Vec2::new(rol_sim::MAX_GOAL_DISTANCE + 1.0, 0.0);
+    assert_eq!(space.walk_to(id, beyond), Err(WalkToDenial::GoalTooFar));
+    // just within the limit, the ground decides: none there
+    let within = SPAWN + Vec2::new(rol_sim::MAX_GOAL_DISTANCE, 0.0);
+    assert_eq!(
+        space.walk_to(id, within),
+        Err(WalkToDenial::GoalWithoutGround)
+    );
+    space.step();
+    assert_eq!(space.take_events(), Vec::new());
+}
+
+/// A goal on ground too steep is accepted (D7 (b)): the player walks to the foot of the ramp and
+/// stops there, and the stop is recorded as a walk without a goal, from where it stopped, at the
+/// tick of the step that could not move it.
+#[test]
+fn walking_toward_steep_ground_stops_at_its_foot() {
+    let mut space = space(4);
+    let id = entered(&mut space, "a");
+    // on the ramp (x 40 to 50): steep, yet a goal like any other
+    assert_eq!(space.walk_to(id, Vec2::new(45.0, 13.0)), Ok(()));
+    space.step();
+    space.take_events();
+    let mut stopped = None;
+    for _ in 0..400 {
+        space.step();
+        if let [DomainEvent::WalkChanged { walk, .. }] = space.take_events().as_slice() {
+            stopped = Some((*walk, space.tick()));
+            break;
+        }
+    }
+    let (walk, tick) = stopped.expect("the walk stops at the ramp");
+    // the last stride before x = 40, as `rol-sim`'s rule stops it
+    assert_eq!(
+        walk,
+        Walk::standing(tick, Vec3::new(40.0 - 0.25, 2.0, 13.0), PLAYER_SPEED)
+    );
+    assert_eq!(space.player(id).map(Player::position), Some(walk.from));
     assert_eq!(space.player(id).and_then(Player::move_goal), None);
 }
 

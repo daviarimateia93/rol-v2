@@ -9,10 +9,13 @@ publish.workspace = true
 workspace = true
 
 # A client without a window (milestone 13, D12): it reaches the server only through the network,
-# never its code (an architecture rule).
+# never its code (an architecture rule). It follows walks and predicts with `rol-sim`, as the game
+# client does (milestone 14, D4 (x)).
 [dependencies]
 rol-protocol.workspace = true
+rol-sim.workspace = true
 rol-world.workspace = true
+glam.workspace = true
 rol-cooked.workspace = true
 tokio.workspace = true
 log.workspace = true

@@ -103,6 +103,11 @@ impl Server {
         let (inbox, received) = mpsc::channel();
         let traffic = Arc::new(Traffic::default());
         let open = Arc::new(AtomicUsize::new(0));
+        let signal = Arc::new(TickSignal::default());
+        let now = {
+            let clock = clock.clone();
+            Arc::new(move || clock.now())
+        };
         let shared = Arc::new(Shared {
             limits: config.limits.clone(),
             data_hash,
@@ -110,9 +115,10 @@ impl Server {
             inbox: inbox.clone(),
             traffic: Arc::clone(&traffic),
             open: Arc::clone(&open),
+            signal: Arc::clone(&signal),
+            now,
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let signal = Arc::new(TickSignal::default());
         let tick_loop = TickLoop::new(
             space,
             received,

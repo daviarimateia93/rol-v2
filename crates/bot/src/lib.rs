@@ -1,7 +1,9 @@
 //! Bots (milestone 13, D12): clients without a window, driven by code. A bot connects like any
-//! client, says `Hello` with a name and the data hash, keeps what the server tells it (the
-//! players, their positions tick after tick, teleports) for the tests to assert on, and may
-//! wander around the spawn on its own. The end-to-end test runs them against a real server; the
+//! client, says `Hello` with a name, the data hash and the rules' version, keeps what the server
+//! tells it (the players, their walks, teleports, the answers to its walks) for the tests to
+//! assert on, and may wander around the spawn on its own. Where a player is at a tick follows
+//! from its walks, by `rol-sim`'s arithmetic, as a client's mirrors follow them (milestone 14,
+//! D1 (b)). The end-to-end test runs them against a real server; the
 //! program (`cargo run -p rol-bot -- --count 20`) shows the owner a crowd.
 //!
 //! A bot is a client like any other: it never links the server's code (an architecture rule),
@@ -15,9 +17,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rol_protocol::{
-    ClientMessage, DisconnectReason, HandshakeError, MessageReader, Position, RejectReason,
-    ServerMessage, encode_to_vec,
+    ClientMessage, CommandOutcome, DisconnectReason, HandshakeError, MessageReader, Position,
+    RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
+use rol_sim::{RULES_VERSION, TICK, Tick, Walk};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -46,6 +49,16 @@ pub fn read_data_hash(cooked_root: &std::path::Path) -> Result<u64, String> {
 /// The longest message a bot accepts from the server (the welcome of a full space).
 const MAX_SERVER_MESSAGE: u32 = 1 << 20;
 
+/// A walk as the protocol tells it, as `rol-sim` follows it.
+pub fn walk_of(walk: WalkState) -> Walk {
+    Walk {
+        start: Tick::new(walk.tick),
+        from: glam::Vec3::new(walk.from.x, walk.from.y, walk.from.z),
+        move_goal: walk.goal.map(|goal| glam::Vec2::new(goal.x, goal.z)),
+        speed: walk.speed,
+    }
+}
+
 /// What a bot was told.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Observed {
@@ -53,69 +66,104 @@ pub struct Observed {
     pub player: u64,
     /// The tick of its welcome.
     pub welcome_tick: u64,
+    /// The radius of the area of interest its welcome named.
+    pub area_of_interest: f32,
     /// The players it knows, by id: their names.
     pub names: BTreeMap<u64, String>,
-    /// Their last positions.
-    pub positions: BTreeMap<u64, Position>,
-    /// Every state's position of each player, with the state's tick (kept only when asked).
-    pub history: BTreeMap<u64, Vec<(u64, Position)>>,
-    /// The tick of the last state.
-    pub last_tick: Option<u64>,
-    /// How many states arrived.
-    pub states: u64,
-    /// Players announced after the welcome, and players gone, in order.
+    /// Every walk it was told of each player, oldest first (a teleport is a walk standing where
+    /// it landed, from the tick after it): where the player is at any tick follows from them.
+    pub walks: BTreeMap<u64, Vec<Walk>>,
+    /// The newest tick it heard of (a welcome, a walk, an answer, a pong).
+    pub last_tick: u64,
+    /// Players that came into view after the welcome, and players that went out of it, in order.
     pub entered: Vec<u64>,
     pub left: Vec<u64>,
     /// Teleports: (id, position, tick).
     pub teleported: Vec<(u64, Position, u64)>,
+    /// The answers to its walks: (the tick tagged, what became of it).
+    pub acknowledged: Vec<(u64, CommandOutcome)>,
+    /// Pongs: (id, tick, microseconds into it).
+    pub pongs: Vec<(u32, u64, u32)>,
     /// Why the server closed the connection, if it said so.
     pub disconnected: Option<DisconnectReason>,
     /// The connection is closed.
     pub closed: bool,
-    /// States whose ticks did not follow the previous one: never, over TCP.
-    pub out_of_order: u64,
 }
 
 impl Observed {
-    /// Its own last position.
-    pub fn own_position(&self) -> Option<Position> {
-        self.positions.get(&self.player).copied()
+    /// Where player `id` is (x, z) at `tick`, by the walks it was told: the newest walk that has
+    /// begun by then (a walk stands at its `from` from the tick before its start).
+    pub fn horizontal_at(&self, id: u64, tick: u64) -> Option<glam::Vec2> {
+        let walks = self.walks.get(&id)?;
+        let walk = walks
+            .iter()
+            .rev()
+            .find(|walk| walk.start.number().saturating_sub(1) <= tick)
+            .or_else(|| walks.first())?;
+        Some(walk.horizontal_at(tick))
     }
 
-    fn apply(&mut self, message: ServerMessage, keep_history: bool) {
+    /// Player `id`'s newest walk.
+    pub fn walk(&self, id: u64) -> Option<Walk> {
+        self.walks.get(&id).and_then(|walks| walks.last()).copied()
+    }
+
+    /// Its own newest walk.
+    pub fn own_walk(&self) -> Option<Walk> {
+        self.walk(self.player)
+    }
+
+    fn heard(&mut self, tick: u64) {
+        self.last_tick = self.last_tick.max(tick);
+    }
+
+    fn walked(&mut self, id: u64, walk: Walk) {
+        self.heard(walk.start.number().saturating_sub(1));
+        self.walks.entry(id).or_default().push(walk);
+    }
+
+    fn apply(&mut self, message: ServerMessage) {
         match message {
-            ServerMessage::PlayerEntered(present) => {
+            ServerMessage::PlayerAppeared(present) => {
                 self.entered.push(present.id);
                 self.names.insert(present.id, present.name);
-                self.positions.insert(present.id, present.position);
+                self.walks.remove(&present.id);
+                self.walked(present.id, walk_of(present.walk));
             }
-            ServerMessage::PlayerLeft { id } => {
+            ServerMessage::PlayerDisappeared { id } => {
                 self.left.push(id);
                 self.names.remove(&id);
-                self.positions.remove(&id);
+                self.walks.remove(&id);
+            }
+            ServerMessage::PlayerWalked { id, walk } => {
+                // a walk of a player never announced is ignored (milestone 13, D7)
+                if self.names.contains_key(&id) {
+                    self.walked(id, walk_of(walk));
+                }
             }
             ServerMessage::PlayerTeleported { id, position, tick } => {
                 self.teleported.push((id, position, tick));
+                if self.names.contains_key(&id) {
+                    let at = glam::Vec3::new(position.x, position.y, position.z);
+                    let speed = self
+                        .walk(id)
+                        .map_or(rol_sim::PLAYER_SPEED, |walk| walk.speed);
+                    self.walked(id, Walk::standing(Tick::new(tick + 1), at, speed));
+                }
             }
-            ServerMessage::State { tick, players } => {
-                if self.last_tick.is_some_and(|last| tick != last + 1) {
-                    self.out_of_order += 1;
+            ServerMessage::Acknowledged { tagged, outcome } => {
+                if let CommandOutcome::Applied { tick } = outcome {
+                    self.heard(tick.saturating_sub(1));
                 }
-                self.last_tick = Some(tick);
-                self.states += 1;
-                for player in players {
-                    // state of a player never announced is ignored (milestone 13, D7)
-                    if !self.names.contains_key(&player.id) {
-                        continue;
-                    }
-                    self.positions.insert(player.id, player.position);
-                    if keep_history {
-                        self.history
-                            .entry(player.id)
-                            .or_default()
-                            .push((tick, player.position));
-                    }
-                }
+                self.acknowledged.push((tagged, outcome));
+            }
+            ServerMessage::Pong {
+                id,
+                tick,
+                into_tick,
+            } => {
+                self.heard(tick);
+                self.pongs.push((id, tick, into_tick));
             }
             ServerMessage::Disconnected { reason } => self.disconnected = Some(reason),
             // only before the welcome, handled by `connect`
@@ -183,20 +231,25 @@ impl Drop for Bot {
 }
 
 impl Bot {
-    /// Connects to `server` as `name` with this `data_hash` and waits for the welcome. With
-    /// `keep_history`, every state's positions are kept (the tests); without, only the last.
-    pub async fn join(
+    /// Connects to `server` as `name` with this `data_hash` and the rules' version of this build
+    /// and waits for the welcome.
+    pub async fn join(server: SocketAddr, name: &str, data_hash: u64) -> Result<Self, JoinError> {
+        Self::join_with_rules(server, name, data_hash, RULES_VERSION).await
+    }
+
+    /// [`Self::join`] with another rules' version: for the test of a client of other rules.
+    pub async fn join_with_rules(
         server: SocketAddr,
         name: &str,
         data_hash: u64,
-        keep_history: bool,
+        rules_version: u64,
     ) -> Result<Self, JoinError> {
         let io = |error: std::io::Error| JoinError::Io(error.to_string());
         let stream = TcpStream::connect(server).await.map_err(io)?;
         stream.set_nodelay(true).map_err(io)?;
         let (mut read, mut write) = stream.into_split();
         write
-            .write_all(&rol_protocol::hello(name, data_hash))
+            .write_all(&rol_protocol::hello(name, data_hash, rules_version))
             .await
             .map_err(io)?;
 
@@ -213,22 +266,19 @@ impl Bot {
         let mut observed = Observed {
             player: welcome.player,
             welcome_tick: welcome.tick,
+            area_of_interest: welcome.area_of_interest,
+            last_tick: welcome.tick,
             ..Observed::default()
         };
         for present in welcome.players {
             observed.names.insert(present.id, present.name);
-            observed.positions.insert(present.id, present.position);
+            observed.walked(present.id, walk_of(present.walk));
         }
         let shared = Arc::new(Shared {
             observed: Mutex::new(observed),
             changed: Notify::new(),
         });
-        let reader = tokio::spawn(read_messages(
-            read,
-            reader,
-            Arc::clone(&shared),
-            keep_history,
-        ));
+        let reader = tokio::spawn(read_messages(read, reader, Arc::clone(&shared)));
         Ok(Self {
             name: name.to_owned(),
             write: tokio::sync::Mutex::new(write),
@@ -264,9 +314,11 @@ impl Bot {
         self.write.lock().await.write_all(bytes).await
     }
 
-    /// Walks to (x, z).
-    pub async fn walk_to(&self, x: f32, z: f32) -> std::io::Result<()> {
-        self.send(&ClientMessage::WalkTo { x, z }).await
+    /// Walks to (x, z), tagged with the tick after the newest it heard of; returns the tag.
+    pub async fn walk_to(&self, x: f32, z: f32) -> std::io::Result<u64> {
+        let tick = self.observed().last_tick + 1;
+        self.send(&ClientMessage::WalkTo { tick, x, z }).await?;
+        Ok(tick)
     }
 
     /// Waits until `condition` holds on what it was told, for at most `timeout`: whether it
@@ -290,46 +342,50 @@ impl Bot {
         }
     }
 
-    /// Wanders around where it stands: walks to a goal drawn by `wanderer`, and to a new one
-    /// whenever it has stood still for a few states (arrived, or stopped by the ground); sends
-    /// a keep-alive when it has said nothing for a while. Until the connection closes.
+    /// Wanders around where it stands: walks to a goal drawn by `wanderer`, waits for the server
+    /// to answer, then for about as long as the walk takes and a little more, and walks again;
+    /// sends a keep-alive when it has said nothing for a while. Until the connection closes.
     pub async fn wander(&self, wanderer: &mut Wanderer) {
-        const STILL_STATES: u32 = 3;
+        const PAUSE_TICKS: u32 = 3;
         const KEEP_ALIVE: Duration = Duration::from_secs(10);
-        let mut last_sent = Instant::now();
-        let mut still = STILL_STATES;
-        let mut last: Option<(u64, Position)> = None;
         loop {
-            let seen = self.observed().states;
-            self.wait_until(KEEP_ALIVE, |observed| {
-                observed.closed || observed.states > seen
-            })
-            .await;
-            let (closed, tick, position) = {
+            let (x, z) = wanderer.next_goal();
+            let answers = self.observed().acknowledged.len();
+            let Ok(tagged) = self.walk_to(x, z).await else {
+                return;
+            };
+            let answered = self
+                .wait_until(KEEP_ALIVE, |observed| {
+                    observed.closed || observed.acknowledged.len() > answers
+                })
+                .await;
+            let (closed, walk) = {
                 let observed = self.observed();
-                (observed.closed, observed.last_tick, observed.own_position())
+                (observed.closed, observed.own_walk())
             };
             if closed {
                 return;
             }
-            if let (Some(tick), Some(position)) = (tick, position) {
-                let moved = last.is_none_or(|(_, before)| before != position);
-                still = if moved { 0 } else { still + 1 };
-                last = Some((tick, position));
-            }
-            let sent = if still >= STILL_STATES {
-                still = 0;
-                let (x, z) = wanderer.next_goal();
-                self.walk_to(x, z).await
-            } else if last_sent.elapsed() >= KEEP_ALIVE {
-                self.send(&ClientMessage::KeepAlive).await
-            } else {
-                continue;
+            // as many ticks as the walk takes to arrive, by its own arithmetic
+            let ticks = match (answered, walk) {
+                (true, Some(walk)) if walk.move_goal.is_some() => {
+                    let mut cursor = walk.follow();
+                    let start = cursor.tick();
+                    while !cursor.arrived() && cursor.tick() < start + 20_000 {
+                        cursor.advance_to(cursor.tick() + 1);
+                    }
+                    (cursor.tick() - start) as u32
+                }
+                _ => 0,
             };
-            if sent.is_err() {
+            log::debug!(
+                "{} walks to ({x:.1}, {z:.1}) [{tagged}]: {ticks} ticks",
+                self.name
+            );
+            tokio::time::sleep(TICK * (ticks + PAUSE_TICKS)).await;
+            if self.observed().closed {
                 return;
             }
-            last_sent = Instant::now();
         }
     }
 }
@@ -353,12 +409,7 @@ async fn fill(
 }
 
 /// The reading task: every message into what the bot observed, until the connection closes.
-async fn read_messages(
-    mut read: OwnedReadHalf,
-    mut reader: MessageReader,
-    shared: Arc<Shared>,
-    keep_history: bool,
-) {
+async fn read_messages(mut read: OwnedReadHalf, mut reader: MessageReader, shared: Arc<Shared>) {
     let mut buffer = vec![0; 16 * 1024];
     loop {
         let mut ended = false;
@@ -368,7 +419,7 @@ async fn read_messages(
                     .observed
                     .lock()
                     .expect("a bot's lock is never poisoned")
-                    .apply(message, keep_history),
+                    .apply(message),
                 Ok(None) => break,
                 Err(_) => {
                     ended = true;

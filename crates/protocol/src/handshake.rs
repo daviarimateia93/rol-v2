@@ -18,7 +18,9 @@ pub struct Welcome {
     pub player: PlayerId,
     /// The server's tick.
     pub tick: u64,
-    /// Who is there, the client's own player included.
+    /// The radius of the area of interest, in meters (D2): for the debug drawing.
+    pub area_of_interest: f32,
+    /// Who is in view, the client's own player included.
     pub players: Vec<PlayerPresent>,
 }
 
@@ -29,7 +31,9 @@ pub enum HandshakeError {
     NotOurServer(PreambleError),
     /// The server speaks another protocol version.
     OtherVersion(u32),
-    /// The server refused the `Hello`.
+    /// The server walks by other rules (D8 (b')): a client and a server of different commits.
+    RulesMismatch { server_rules_version: u64 },
+    /// The server refused the `Hello` for another reason.
     Rejected(RejectReason),
     /// The server closed the connection before letting the client in, saying why.
     Disconnected(DisconnectReason),
@@ -53,6 +57,13 @@ impl std::fmt::Display for HandshakeError {
                 "the server has other data (data hash {server_data_hash:#x}): both sides must \
                  cook the same region (`cargo xtask cook`)"
             ),
+            Self::RulesMismatch {
+                server_rules_version,
+            } => write!(
+                f,
+                "the server walks by other rules (rules version {server_rules_version:#x}): \
+                 build the client and the server from the same commit"
+            ),
             Self::Rejected(reason) => write!(f, "refused: {reason:?}"),
             Self::Disconnected(reason) => write!(f, "disconnected: {reason:?}"),
             Self::Malformed(error) => write!(f, "the server's answer does not decode: {error}"),
@@ -63,13 +74,15 @@ impl std::fmt::Display for HandshakeError {
 
 impl std::error::Error for HandshakeError {}
 
-/// The bytes a client opens a connection with: its preamble, then `Hello` with its name and the
-/// data hash of its region.
-pub fn hello(name: &str, data_hash: u64) -> Vec<u8> {
+/// The bytes a client opens a connection with: its preamble, then `Hello` with its name, the
+/// data hash of its region and the version of its rules (`rol_sim::RULES_VERSION`, which this
+/// crate cannot name: it knows no rules).
+pub fn hello(name: &str, data_hash: u64, rules_version: u64) -> Vec<u8> {
     let mut bytes = Preamble::ours().encode().to_vec();
     encode(
         &ClientMessage::Hello {
             data_hash,
+            rules_version,
             name: name.to_owned(),
         },
         &mut bytes,
@@ -105,12 +118,22 @@ pub fn read_answer(
         Some(ServerMessage::Welcome {
             player,
             tick,
+            area_of_interest,
             players,
         }) => Ok(Some(Welcome {
             player,
             tick,
+            area_of_interest,
             players,
         })),
+        Some(ServerMessage::Rejected {
+            reason:
+                RejectReason::RulesMismatch {
+                    server_rules_version,
+                },
+        }) => Err(HandshakeError::RulesMismatch {
+            server_rules_version,
+        }),
         Some(ServerMessage::Rejected { reason }) => Err(HandshakeError::Rejected(reason)),
         Some(ServerMessage::Disconnected { reason }) => Err(HandshakeError::Disconnected(reason)),
         Some(other) => Err(HandshakeError::Unexpected(format!("{other:?}"))),
@@ -121,19 +144,25 @@ pub fn read_answer(
 mod tests {
     use super::*;
     use crate::codec::encode_to_vec;
-    use crate::messages::Position;
+    use crate::messages::{Position, WalkState};
 
     fn welcome() -> ServerMessage {
         ServerMessage::Welcome {
             player: 4,
             tick: 114,
+            area_of_interest: 150.0,
             players: vec![PlayerPresent {
                 id: 4,
                 name: "Owner".into(),
-                position: Position {
-                    x: 9.0,
-                    y: 0.0,
-                    z: 13.0,
+                walk: WalkState {
+                    tick: 114,
+                    from: Position {
+                        x: 9.0,
+                        y: 0.0,
+                        z: 13.0,
+                    },
+                    goal: None,
+                    speed: 5.0,
                 },
             }],
         }
@@ -163,12 +192,13 @@ mod tests {
     #[test]
     fn the_client_opens_with_its_preamble_and_hello() {
         let mut reader = MessageReader::new(1024);
-        reader.push(&hello("Owner", 0xB16F));
+        reader.push(&hello("Owner", 0xB16F, 0x5EED));
         assert_eq!(reader.read_preamble(), Ok(Some(Preamble::ours())));
         assert_eq!(
             reader.read_message::<ClientMessage>(),
             Ok(Some(ClientMessage::Hello {
                 data_hash: 0xB16F,
+                rules_version: 0x5EED,
                 name: "Owner".into()
             }))
         );
@@ -184,8 +214,8 @@ mod tests {
     }
 
     /// The handshake's refusals, each named: another version (whatever follows the preamble),
-    /// another data hash, a full space, a taken or invalid name, a disconnection, bytes that
-    /// are not the protocol and a message that is not an answer.
+    /// another data hash, other rules, a full space, a taken or invalid name, a disconnection,
+    /// bytes that are not the protocol and a message that is not an answer.
     #[test]
     fn every_refusal_is_named() {
         let other = Preamble {
@@ -224,15 +254,37 @@ mod tests {
             answer_of(b"HTTP/1.1 400 Bad Request"),
             Err(HandshakeError::NotOurServer(_))
         ));
-        let early_state = server(
+        let other_rules = server(
             Preamble::ours(),
-            &ServerMessage::State {
+            &ServerMessage::Rejected {
+                reason: RejectReason::RulesMismatch {
+                    server_rules_version: 0xABC,
+                },
+            },
+        );
+        let refused = answer_of(&other_rules);
+        assert_eq!(
+            refused,
+            Err(HandshakeError::RulesMismatch {
+                server_rules_version: 0xABC
+            })
+        );
+        assert!(
+            refused
+                .expect_err("refused")
+                .to_string()
+                .contains("same commit")
+        );
+        let early_pong = server(
+            Preamble::ours(),
+            &ServerMessage::Pong {
+                id: 1,
                 tick: 1,
-                players: Vec::new(),
+                into_tick: 0,
             },
         );
         assert!(matches!(
-            answer_of(&early_state),
+            answer_of(&early_pong),
             Err(HandshakeError::Unexpected(_))
         ));
         let mut malformed = Preamble::ours().encode().to_vec();

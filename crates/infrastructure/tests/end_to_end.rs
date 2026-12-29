@@ -14,8 +14,8 @@ use rol_infrastructure::console::parse;
 use rol_infrastructure::test_region::{TestRegion, ramp_ground};
 use rol_infrastructure::{Config, ManualClock, Server, load_region};
 use rol_protocol::{
-    ClientMessage, DisconnectReason, GameMasterOrder, MessageReader, PROTOCOL_VERSION, Position,
-    Preamble, RejectReason, ServerMessage, encode_to_vec,
+    ClientMessage, CommandOutcome, DisconnectReason, GameMasterOrder, MessageReader,
+    PROTOCOL_VERSION, Position, Preamble, RejectReason, ServerMessage, encode_to_vec,
 };
 use rol_sim::{Movement, PLAYER_SPEED, TICK};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -101,7 +101,7 @@ impl TestServer {
         let (addr, owned) = (self.addr(), name.to_owned());
         let joining = self
             .runtime
-            .spawn(async move { Bot::join(addr, &owned, data_hash, true).await });
+            .spawn(async move { Bot::join(addr, &owned, data_hash).await });
         self.step_until(&format!("{name} joining"), || joining.is_finished());
         self.runtime
             .block_on(joining)
@@ -144,9 +144,10 @@ fn position(x: f32, y: f32, z: f32) -> Position {
     Position { x, y, z }
 }
 
-/// The milestone's end-to-end test: two bots on a real server see each other; one walks and
-/// both see it end **exactly** where the walking rule puts it, the other having seen its
-/// positions tick after tick, in order; one leaves and the other is told.
+/// Milestone 13's end-to-end test, on walks (milestone 14, D1 (b)): two bots on a real server
+/// see each other; one walks and both are told the walk once, and following it with `rol-sim`'s
+/// arithmetic puts it **exactly** where the walking rule alone does, tick after tick; one leaves
+/// and the other is told.
 #[test]
 fn two_bots_see_each_other_walk() {
     let test = TestServer::start("two-bots", |_| {});
@@ -154,7 +155,7 @@ fn two_bots_see_each_other_walk() {
     let bob = test.join("bob");
     let (a, b) = (alice.id(), bob.id());
     assert_ne!(a, b);
-    // bob's welcome lists alice; alice is told bob entered
+    // bob's welcome lists alice; alice is told bob came into view
     assert_eq!(
         bob.observed().names.get(&a).map(String::as_str),
         Some("alice")
@@ -166,18 +167,26 @@ fn two_bots_see_each_other_walk() {
     );
 
     let goal = Vec2::new(20.0, 13.0);
-    test.send(
-        &alice,
-        ClientMessage::WalkTo {
-            x: goal.x,
-            z: goal.y,
-        },
-    );
-    let arrived = position(goal.x, 0.0, goal.y);
-    test.step_until("alice arriving, seen by both", || {
-        bob.observed().positions.get(&a) == Some(&arrived)
-            && alice.observed().own_position() == Some(arrived)
+    let walked = |seen: &Observed| {
+        seen.walk(a)
+            .is_some_and(|walk| walk.move_goal == Some(goal))
+    };
+    test.runtime
+        .block_on(alice.walk_to(goal.x, goal.y))
+        .expect("sent");
+    test.step_until("alice's walk, told to both", || {
+        walked(&bob.observed()) && walked(&alice.observed())
     });
+    let walk = bob.observed().walk(a).expect("alice walks");
+    assert_eq!(alice.observed().walk(a), Some(walk));
+    assert_eq!(walk.from, glam::Vec3::new(SPAWN.x, 0.0, SPAWN.y));
+    assert!(
+        matches!(
+            alice.observed().acknowledged.last(),
+            Some((_, CommandOutcome::Applied { tick })) if *tick == walk.start.number()
+        ),
+        "alice's walk is acknowledged at its tick"
+    );
 
     // the same walk alone, by the walking rule on the same ground
     let ground = load_region(&test.root).expect("the region loads").cells;
@@ -188,28 +197,24 @@ fn two_bots_see_each_other_walk() {
     while alone.is_walking() {
         alone = alone.step(&ground);
         let p = alone.position();
-        expected.push(position(p.x, p.y, p.z));
+        expected.push(Vec2::new(p.x, p.z));
     }
     assert_eq!(expected.len(), 44, "11 m at 0.25 m a tick");
+    let bits = |v: Vec2| [v.x.to_bits(), v.y.to_bits()];
     for (watcher, seen) in [
         ("bob", bob.observed().clone()),
         ("alice", alice.observed().clone()),
     ] {
-        assert_eq!(seen.out_of_order, 0, "{watcher} saw every tick in order");
-        let history = seen.history.get(&a).expect("alice's states");
-        let ticks: Vec<u64> = history.iter().map(|&(tick, _)| tick).collect();
-        assert!(
-            ticks.windows(2).all(|pair| pair[1] == pair[0] + 1),
-            "{watcher} saw alice at every tick: {ticks:?}"
-        );
-        // standing at the spawn, then every step of the walk, in order, bit for bit
-        let walked: Vec<Position> = history
-            .iter()
-            .map(|&(_, at)| at)
-            .skip_while(|&at| at == position(SPAWN.x, 0.0, SPAWN.y))
-            .collect();
-        assert_eq!(&walked[..expected.len()], expected.as_slice(), "{watcher}");
-        assert!(walked[expected.len()..].iter().all(|&at| at == arrived));
+        let start = walk.start.number();
+        assert_eq!(seen.horizontal_at(a, start - 1), Some(SPAWN), "{watcher}");
+        for (k, at) in expected.iter().enumerate() {
+            let tick = start + k as u64;
+            let followed = seen.horizontal_at(a, tick).expect("alice is known");
+            assert_eq!(bits(followed), bits(*at), "{watcher}, tick {tick}");
+        }
+        assert_eq!(seen.horizontal_at(a, start + 1000), Some(goal));
+        // told once: the walk, not a position every tick
+        assert_eq!(seen.walks.get(&a).map(Vec::len), Some(2), "{watcher}");
     }
 
     drop(bob);
@@ -289,6 +294,29 @@ fn a_client_of_another_data_hash_is_refused() {
     );
 }
 
+/// A client of other rules is refused by name (milestone 14, D8 (b')): it would predict walks
+/// the server does not walk.
+#[test]
+fn a_client_of_other_rules_is_refused() {
+    let test = TestServer::start("other-rules", |_| {});
+    let (addr, data_hash) = (test.addr(), test.data_hash);
+    let joining = test.runtime.spawn(async move {
+        Bot::join_with_rules(addr, "alice", data_hash, rol_sim::RULES_VERSION ^ 1).await
+    });
+    test.step_until("the refusal", || joining.is_finished());
+    let refused = test
+        .runtime
+        .block_on(joining)
+        .expect("the joining task ends")
+        .expect_err("refused");
+    assert_eq!(
+        refused,
+        JoinError::Handshake(rol_protocol::HandshakeError::RulesMismatch {
+            server_rules_version: rol_sim::RULES_VERSION
+        })
+    );
+}
+
 #[test]
 fn a_full_space_a_taken_name_and_an_invalid_name_are_refused() {
     let test = TestServer::start("refusals", |config| config.limits.capacity = 2);
@@ -346,7 +374,11 @@ fn a_message_before_the_handshake_disconnects() {
     let answer = test.runtime.block_on(async {
         let mut stream = TcpStream::connect(test.addr()).await.expect("connects");
         let mut bytes = Preamble::ours().encode().to_vec();
-        bytes.extend(encode_to_vec(&ClientMessage::WalkTo { x: 1.0, z: 1.0 }));
+        bytes.extend(encode_to_vec(&ClientMessage::WalkTo {
+            tick: 1,
+            x: 1.0,
+            z: 1.0,
+        }));
         stream.write_all(&bytes).await.expect("sent");
         read_to_end(&mut stream).await
     });
@@ -411,11 +443,15 @@ fn silent_clients_are_disconnected() {
 }
 
 /// Back-pressure (D18): a client that does not read what it is sent is disconnected once its
-/// outgoing queue is full, and its player leaves.
+/// outgoing queue is full, and its player leaves. Nothing goes out every tick since milestone 14
+/// (D1 (b)), so a game master's teleports, each an event to everyone, fill the queue.
 #[test]
 fn a_client_that_does_not_read_is_disconnected() {
     let test = TestServer::start("not-reading", |config| {
         config.limits.outgoing_queue_bytes = 2048;
+        config.limits.messages_per_second = 100_000;
+        config.limits.message_burst = 100_000;
+        config.game_masters = vec!["alice".into()];
     });
     let alice = test.join("alice");
     // a client that says hello, then never reads: a small receive buffer, so the bytes pile up
@@ -424,11 +460,7 @@ fn a_client_that_does_not_read_is_disconnected() {
         let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
         socket.set_recv_buffer_size(1024).expect("a small buffer");
         let mut stream = socket.connect(test.addr()).await.expect("connects");
-        let mut bytes = Preamble::ours().encode().to_vec();
-        bytes.extend(encode_to_vec(&ClientMessage::Hello {
-            data_hash: test.data_hash,
-            name: "stalled".into(),
-        }));
+        let bytes = rol_protocol::hello("stalled", test.data_hash, rol_sim::RULES_VERSION);
         stream.write_all(&bytes).await.expect("sent");
         stream
     });
@@ -442,25 +474,37 @@ fn a_client_that_does_not_read_is_disconnected() {
         .find(|(_, name)| *name == "stalled")
         .expect("announced")
         .0;
-    // every tick sends it the state; the kernel's buffers fill, then its outgoing queue. The
-    // ticks are paced by alice, who reads: a tick costs microseconds, and unpaced the ticks would
-    // outrun every reader, alice included, whose own queue would overflow first
+    // every tick, a burst of teleports, each told to everyone (about a kilobyte, so alice's own
+    // queue, which her reading empties between ticks, holds it); the kernel's buffers fill, then
+    // the stalled client's outgoing queue. The ticks are paced by alice, who reads: unpaced, the
+    // ticks would outrun every reader, alice included
+    const BURST: usize = 40;
+    let burst: Vec<u8> = (0..BURST)
+        .flat_map(|k| {
+            encode_to_vec(&ClientMessage::GameMaster(GameMasterOrder::TeleportSelf {
+                x: 10.0 + (k % 2) as f32,
+                z: 13.0,
+            }))
+        })
+        .collect();
     let deadline = std::time::Instant::now() + DEADLINE;
     while !alice.observed().left.contains(&stalled_id) {
         assert!(
             std::time::Instant::now() < deadline,
             "the stalled client never left"
         );
-        let tick = test.server.tick();
-        test.wait(&alice, "the last state", |seen| {
-            seen.closed || seen.last_tick >= Some(tick)
+        let told = alice.observed().teleported.len();
+        test.runtime
+            .block_on(alice.send_bytes(&burst))
+            .expect("sent");
+        test.step_until_seen(&alice, "the burst's teleports", |seen| {
+            seen.closed || seen.teleported.len() >= told + BURST || seen.left.contains(&stalled_id)
         });
         assert!(
             !alice.observed().closed,
             "alice was disconnected: {:?}",
             alice.observed().disconnected
         );
-        test.step();
     }
     drop(stalled);
 }
@@ -507,16 +551,14 @@ fn a_game_masters_teleport_reaches_everyone_and_others_are_refused() {
     });
     let (who, at, tick) = bob.observed().teleported[0];
     assert_eq!((who, at), (id, position(30.0, 0.0, 50.0)));
-    test.wait(&bob, "the state of the teleport's tick", |seen| {
-        seen.last_tick >= Some(tick)
-    });
-    let history = bob.observed().history.get(&id).cloned().expect("states");
-    let (_, there) = history
-        .iter()
-        .find(|&&(state_tick, _)| state_tick == tick)
-        .copied()
-        .expect("the teleport's tick");
-    assert_eq!(there, position(30.0, 0.0, 50.0));
+    // from the teleport's tick it stands there; before it, at the spawn: never in between
+    let seen = bob.observed().clone();
+    assert_eq!(seen.horizontal_at(id, tick), Some(Vec2::new(30.0, 50.0)));
+    assert_eq!(
+        seen.horizontal_at(id, tick + 100),
+        Some(Vec2::new(30.0, 50.0))
+    );
+    assert_eq!(seen.horizontal_at(id, tick - 1), Some(SPAWN));
     // onto the ramp: too steep, refused (nothing is sent)
     test.send(
         &owner,
@@ -533,7 +575,8 @@ fn a_game_masters_teleport_reaches_everyone_and_others_are_refused() {
 }
 
 /// The tick loop under the test clock (D5 (b)): on time, one tick per 50 ms; after a stall of a
-/// second, five ticks back to back and the rest dropped, the tick numbers contiguous.
+/// second, five ticks back to back and the rest dropped, the tick numbers contiguous, as a client
+/// reads them in the answers to its pings (milestone 14, D3).
 #[test]
 fn the_tick_loop_catches_up_at_most_five_ticks_after_a_stall() {
     let test = TestServer::start("stall", |_| {});
@@ -545,14 +588,16 @@ fn the_tick_loop_catches_up_at_most_five_ticks_after_a_stall() {
     assert!(test.server.wait_for_tick(start + 6, DEADLINE));
     test.step();
     assert_eq!(test.server.tick(), start + 7, "15 ticks dropped, never run");
-    test.wait(&alice, "the last state", |seen| {
-        seen.last_tick == Some(start + 7)
-    });
+    test.send(&alice, ClientMessage::Ping { id: 9 });
+    test.wait(&alice, "the pong", |seen| !seen.pongs.is_empty());
+    let (id, tick, into_tick) = alice.observed().pongs[0];
     assert_eq!(
-        alice.observed().out_of_order,
-        0,
-        "the states' ticks stay contiguous"
+        (id, tick),
+        (9, start + 7),
+        "the ticks' numbers stay contiguous"
     );
+    // the clock has not moved since the tick started
+    assert_eq!(into_tick, 0);
 }
 
 /// The game master's console (D9 (iii)): each command does what it says, at the next tick, and
@@ -625,7 +670,11 @@ fn a_reset_connection_makes_its_player_leave() {
         let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
         let mut stream = socket.connect(test.addr()).await.expect("connects");
         stream
-            .write_all(&rol_protocol::hello("carol", test.data_hash))
+            .write_all(&rol_protocol::hello(
+                "carol",
+                test.data_hash,
+                rol_sim::RULES_VERSION,
+            ))
             .await
             .expect("sent");
         stream

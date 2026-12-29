@@ -110,7 +110,7 @@ impl Running {
                     .find(|present| present.id == welcomed.player)
             })
             .map_or(crate::scene::character::SPAWN, |own| {
-                Vec2::new(own.position.x, own.position.z)
+                Vec2::new(own.walk.from.x, own.walk.from.z)
             });
         let mut session = Session::new_at(
             &context,
