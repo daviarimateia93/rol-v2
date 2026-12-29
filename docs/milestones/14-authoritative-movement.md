@@ -5,29 +5,31 @@ Status: Draft
 ## Goal
 
 The latency milestone 13 left visible goes away, and the network gets the shape the plan asked for. The owner starts the
-server and opens a window **through a simulated bad connection** (150 ms of round trip, jitter and 2% of loss, D9):
-a click makes the own capsule start walking **at once**, predicted by the client with `rol-sim`'s rule, and the
-server's word, arriving later, only corrects it when it disagrees (a refused goal, a late command, a teleport). A second
-window sees that walk smoothly. Bots wander in groups far apart: a window shows only the players within the **area of
-interest** (about 150 m, D2) and they appear and disappear at its edge as the owner walks from one group to another;
-the overlay shows the round trip, the corrections and the bytes received, which stay under the plan's 10 KB/s in a
-crowd (D10). The same conditions run in `cargo xtask check`, deterministically: bots behind a seeded network
-conditioner predict their own walks and end exactly where the server puts them.
+server and opens a window **through a simulated bad connection** (150 ms of round trip, jitter and 2% of loss, D9): a
+click makes the own capsule start walking **at once**, predicted by the client with `rol-sim`'s rule, and the server's
+word, arriving later, only corrects it when it disagrees (a refused goal, a late command, a teleport). A second window
+sees that walk smoothly. Bots wander in groups far apart: a window shows only the players within the **area of
+interest** (about 150 m, D2) and they appear and disappear at its edge as the owner walks from one group to another; the
+overlay shows the round trip, the corrections and the bytes received, which stay under the plan's 10 KB/s in a crowd
+(D10). The same conditions run in `cargo xtask check`, deterministically: bots behind a seeded network conditioner
+predict their own walks and end exactly where the server puts them.
 
 ## Scope
 
 This spec builds on milestone 13 **as built and not yet merged**: pull request #28 (branch `m13-networking`, read at
-`15695f1`, its `docs/PLAN.md` holding this milestone's roadmap entry with the notes of milestones 5 to 13, the open
+`a825515`, its `docs/PLAN.md` holding this milestone's roadmap entry with the notes of milestones 5 to 13, the open
 questions of section 5 due here, and the "Network and server" decisions), over `origin/main` at `75ef538` (milestone
 13's spec merged). If #28 changes before it merges, the agent starting this milestone reads its final diff first. What
 exists:
 
-- **`rol-protocol` version 2** (`crates/protocol`): the preamble (`ROLN`, the version as a little-endian `u32`); messages
-  behind a `u32` length prefix encoded by `postcard =1.2.0`, read by a `MessageReader` whatever the split of the reads.
-  Client to server: `Hello { data_hash, name }`, `WalkTo { x, z }` (**no tick**: applied at the server's next tick),
-  `GameMaster(TeleportSelf { x, z })`, `KeepAlive`. Server to client: `Welcome { player, tick, players }`, `Rejected`,
-  `PlayerEntered`, `PlayerLeft`, `PlayerTeleported { id, position, tick }`, **`State { tick, players }` with every
-  player's id and `f32` position, every tick, to every client** (D7 of milestone 13), `Disconnected`.
+- **`rol-protocol` version 2** (`crates/protocol`): the preamble (`ROLN`, the version as a little-endian `u32`);
+  messages behind a `u32` length prefix encoded by `postcard =1.2.0`, read by a `MessageReader` whatever the split of
+  the reads; the client's side of the handshake (`rol_protocol::handshake`: `hello`, `read_answer`, `HandshakeError`,
+  `Welcome`) shared by the client and the bots. Client to server: `Hello { data_hash, name }`, `WalkTo { x, z }` (**no
+  tick**: applied at the server's next tick), `GameMaster(TeleportSelf { x, z })`, `KeepAlive`. Server to client:
+  `Welcome { player, tick, players }`, `Rejected`, `PlayerEntered`, `PlayerLeft`, `PlayerTeleported { id, position, tick }`,
+  **`State { tick, players }` with every player's id and `f32` position, every tick, to every client** (D7 of milestone
+  13), `Disconnected`.
 - **`rol-server`** (`crates/server`): the `Space` owns its players in a `BTreeMap` and orchestrates `enter`, `walk_to`
   (refused only for a goal outside the region, `WalkToDenial::GoalOutsideRegion`: "milestone 14 checks it first"),
   `teleport`, `leave` and `step`; the `Player` aggregate holds its `rol_sim::Movement`; domain events `PlayerEntered`,
@@ -35,18 +37,19 @@ exists:
   `space`.
 - **`rol-infrastructure`** (`crates/infrastructure`): the tick loop, the only owner of the `Space`, applies what arrived
   **in arrival order at its next tick**, steps, then sends the events and the whole state, encoded once, to every
-  welcomed connection through each connection's **outbox**, the seam with two ways to send (`send_event`,
-  `send_state`), both reliable over TCP; every limit (rate 30/s with bursts of 30, idle, handshake time, a bounded
-  outgoing queue, a cap on connections); the scheduler (at most 5 ticks of catch-up, the rest dropped, tick numbers
-  contiguous); metrics as one log line per 10 s (bytes in and out per second); the end-to-end tests on a `ManualClock`.
+  welcomed connection through each connection's **outbox**, the seam with two ways to send (`send_event`, `send_state`),
+  both reliable over TCP; every limit (rate 30/s with bursts of 30, idle, handshake time, a bounded outgoing queue, a
+  cap on connections; the idle limit counts whole messages); the scheduler (at most 5 ticks of catch-up, the rest
+  dropped, tick numbers contiguous); metrics as one log line per 10 s (bytes in and out per second); the end-to-end
+  tests on a `ManualClock`.
 - **`rol-bot`** (`crates/bot`): connects, wanders within 20 m of the spawn by a seeded `Wanderer`, records what it is
   told (`Observed`, with each player's positions tick by tick); depends on `rol-protocol`, `rol-world`, `rol-cooked`,
   `tokio` only.
 - **The client online** (`crates/client`): `net::Link` (`TcpLink` on two threads, `ScriptedLink` for tests and
   captures); `app::online::Online` drains the link in the input phase and sends `WalkTo` on a click (the goal's marker
   from the local click); **every character is a mirror** (`scene::mirror`), the own one included, drawn
-  `INTERPOLATION_DELAY` = 2 ticks behind the newest state heard, its playback advanced by the fixed step and snapped back
-  outside `SNAP_WINDOW` = 1 tick; the streaming's center is the own mirror's newest position; offline,
+  `INTERPOLATION_DELAY` = 2 ticks behind the newest state heard, its playback advanced by the fixed step and snapped
+  back outside `SNAP_WINDOW` = 1 tick; the streaming's center is the own mirror's newest position; offline,
   `OfflineCharacter` runs `rol-sim` as the authority (the deliberate exception of milestone 13, D6 (i)). The fixed step
   runs at most `MAX_TICKS_PER_FRAME` = 5 ticks a frame, the excess dropped.
 - **`rol-sim`**: `Tick`, `Movement` (`walk_to`, `step` on any `Ground`: a straight line at the speed, recomputed each
@@ -63,79 +66,91 @@ is **quantized** (D5); measure the **click-to-movement latency**; **the client n
 loaded** (milestone 7, D4); the level-0 morph of the terrain leaves remote players a few centimeters off the drawn
 ground beyond 80 m (milestone 8: an owner check here); the **unreliable channel** only if head-of-line blocking shows
 under 2% of loss and 150 ms (D6); `WalkTo` gains the client's tick; milestone 13's replication is replaced (D1, D5, D2);
-the client's clock follows the server's tick numbers (D3); the own character stops being a plain mirror (D4); the
-baseline above. The open questions of PLAN section 5 due at milestone 14 are decisions here: **the granularity of the
-area of interest** (D2), **snapshots or walk events** (D1), **the rules' version in the handshake** (D8) and **what the
-~10 KB/s per player counts** (D10).
+the client's clock follows the server's tick numbers (D3); the own character stops being a plain mirror (D4); the domain
+has no `Command` type yet, and a domain command "may take the inbox's place" (milestone 13's review: D13); the baseline
+above. The open questions of PLAN section 5 due at milestone 14 are decisions here: **the granularity of the area of
+interest** (D2), **snapshots or walk events** (D1), **the rules' version in the handshake** (D8) and **what the ~10 KB/s
+per player counts** (D10).
 
 Where the code goes (CONVENTIONS 4, 5 and 7.1):
 
-- **`rol-protocol`**: version 3 of the messages (scope item 1); the network conditioner as a pure model if D9 (x).
+- **`rol-protocol`**: version 3 of the messages (scope item 1); the handshake's new field and its refusal by D8
+  (`rol_protocol::handshake`, `HandshakeError`); the network conditioner as a pure model if D9 (x).
 - **`rol-sim`**: the rules' version and its golden walk (D8); the prediction and its reconciliation as a pure,
   deterministic core shared by the client and the bots if D4 (x); the replicated walk's arithmetic if D1 (b).
 - **`rol-server`**: the goal's validation (D7); the walk's events (D1); a spatial index answering "who stands within a
-  distance of a point" (D2), a new module placed in CONVENTIONS 5.1's layers and in the check.
+  distance of a point" (D2), a new module in **layer 2** (a rule context: it names `PlayerId` from layer 1, so it cannot
+  sit beside it, and owns no entity), placed in CONVENTIONS 5.1 and in the check; the region's bounds it may need
+  (`Area`, today in `space`, layer 4) moved down or passed as plain values (milestone 13's reviewer nit, due now).
 - **`rol-infrastructure`**: commands applied at their tick (D3); each connection's area of interest and what it is told
   (D2); the replication (D1); the round trip's answers (D3); the bytes per client in the metrics (D10).
-- **`rol-bot`**: bots that predict (D4), on ground and a clock by D14, behind the conditioner (D9), in groups placed
-  by the program's options.
+- **`rol-bot`**: bots that predict (D4), on ground and a clock by D14, behind the conditioner (D9), in groups placed by
+  the program's options.
 - **`rol-client`**: `net`: the conditioner around the link and its options (D9); `scene`: the own character predicted on
   top of the mirrors (D4), remote mirrors drawn from what D1 replicates; `app`: the client's clock (D3), the wiring, the
   overlay's network line (round trip, corrections, players in view, bytes), a debug key drawing the area of interest.
 - **`xtask`**: the architecture rows that change (CONVENTIONS 4: `rol-bot` on `rol-sim` if D4 (x); `rol-protocol`'s role
-  if D9 (x)), `rol-server`'s module layers (D2).
+  if D9 (x); the crate holding the clock trait if D14 (ii)), `rol-server`'s module layers (D2).
 
 Changed together (CONVENTIONS 15), by the answers: CONVENTIONS 4 (the rows above), 5.1 (the new module's layer), 7 (the
-client predicts: "from milestone 14" becomes what it does), 7.1 rule 6 (names of the predicted character and the
-client's clock), 14 (the glossary: **area of interest** reworded for D2, and new entries such as the replicated
-**walk**, **prediction**, **reconciliation**, **round trip**, **network conditioner**); `CLAUDE.md` if it summarizes a
-changed rule.
+client predicts: "from milestone 14" becomes what it does; under D1 (b) a mirror's "interpolated position" becomes a
+walk followed), 7.1 rule 6 (`Mirror`, "drawn between the server's states", reworded under D1 (b); names of the predicted
+character and the client's clock), 14 (the glossary: **area of interest** reworded for D2, and new entries such as the
+replicated **walk**, **prediction**, **reconciliation**, **round trip**, **network conditioner**); `CLAUDE.md` if it
+summarizes a changed rule.
 
 1. **The protocol, version 3** (`rol-protocol`). `PROTOCOL_VERSION` = 3; the fixed bytes recorded again on purpose
-   (milestone 13's guard). `WalkTo` carries the tick the client wants it applied at (D3), and the server says which
-   tick it applied it at (the acknowledgement); `Hello` carries the rules' version (D8 (b)); a round-trip pair (for
-   example `Ping { id }` and `Pong { id, tick }`, or the acknowledgements themselves) measures the round trip (D3);
-   the replication's messages by D1 (for (b): a walk started, a walk stopped short of its goal, a teleport, and the
-   server's tick when nothing else is sent; for (a): quantized deltas of the state by D5); a player **coming into** and
-   **going out of** the area of interest (D2), the first carrying what a mirror needs to draw it at once (its name, where
-   it stands, its walk); `Welcome` carries the area of interest's radius for the debug drawing. Every message round
-   trips, each at its limits; the seeded fuzzing covers the new ones.
+   (milestone 13's guard). By D3 (a), `WalkTo` carries the tick the client wants it applied at and the server says which
+   tick it applied it at (the acknowledgement; by D3 (b), a sequence number echoed with the tick applied); by D8 (b),
+   `Hello` carries the rules' version and `HandshakeError` names its refusal; a round-trip pair (for example `Ping { id }`
+   and `Pong { id, tick }`, or the acknowledgements themselves) measures the round trip (D3); the replication's messages
+   by D1 (for (b): a walk started, a walk stopped short of its goal, a teleport, and, with D1 (i) only, the server's
+   tick when nothing else is sent; for (a): quantized deltas of the state by D5); a player **coming into** and **going
+   out of** the area of interest (D2), the first carrying what a mirror needs to draw it at once (its name, where it
+   stands, its walk); `Welcome` carries the area of interest's radius for the debug drawing. Every message round trips,
+   each at its limits; the seeded fuzzing covers the new ones.
 2. **The goal's validation** (`rol-server`, D7). `Space::walk_to` refuses by D7 (a goal without ground, beyond the
-   maximum distance, and, if the owner chooses so, on ground too steep), with named denials and exact events; the
-   client checks the same rule before predicting, so an honest client is refused only where its ground differs.
-3. **Commands at their tick** (`rol-infrastructure`, D3). A `WalkTo` tagged for a tick still to come waits for it
-   (a bounded number of ticks ahead, a far-future tag refused by D3's rule); one tagged for a tick already run is
-   applied at the next tick; the acknowledgement names the tick it was applied at. The tick loop's order stays the
-   arrival order within a tick. Where commands wait is D13's; how often a walk may change, D12's.
+   maximum distance, and, if the owner chooses so, on ground too steep), with named denials and exact events; the client
+   checks the same rule before predicting, so an honest client is refused only where its ground differs.
+3. **Commands at their tick** (`rol-infrastructure`, D3; with D3 (b), applied on arrival instead). A `WalkTo` tagged for
+   a tick still to come waits for it (a bounded number of ticks ahead, a far-future tag refused by D3's rule); one
+   tagged for a tick already run is applied at the next tick; the acknowledgement names the tick it was applied at. The
+   tick loop's order stays the arrival order within a tick. Where commands wait is D13's; how often a walk may change,
+   D12's.
 4. **The client's clock** (`app`, D3). The client estimates the server's tick from what it hears and the round trip it
-   measures, and runs its own simulation **ahead** of the server by the one-way latency plus a margin the tests pin, so a
-   command arrives before its tick; it follows the server by D3's drift rule; a stall beyond the fixed step's cap of 5
-   ticks resynchronizes it with the server's tick (milestone 6's note); remote mirrors keep being drawn behind the
-   server's tick heard (D1).
+   measures, and runs its own simulation **ahead** of the server by the one-way latency plus a margin the tests pin, so
+   a command arrives before its tick; it follows the server by D3's drift rule; a stall beyond the fixed step's cap of 5
+   ticks resynchronizes it with the server's tick (milestone 6's note); remote mirrors are drawn by D1's mirrors' clock
+   (behind the server's tick heard with (i), behind this clock's estimate with (ii)).
 5. **Prediction and reconciliation** (`rol-sim` and `scene`, D4). A click: the client checks the goal (D7), tags the
    command with its tick, sends it and **applies it at once** to its own predicted `Movement`, stepped by `rol-sim` on
    its loaded cells, drawn between its last two predicted states as `OfflineCharacter` is drawn. The commands not yet
    acknowledged are kept by tick. When the server's word about the own player arrives (by D1: its walk and the tick it
    started, a stop, a teleport, or its state at a tick), the client takes the server's state at that tick, **replays**
    the unacknowledged commands from it with the same functions up to its own tick, and compares the result with what it
-   predicted: equal (the usual case: same rule, same ground, same tick), nothing shows; different, the drawn position
-   is corrected by D4's rule. Prediction never steps into a cell not loaded (D4 (α)); a teleport is never predicted.
-   Every correction is counted for the overlay and the tests.
+   predicted: within D4's tolerance (the usual case: same rule, same ground, same tick), nothing shows; beyond it, the
+   drawn position is corrected by D4's rule (CONVENTIONS 6: no bit-for-bit equality across platforms; the tests, on one
+   platform, still demand exact equality). Prediction never steps into a cell not loaded (D4 (α)); a teleport of the own
+   player is never predicted: it resets the prediction to the server's position, the pending commands older than it
+   dropped. Every correction is counted for the overlay and the tests.
 6. **The replication** (`rol-infrastructure`, `rol-server`, client `scene`, D1, D5). Milestone 13's whole state every
    tick is replaced by D1's answer, sent only to the connections whose area of interest holds the player (D2). Remote
    mirrors are drawn from it (for D1 (b): each mirror follows its walk, the same arithmetic as the server's step, with
-   the height from the client's ground where it has it; a stop or a teleport ends it), behind the server's tick heard
-   by the delay of milestone 13 (D1 (i)).
+   the height from the client's ground where it has it; a stop or a teleport ends it), by D1's mirrors' clock. Under D1
+   (b) the outbox's second way to send (`send_state`, "state where the newest wins", PLAN 2) loses its caller but for D1
+   (i)'s heartbeat: the pull request says whether it stays (for that heartbeat, or monsters' state later) or goes, and
+   records it.
 7. **The area of interest** (`rol-server` and `rol-infrastructure`, D2). Each connection's set of players in view,
    updated after every tick from the positions with D2's hysteresis, through the domain's spatial index; a player coming
    into view is described in full, one going out is told; the own player is always in view; a teleport moves a player
    out of some sets and into others in the same tick.
-8. **The network conditioner and the tests under latency and loss** (D9, D6). A seeded model of a connection's
-   latency, jitter and loss over an injected clock; the client's options and the bot program's apply it around their
-   link; the tests use it with the test clock, deterministically. The end-to-end tests run bots behind it at 150 ms and
-   2% (D9's reading): every bot's predicted walk ends where the server's does, the corrections counted and explained
-   (a command that arrived late), the others' mirrors converging. Whether head-of-line blocking shows is measured and
-   recorded (D6).
+8. **The network conditioner and the tests under latency and loss** (D9, D6). A seeded model of a connection's latency,
+   jitter and loss over an injected clock; the client's options and the bot program's apply it around their link; the
+   tests use it with the test clock, deterministically. The end-to-end tests run bots behind it at 150 ms and 2% (D9's
+   reading): every bot's predicted walk ends where the server's does, the corrections counted and explained (a command
+   that arrived late), the others' mirrors converging. Whether head-of-line blocking shows is measured (the 99th
+   percentile of events' lateness beyond the mirrors' delay, and the corrections a minute: the expert's measure for D6)
+   and recorded.
 9. **The rules' version** (`rol-sim`, D8): a version and a golden walk pinning it; the handshake refuses another rules'
    version with a named reason.
 10. **Bandwidth** (D10): the bytes each client receives, measured by the server per connection (D10's count) and shown
@@ -147,19 +162,24 @@ changed rule.
 12. **Recording**: the pull request records the decisions in `docs/PLAN.md` (replication, the area of interest and its
     wording in sections 2 and 3, the clock and commands at their tick, prediction and reconciliation, quantization, the
     transport under loss with the measured numbers, the goal's validation, the rules' version, the conditioner, the
-    bandwidth target and its measure), removes the four answered questions from section 5, updates section 3's
-    "Network, tick and area of interest" and the test table's "Network under bad conditions" row, records the bytes per
-    client of D10's crowd next to milestone 13's 5.4 KB/s, runs the stress scene (the renderer is unchanged but for a
-    debug drawing: the numbers stay comparable) and moves this spec's notes into the later milestones' entries.
+    bandwidth target and its measure), removes the four answered questions from section 5, updates section 3's "Network,
+    tick and area of interest" and the test table's "Network under bad conditions" row, records the bytes per client of
+    D10's crowd next to milestone 13's 5.4 KB/s, the click-to-movement latency (milestone 6's note) and D6's measure,
+    rewords the area of interest wherever the plan says "by cells" if D2 is not (a) (sections 2 and 3, the crates
+    table's "later AoI", the roadmap entry's title), runs the stress scene (the renderer is unchanged but for a debug
+    drawing: the numbers stay comparable) and moves this spec's notes into the later milestones' entries.
 
 **Build order**, each step seen working:
 
 1. The protocol, version 3, the rules' version (D8), the goal's validation (D7) and the replication rewritten (D1, D5)
-   for everyone, still without prediction: the two windows and the bots as in milestone 13, on the new messages.
-2. The conditioner (D9), the client's clock and commands at their tick (D3), prediction and reconciliation (D4) in the
-   client and the bots; the end-to-end tests under latency and loss. A window through 150 ms and 2%: the click moves at
-   once. This is the **stopping point** of D11: the agent stops and asks the owner whether step 3 stays in this
-   milestone or becomes one of its own.
+   for everyone, still without prediction, with the bytes per connection measured (D10's count, to measure D1 before the
+   area of interest): the two windows and the bots as in milestone 13, on the new messages. With D1 (ii), D3's clock
+   estimate (without the lead) comes into this step, since the mirrors are drawn from it.
+2. The conditioner (D9) and the client's clock (D3), first seen in the overlay (the round trip and the estimated tick)
+   before any prediction; then commands at their tick (D3), prediction and reconciliation (D4) in the client and the
+   bots; the end-to-end tests under latency and loss. A window through 150 ms and 2%: the click moves at once. This is
+   the **stopping point** of D11: the agent stops and asks the owner whether step 3 stays in this milestone or becomes
+   one of its own.
 3. The area of interest (D2), the bandwidth measure and its crowd test (D10), the bot program's groups.
 4. The overlay's line and the debug drawing, the stress run and the owner's walk.
 
@@ -175,7 +195,8 @@ changed rule.
 - An **adaptive interpolation delay** following measured jitter for remote mirrors (milestone 13's D7 (ii)), unless the
   owner's walk under the conditioner asks for it (a note for the plan).
 - **Facing** (`yaw`) and animation: milestone 16 (with walks, a direction comes for free: a note for the plan).
-- **Visibility** by anything but distance (line of sight, stealth, instances): later milestones.
+- **Visibility** by anything but distance (line of sight, stealth): not on the roadmap yet; instances are milestone 21's
+  standalone maps.
 - Fixing the terrain morph's offset under remote players beyond 80 m (milestone 8's note): judged in the owner's walk;
   if it shows, a follow-up (raise R0, or the morph's CPU twin), not this milestone's work.
 - The offline mode's end (captures through the scripted link): milestone 15's note stays.
@@ -184,15 +205,21 @@ changed rule.
 ## Decisions needed before starting
 
 Each decision lists the options with the facts behind them, this draft's recommendation, then the expert view and the
-owner's choice. Facts checked on 2026-12-28 in milestone 13's code (`15695f1`) and its `docs/PLAN.md`; crate versions
-and requirements in the crates.io index (`renet` 2.0.1, `renet_netcode` 2.0.1 and `renetcode` 2.0.0, unchanged since
-milestone 13's expert review probed them against the three-platform lint). Byte counts are estimates from `postcard`'s
-encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measured 5.4 KB/s. The expert review
-(`game-architect`, 2026-12-28) read milestone 13's working copy (its latest state, with uncommitted changes), the
-crates.io index, `postcard` 1.2.0's serializer, RFC 6298 and Linux's TCP sources and documentation; it corrected the
-facts marked so (D1's bytes, D2's cell edge, D3's attribution, D4's convexity, D6's stalls, D7's reach) and raised D12
-to D14. The recommendations of D1 to D11 are this draft's own, written before the review and not rewritten after it
-(only a factual phrase of D1's corrected).
+owner's choice. Facts checked on 2026-12-28 in milestone 13's code (`15695f1`, then `a825515`, its head after the
+review's fixes) and its `docs/PLAN.md`; crate versions and requirements in the crates.io index (`renet` 2.0.1,
+`renet_netcode` 2.0.1 and `renetcode` 2.0.0, unchanged since milestone 13's expert review probed them against the
+three-platform lint). Byte counts are estimates from `postcard`'s encoding (variable-length integers, `f32` as 4 bytes)
+and milestone 13's measured 5.4 KB/s. The expert review (`game-architect`, 2026-12-28) read milestone 13's working copy
+(its latest state, with uncommitted changes), the crates.io index, `postcard` 1.2.0's serializer, RFC 6298 and Linux's
+TCP sources and documentation; it corrected the facts marked so (D1's bytes, D2's cell edge, D3's attribution, D4's
+convexity, D6's stalls, D7's reach) and raised D12 to D14. The recommendations of D1 to D11 are this draft's own,
+written before the review and not rewritten after it (only a factual phrase of D1's corrected).
+The planner review (2026-12-28) found the scope written as if some answers were chosen (reworded "by D1", "by D3",
+"by D8"), the tests changed by design incomplete, milestone 13's newer head (`a825515`: the client's handshake in
+`rol_protocol::handshake`), the own player's teleport untested, a tolerance for corrections (CONVENTIONS 6) and the
+far-ahead command's refusal (CONVENTIONS 10) missing as choices (added to D4 and D3 as sub-choices), the spatial
+index's layer, the outbox's `send_state` under D1 (b), and criteria for D6's measure, D12, the overlay and the metrics
+line; applied in this text.
 
 - **D1. Snapshots or walk events** [open] (PLAN 5, raised by milestone 6's expert review: "movement is a pure function
   of (position, goal, starting tick, ground), so the server could send 'walks from P to G at tick T' and remote clients
@@ -205,10 +232,9 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     player (an id of 1 or 2 bytes, x and z as variable-length integers of 3 bytes each, y if sent); **as differences
     from the last state** (PLAN 3's form; corrected by the expert review), a tick's step of 0.25 m is 25 cm, one byte
     each as a zigzag variable-length integer, so about 3 to 4 bytes a moving player: 100 moving players in view at 10
-    per second about 4 KB/s, at 20 per second about 8 KB/s; at 10 per second the interpolation delay grows to about
-    150 ms. General: anything that moves (a knockback, a dash, later physics) is just a
-    state; it is what PLAN 3 describes ("state ... 10 to 20 times per second ... quantized ... as a difference from the
-    last acknowledged state").
+    per second about 4 KB/s, at 20 per second about 8 KB/s; at 10 per second the interpolation delay grows to about 150
+    ms. General: anything that moves (a knockback, a dash, later physics) is just a state; it is what PLAN 3 describes
+    ("state ... 10 to 20 times per second ... quantized ... as a difference from the last acknowledged state").
   - **(b) Walk events**: the server tells a walk when it starts (the player, where it stands, its `move_goal`, the tick,
     its speed: the domain's `MoveGoalSet` already exists), when it stops **short of its goal** (steep ground, no ground:
     where and at which tick; arriving at the goal is implied) and a teleport (as now). A walk is a straight line at a
@@ -218,24 +244,23 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     height from the client's ground; a stop arriving after the mirror passed its point is corrected (the overshoot at
     most the speed times the lateness). About 30 to 35 bytes a walk; a bot wandering within 20 m starts a walk about
     every 3.6 s, so 20 bots cost about 0.2 KB/s and 100 in view about 1 KB/s, against 5.4 KB/s for 20 today; the cost
-    grows with how often players click (100 players clicking once a second, about 3.5 KB/s: the gap with delta
-    snapshots is then 1 to 3 times, not more; expert review). A player coming into view carries its current walk. The
-    per-tick state goes; with (i) below the client still needs the server's tick every tick, so 8 or 9 bytes of tick
-    are sent when nothing else is (about 0.16 to 0.18 KB/s of payload, and about 1 KB/s of headers; corrected by the
-    expert review). Costs: every kind of
-    movement must be told as events (a knockback or a dash later becomes its own event; a monster chasing a moving
-    target re-paths, so the server bounds how often a walk is retold); a missing event is a wrong mirror until the next
-    one (TCP never loses one; an unreliable channel would need these as reliable messages).
-  - **(c) Both**: walk events, plus a slow authoritative state (for example once a second) correcting anything a
-    mirror got wrong: a safety net, and a second path that can hide a bug in the first.
+    grows with how often players click (100 players clicking once a second, about 3.5 KB/s: the gap with delta snapshots
+    is then 1 to 3 times, not more; expert review). A player coming into view carries its current walk. The per-tick
+    state goes; with (i) below the client still needs the server's tick every tick, so 8 or 9 bytes of tick are sent
+    when nothing else is (about 0.16 to 0.18 KB/s of payload, and about 1 KB/s of headers; corrected by the expert
+    review). Costs: every kind of movement must be told as events (a knockback or a dash later becomes its own event; a
+    monster chasing a moving target re-paths, so the server bounds how often a walk is retold); a missing event is a
+    wrong mirror until the next one (TCP never loses one; an unreliable channel would need these as reliable messages).
+  - **(c) Both**: walk events, plus a slow authoritative state (for example once a second) correcting anything a mirror
+    got wrong: a safety net, and a second path that can hide a bug in the first.
   - **The remote mirrors' clock** (sub-choice): **(i)** drawn 2 ticks behind the newest server tick heard, as milestone
     13's playback (its snap window kept); **(ii)** drawn from D3's estimate of the server's tick minus the one-way
     latency and a margin, no tick heard needed.
   - **Recommendation: (b) with (i)**: the plan's leaning, less bandwidth in a crowd (the ~10 KB/s target with room for
-    combat's events; the margin is smaller than first written, see the corrected facts above), the reference game's
-    way, exact positions on one platform; D5 then becomes moot (exact `f32` in a few messages), and D6's head-of-line
-    blocking only delays events the own player's prediction does not wait for. (i) keeps milestone 13's mirror clock
-    and tests.
+    combat's events; the margin is smaller than first written, see the corrected facts above), the reference game's way,
+    exact positions on one platform; D5 then becomes moot (exact `f32` in a few messages), and D6's head-of-line
+    blocking only delays events the own player's prediction does not wait for. (i) keeps milestone 13's mirror clock and
+    tests.
   - **Expert view**: **keep (b), change the sub-choice to (ii)** (`game-architect`, 2026-12-28). (b) is right: the
     reference game's way, exact positions on one platform (D5 moot), straight walks computed from a few events (exact
     dead reckoning), the same format for milestone 15's monsters. On the bytes, (a) was overestimated (deltas, corrected
@@ -245,24 +270,24 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     of 1 tick), so in a TCP stall every mirror stops, steps back up to 25 cm, then jumps about 1.5 m when the burst
     arrives; and (i) needs a tick heartbeat to every client every tick: 20 segments a second, so at 2% loss about 24
     stalls a minute (the spec's "a few" is wrong, D6). **With (ii)** mirrors keep following their known walk through a
-    stall, only those that changed direction meanwhile are corrected (smoothed as D4 (ii)); the client has **one clock**,
-    D3's: the own character at "estimate + lead", the others at "estimate - delay"; the heartbeat goes, D3's pings (1 to
-    2 Hz) suffice, saving about 1 KB/s of headers a client and about 10 000 writes a second on the server with 500
-    clients. Keep the mirrors' delay as data: at 0 they stand in the "present", which matters to milestone 15's aim and
-    range. Two conventions to fix: the walk event carries the state **before** tick T's step, T the tick the command
-    applies at; `Movement::step` recomputes the direction every tick, so the mirror **iterates** tick by tick (no closed
-    form). (c), the slow state as a safety net: defer, it hides bugs, and the bit-for-bit end-to-end tests already play
-    that role.
+    stall, only those that changed direction meanwhile are corrected (smoothed as D4 (ii)); the client has **one
+    clock**, D3's: the own character at "estimate + lead", the others at "estimate - delay"; the heartbeat goes, D3's
+    pings (1 to 2 Hz) suffice, saving about 1 KB/s of headers a client and about 10 000 writes a second on the server
+    with 500 clients. Keep the mirrors' delay as data: at 0 they stand in the "present", which matters to milestone 15's
+    aim and range. Two conventions to fix: the walk event carries the state **before** tick T's step, T the tick the
+    command applies at; `Movement::step` recomputes the direction every tick, so the mirror **iterates** tick by tick
+    (no closed form). (c), the slow state as a safety net: defer, it hides bugs, and the bit-for-bit end-to-end tests
+    already play that role.
   - **Owner's choice**: pending.
 
 - **D2. The area of interest: its shape, its size and where it lives** [open] (PLAN 5, raised by milestone 5's expert
   review; PLAN 1: "entity AoI radius ~150 m"; PLAN 2: "Authoritative server, AoI by cells"; the glossary: "the nearby
-  cells whose events a player receives"). Cells are 256 m: the 3 x 3 cells around a player cover 768 x 768 m, 589 824 m²,
-  about 8 times the 70 686 m² of a 150 m circle, so about 8 times the players sent in an even crowd. The client's ground
-  ring is 500 m, so anything within 150 m stands on loaded ground.
-  - **(a) Cells**: the 3 x 3 cells around the player (the glossary as written); the cheapest to compute (a player's
-    cell is a division), the most players sent; the edge where a player appears or vanishes lies between 256 and 512 m
-    along an axis, up to about 724 m on the diagonal (corrected by the expert review).
+  cells whose events a player receives"). Cells are 256 m: the 3 x 3 cells around a player cover 768 x 768 m, 589 824
+  m², about 8 times the 70 686 m² of a 150 m circle, so about 8 times the players sent in an even crowd. The client's
+  ground ring is 500 m, so anything within 150 m stands on loaded ground.
+  - **(a) Cells**: the 3 x 3 cells around the player (the glossary as written); the cheapest to compute (a player's cell
+    is a division), the most players sent; the edge where a player appears or vanishes lies between 256 and 512 m along
+    an axis, up to about 724 m on the diagonal (corrected by the expert review).
   - **(b) A circle with hysteresis**: a player comes into view within R of the viewer and goes out beyond R + h; the
     candidates come from a uniform grid of buckets (for example 32 or 64 m) the server keeps up to date as players move,
     so a tick costs about (players x neighbors), not players squared. R = 150 m (PLAN 1).
@@ -272,11 +297,11 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     time a full description (about 40 bytes with a name); **(ii)** h = 20 m (four seconds of walking away before going
     out); **(iii)** h = 50 m. The values as data, provisional.
   - **Where it lives** (sub-choice): **(x)** the domain keeps a **spatial index** (a module of `rol-server`, a value or
-    rule-context layer, CONVENTIONS 5.1) answering "who stands within d of this point", and the infrastructure keeps each
-    connection's set in view (CONVENTIONS 5.6: "`rol-infrastructure` ... decides who receives them"); **(y)** both in
-    the infrastructure, which reads the positions after each tick; **(z)** both in the domain, the `Space` recording
-    "came into view" events. Milestone 15's monsters need the same query inside the rules (who a monster notices, who
-    an area skill reaches), which (y) would have to move.
+    rule-context layer, CONVENTIONS 5.1) answering "who stands within d of this point", and the infrastructure keeps
+    each connection's set in view (CONVENTIONS 5.6: "`rol-infrastructure` ... decides who receives them"); **(y)** both
+    in the infrastructure, which reads the positions after each tick; **(z)** both in the domain, the `Space` recording
+    "came into view" events. Milestone 15's monsters need the same query inside the rules (who a monster notices, who an
+    area skill reaches), which (y) would have to move.
   - **Recommendation: (b) with (ii) and (x)**: the plan's ~150 m, a stable edge, the query where later rules need it and
     the "who receives" where CONVENTIONS 5.6 puts it. PLAN 2's "AoI by cells", PLAN 3's "the same cell serves the server
     (AoI)" and the glossary then read "the same grid of cells for content; the area of interest is a distance, found
@@ -295,36 +320,42 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   has no tick and the server applies it at its next tick.
   - **(a) Commands tagged with the server's tick they apply at, the client running ahead** (the model Overwatch
     described at GDC 2017; the expert review corrected the draft's attribution to Valve's Source engine too, which, from
-    its memory and not verified, runs commands on arrival with a per-player tick base): the client estimates the server's tick from the ticks it hears and the round trip it measures,
-    and runs its simulation ahead by the one-way latency plus a margin (for example one tick plus the measured jitter),
-    so a command arrives before its tick; the server holds a command until its tick (at most a bounded number of ticks
-    ahead, for example 10, beyond which it is refused as invalid), applies a late one at its next tick, and
-    acknowledges each with the tick it applied it at. Prediction then compares tick with tick: a correction means a real
-    disagreement (a late command, a refused goal), never a timing artifact. The own character is seen by its player
-    ahead of where others see it (the round trip plus the margin plus the mirrors' delay): the usual price. It needs a
-    round-trip measure, a clock, and bots that keep one too; it is the base combat's timing will want (casting times,
-    cooldowns counted in the server's ticks).
+    its memory and not verified, runs commands on arrival with a per-player tick base): the client estimates the
+    server's tick from the ticks it hears and the round trip it measures, and runs its simulation ahead by the one-way
+    latency plus a margin (for example one tick plus the measured jitter), so a command arrives before its tick; the
+    server holds a command until its tick (at most a bounded number of ticks ahead, for example 10, beyond which it is
+    refused as invalid), applies a late one at its next tick, and acknowledges each with the tick it applied it at.
+    Prediction then compares tick with tick: a correction means a real disagreement (a late command, a refused goal),
+    never a timing artifact. The own character is seen by its player ahead of where others see it (the round trip plus
+    the margin plus the mirrors' delay): the usual price. It needs a round-trip measure, a clock, and bots that keep one
+    too; it is the base combat's timing will want (casting times, cooldowns counted in the server's ticks).
   - **(b) Commands applied on arrival**: tagged only with a sequence number the server echoes with the tick it applied
     it at; the client compares the server's walk with its own as a path (where it started, the goal, where it stopped),
     not tick by tick; its own character leads the server's by the one-way latency (at 150 ms of round trip and 5 m/s,
     about 0.4 m), which nobody else sees; no clock beyond following the server's tick for the mirrors.
   - **Drift** (sub-choice for (a)): **(i)** the client's fixed step runs a few percent fast or slow until its estimate
     meets the target (smooth, never a jump); **(ii)** it snaps to the target when it leaves a window (simple, a visible
-    hitch, as milestone 13's mirror playback); **(iii)** (i) within a window, (ii) outside it (a stall, a resync after the
-    fixed step's cap).
+    hitch, as milestone 13's mirror playback); **(iii)** (i) within a window, (ii) outside it (a stall, a resync after
+    the fixed step's cap).
+  - **A command tagged too far ahead** (sub-choice for (a), raised by the planner review from the expert view): **(1)**
+    an invalid message, disconnected as CONVENTIONS 10 says ("an invalid message disconnects"); **(2)** an intent
+    refused with a named reason in its acknowledgement, the connection kept, disconnecting only when absurd (for example
+    more than a minute ahead): a clock that briefly overshoots is a fault of timing, not of intent; it then either reads
+    as an intent the domain refuses (CONVENTIONS 10's second clause) or is recorded as an exception to its first
+    (CONVENTIONS 15). Drafter's recommendation (written after the reviews): **(2)**, read as a refused intent.
   - **Recommendation: (a) with (iii)**: what the plan's notes describe, the comparison that makes a correction mean
-    something (tests can assert "no correction when every command arrived in time"), and the clock combat needs; (b)
-    is the simpler path if the owner prefers to defer clocks.
+    something (tests can assert "no correction when every command arrived in time"), and the clock combat needs; (b) is
+    the simpler path if the owner prefers to defer clocks.
   - **Expert view**: **keep (a) with (iii)** (`game-architect`, 2026-12-28). (b) is worse for click to walk: players
     often redirect while walking, the server would apply the redirection about half a round trip further along the old
     path, a sideways correction of about 0.4 m on every click with jitter; with (a) the server holds the command until
     its tick, the comparison is tick by tick, and a correction appears only on a real disagreement. Adjustments: cite
     only Overwatch (applied above); the `Pong` answered by the connection's task, not the tick loop, carrying the tick
     **and how far into it** the server is (without it the estimate errs by up to 50 ms); the estimate filtered by the
-    lowest round trip of a window, so samples delayed by a stall are discarded; a command "too far ahead" **refused
-    with a named reason in its acknowledgement**, not a disconnection (disconnect only when absurd, for example more
-    than a minute ahead); the acknowledgement can be the own player's walk event carrying the tick tagged and the tick
-    applied, and if the client sends at most one `WalkTo` a tick (D12) the tag is the identifier.
+    lowest round trip of a window, so samples delayed by a stall are discarded; a command "too far ahead" **refused with
+    a named reason in its acknowledgement**, not a disconnection (disconnect only when absurd, for example more than a
+    minute ahead); the acknowledgement can be the own player's walk event carrying the tick tagged and the tick applied,
+    and if the client sends at most one `WalkTo` a tick (D12) the tag is the identifier.
   - **Owner's choice**: pending.
 
 - **D4. Prediction and reconciliation: corrections, unloaded ground and where the code lives** [open]. Scope item 5
@@ -339,6 +370,11 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     end-to-end tests run the client's reconciliation through the bots, as milestone 13 shared the message reader for the
     same reason; **(y)** in the client only (`scene`), the bots asserting on the server's messages, the reconciliation
     tested in the client against a fake server built from `rol-sim`.
+  - **What counts as a correction** (sub-choice raised by the planner review from the expert view; CONVENTIONS 6: "do
+    not try to get bit-for-bit equality across platforms"): **(1)** any difference (on one platform the tests demand it;
+    between an ARM Mac client and an x86 Linux server a last-bit difference would count, the overlay's number noise);
+    **(2)** a difference above a tolerance (for example 1 mm), the tests on one platform still demanding exact equality.
+    Drafter's recommendation (written after the reviews): **(2)**.
   - **A step onto ground the client has not loaded** (milestone 7's note): **(α)** prediction holds there, the own
     character following the server's word as a mirror until the ground arrives; **(β)** prediction walks the straight
     line without ground, corrected when the server's word arrives. A click can only pick loaded ground, but the loaded
@@ -348,8 +384,8 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   - **Recommendation: (ii), (x) and (α)**: a 25 cm correction (one tick's stride) is invisible smoothed and visible
     snapped; sharing the core makes the gate's end-to-end tests cover what the client runs; (α) is the note's rule.
   - **Expert view**: **keep (ii), (x) and (α)** (`game-architect`, 2026-12-28). Smooth only the drawn position: the
-    predicted state and the streaming's center use the predicted value, not the smoothed one (and the camera follows
-    the smoothed one). Tests may demand bit-for-bit equality (one platform); in production, an ARM client on a Mac and an
+    predicted state and the streaming's center use the predicted value, not the smoothed one (and the camera follows the
+    smoothed one). Tests may demand bit-for-bit equality (one platform); in production, an ARM client on a Mac and an
     x86 Linux server, CONVENTIONS 6 says not to count on it, so count as a "correction" only a difference above a
     tolerance (about 1 mm), though `+ - * / sqrt` are correctly rounded on both sides and should agree. (x) is right,
     but the bots then need ground (raised as D14: today a bot reads none). With D1 (b), (α)'s fallback is almost free:
@@ -368,22 +404,21 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     the walk), and the offline character with it.
   - **Recommendation: follows D1**: with D1 (b), **(a)** (a walk is a few messages, the bytes do not matter, exact
     replays do); with D1 (a) or (c), **(c)**.
-  - **Expert view**: **keep (a), `f32`, provided D1 is (b)**; if D1 becomes (a), use (c) (`game-architect`,
-    2026-12-28).
+  - **Expert view**: **keep (a), `f32`, provided D1 is (b)**; if D1 becomes (a), use (c) (`game-architect`, 2026-12-28).
   - **Owner's choice**: pending.
 
 - **D6. The transport under loss** [open] (milestone 13, D1: "head-of-line blocking shows only under loss, which
   milestone 14 measures"; the unreliable channel "(c) TCP+UDP or (d) `renet` with `renet_netcode`" if the numbers ask).
   Facts: over TCP a lost segment holds it and everything after it until it is retransmitted: after three duplicate
-  acknowledgements (fast retransmit, about a round trip more; at 20 small messages a second the three take about 150
-  ms) or after the retransmission timeout (Linux's minimum 200 ms, `TCP_RTO_MIN`; RFC 6298 recommends at least 1 s);
-  Linux's defaults (SACK, RACK, the tail loss probe) recover a loss at the end of the stream in about 2 round trips,
-  not at the timeout. A stall hits about 2% of the **segments**: at 20 segments a second (milestone 13's state every
-  tick, or D1 (i)'s heartbeat) about 24 stalls a minute of about 200 to 300 ms each (corrected by the expert review:
-  the draft said "a few a minute"). The client-to-server stream is sparse (clicks and pings) and retransmitted by the
-  client's system (macOS or Windows, whose values were not verified): a lost click arrives late, a correction of about
-  1 to 1.5 m. With prediction (D4), the own player never waits for the server; what is late is other players' starts
-  and stops (D1 (b)) or states (D1 (a)), and the own late commands.
+  acknowledgements (fast retransmit, about a round trip more; at 20 small messages a second the three take about 150 ms)
+  or after the retransmission timeout (Linux's minimum 200 ms, `TCP_RTO_MIN`; RFC 6298 recommends at least 1 s); Linux's
+  defaults (SACK, RACK, the tail loss probe) recover a loss at the end of the stream in about 2 round trips, not at the
+  timeout. A stall hits about 2% of the **segments**: at 20 segments a second (milestone 13's state every tick, or D1
+  (i)'s heartbeat) about 24 stalls a minute of about 200 to 300 ms each (corrected by the expert review: the draft said
+  "a few a minute"). The client-to-server stream is sparse (clicks and pings) and retransmitted by the client's system
+  (macOS or Windows, whose values were not verified): a lost click arrives late, a correction of about 1 to 1.5 m. With
+  prediction (D4), the own player never waits for the server; what is late is other players' starts and stops (D1 (b))
+  or states (D1 (a)), and the own late commands.
   - **(a) Keep TCP**, the seam's two ways to send unchanged; the effect measured with the conditioner's model of TCP
     under loss (D9) and, optionally, real loss on the owner's Mac (macOS's `dnctl` and `pfctl` dummynet, root needed);
     the numbers recorded for when combat asks.
@@ -392,26 +427,27 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   - **(c) `renet` 2.0.1 with `renet_netcode` 2.0.1** (on `renetcode` 2.0.0 and RustCrypto's `chacha20poly1305` ^0.10;
     passes the three-platform lint, probed in milestone 13's expert review; polls without `tokio`): reliable and
     unreliable channels on one UDP socket, encrypted; its connect tokens assume a login service (milestone 22). New
-    dependencies and a rewrite of the transport under the seam.
+    dependencies and a rewrite of the transport under the seam (`renet` also requires `bytes` ^1.1, in the lock at
+    1.12.2, and `octets` ^0.3, new; planner review).
   - **Recommendation: (a)**: with D1 (b) every movement message is an event that must arrive anyway, so an unreliable
     channel buys little before combat; measuring first is what milestone 13 asked.
   - **Expert view**: **keep (a), TCP** (`game-architect`, 2026-12-28): with walks as events, everything must arrive
-    anyway, and an unreliable channel buys nothing before combat. Facts corrected (applied above: the stalls' count, RACK
-    and the tail loss probe, the sparse upstream). **Define now the measure that reopens D6**: the 99th percentile of
-    events' lateness beyond the mirrors' delay, and the corrections a minute at 150 ms and 2%.
+    anyway, and an unreliable channel buys nothing before combat. Facts corrected (applied above: the stalls' count,
+    RACK and the tail loss probe, the sparse upstream). **Define now the measure that reopens D6**: the 99th percentile
+    of events' lateness beyond the mirrors' delay, and the corrections a minute at 150 ms and 2%.
   - **Owner's choice**: pending.
 
 - **D7. What the server accepts as a move goal** [open] (milestone 6's note: "the server checks the goal is on the
-  ground and walkable with the same rule"; milestone 13: "today any finite goal in the region is accepted"; DESIGN 3:
-  "a character walking towards steeper ground **stops** at most one step before it"; CONVENTIONS 10: every intent
+  ground and walkable with the same rule"; milestone 13: "today any finite goal in the region is accepted"; DESIGN 3: "a
+  character walking towards steeper ground **stops** at most one step before it"; CONVENTIONS 10: every intent
   validated, "range" included). A game design choice where it changes what a click does.
   - **(a) Refuse a goal without ground or on steep ground** (a new `WalkToDenial`), the character keeping its current
     walk; the client predicts the refusal with the same rule (a click on a cliff does nothing, its marker perhaps shown
     as refused).
   - **(b) Refuse only a goal without ground** (outside the region, a hole); a goal on steep ground is accepted and the
     walk stops at its foot, as DESIGN 3 reads today.
-  - **A maximum distance** (sub-choice): **(i)** a goal farther than the client's loaded ground can reach is refused:
-    no honest client can click there, since a click picks loaded ground. The ring loads a cell whose **nearest point** is
+  - **A maximum distance** (sub-choice): **(i)** a goal farther than the client's loaded ground can reach is refused: no
+    honest client can click there, since a click picks loaded ground. The ring loads a cell whose **nearest point** is
     within 500 m and unloads it beyond 600 m, so loaded ground reaches about 500 + 362 = 862 m, and up to about 962 m
     before unloading (corrected by the expert review: the draft put the limit at 600 m, which would silently refuse a
     grazing click from a hilltop); the limit then about 1 km; **(ii)** no limit (the walk is the server's anyway).
@@ -435,8 +471,8 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   - **(c) A fingerprint computed at startup**: each side runs the golden walk and hashes the bits, sent in `Hello`;
     automatic, but it refuses two platforms whose `f32` results differ, which CONVENTIONS 6 says not to rely on either
     way (`rol-sim` uses only correctly rounded operations, so in practice they agree).
-  - **Recommendation: (b)**: a refusal that names what to update, rules apart from messages, and the golden walk making a
-    forgotten bump fail the gate.
+  - **Recommendation: (b)**: a refusal that names what to update, rules apart from messages, and the golden walk making
+    a forgotten bump fail the gate.
   - **Expert view**: **keep (b), with an optional refinement (b')** (`game-architect`, 2026-12-28): `RULES_VERSION`
     **is** the golden walk's digest, recorded as a constant; a rule changes, the test fails showing the new digest, and
     pasting it is the bump, which cannot be forgotten. With (b) the test only asks for the bump: an agent could update
@@ -444,9 +480,9 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     cover the mirrors' arithmetic (D1), the goal's validation (D7) and the distance limit.
   - **Owner's choice**: pending.
 
-- **D9. The network conditioner: its model, where it lives and how the owner uses it** [open] (PLAN 3's tests:
-  "bots with simulated latency, jitter and loss (150 ms, 2%); prediction converges"; CONVENTIONS 11: a test advances the
-  tick, never sleeps). Over TCP a loss is not a missing message but a stall (D6).
+- **D9. The network conditioner: its model, where it lives and how the owner uses it** [open] (PLAN 3's tests: "bots
+  with simulated latency, jitter and loss (150 ms, 2%); prediction converges"; CONVENTIONS 11: a test advances the tick,
+  never sleeps). Over TCP a loss is not a missing message but a stall (D6).
   - **The model** (sub-choice): **(i)** TCP's: each message delayed by half the round trip plus a seeded jitter (never
     reordered: TCP delivers in order), and with the loss's probability a "lost segment" holding it and every later
     message for a retransmission (for example one round trip plus three ticks, D6's fast retransmit); **(ii)**
@@ -472,8 +508,8 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
     (β), Apple's Network Link Conditioner is an alternative to dummynet (whether it needs root was not verified).
   - **Owner's choice**: pending.
 
-- **D10. What the ~10 KB/s counts, and the crowd it is measured in** [open] (PLAN 5, milestone 13's expert review;
-  PLAN 1: "up to ~10 KB/s on average in a crowded area").
+- **D10. What the ~10 KB/s counts, and the crowd it is measured in** [open] (PLAN 5, milestone 13's expert review; PLAN
+  1: "up to ~10 KB/s on average in a crowded area").
   - **What it counts** (sub-choice): **(a)** the payload: the messages with their length prefixes, what milestone 13's
     metrics count, measured exactly and deterministically; the wire's estimate reported beside it (IPv4 and TCP headers,
     40 bytes a packet, 52 with timestamps: at 20 packets a second about 1 KB/s); **(b)** the bytes on the wire,
@@ -481,13 +517,13 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   - **The crowd** (sub-choice): **(i)** 50 bots within 100 m of the client; **(ii)** 100; **(iii)** 200. Plus, for the
     area of interest, groups far apart (for example 4 groups 1 km apart) where a client receives only its group's
     traffic.
-  - **Recommendation: (a) with (ii)**: the payload is what the code controls and a test can hold; 100 players in view
-    is a crowded square for an MMO of 300 to 500 per region; the groups show the area of interest working.
+  - **Recommendation: (a) with (ii)**: the payload is what the code controls and a test can hold; 100 players in view is
+    a crowded square for an MMO of 300 to 500 per region; the groups show the area of interest working.
   - **Expert view**: **keep (a) with (ii), reframing the crowd's behavior** (`game-architect`, 2026-12-28): count the
-    payload with the wire's estimate beside it; 100 bots in view is right. But bots that change goal every 3.6 s
-    measure D1 (b)'s best case: the crowd test should click at a realistic pace (a new goal every 0.5 to 1 s) and
-    record the worst case (D12). D1 (i)'s heartbeat costs about 160 to 180 B/s of payload and about 1 KB/s of headers.
-    Move the bytes per connection to build step 1, to measure D1 before the area of interest.
+    payload with the wire's estimate beside it; 100 bots in view is right. But bots that change goal every 3.6 s measure
+    D1 (b)'s best case: the crowd test should click at a realistic pace (a new goal every 0.5 to 1 s) and record the
+    worst case (D12). D1 (i)'s heartbeat costs about 160 to 180 B/s of payload and about 1 KB/s of headers. Move the
+    bytes per connection to build step 1, to measure D1 before the area of interest.
   - **Owner's choice**: pending.
 
 - **D11. The size of the milestone** [open] (as milestone 13's D14). The roadmap's entry holds prediction,
@@ -508,9 +544,9 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
 - **D12. How often a walk may change** [open] (raised by the expert review). Every click is a `WalkTo`, and the server
   tells every observer of each `MoveGoalSet` (D1 (b)); the rate limit (30 messages a second with bursts of 30) lets 100
   players cause about 70 KB/s to each observer at worst.
-  - **(a) At most one a tick**: the client sends at most one `WalkTo` a tick (the last click of the tick), and the server
-    tells at most one walk a player a tick, taken from the state **after** the tick's commands rather than from each
-    `MoveGoalSet`; no design involved.
+  - **(a) At most one a tick**: the client sends at most one `WalkTo` a tick (the last click of the tick), and the
+    server tells at most one walk a player a tick, taken from the state **after** the tick's commands rather than from
+    each `MoveGoalSet`; no design involved.
   - **(b) (a) plus a minimum interval between changes**: a rule of design, which prediction must then follow too.
   - **(c) Nothing**: as today.
   - Whether holding the button walks continuously is a design question for the owner (DESIGN 4 does not say), which
@@ -521,9 +557,11 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   - **Owner's choice**: pending.
 
 - **D13. Where commands wait for their tick** [open] (raised by the expert review; D3 (a) holds a command until its
-  tick). (a) a **jitter buffer in the infrastructure**, which calls the `Space`'s operations when their tick comes, the
-  domain staying synchronous to the tick (it never sees a command's tag); (b) the domain owning a queue of tagged
-  commands (a domain `Command`), which would also be the seed of recording the applied commands for replays.
+  tick; milestone 13's review left the note "the domain has no `Command` type yet: the infrastructure's inbox queues
+  what clients ask ... a domain command (the glossary's, what a replay runs again) may take the inbox's place"). (a) a
+  **jitter buffer in the infrastructure**, which calls the `Space`'s operations when their tick comes, the domain
+  staying synchronous to the tick (it never sees a command's tag); (b) the domain owning a queue of tagged commands (a
+  domain `Command`), which would also be the seed of recording the applied commands for replays.
   - **Recommendation** (written after the review): **(a)**: tags and lateness are network concerns; recording commands
     for replays waits for a need.
   - **Expert view**: **(a)**: a jitter buffer in the infrastructure calling the `Space`'s operations at the tick; the
@@ -558,8 +596,9 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   `[check: rol-sim the_golden_walk_matches_the_rules_version]`
 - A client of other rules is refused with a named reason (D8). `[check: rol-infrastructure
   a_client_of_other_rules_is_refused]`
-- The server accepts and refuses goals by D7, each refusal a named denial with its exact events, and the client
-  predicts the same verdict on the same ground. `[check: rol-server walk_to tests named by denial, and rol-client
+- The server accepts and refuses goals by D7, each refusal a named denial with its exact events, and the client predicts
+  the same verdict on the same ground. `[check: rol-server walking_to_a_goal_without_ground_is_denied and
+  walking_beyond_the_maximum_distance_is_denied (and, by D7 (a), walking_onto_steep_ground_is_denied), and rol-client
   the_client_refuses_the_goals_the_server_refuses]`
 - A command tagged for a tick to come applies at that tick; a late one at the next tick, its acknowledgement naming it;
   one tagged too far ahead is refused (D3). `[check: rol-infrastructure a_command_applies_at_its_tick,
@@ -569,71 +608,80 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   the_clock_runs_ahead_of_the_server_by_its_lead, the_clock_follows_a_drift and a_stall_resynchronizes_the_clock]`
 - A click moves the own character within two ticks, whatever the latency (milestone 6's note: the click-to-movement
   latency measured). `[check: rol-client a_click_moves_the_own_character_at_once]`
-- Reconciliation: when every command arrives in time the prediction equals the server's word bit for bit and nothing
-  is corrected; a late command or a refused goal is corrected by D4's rule, and the replay from the server's state ends
+- Reconciliation: when every command arrives in time the prediction equals the server's word bit for bit and nothing is
+  corrected; a late command or a refused goal is corrected by D4's rule, and the replay from the server's state ends
   where the server ends. `[check: rol-sim a_prediction_in_time_is_never_corrected and
   a_late_command_is_replayed_from_the_servers_state, and rol-client a_correction_shows_as_d4_says]`
 - Prediction never steps onto ground the client has not loaded (D4). `[check: rol-client
   prediction_holds_at_unloaded_ground]`
+- A teleport of the own player is never predicted: it drops the pending commands older than it and restarts the
+  prediction at the server's position, without flying. `[check: rol-sim a_teleport_drops_the_pending_commands and
+  rol-client a_teleport_of_the_own_player_resets_the_prediction]`
+- At most one `WalkTo` leaves the client a tick, and the server tells at most one walk a player a tick (D12 (a)).
+  `[check: rol-client at_most_one_walk_to_a_tick and rol-infrastructure at_most_one_walk_is_told_a_tick]`
+- The end-to-end test under loss reports D6's measure (the 99th percentile of events' lateness beyond the mirrors'
+  delay, the corrections a minute), and the pull request records it. `[check: rol-infrastructure
+  the_test_under_loss_reports_lateness_and_corrections]`
+- The overlay's network line shows the round trip, the corrections, the players in view and the bytes in and out per
+  second; the server's metrics line shows the bytes per client. `[check: rol-client
+  the_overlay_shows_the_network_numbers and rol-infrastructure the_metrics_line_shows_the_bytes_per_client]`
 - A remote mirror is drawn from what D1 replicates: for walk events, exactly where the server's walk puts it at the
-  drawn tick (the same arithmetic), a stop arriving late corrected, a teleport never flown across.
-  `[check: rol-client a_remote_walk_is_drawn_as_the_server_walks_it, a_late_stop_is_corrected and
-  a_teleported_mirror_does_not_fly]`
+  drawn tick (the same arithmetic), a stop arriving late corrected, a teleport never flown across. `[check: rol-client
+  a_remote_walk_is_drawn_as_the_server_walks_it, a_late_stop_is_corrected and a_teleported_mirror_does_not_fly]`
 - Bots behind the conditioner (D9's latency and 2% of loss, seeded, on the test clock) predict their own walks and end
   exactly where the server puts them; every correction is explained by a late command; each sees the others' walks end
   where the server ends them. `[check: rol-infrastructure predicting_bots_converge_under_latency_and_loss]`
-- The conditioner delays, jitters and stalls as its model says, the same seed giving the same schedule.
-  `[check: rol-protocol the_conditioner_follows_its_model]`
+- The conditioner delays, jitters and stalls as its model says, the same seed giving the same schedule. `[check:
+  rol-protocol the_conditioner_follows_its_model]`
 - The spatial index finds exactly the players a full scan finds, as players move, enter, leave and teleport (D2).
   `[check: rol-server the_spatial_index_finds_what_a_full_scan_finds]`
-- The area of interest: a player beyond it is never sent; one coming within R is described in full, one going beyond
-  R + h is told gone (D2's hysteresis), a teleport moves it between sets in one tick, the own player is always in view.
-  `[check: rol-infrastructure players_beyond_the_area_of_interest_are_not_sent,
-  the_area_of_interest_has_hysteresis and a_teleport_changes_who_sees_a_player]`
-- In D10's crowd on the test clock, each client receives at most 10 KB/s by D10's count, and a client in one of
-  several groups far apart receives only its group's traffic. `[check: rol-infrastructure
+- The area of interest: a player beyond it is never sent; one coming within R is described in full, one going beyond R +
+  h is told gone (D2's hysteresis), a teleport moves it between sets in one tick, the own player is always in view.
+  `[check: rol-infrastructure players_beyond_the_area_of_interest_are_not_sent, the_area_of_interest_has_hysteresis and
+  a_teleport_changes_who_sees_a_player]`
+- In D10's crowd on the test clock, each client receives at most 10 KB/s by D10's count, and a client in one of several
+  groups far apart receives only its group's traffic. `[check: rol-infrastructure
   a_crowd_stays_under_the_bandwidth_target and far_groups_are_not_sent]`
 - The client's frame never waits for the network, the conditioner included. `[check: rol-client
   the_frame_never_waits_for_the_network]`
-- The own character predicted ahead of the server is drawn where the prediction puts it: a capture fed scripted
-  messages by a slow scripted link shows the capsule walking before the server's word arrives.
-  `[accept: acceptance_own_character_moves_before_the_server_answers]`
+- The own character predicted ahead of the server is drawn where the prediction puts it: a capture fed scripted messages
+  by a slow scripted link shows the capsule walking before the server's word arrives. `[accept:
+  acceptance_own_character_moves_before_the_server_answers]`
 - A remote player is drawn where the server puts it (milestone 13's test, its scripted messages rewritten for D1 by
   design). `[accept: acceptance_remote_player_is_drawn_where_the_server_puts_it]`
-- Without `--connect` the client behaves as before: milestones 3 to 12's acceptance tests pass unchanged:
-  `[accept: acceptance_capture_is_the_same_every_run]`, `[accept: acceptance_axes_are_drawn]`,
-  `[accept: acceptance_boxes_surround_the_cubes]`, `[accept: acceptance_debug_text_is_drawn]`,
-  `[accept: acceptance_msaa_smooths_edges]`, `[accept: acceptance_far_view_renders_the_far_cube]`,
-  `[accept: acceptance_depth_cuts_at_the_ground]`, `[accept: acceptance_texture_is_upright]`,
-  `[accept: acceptance_srgb_texture_is_decoded]`, `[accept: acceptance_mipmaps_smooth_the_distant_ground]`,
-  `[accept: acceptance_terrain_matches_the_ground_query]`, `[accept: acceptance_terrain_shows_its_layers]`,
-  `[accept: acceptance_terrain_is_lit_by_its_normals]`, `[accept: acceptance_character_stands_on_the_ground]`,
-  `[accept: acceptance_chase_camera_sees_past_the_hill]`, `[accept: acceptance_cells_meet_without_cracks]`,
-  `[accept: acceptance_character_walks_across_a_cell_border]`, `[accept: acceptance_sky_is_drawn]`,
-  `[accept: acceptance_terrain_reaches_the_horizon]`, `[accept: acceptance_fog_fades_distant_terrain]`,
-  `[accept: acceptance_lod_levels_meet_without_cracks]`, `[accept: acceptance_props_stand_where_placed]`,
-  `[accept: acceptance_prop_levels_switch_unnoticed]`, `[accept: acceptance_props_are_tinted_by_level]`,
-  `[accept: acceptance_stress_scene_reports_its_numbers]`, `[accept: acceptance_props_show_their_textures]`,
-  `[accept: acceptance_props_reach_beyond_the_ring]`, `[accept: acceptance_trees_do_not_pop_at_the_ring_edge]`,
-  `[accept: acceptance_far_props_fade_at_their_end]`, `[accept: acceptance_foliage_is_cut_by_its_alpha]`,
-  `[accept: acceptance_foliage_keeps_its_coverage_far_away]`, `[accept: acceptance_impostor_matches_its_tree]`,
-  `[accept: acceptance_cross_fade_leaves_no_holes]`, `[accept: acceptance_double_sided_foliage_shows_its_back_face]`,
-  `[accept: acceptance_objects_cast_shadows_on_the_ground]`, `[accept: acceptance_terrain_shadows_itself]`,
-  `[accept: acceptance_foliage_casts_cut_shadows]`, `[accept: acceptance_shadows_hold_still_as_the_camera_moves]`,
-  `[accept: acceptance_cascades_meet_without_seams]`, `[accept: acceptance_cascade_tint_matches_the_cpu_choice]`,
-  `[accept: acceptance_shadows_fade_at_their_reach]`, `[accept: acceptance_sunlit_surfaces_show_no_acne]`
+- Without `--connect` the client behaves as before: milestones 3 to 12's acceptance tests pass unchanged: `[accept:
+  acceptance_capture_is_the_same_every_run]`, `[accept: acceptance_axes_are_drawn]`, `[accept:
+  acceptance_boxes_surround_the_cubes]`, `[accept: acceptance_debug_text_is_drawn]`, `[accept:
+  acceptance_msaa_smooths_edges]`, `[accept: acceptance_far_view_renders_the_far_cube]`, `[accept:
+  acceptance_depth_cuts_at_the_ground]`, `[accept: acceptance_texture_is_upright]`, `[accept:
+  acceptance_srgb_texture_is_decoded]`, `[accept: acceptance_mipmaps_smooth_the_distant_ground]`, `[accept:
+  acceptance_terrain_matches_the_ground_query]`, `[accept: acceptance_terrain_shows_its_layers]`, `[accept:
+  acceptance_terrain_is_lit_by_its_normals]`, `[accept: acceptance_character_stands_on_the_ground]`, `[accept:
+  acceptance_chase_camera_sees_past_the_hill]`, `[accept: acceptance_cells_meet_without_cracks]`, `[accept:
+  acceptance_character_walks_across_a_cell_border]`, `[accept: acceptance_sky_is_drawn]`, `[accept:
+  acceptance_terrain_reaches_the_horizon]`, `[accept: acceptance_fog_fades_distant_terrain]`, `[accept:
+  acceptance_lod_levels_meet_without_cracks]`, `[accept: acceptance_props_stand_where_placed]`, `[accept:
+  acceptance_prop_levels_switch_unnoticed]`, `[accept: acceptance_props_are_tinted_by_level]`, `[accept:
+  acceptance_stress_scene_reports_its_numbers]`, `[accept: acceptance_props_show_their_textures]`, `[accept:
+  acceptance_props_reach_beyond_the_ring]`, `[accept: acceptance_trees_do_not_pop_at_the_ring_edge]`, `[accept:
+  acceptance_far_props_fade_at_their_end]`, `[accept: acceptance_foliage_is_cut_by_its_alpha]`, `[accept:
+  acceptance_foliage_keeps_its_coverage_far_away]`, `[accept: acceptance_impostor_matches_its_tree]`, `[accept:
+  acceptance_cross_fade_leaves_no_holes]`, `[accept: acceptance_double_sided_foliage_shows_its_back_face]`, `[accept:
+  acceptance_objects_cast_shadows_on_the_ground]`, `[accept: acceptance_terrain_shadows_itself]`, `[accept:
+  acceptance_foliage_casts_cut_shadows]`, `[accept: acceptance_shadows_hold_still_as_the_camera_moves]`, `[accept:
+  acceptance_cascades_meet_without_seams]`, `[accept: acceptance_cascade_tint_matches_the_cpu_choice]`, `[accept:
+  acceptance_shadows_fade_at_their_reach]`, `[accept: acceptance_sunlit_surfaces_show_no_acne]`
 - The architecture holds with this milestone's rows (D4's `rol-bot` on `rol-sim`, D9's `rol-protocol`, D2's module of
   `rol-server` in its layer); `rol-server` still knows no protocol or network. `[check: cargo xtask arch]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
 - `cargo xtask deny` passes when the milestone ends, its result in the pull request. `[owner]`
 - Through the conditioner at D9's latency and 2% of loss, a click walks the own capsule at once; corrections are rare
-  and, when they come, smooth (D4); the overlay shows the round trip, the corrections and the bytes. `[owner]`
-- A second window, through the same conditioner, sees that walk smoothly, starting and stopping where the first
-  window's capsule does. `[owner]`
-- With bots in groups far apart, the window shows only the group around the own character; walking to another group,
-  its players appear at about R and the previous ones go beyond R + h (D2), the debug key drawing the circle. `[owner]`
-- In D10's crowd, the overlay's bytes received per second stay under the target, and the server's log line shows the
-  bytes per client. `[owner]`
+  (about what D6's measure in the end-to-end test predicts) and, when they come, smooth (D4). `[owner]`
+- A second window, through the same conditioner, sees that walk smoothly, starting and stopping where the first window's
+  capsule does. `[owner]`
+- With bots in groups far apart, the window shows only the group around the own character; walking to another group, its
+  players appear at about R and the previous ones go beyond R + h (D2), the debug key drawing the circle. `[owner]`
+- In D10's crowd from the bot program, the overlay's bytes received per second stay under the target. `[owner]`
 - Remote players between 80 and 150 m stand on the drawn ground, neither floating nor sinking visibly (milestone 8's
   note). `[owner]`
 
@@ -645,26 +693,38 @@ to D14. The recommendations of D1 to D11 are this draft's own, written before th
   change); the seeded fuzzing over the new messages; the conditioner's model (D9: delays, jitter, stalls in order, the
   same seed the same schedule).
 - **`rol-sim`**: the golden walk against the rules' version (D8); the prediction core if D4 (x) (commands kept by tick,
-  a replay from an authoritative state, no correction when in time, the correction of a late command, the determinism
-  of replays); the walk's arithmetic shared with remote mirrors if D1 (b) (equal bits to `Movement::step` on flat and
+  a replay from an authoritative state, no correction when in time, the correction of a late command, the determinism of
+  replays); the walk's arithmetic shared with remote mirrors if D1 (b) (equal bits to `Movement::step` on flat and
   uneven ground).
-- **`rol-server`**: `walk_to`'s new denials with their exact events (D7); the walk's events (D1: started, stopped
-  short, arrived implied) with exact events; the spatial index against a full scan (D2), its updates as players move,
-  enter, leave and teleport; the determinism test extended to the new operations; the module's layer.
+- **`rol-server`**: `walk_to`'s new denials with their exact events (D7); the walk's events (D1: started, stopped short,
+  arrived implied) with exact events; the spatial index against a full scan (D2), its updates as players move, enter,
+  leave and teleport; the determinism test extended to the new operations; the module's layer.
 - **`rol-infrastructure`**: commands at their tick (in time, late, too far ahead; their acknowledgements); the round
   trip's answers; the area of interest (never sent beyond it, its hysteresis, a teleport, the own player, the
   description of a player coming into view); the replication's messages per tick for a connection; the bandwidth of a
   crowd on the test clock and the far groups (D10); end-to-end: predicting bots behind the conditioner converging, the
-  rules' refusal, milestone 13's end-to-end tests rewritten where D1 changes what bots observe (changed by design:
-  `two_bots_see_each_other_walk` asserts on walks instead of states, the same positions bit for bit).
-- **`rol-bot`**: its prediction through the shared core (D4 (x)); its conditioner; its groups placed by its options.
+  rules' refusal. **Changed by design** where D1 changes what bots observe (planner review):
+  `two_bots_see_each_other_walk` (walks instead of states, the same positions bit for bit);
+  `a_client_that_does_not_read_is_disconnected` (driven today by the state sent every tick: under D1 (b) with (ii)
+  nothing is sent every tick, so the queue is filled another way);
+  `the_tick_loop_catches_up_at_most_five_ticks_after_a_stall` (asserts on the states' `last_tick` and `out_of_order`);
+  `a_game_masters_teleport_reaches_everyone_and_others_are_refused` (reads the states' history at the teleport's tick);
+  the harness's pacing of ticks on `last_tick`.
+- **`rol-bot`**: its prediction through the shared core (D4 (x)); its ground and clock (D14); its conditioner; its
+  groups placed by its options. **Changed by design** under D1 (b): `Observed`'s `history`, `last_tick` and
+  `out_of_order`, and the wander loop waiting on `last_tick` and `own_position`.
 - **`rol-client`**: the clock (lead, drift, resync); a click moving the own character at once; the goal refused as the
   server refuses it; corrections shown by D4; prediction holding at unloaded ground; remote mirrors from walks (D1), a
   late stop, a teleport; the conditioner around the link never making the frame wait; the overlay's line; the debug key;
   the command line's new options. **Changed by design**: milestone 13's mirror tests where D1 replaces per-tick states
   (`a_mirror_is_drawn_between_the_states_around_its_delay`, `a_drifting_playback_snaps_back`,
   `state_of_an_unannounced_player_is_ignored` rewritten for D1's messages, their intent kept), and
-  `the_own_character_follows_the_servers_states` (the own character is predicted now).
+  `the_own_character_follows_the_servers_states` (the own character is predicted now),
+  `the_own_mirror_is_the_streaming_center` (the center becomes the predicted position),
+  `the_servers_events_change_the_mirrors` and `the_goal_marker_goes_when_the_own_player_stops` (D1's messages).
+- **Changed by design elsewhere** (planner review): `rol-server`'s `walking_sets_the_move_goal_and_records_it` (by D12
+  (a), which walks are told) and `walking_is_denied_to_an_unknown_player_or_outside_the_region` (D7); `rol-protocol`'s
+  handshake tests `the_client_opens_with_its_preamble_and_hello` and `every_refusal_is_named` (D8 (b)).
 - **`xtask`**: the changed architecture rows and module layers, their violations reported.
 
 `cargo xtask accept` (GPU): every existing acceptance test, offline and unchanged;
@@ -689,8 +749,8 @@ To explain to the owner in Portuguese in the pull request:
 - **Quantization** and **delta compression**: fewer bits per number, sending only what changed, and why quantizing on
   both sides keeps prediction exact.
 - **Bandwidth budgets**: payload versus the bytes on the wire, headers per packet, measuring per client.
-- **A network conditioner**: latency, jitter and loss; why loss over TCP is a stall (head-of-line blocking seen) and over
-  UDP a gap; seeded, deterministic network tests.
+- **A network conditioner**: latency, jitter and loss; why loss over TCP is a stall (head-of-line blocking seen) and
+  over UDP a gap; seeded, deterministic network tests.
 - **Versioning the rules**: a golden test that fails when behavior changes, and a version both sides compare.
 
 ## Notes for the plan
@@ -699,8 +759,8 @@ To explain to the owner in Portuguese in the pull request:
   server); the spatial index of D2 answers who a monster notices and whom an area skill reaches; **lag compensation**
   (judging a hit against where the attacker saw the target, D3's clocks give the ticks); targeting a remote mirror drawn
   in the past.
-- *For milestone 16*: with walks, a remote character's facing follows its walk's direction for free; `yaw` returns to the
-  protocol only for turning in place.
+- *For milestone 16*: with walks, a remote character's facing follows its walk's direction for free; `yaw` returns to
+  the protocol only for turning in place.
 - *For milestone 17 (effects)*: effects as compact reliable events (PLAN 3), counted against D10's budget.
 - *For milestone 22*: the unreliable channel and encryption together if D6 keeps TCP (`renet` with `renet_netcode`'s
   connect tokens fit a login service); reconnecting.
@@ -708,13 +768,13 @@ To explain to the owner in Portuguese in the pull request:
   adaptive interpolation delay if the owner's walk under the conditioner shows stutter.
 - *Research and polish*: the terrain morph's offset under remote players beyond 80 m, if the owner's walk shows it
   (milestone 8's note).
-- *Open questions raised by the expert review* (for PLAN 5): **mirrors in the present (a delay of 0) or in the past,
-  and whether lag compensation is needed** (milestone 15: with exact walks, drawing the others at the server's
-  estimated tick may spare most of it in a click-to-target game); **holding the button to walk** (DESIGN, before
-  milestone 15; it changes D12 and the bandwidth); **the area of interest's cadence and the query's cost with 500
-  players** (milestone 25: every 4 or 5 ticks is enough with 20 m of hysteresis, teleports immediate).
-- *Notes from the expert review*: milestone 15's monsters retell walks at a bounded rate, closing to range becomes a walk
-  to a point, and D6 reopens if combat's events show head-of-line blocking; milestone 18's speed buffs retell the walk
-  with the new speed; milestone 25: a variable-length length prefix (3 bytes a message saved) only if bandwidth asks, a
-  journal of applied commands for replays, the bytes per connection in the exported metrics; if D11 splits the
+- *Open questions raised by the expert review* (for PLAN 5): **mirrors in the present (a delay of 0) or in the past, and
+  whether lag compensation is needed** (milestone 15: with exact walks, drawing the others at the server's estimated
+  tick may spare most of it in a click-to-target game); **holding the button to walk** (DESIGN, before milestone 15; it
+  changes D12 and the bandwidth); **the area of interest's cadence and the query's cost with 500 players** (milestone
+  25: every 4 or 5 ticks is enough with 20 m of hysteresis, teleports immediate).
+- *Notes from the expert review*: milestone 15's monsters retell walks at a bounded rate, closing to range becomes a
+  walk to a point, and D6 reopens if combat's events show head-of-line blocking; milestone 18's speed buffs retell the
+  walk with the new speed; milestone 25: a variable-length length prefix (3 bytes a message saved) only if bandwidth
+  asks, a journal of applied commands for replays, the bytes per connection in the exported metrics; if D11 splits the
   milestone, the area of interest comes before combat.
