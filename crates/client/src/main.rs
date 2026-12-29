@@ -11,6 +11,7 @@ mod debug;
 mod net;
 mod render;
 mod scene;
+mod ui;
 
 #[cfg(test)]
 mod acceptance_tests;

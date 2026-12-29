@@ -30,6 +30,7 @@ use super::online::Online;
 use super::session::Session;
 use crate::net::TcpLink;
 use crate::render::{GpuContext, WindowSurface};
+use crate::ui::{Catalogs, Language, WINDOW_TITLE};
 
 /// Trackpads report scroll in pixels, mouse wheels in lines; this many pixels = 1 line.
 const PIXELS_PER_SCROLL_LINE: f32 = 40.0;
@@ -43,15 +44,30 @@ pub struct App {
     world: WorldOptions,
     /// The server to join, if online (milestone 13).
     online: Option<OnlineOptions>,
+    texts: Catalogs,
+    window_title: String,
 }
 
 impl App {
-    pub fn new(world: WorldOptions, online: Option<OnlineOptions>) -> Self {
-        Self {
+    pub fn new(
+        world: WorldOptions,
+        online: Option<OnlineOptions>,
+        language: Language,
+    ) -> Result<Self, String> {
+        let root = super::assets::asset_root().join("text");
+        let read = |file: &str| {
+            let path = root.join(file);
+            std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        let texts = Catalogs::parse(&read("en.ftl")?, &read("pt-BR.ftl")?)?;
+        let window_title = texts.text(language, WINDOW_TITLE, &[])?;
+        Ok(Self {
             state: None,
             world,
             online,
-        }
+            texts,
+            window_title,
+        })
     }
 }
 
@@ -60,13 +76,17 @@ const JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Joins the server before the first frame: its data hash is the cooked region's (the server
 /// must have cooked the same region), and the welcome says where the character stands.
-fn join(options: &OnlineOptions) -> Result<(TcpLink, crate::net::Welcomed), String> {
+fn join(
+    options: &OnlineOptions,
+    texts: &Catalogs,
+) -> Result<(TcpLink, crate::net::Welcomed), String> {
     let manifest =
         super::cooked::read_manifest(&super::assets::cooked_root(), super::cooked::REGION)
             .map_err(|error| error.to_string())?;
     let root = super::assets::asset_root().join("tables");
     let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| std::fs::read(root.join(file)))
         .map_err(|error| format!("cannot read the combat tables: {error}"))?;
+    texts.require_keys(tables.monsters().iter().map(|kind| kind.name.as_str()))?;
     log::info!(
         "joining {} as {} (data hash {:#x})",
         options.server,
@@ -106,9 +126,10 @@ impl Running {
         context: GpuContext,
         world: &WorldOptions,
         online: Option<&OnlineOptions>,
+        texts: &Catalogs,
     ) -> Result<Self, String> {
         let (width, height) = surface.size();
-        let joined = online.map(join).transpose()?;
+        let joined = online.map(|options| join(options, texts)).transpose()?;
         // online, the ring of cells loads where the server has the character
         let start = joined
             .as_ref()
@@ -300,7 +321,7 @@ impl ApplicationHandler for App {
         }
 
         let attributes = Window::default_attributes()
-            .with_title("rol-v2")
+            .with_title(self.window_title.as_str())
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let window = Arc::new(
             event_loop
@@ -310,7 +331,13 @@ impl ApplicationHandler for App {
 
         let (surface, context) = WindowSurface::new(event_loop, window);
         surface.request_redraw();
-        match Running::new(surface, context, &self.world, self.online.as_ref()) {
+        match Running::new(
+            surface,
+            context,
+            &self.world,
+            self.online.as_ref(),
+            &self.texts,
+        ) {
             Ok(running) => self.state = Some(running),
             Err(error) => {
                 log::error!("{error}");

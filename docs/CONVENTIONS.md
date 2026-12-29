@@ -167,7 +167,7 @@ refuses a top-level module that belongs to no layer.
 | Layer | Modules | Role | May not name |
 |---|---|---|---|
 | 4. application | `app` | the program: command line, modes (window, capture), the frame loop, input handling, wiring, profiler | — |
-| 3. presentation | `scene`; later `ui` | what the world looks like: scene objects, camera controllers, the visual mirrors (milestone 13) and the terrain's presentation; `ui` holds the views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
+| 3. presentation | `scene`, `ui` | what the world looks like: scene objects, camera controllers, visual mirrors and terrain presentation; `ui` holds localized text, views and view models (MVVM, milestone 15) | `wgpu`, `winit` |
 | 2. tools | `debug` | developer tools on top of the renderer: debug lines, debug text, frame statistics | `wgpu`, `winit` |
 | 1. platform | `render`, `net`; later `input`, `audio` | the GPU (contexts, pipelines, shaders, readback); the network adapter (milestone 13: the only module that knows sockets, behind the `Link` seam, on two plain threads, no `tokio`); later raw input to actions, sound | — |
 
