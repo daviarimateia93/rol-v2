@@ -5,22 +5,25 @@ Status: Draft
 ## Goal
 
 The game gets its first fight. The owner starts the server and opens a window: near the spawn, a few **monsters**
-stand and wander, drawn as provisional shapes (D3), each a mirror of a monster the server simulates. A click on one
-**targets** it: a selection circle lies on the ground under it and the HUD shows its name (a localization key's text,
-D10) and its health. A click on a targeted monster **attacks** it: the own character closes to range and strikes at its
-attack interval (auto-attack, D6), each hit a **damage number** rising over the monster and its health bar going down;
-the monster fights back as its temperament says (D3), and the own health bar goes down too. At zero health the monster
-**dies** and leaves a **drop** on the ground (D5); it comes back later where it was spawned. Monsters walk around
-obstacles of steep ground with **A\* pathfinding** on a grid over the heightmap (D7). A second window sees the same
-fight. Bots attack monsters in `cargo xtask check`'s end-to-end tests, deterministically, on the test clock.
+stand and wander, drawn as provisional shapes (D3), each a mirror of a monster the server simulates. Clicking one
+**targets** it (a selection circle lies on the ground under it and the HUD shows its name, a localization key's text,
+D10, and its health) and **attacks** it, with the clicks D25 chooses: the own character closes to range and strikes at
+its attack interval (auto-attack, D6), each hit a **damage number** rising over the monster and its health bar going
+down; the monster fights back as its temperament says (D3), and the own health bar goes down too. At zero health the
+monster **dies** and leaves a **drop** on the ground (D5); it comes back as D3 says. Monsters walk around obstacles of
+steep ground with **A\* pathfinding** on a grid over the heightmap (D7; whether in this milestone is D1's, and the test
+region has almost no steep ground near the spawn, D7). A second window sees the same fight. Bots attack monsters in `cargo xtask check`'s end-to-end tests, deterministically, on the test clock.
 
 ## Scope
 
 This spec builds on milestone 14 **as built in its pull request #30**, not yet merged when this draft was written
-(branch `m14-authoritative-movement`, head `65f1bf3`), the way milestone 14's spec was drafted on milestone 13's
-unmerged pull request: its `docs/PLAN.md` holds this milestone's roadmap entry with the notes of milestones 5 to 14 and
-the open questions of section 5 due here. If the owner changes pull request #30 before merging it, this draft is read
-again against what merged. What exists:
+(branch `m14-authoritative-movement`; this draft read `65f1bf3`, and the planner review the head `1fd5e47`, whose
+review fixes rename the connection's `View` to `AreaOfInterest`, let `Player::step` report a stop itself, make the
+client's clock forget its samples after the server drops ticks and correct refused goals through the prediction, none of
+which changes a decision here), the way milestone 14's spec was drafted on milestone 13's unmerged pull request: its
+`docs/PLAN.md` holds this milestone's roadmap entry with the notes of milestones 5 to 14 and the open questions of
+section 5 due here. If the owner changes pull request #30 again before merging it, this draft is read again against what
+merged. What exists:
 
 - **`rol-protocol` version 3** (`crates/protocol`): the preamble, `postcard =1.2.0` messages behind a `u32` length
   prefix. Client to server: `Hello { data_hash, rules_version, name }`, `WalkTo { tick, x, z }` (tagged with the
@@ -47,7 +50,7 @@ again against what merged. What exists:
   the console (`teleport`, `kick`, `list`, `metrics`, `help`), metrics with the bytes per client; the region's core
   heights loaded whole at startup (`Sections::GROUND`: no props).
 - **`rol-bot`**: bots that predict (the region's ground loaded once, a clock trait of its own, `pump`), wander, in
-  groups, behind the conditioner; 31 end-to-end tests.
+  groups, behind the conditioner; 32 end-to-end tests.
 - **`rol-client`**: `net` (`TcpLink`, `ScriptedLink`, the conditioned link); `scene` (`Mirror`, `Mirrors` following
   walks at the clock's estimate minus the mirrors' delay; `PredictedCharacter` ahead by the lead, corrections smoothed;
   the capsule, 1.8 m by 0.35 m); `app` (`online`, `click` telling a click from a drag on the left button, the fixed
@@ -79,10 +82,11 @@ Where the code goes (CONVENTIONS 4, 5 and 7.1):
 
 - **Data** (D8): the monster kinds and drop tables as data files under `assets/` (format and reader by D8), validated by
   tests, their hash compared in the handshake (CONVENTIONS 8).
-- **`rol-sim`**: the A\* grid and search (D7: where it lives is a sub-choice), the chase's arithmetic if the client
-  predicts it (D6); `RULES_VERSION` re-recorded for whatever the client runs.
+- **`rol-sim`**: the A\* grid and search (D7: where it lives is a sub-choice), the chase's arithmetic (D6, D19);
+  `RULES_VERSION` re-recorded for whatever the client runs. Rules only the server runs then live there too, so
+  CONVENTIONS 4's `rol-sim` row ("rules shared by the client and the server") is reworded.
 - **`rol-server`**: a **`combat`** rule context in layer 2 (the damage calculation, its seeded generator passed in,
-  CONVENTIONS 6) next to `spatial`; a **`monster`** aggregate in layer 3 next to `player` (its health, its temperament,
+  CONVENTIONS 6, D15) next to `spatial`; `MonsterId` (and `DropId`, D12) in `id`; a **`monster`** aggregate in layer 3 next to `player` (its health, its temperament,
   its spawn, its AI's state), with a `MonsterFactory` (CONVENTIONS 5.10); health and the melee target on `Player`; the
   `Space` orchestrating attacks, deaths, respawns, drops and pickups (CONVENTIONS 5.5); a `drop` value or aggregate (D5);
   the spatial index over actors (D12); named denials and exact events for every new operation; each new module placed in
@@ -101,59 +105,80 @@ Where the code goes (CONVENTIONS 4, 5 and 7.1):
 - **`xtask`**: the domain's new modules in their layers; a crate row if D8 makes a crate; the dependency rows D8, D9 and
   D10 bring.
 
-Changed together (CONVENTIONS 15): CONVENTIONS 4 (a new crate or dependency, if chosen), 5.1 (the domain's new
-modules, by role), 7.1 (the `ui` module becomes real; `Mirror` covers monsters and drops), 8 (where the data tables
-live and how their hash is compared), 14 (the glossary: **health**, **target** and **melee target** reworded if
-needed, **auto-attack**, **chase**, **temperament**, **notice** or **aggro**, **leash**, **respawn**, **drop**,
-**pathfinding grid**, **text key**'s format, **actor**'s id if D12 unifies them); DESIGN 4, 5, 7, 8 and 11 for the
-owner's answers to D2 to D5 and D13; `CLAUDE.md` if it summarizes a changed rule.
+Changed together (CONVENTIONS 15): CONVENTIONS 4 (`rol-sim`'s row reworded for rules only the server runs; a new
+crate's row if D8 makes one, with its may and never columns, the rows of the crates that may then depend on it, and the
+rule that `rol-server` never depends on it, `ron` or `serde`, encoded in `crates/xtask/src/architecture.rs`; a new
+dependency, if chosen), 5.1 (the domain's new modules by role: D15's generator as a value type or rule context, `drop`,
+`MonsterId` and `DropId` in `id`, layer 2's text "next, the damage calculation of milestone 15" made real), 7.1 (the
+`ui` module becomes real; `Mirror` covers monsters and drops), 8 (where the data tables live and how their hash is
+compared), 14 (the glossary: **data hash** rewritten if D8 (1) adds a field; **area of interest** extended from players
+to actors and drops; **health**, **target** and **melee target** reworded if needed, **auto-attack**, **chase**,
+**temperament**, **notice** or **aggro**, **leash**, **evade**, **respawn**, **drop**, **pathfinding grid**, **text
+key**'s format, **actor**'s id and the wire id's name if drops share the counter, D12); PLAN 2's `font8x8` row ("for
+debug text") if D9 (i) draws the player's text with it; PLAN 3's "Navigation ... from milestone 15" and DESIGN 3's
+"Monsters (milestone 15)" if D1 moves pathfinding; DESIGN 4, 5, 7, 8 and 11 for the owner's answers to D2 to D5, D13,
+D22 and D25; `CLAUDE.md` if it summarizes a changed rule.
 
 1. **Data tables** (D8). A monster kind: its text key (name), its visual id (CONVENTIONS 5.9), its health, its damage,
    its attack interval and range, its speed(s), its temperament, its notice and leash distances, its respawn time, its
    drop table's id (the fields D2 and D3 keep). A drop table (D5). The player's combat values (D2) as data too, not
    constants in code. Loaded at the server's and the client's startup, validated (every reference resolves, every
-   number in its range, every text key in every language: D10), a bad table failing the startup naming its file and
-   where in it (a line and column for syntax, the entry's key for validation); their hash in the handshake.
+   number in its range, every interval a whole number of ticks, every speed valid: `Movement::standing`'s assert made a
+   `Result`), a bad table failing the startup naming its file and where in it (a line and column for syntax, the entry's
+   key for validation); their hash in the handshake. The server checks only that the text keys the tables name are well
+   formed; that every key exists in every language is the client's startup check and test (D10), since the server never
+   reads the language files, which stay out of the hash (D8's expert view).
 2. **Monsters** (`rol-server`, D3). A `Monster` aggregate: its kind, health, spawn area, movement (`rol_sim::Movement`
    at its kind's speed), its AI's state (wandering, chasing, attacking, returning, dead); a spawn rule placing the
-   monsters D3 sets at startup; respawning after death; the AI each tick: wandering within its spawn area, noticing
-   (D3's temperament; the spatial index), chasing (closing to range is a walk to a point, re-pathed at a rate the domain
-   bounds), striking at its interval within range, giving up beyond its leash and returning home. Every movement told
-   as walks, one a monster a tick at most (milestone 14, D12 (a)).
+   monsters D3 sets at startup; respawning after death as D3 says (with a new id or the same, D3); the AI each tick:
+   wandering within its spawn area, noticing (D3's temperament; the spatial index), chasing by D19's rules (closing to
+   range is a walk to a point), striking at its interval within range, giving up beyond its leash and returning home
+   (evading as D3 says); a damage count per attacker if D3 or D5 keep one. Every movement told as walks, one a monster a
+   tick at most (milestone 14, D12 (a)).
 3. **Combat** (`rol-server`'s `combat` and `Space`, D2, D6). Targeting is the client's (picking a mirror); attacking is
-   an intent the server validates: the target exists, is alive, is not too far (`check_goal`'s distance). The **melee
-   target** of an attacker; **auto-attack**: within range, a strike every attack interval, the first at the next tick in
-   range (the reference's way); out of range, closing to range as D6 says; a strike's damage by D2's rule through the
-   seeded generator; health never below 0; at 0, death: the attacker's auto-attack ends, the dead actor stops, its
-   death recorded; a walk or a new target cancels the attack. Every outcome a named denial or an exact event.
+   an intent the server validates: the target exists, is alive, is hostile (D22: another player as D22 says), is
+   within D23's distance, and the attacker is alive (D4: a dead player's commands denied, `Dead`). The **melee target**
+   of an attacker; **auto-attack**: within range (D2's measure), strikes at the attack interval, the timer as D17 says;
+   out of range, closing to range as D6 and D19 say; a strike's damage by D2's rule through D15's generator, in D16's
+   numbers; health never below 0; at 0, death: the attackers' auto-attack ends, the dead actor stops, its death recorded,
+   monsters forget a dead player; a walk or a new target cancels the attack. The tick resolves actions in D21's order. At
+   most one command a tick as D20 says. Every outcome a named denial or an exact event.
 4. **Death and respawn of a player** (D4) and **the drop** (D5): a dead monster's drop placed on the ground by its drop
-   table; picking it up as D5 says; a dead player respawning as D4 says.
+   table; picking it up as D5 says; a dead player respawning as D4 says (a discontinuity like a teleport, resetting the
+   client's prediction). If D5 makes money: money enters only through a pickup (CONVENTIONS 8: a source foreseen in the
+   design), each pickup logged naming who, how much and from which monster (DESIGN 7's audit, until milestone 22's
+   audit log), in D16's integers.
 5. **Pathfinding** (D7). A grid over the heightmap's squares (1 m), a square blocked where either triangle is steeper
    than `WALKABLE_SLOPE` or has no ground; A\* within a bounded search (D7); the path turned into straight legs that the
-   walking rule walks without stopping (each leg crosses only open squares), each leg a walk on the wire; a goal with no
-   path handled as D7 says; deterministic (ties broken by a fixed order, CONVENTIONS 6). Players walk as D7 says.
+   walking rule walks without stopping (each leg's supercover only open squares), each leg a walk on the wire; a goal
+   with no path handled as D7 says; seen where D7's test terrain says; deterministic (ties broken by a fixed order, CONVENTIONS 6). Players walk as D7 says.
 6. **Lag and targets** (D6): how the own character closes to range, whether its chase is predicted, against which time
    the server judges range, and where remote mirrors are drawn.
 7. **The protocol, version 4** (`rol-protocol`, D12). `PROTOCOL_VERSION` = 4, the fixed bytes recorded again on
-   purpose. Client to server: an attack command (`Attack { tick, target }`, tagged like `WalkTo` and acknowledged), a
-   pickup command if D5 needs one; the data tables' hash in `Hello` (D8). Server to client: monsters and drops coming
+   purpose. Client to server: an attack command (`Attack { tick, target }`, tagged like `WalkTo` and acknowledged, D20),
+   a pickup command if D5 needs one; the data tables' hash in `Hello` (D8). Server to client: monsters and drops coming
    into and going out of view, their walks (D12), a strike (attacker, defender, damage, health left), a death, a
-   respawn, a drop appearing and being picked up, the own player's health and money (D5) where they change. Every
+   monster's respawn as D3 and D12 say (a new appearance with a new id, or a message of its own), a player's respawn
+   (D4), a drop appearing and being picked up, the own player's health and money (D5) where they change; every event
+   carrying its tick (D18). An event naming two actors goes to every client that sees either (D12's expert view). Every
    message round trips at its limits; the seeded fuzzing covers the new ones. The bytes of a fight counted against the
    ~10 KB/s budget (milestone 14, D10).
 8. **The area of interest over actors** (`rol-infrastructure`, D12): monsters and drops are told only to the clients
    whose area of interest holds them, with milestone 14's hysteresis.
 9. **The game master's `spawn` and `heal`** (the console; milestone 13's note): `spawn <kind> <x> <z>` places a monster
-   of a kind at a point (refused off walkable ground, as `teleport`), `heal <name>` restores a player's health; each
-   logged naming who, what and the target.
+   of a kind at a point (refused off walkable ground, as `teleport`; its area, leash and respawn as D24 says), `heal
+   <name>` restores a player's health; each logged naming who, what and the target. The domain's seed (D15) is a server
+   option, written to the log at startup.
 10. **The client** (`scene`, `ui`, `render`, `app`). **Picking**: the click goes to the HUD first (D9), then to the
     nearest actor or drop whose shape the mouse ray crosses (a vertical capsule or cylinder per mirror, from its kind's
-    size), then to the ground; a click on a monster targets it, a click on the targeted monster (or as D6 says) attacks
-    it. **The selection circle** under the target (D11). **The HUD** (D9): the own health, the target's name and health,
+    size), then to the ground; what a click on a monster, on another player (D22) and on a drop (D5) does is D25's.
+    **The selection circle** under the target (D11). **The HUD** (D9): the own health, the target's name and health,
     damage numbers rising over whoever was hit and fading in about a second, the death state and its respawn (D4), the
-    money (D5); every player-visible text a **text key** translated by D10's files (CONVENTIONS 7), a test failing on a
-    key missing in a language. `ui` and `scene` are peers in layer 3 and cannot use each other: `app` hands the view
-    models the anchors they need (the mirrors' drawn positions, the `Viewpoint`). Monsters drawn as D3's provisional shapes; drops as a provisional shape.
+    money (D5); the HUD's layout and colors provisional (DESIGN 14: the interface's style is open). A fight's events
+    shown as D18 says (a queue by tick if (a)). Every player-visible text a **text key** translated by D10's files
+    (CONVENTIONS 7), a test failing on a key missing in a language. `ui` and `scene` are peers in layer 3 and cannot use each other: `app` hands the view
+    models the anchors they need (the mirrors' drawn positions, the `Viewpoint`). Monsters drawn as D3's provisional
+    shapes; drops as a provisional shape.
 11. **Bots and the end-to-end tests**: a bot targets the nearest monster, attacks it until it dies, picks up its drop
     (D5); the tests assert on the exact events and the final state, deterministically, behind the conditioner too.
 12. **Seeing it**: `cargo xtask server`; `cargo xtask run -- --connect 127.0.0.1:7777 --name <name>`; bots attacking;
@@ -161,7 +186,11 @@ owner's answers to D2 to D5 and D13; `CLAUDE.md` if it summarizes a changed rule
 13. **Recording**: the pull request records the decisions in `docs/PLAN.md` (the data tables' format, localization,
     the game interface's technology, pathfinding, the attack's timing and lag, the selection circle, the protocol's
     actors), removes the six answered questions from section 5, records DESIGN's answers in `docs/DESIGN.md`, measures
-    the bytes per client during a fight next to milestone 14's 4.4 KB/s, runs the stress scene (the renderer gains the
+    the bytes per client during a fight next to milestone 14's 4.4 KB/s, measures under the conditioner (150 ms, 20 ms
+    of jitter, 2% of loss) the share of a fight's events arriving after their subject's drawn time next to milestone 14's
+    3.1% of walks (milestone 14's note: TCP's D6 reopens if combat's events show head-of-line blocking), measures the
+    tick's cost with the monsters, their AI and their searches next to milestone 14's 0.04 ms (PLAN 3: "tick within
+    budget"), runs the stress scene (the renderer gains the
     HUD and the circle: the numbers stay comparable; a view with the HUD drawn if D9 adds a pass) and moves this spec's
     notes into the later milestones' entries.
 
@@ -172,8 +201,9 @@ owner's answers to D2 to D5 and D13; `CLAUDE.md` if it summarizes a changed rule
    circle (D11); the HUD's first view model (the target's name, D9). No combat yet.
 2. Combat: the attack command, auto-attack, the chase **without A\*** (a straight walk to range, stopping at steep
    ground as players do), damage (D2), health, death and respawn (D3, D4), the drop (D5), damage numbers and health
-   bars, lag as D6 says; bots attacking; the end-to-end tests. This is the **stopping point** of D1: the agent stops and
-   asks the owner whether step 3 stays in this milestone or becomes one of its own.
+   bars, lag as D6 says; bots attacking; the end-to-end tests. This is the **stopping point** of D1 (a): the agent stops
+   and asks the owner whether step 3 stays in this milestone or becomes one of its own. (Under D1 (b) step 3 leaves this
+   milestone; under D1 (d) steps 2 and 3 do, and step 1 with the stress run and the owner's walk is the milestone.)
 3. Pathfinding (D7): monsters walking around steep ground; players as D7 says.
 4. The console's `spawn` and `heal`, the stress run, the bytes of a fight, the owner's walk.
 
@@ -198,7 +228,12 @@ owner's answers to D2 to D5 and D13; `CLAUDE.md` if it summarizes a changed rule
 - **An unreliable channel**: D6 of milestone 14 stays TCP unless this milestone's measure asks (a note).
 - **Load tests** with hundreds of monsters and players: milestone 25.
 - **Monster families, bosses, spawns as region data** placed by the editor: milestone 20 and DESIGN 8; the spawn here
-  is D3's, in the data tables.
+  is D3's, in the data tables. DESIGN 8's other temperaments (pack, fearful, aggressive at high health): with the ROSE
+  systems (milestone 23) or when DESIGN 8 asks.
+- **Names over remote characters' heads**: milestone 13's note puts them with the game interface, in milestone 16's
+  entry (with the character); this milestone shows the target's name in the HUD only.
+- **Data tables reloadable during development** (PLAN 3): later (the editor, milestone 20, or operations, milestone 25);
+  the tables are read at startup.
 
 ## Decisions needed before starting
 
@@ -211,7 +246,14 @@ review (`game-architect`, 2026-12-29) read the same code, the reference's Java s
 `MonsterThreatTable`, `DroppedItem`, `server.properties`), `ron` 0.12.3's source and Fluent's grammar; it corrected the
 facts marked so (D2's unarmed attack speed, D3's temperaments, D7's straight legs, D8's `winnow`, D9's fonts, a
 criterion's reference to D10) and raised D15 to D24. The recommendations of D1 to D14 are this draft's own, written
-before the review and not rewritten after it; those of D15 to D24 were written after it.
+before the review and not rewritten after it; those of D15 to D25 and of the sub-choices raised later were written
+after it. The planner review (2026-12-29, on pull request #30's head `1fd5e47`) measured the test region's slopes (no
+cliff near the spawn: D1's fact, D7's "where it is seen"), found the scope written as if D17 (b) and D23 (b) were chosen
+and D15 to D24 unconnected to the scope and the criteria (reworded and connected), the click scheme invented in the
+goal (raised as D25), the expert's stop after step 1 missing from D1 (added as D1 (d)), the money's audit and the
+combat's late events unmeasured, the bandwidth scenario under-specified, a respawned monster's id unsettled (a D3
+sub-choice), and gaps in "changed together", the tests changed by design and the new concepts; applied in this text.
+D25 and the two new sub-choices were given to the expert afterwards, and its views are under them.
 
 - **D1. The size of the milestone** [open] (as milestone 13's D14 and milestone 14's D11). The roadmap's entry holds
   monsters and their AI, targeting, auto-attack, health, death, a drop, A\* pathfinding, a HUD with localization, damage
@@ -221,6 +263,15 @@ before the review and not rewritten after it; those of D15 to D24 were written a
   - **(b) Split now**: milestone 15 is combat with straight chases (steps 1, 2 and 4); a new milestone 16 is
     pathfinding (monsters, and players if D7 says so), the roadmap renumbered.
   - **(c) One milestone, no stop.**
+  - **(d) Split after step 1** (added by the planner review, from the expert view's fallback): milestone 15 is
+    "monsters visible and selectable" (the data tables, localization, version 4, the area of interest over actors,
+    picking, the circle, the first HUD), combat a milestone of its own after it, pathfinding as (b) or with combat.
+  - A fact (measured by the planner review on the cooked generator): the test region's hills are scaled by
+    `SLOPE_FACTOR` = 0.7, so in the central 1 km x 1 km only 62 squares are steeper than `WALKABLE_SLOPE` (slopes of
+    1.000 to 1.013, a thin diagonal line, the nearest 118 m from the spawn): no cliff near D3's spawn area, so a
+    leashed monster never needs a path there (see D7's test terrain).
+  - **Under (b) or (d)**: the Notes for the plan are renumbered; PLAN 3's "Navigation ... from milestone 15" and DESIGN
+    3's "Monsters (milestone 15)" change; the pathfinding's criteria and tests move with it.
   - **Recommendation: (a)**: combat is visible and testable without A\* (a monster blocked by a cliff stops at its foot,
     as a player does); the stop keeps the choice open with the size of steps 1 and 2 in hand.
   - **Expert view**: **change to (b), split now** (`game-architect`, 2026-12-29). This is the largest milestone so far:
@@ -281,9 +332,13 @@ before the review and not rewritten after it; those of D15 to D24 were written a
   - **Who it fights** when several players hit it (sub-choice): **(i)** the last attacker; **(ii)** the first attacker
     until it dies or leaves the leash (a simple threat rule); **(iii)** the one who dealt the most damage (a threat table).
   - **The spawn**: one spawn area in the tables, a circle of 20 m about 40 m from the player's spawn (9, 13), outside the
-    flat area (within 32 m of the origin the scatter places no props, so the spawn is clear of the test objects), holding
-    5 monsters placed at random walkable points (the seeded generator); wandering: every 4 to 8 s a new goal within the
-    area at the walking speed.
+    flat area (`FLAT_RADIUS`, 18 m) and beyond the props' exclusion (`EXCLUDED_RADIUS`, 32 m: the scatter places no
+    props nearer the origin), so the area lies among trees, rocks and bushes, which monsters walk through as players do
+    unless D7 makes props obstacles (corrected by the planner review); 5 monsters placed at random walkable points (the
+    seeded generator); wandering: every 4 to 8 s a new goal within the area at the walking speed.
+  - **A respawned monster's id** (sub-choice, raised by the planner review from the expert view): **(x)** a new id (ids
+    never reused; the corpse stays a few seconds and vanishes; a respawn is a new appearance, no message of its own);
+    **(y)** the same id, told by a respawn message (a discontinuity like a teleport).
   - **Speeds**: one speed (for example 3 m/s), or a walking speed (2 m/s) and a chasing speed (4.5 m/s, under the
     player's 5 m/s so a player can always walk away).
   - **The leash**: beyond 30 m from its spawn area's center the monster gives up, walks home without fighting and heals
@@ -294,6 +349,15 @@ before the review and not rewritten after it; those of D15 to D24 were written a
   - **Recommendation: (c) with (ii)**, the numbers above with two speeds: one passive and one aggressive kind show both
     behaviors the AI needs (noticing is the spatial index's query milestone 14 placed in the domain for this), the first
     attacker keeps a fight readable without a threat table; the leash and the slower chase keep the owner's walk safe.
+    For the respawned monster's id (raised after the review): **(x)**, ids never reused.
+  - **Expert view** (on the respawned monster's id, asked after the planner raised it): **(x), a new id**
+    (`game-architect`, 2026-12-29): a late `Attack` or pickup tagged for the dead monster fails as an unknown target,
+    where with (y) it would hit the respawned monster across its area, exactly what "ids never reused" exists to prevent;
+    the lifecycle stays uniform (disappears when the corpse vanishes, appears with a new id: no new message, no
+    discontinuity rule in the mirror, nothing to clear in damage counts, drop owners or attackers' targets, all keyed by
+    the old id); a lasting identity (a named boss, a quest's "kill that monster") belongs to the spawner or the kind, not
+    the actor's session id (milestone 13's note for milestone 22: "the entity's id apart from the character's id"); a
+    `u64` counter never runs out.
   - **Expert view**: **keep (c) with (ii), with a correction of terms and three additions** (`game-architect`,
     2026-12-29). Calling the monster that fights back "passive" changes the meaning of DESIGN 8's list: name them
     `Retaliating` (or `Defensive`) and `Aggressive`, and keep `Passive` for "never fights" (fact applied above). The
@@ -432,13 +496,36 @@ before the review and not rewritten after it; those of D15 to D24 were written a
     section); **(β)** the squares under trunks and rocks blocked, for monsters only (a monster avoids a tree a player
     walks through: inconsistent); **(γ)** for both, the walking rule reading props too (the server loading the `PROP`
     sections, `RULES_VERSION` changing, props needing a stable identity: milestone 9's note).
+  - **Where it is seen** (sub-choice, raised by the planner review; D1's fact: no cliff near the spawn): **(p)** defer
+    A\* with D1 (b) until a real terrain asks (milestone 20's content); **(q)** carve a test cliff near the monsters'
+    spawn area in the generator (a `GENERATOR_VERSION` bump and a re-cook, a check that the acceptance captures near the
+    spawn are unchanged); **(r)** the owner check a capture over a synthetic ground fed through the scripted link, the
+    server's chase shown by scripted walks; **(s)** a spawn area placed by the tables near the region's steepest
+    squares.
   - **Players' pathfinding** (sub-choice, PLAN 5): **(1)** players keep walking straight (a click behind a cliff stops at
     its foot, DESIGN 3 unchanged); **(2)** a click is a path: the client and the server run the same search on the same
     ground, the client predicting it (its ground is loaded within about 500 m, goals reach 1 km), DESIGN 3 changed.
   - **Recommendation: (a) with (i), legs as walks, (x), (α) and (1)**: the plan's grid at the walking rule's own
     resolution, small bounded searches for leashed monsters, the protocol unchanged, the core where players can reuse it,
     props and players' paths deferred with their own reasons (props need identities; players' paths change DESIGN 3 and
-    prediction's reach).
+    prediction's reach). For where it is seen (raised after the reviews): **(q)** if pathfinding stays in this milestone
+    (the owner's check needs a real cliff in the window), **(p)** if D1 moves it out.
+  - **Expert view** (on where it is seen, asked after the planner raised it): **(p)**, deferring A\* until a real
+    terrain asks, with D1 (b), the pathfinding's milestone placed with milestone 20 or right after it rather than right
+    after 15 (`game-architect`, 2026-12-29). Verified in `crates/assets/src/terrain.rs`: the whole 32 x 32 region's
+    slope is at most 1.099 (`SLOPE_FACTOR` = 0.7, its comment with the measure; the test's ceiling `MAX_SLOPE` = 1.1106,
+    48 degrees), so there is no cliff anywhere in the test region (the planner's count of 62 squares consistent, not
+    reproduced). Without cliffs and without props as obstacles (α), A\* has nothing to walk around anywhere in today's
+    world: premature machinery; the straight chase with D19's "a chase stopped by the ground ends" covers what exists;
+    A\*'s real trigger is milestone 20's terrain with cliffs and props as obstacles with stable identities. Against (q):
+    a `GENERATOR_VERSION` bump and re-cook, a threat to the captures near the spawn, content invented for a test, and a
+    real cliff would show stretched textures (the terrain's planar texturing, milestone 5's D8; `MAX_SLOPE` exists for
+    that: "planar texturing stretches textures on slopes ... keeps them under about 50 degrees"). Against (r): scripted
+    walks, not the server's A\*, so the owner would see nothing real (the automatic
+    `a_monster_walks_around_a_cliff_to_its_target` on synthetic ground already proves it). Against (s): a thin line of
+    slopes 1.000 to 1.013, a detour of one square, invisible, tying spawn data to a generator's accident. If the owner
+    keeps A\* here anyway: only the automatic tests on synthetic ground, the `[owner]` "walks around a cliff" criterion
+    removed, rather than (q).
   - **Expert view**: **defer to a milestone of its own (D1 (b))**, with a view for when it comes, or for now if the owner
     keeps D1 (a) or (c) (`game-architect`, 2026-12-29). (a), 1 m squares, 8 neighbors without cutting a corner, octile:
     yes, bounded by a **budget of expanded squares** besides the box, so a search's CPU cost is deterministic; ties broken
@@ -497,7 +584,8 @@ before the review and not rewritten after it; those of D15 to D24 were written a
   first (draggable windows are its strength), once `egui-wgpu` supports our wgpu; reassess later"; PLAN 2: "wgpu upgrades
   follow the ecosystem ... `egui-wgpu` ... still target 30"). Facts: `egui` 0.38.1 (Rust 1.95) has no `wgpu`
   dependency; `egui-wgpu` 0.38.1 requires `wgpu` ^30.0, so it cannot draw for our `wgpu` 31; `egui-winit` 0.38.1
-  requires `winit` ^0.30.13 (ours). `egui` alone brings about 28 new crates (among them `epaint`, `emath`, `ecolor`,
+  requires `winit` ^0.30.13 (ours). `egui` alone brings about 28 new crates (this draft's transitive resolution of the
+  latest versions' non-optional dependencies against the lock: an upper estimate, optional features and platforms aside) (among them `epaint`, `emath`, `ecolor`,
   the text shaper `harfrust`, the font readers `skrifa`, `read-fonts` and `font-types`, the CPU rasterizer `vello_cpu`
   with `vello_common`, `kurbo` and `peniko`, `accesskit` with `uuid`, `etagere`, `guillotiere`; pure Rust as far as
   checked). This milestone's interface is a HUD: bars, a name, numbers; draggable windows come with milestone 18.
@@ -532,7 +620,8 @@ before the review and not rewritten after it; those of D15 to D24 were written a
 - **D10. Localization: format and first languages** [open] (PLAN 5: "key → text files per language (for example
   Fluent); first languages to be decided (Portuguese and English are the natural candidates)"; CONVENTIONS 7: every
   player-visible text a localization key; the glossary's `TextKey`).
-  - **The format** (sub-choice): **(a)** Fluent (`fluent-bundle` 0.16.0, Rust 1.67: about 11 new crates, among them
+  - **The format** (sub-choice): **(a)** Fluent (`fluent-bundle` 0.16.0, Rust 1.67: about 11 new crates by this
+    draft's transitive resolution against the lock, an upper estimate, among them
     `fluent-syntax`, `fluent-langneg`, `intl_pluralrules`, `intl-memoizer`, `unic-langid`, `tinystr`; plurals, genders
     and arguments, the format Firefox uses); **(b)** our own files, one per language, `key = text` lines with `{name}`
     arguments and `#` comments, parsed by our code (no dependency; plurals and genders later, a move to Fluent keeping the
@@ -724,6 +813,32 @@ make that the draft left implicit. Each carries the expert's view and, where thi
   - **Expert view**: **(a)**.
   - **Owner's choice**: pending.
 
+- **D25. What a click does to a monster, a player and a drop** [open] (raised by the planner review; DESIGN 5: "click
+  on the target, auto-attack", which does not say how many clicks; the reference's plan has a click focusing a monster
+  for the HUD, which does not settle it either). Milestone 6's click (on release, told from a drag) stays.
+  - **On a monster** (sub-choice): **(a)** one click targets it and attacks it (auto-attack starts at once); **(b)** a
+    click targets it, a second click on the targeted monster attacks it; **(c)** a click targets it, a key or the right
+    button attacks the target.
+  - **On another player**: it targets it (its name and health) and, with D22 (a), never attacks.
+  - **On a drop**: walks to it and picks it up (D5's "How"), or targets it first, as (a) or (b).
+  - **Recommendation: (a)**: DESIGN 5's plain reading and ROSE's; a click on the ground still walks and ends the
+    attack, so a mistaken click costs one more click; DESIGN 5 records the answer.
+  - **Expert view**: **change to (b)**: a click selects, a second click on the selected monster attacks
+    (`game-architect`, 2026-12-29, asked after the planner raised D25). Milestone 18's skills need a selection without an
+    action: with (a) a monster cannot be selected without attacking it, so a ranged player clicking a monster to cast
+    runs into melee (D6 (a)'s server chase starts at the click), and nobody can just look at a monster's health or name
+    first; with (b) "select" and "act on the selection" are born apart, the skill bar becomes another way to act on it,
+    and (c)'s key fits there (the basic attack as a slot of the bar). Accidental pulls: picking prefers actors' capsules
+    over the ground, so a click on the ground near or behind a monster picks the monster; with (a) that starts a fight
+    (a retaliating monster fights back), with (b) it costs a selection. Consistency: with (b) a player, a monster and a
+    drop follow one rule at the first click (select, show in the HUD), only the second depends on the kind (attack, pick
+    up, nothing on a player without PvP). The cost: one more click a fight; switching targets stays one click, and a
+    click on the ground still walks and ends the attack. Not verified: what the original ROSE does exactly; if the owner
+    remembers ROSE attacking with one click, (a) is a legitimate choice of fidelity, its cost (item one) solved at
+    milestone 18 (for example with a modifier key). For a drop one click (walk and pick up) is acceptable, since a drop
+    does not react, but the same rule as actors is recommended for uniformity.
+  - **Owner's choice**: pending.
+
 ## Acceptance criteria
 
 - Every client and server message of version 4 encodes and decodes to itself, each variant at its limits, and the
@@ -740,48 +855,79 @@ make that the draft left implicit. Each carries the expert's view and, where thi
 - Every text key the code uses exists in every language, and every language's keys are used (D10). `[check: rol-client
   every_text_key_exists_in_every_language]`
 - Monsters are spawned as the tables say, at walkable points of their area, wander within it, and respawn after their
-  time at full health (D3). `[check: rol-server monsters_spawn_in_their_area, monsters_wander_within_their_area and
-  a_dead_monster_respawns_after_its_time]`
-- An attack is refused with a named denial for an unknown, dead or too distant target, and accepted otherwise with its
-  exact events. `[check: rol-server attacking_an_unknown_or_dead_target_is_denied and
-  attacking_a_target_too_far_is_denied]`
-- Auto-attack: out of range the attacker closes to range as D6 says; in range it strikes every attack interval, the
-  first at the next tick in range; a walk or a new target ends it; each strike's damage follows D2's rule through the
-  seeded generator, health never below 0. `[check: rol-server an_attacker_closes_to_range_then_strikes,
-  strikes_follow_the_attack_interval, a_walk_ends_the_attack and damage_follows_the_rule_and_health_stays_at_or_above_zero]`
-- At 0 health a monster dies: it stops, its attackers stop, its drop appears as D5 says; a player at 0 dies and respawns
-  as D4 says. `[check: rol-server a_monster_at_zero_health_dies_and_drops and a_dead_player_respawns]`
+  time at full health, with the id D3 says. `[check: rol-server monsters_spawn_in_their_area,
+  monsters_wander_within_their_area and a_dead_monster_respawns_after_its_time]`
+- An attack is refused with a named denial for an unknown, dead, non-hostile (D22) or too distant (D23) target, and by a
+  dead attacker (`Dead`, D4), and accepted otherwise with its exact events. `[check: rol-server
+  attacking_an_unknown_or_dead_target_is_denied, attacking_a_target_too_far_is_denied,
+  attacking_a_player_is_denied_as_not_hostile and a_dead_player_cannot_act]`
+- Auto-attack: out of range the attacker closes to range as D6 and D19 say; in range (D2's measure) it strikes at the
+  attack interval, its timer as D17 says (with D17 (a), re-clicking, a new target or stepping out and back in never
+  strikes before the last strike plus the interval); a walk or a new target ends it; each strike's damage follows D2's
+  rule through D15's generator, in D16's numbers, health never below 0. `[check: rol-server
+  an_attacker_closes_to_range_then_strikes, strikes_follow_the_attack_interval,
+  reclicking_never_strikes_before_the_interval, a_walk_ends_the_attack and
+  damage_follows_the_rule_and_health_stays_at_or_above_zero]`
+- The chase follows D19: it strikes within R, chases again only beyond R plus the tolerance, re-paths at most at its
+  rate, and a chase stopped by the ground ends with its event instead of being retold. `[check: rol-sim or rol-server
+  a_chase_has_range_hysteresis, a_chase_repaths_at_most_at_its_rate and a_chase_stopped_by_the_ground_ends]`
+- At most one command a tick leaves the client and is acknowledged unambiguously (D20). `[check: rol-client
+  at_most_one_command_a_tick and rol-infrastructure every_command_is_acknowledged_unambiguously]`
+- Within a tick, actions resolve in D21's order, and a strike due by an actor who died earlier in that tick does not
+  happen; two actors striking each other's last health resolve the same every run. `[check: rol-server
+  actions_resolve_in_their_order and a_dead_actor_does_not_strike]`
+- The domain's rolls come from D15's generator, seeded by the server's option and logged; the same seed gives the same
+  rolls (with D15 (b), adding a monster does not change another's rolls). `[check: rol-server
+  rolls_follow_the_seed and rol-infrastructure the_seed_is_logged]`
+- At 0 health a monster dies: it stops, its attackers stop, its drop appears as D5 says; a player at 0 dies (monsters
+  forget it) and respawns as D4 says, the client's prediction reset. `[check: rol-server
+  a_monster_at_zero_health_dies_and_drops, monsters_forget_a_dead_player and a_dead_player_respawns, and rol-client
+  a_respawn_resets_the_prediction]`
 - A monster notices, fights and leashes as its temperament says: an aggressive one attacks a player within its notice
-  distance, a passive one only when attacked, one beyond its leash returns home and heals (D3). `[check: rol-server
-  an_aggressive_monster_notices_a_player, a_passive_monster_fights_back_only and a_leashed_monster_returns_home]`
-- A drop is picked up only as D5 allows, adds what D5 says, and vanishes after its time. `[check: rol-server
-  a_drop_is_picked_up_by_whom_it_belongs_to and a_drop_vanishes_after_its_time]`
+  distance, a retaliating one only when attacked, one beyond its leash returns home (evading as D3 says) and heals
+  (D3). `[check: rol-server an_aggressive_monster_notices_a_player, a_retaliating_monster_fights_only_when_hit and
+  a_leashed_monster_returns_home]`
+- A drop is picked up only as D5 allows, adds what D5 says, and vanishes after its time; with money, money enters only
+  through a pickup (a seeded sequence of operations, as the protocol's fuzzing, never creates money otherwise), and every
+  pickup is logged naming who, how much and from which monster. `[check: rol-server
+  a_drop_is_picked_up_by_whom_it_belongs_to, a_drop_vanishes_after_its_time and money_enters_only_through_a_pickup, and
+  rol-infrastructure a_pickup_is_logged]`
 - The same seed and the same commands give the same fight, bit for bit (CONVENTIONS 6). `[check: rol-server
   combat_is_deterministic]`
-- Pathfinding: the path found avoids blocked squares, is as short as the grid allows, its legs walk without the walking
-  rule stopping them, the search stays within its bound, a goal without a path ends as D7 says, the same inputs give the
-  same path (D7). `[check: the pathfinding's crate a_path_avoids_steep_ground, a_path_is_shortest_on_the_grid,
-  every_leg_walks_without_stopping, the_search_stays_within_its_bound, a_goal_without_a_path_is_handled and
-  paths_are_deterministic]`
-- A monster chasing a player around a cliff reaches it through the path (D7). `[check: rol-server
+- Pathfinding (moving to its own milestone with the criteria below if D1 (b) or (d)): the path found avoids blocked
+  squares, is as short as the grid allows, its legs walk without the walking rule stopping them (grid-aligned and
+  diagonal legs through vertices included), the search stays within its bound, a goal without a path ends as D7 says,
+  the same inputs give the same path (D7). `[check: the pathfinding's crate a_path_avoids_steep_ground,
+  a_path_is_shortest_on_the_grid, every_leg_walks_without_stopping, the_search_stays_within_its_bound,
+  a_goal_without_a_path_is_handled and paths_are_deterministic]`
+- A monster chasing a player around a cliff reaches it through the path (D7; with pathfinding). `[check: rol-server
   a_monster_walks_around_a_cliff_to_its_target]`
 - The area of interest holds monsters and drops: one beyond it is never sent, one coming into view is described in
-  full, with milestone 14's hysteresis (D12). `[check: rol-infrastructure monsters_beyond_the_area_of_interest_are_not_sent
-  and drops_are_told_only_to_those_who_see_them]`
-- The console's `spawn` and `heal` work, are refused off walkable ground or for an unknown name, and are logged.
-  `[check: rol-infrastructure the_console_spawns_and_heals]`
+  full, with milestone 14's hysteresis; an event naming two actors reaches whoever sees either (D12). `[check:
+  rol-infrastructure monsters_beyond_the_area_of_interest_are_not_sent, drops_are_told_only_to_those_who_see_them and
+  a_strike_reaches_whoever_sees_either_actor]`
+- The console's `spawn` and `heal` work, are refused off walkable ground or for an unknown name, and are logged; a
+  spawned monster's area, leash and respawn follow D24. `[check: rol-infrastructure the_console_spawns_and_heals and
+  rol-server a_game_masters_monster_follows_its_rule]`
 - End-to-end: a bot targets a monster, attacks it until it dies and picks up its drop; a second bot sees the fight's
   events; the same seed gives the same fight; behind the conditioner (150 ms, jitter, 2% of loss) the fight ends the same
   on the server. `[check: rol-infrastructure a_bot_kills_a_monster_and_picks_up_its_drop,
   another_bot_sees_the_fight and a_fight_behind_the_conditioner_ends_the_same]`
-- During a fight in milestone 14's crowd (D10 there: 100 players in view), a client receives at most 10 KB/s of payload.
-  `[check:
-  rol-infrastructure a_crowd_fighting_stays_under_the_bandwidth_target]`
+- Bandwidth during a fight, on the test clock: 100 bots in view (milestone 14's D10 crowd), each fighting one monster of
+  D3's kind in view at D2's intervals while choosing a new goal at milestone 14's pace when not fighting, every event
+  with its tick (D18); each client receives at most 10 KB/s of payload. `[check: rol-infrastructure
+  a_crowd_fighting_stays_under_the_bandwidth_target]`
+- Under the conditioner (150 ms, 20 ms of jitter, 2% of loss), the end-to-end test reports the share of a fight's events
+  arriving after their subject's drawn time and the tick's cost with the monsters, and the pull request records both
+  (milestone 14's D6 measure for combat). `[check: rol-infrastructure the_fight_under_loss_reports_late_events]`
 - The client picks the nearest actor or drop under the cursor before the ground, and the HUD before either; a click on a
-  monster targets it and the next attacks it as D6 says. `[check: rol-client picking_prefers_the_interface_then_actors_then_the_ground
-  and a_click_targets_then_attacks]`
+  monster, another player or a drop does what D25 says. `[check: rol-client
+  picking_prefers_the_interface_then_actors_then_the_ground and clicks_do_what_the_design_says]`
 - The own character during a chase is drawn as D6 says, and the remote mirrors at D6's time. `[check: rol-client
   the_own_character_during_a_chase_follows_the_rule and remote_mirrors_are_drawn_at_their_time]`
+- A fight's events are shown as D18 says: with (a), a strike, a damage number, a health change, a death and a drop
+  appear when the drawn time of the mirror they concern reaches their tick. `[check: rol-client
+  events_show_at_their_subjects_drawn_time]`
 - The HUD's view models show the own health, the target's name and health, damage numbers that rise and fade, the
   death state and the money (D5), every text through a key in the chosen language. `[check: rol-client
   the_hud_shows_health_target_and_damage and the_hud_texts_come_from_the_language]`
@@ -789,7 +935,7 @@ make that the draft left implicit. Each carries the expert's view and, where thi
   under it. `[accept: acceptance_selection_circle_lies_under_the_target]`
 - A capture fed scripted messages shows the HUD's health bars and a damage number over the monster hit. `[accept:
   acceptance_hud_shows_health_and_damage]`
-- Without `--connect` the client behaves as before (D14): milestones 3 to 14's acceptance tests pass unchanged:
+- Without `--connect` the client behaves as before (D14): milestones 3 to 12's acceptance tests pass unchanged:
   `[accept: acceptance_capture_is_the_same_every_run]`, `[accept: acceptance_axes_are_drawn]`, `[accept:
   acceptance_boxes_surround_the_cubes]`, `[accept: acceptance_debug_text_is_drawn]`, `[accept:
   acceptance_msaa_smooths_edges]`, `[accept: acceptance_far_view_renders_the_far_cube]`, `[accept:
@@ -810,22 +956,25 @@ make that the draft left implicit. Each carries the expert's view and, where thi
   acceptance_objects_cast_shadows_on_the_ground]`, `[accept: acceptance_terrain_shadows_itself]`, `[accept:
   acceptance_foliage_casts_cut_shadows]`, `[accept: acceptance_shadows_hold_still_as_the_camera_moves]`, `[accept:
   acceptance_cascades_meet_without_seams]`, `[accept: acceptance_cascade_tint_matches_the_cpu_choice]`, `[accept:
-  acceptance_shadows_fade_at_their_reach]`, `[accept: acceptance_sunlit_surfaces_show_no_acne]`, `[accept:
+  acceptance_shadows_fade_at_their_reach]`, `[accept: acceptance_sunlit_surfaces_show_no_acne]`
+- Online through the scripted link, milestones 13 and 14's captures pass, their scripted messages rewritten for D12's
+  messages (by design) and, under D6 (y), the remote player's drawn time too: `[accept:
   acceptance_remote_player_is_drawn_where_the_server_puts_it]`, `[accept:
   acceptance_own_character_moves_before_the_server_answers]`
 - The architecture holds with this milestone's modules and rows (the domain's `combat`, `monster` and others in their
-  layers; the client's `ui` without `wgpu` or `winit`; D8's reader); `rol-server` still knows no protocol or network.
-  `[check: cargo xtask arch]`
+  layers; the client's `ui` without `wgpu` or `winit`; D8's reader, and `rol-server` never depending on it); `rol-server`
+  still knows no protocol or network. `[check: cargo xtask arch]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
 - `cargo xtask deny` passes when the milestone ends, its result in the pull request. `[owner]`
-- In the window, clicking a monster targets it (the circle under it, its name and health in the HUD), clicking it again
-  attacks: the own character closes to range and strikes, damage numbers rise, the monster fights back as D3 says, dies,
-  drops, and respawns later. `[owner]`
+- In the window, clicking a monster as D25 says targets it (the circle under it, its name and health in the HUD) and
+  attacks it: the own character closes to range and strikes, damage numbers rise, the monster fights back as D3 says,
+  dies, drops, and respawns as D3 says. `[owner]`
 - Through the conditioner at 150 ms of round trip, jitter and 2% of loss, the fight reads correctly: the strikes land
   when the own character stands in range of the monster as drawn, and the start of an attack is not confusing (D6).
   `[owner]`
 - A second window sees the same fight: the same strikes, the same death, the same drop. `[owner]`
-- A monster chasing the own character walks around a cliff instead of stopping at its foot (D7). `[owner]`
+- With pathfinding in this milestone, a monster chasing the own character walks around a cliff instead of stopping at its
+  foot, where D7's test terrain puts one. `[owner]`
 - The HUD's texts are readable in each language (D9, D10). `[owner]`
 
 ## Tests
@@ -834,28 +983,39 @@ make that the draft left implicit. Each carries the expert's view and, where thi
 
 - **`rol-protocol`**: round trips and recorded bytes of version 4 (changed by design: the version and the messages
   change, D12 renaming them if chosen); the seeded fuzzing over the new messages; the handshake's new refusal (D8).
-- **The tables' reader** (D8's crate or module): loading the test tables; every validation's refusal naming its line;
-  the hash following the bytes; the localization files' parser and its errors (D10).
+- **The tables' reader** (D8's crate or module): loading the test tables; syntax and type errors naming file, line and
+  column, validation errors naming the file and the entry's key; the hash following the bytes, the language files
+  outside it; intervals in whole ticks; speeds validated. The localization files' parser and its errors where D10 puts
+  it (the client's, since the server never reads the language files).
 - **`rol-sim`**: the pathfinding (D7: blocked squares, shortest on the grid, legs walking without stopping, the bound,
-  no path, determinism) if it lives there; the chase's arithmetic if D6 (i) shares it; `RULES_VERSION` re-recorded (by
-  design) if the client runs a new rule.
-- **`rol-server`**: the damage calculation (D2: its range, its seed); `Monster` (spawn, wander, notice, chase, strike,
-  leash, death, respawn) with exact events; attacks and their denials; auto-attack's timing; death and respawn of
-  players (D4); drops and pickups (D5); the spatial index over actors (D12); the determinism test extended to combat;
-  the modules' layers. **Changed by design**: tests naming `PlayerId` where D12 makes the index or events hold actors.
-- **`rol-infrastructure`**: the tables at startup; the attack and pickup commands through the jitter buffer; the area of
-  interest over monsters and drops; the console's `spawn` and `heal`; the bytes of a fight; end-to-end: a bot killing a
-  monster and picking up its drop, another seeing it, the same seed the same fight, behind the conditioner; a client of
-  other tables refused. **Changed by design**: the end-to-end tests whose messages D12 renames.
+  no path, determinism, supercover legs) if it lives there; the chase's arithmetic and D19's rules; `RULES_VERSION`
+  re-recorded (by design) if the client runs a new rule. **Changed by design**: `Movement::standing`'s assert becomes a
+  `Result` (D8's fact), so its callers' tests change (`PlayerFactory`, the bots, the client).
+- **`rol-server`**: the damage calculation (D2: its range and measure, D15's generator, D16's integers); `Monster`
+  (spawn, wander, notice, chase, strike, leash and evade, death, respawn and its id) with exact events; attacks and their
+  denials (D4's `Dead`, D22's `NotHostile`, D23's distance); auto-attack's timing (D17); the order within a tick (D21);
+  death and respawn of players (D4); drops, pickups and money entering only through them (D5); D24's spawned monsters;
+  the spatial index over actors (D12); the determinism test extended to combat; the modules' layers. **Changed by design**: tests naming `PlayerId` where D12 makes the index or events hold actors.
+- **`rol-infrastructure`**: the tables at startup; the seed logged (D15); the attack and pickup commands through the
+  jitter buffer, one a tick (D20); the area of interest over monsters and drops, events with two actors; the console's
+  `spawn` and `heal`; a pickup logged; the bytes of a fight; end-to-end: a bot killing a monster and picking up its drop,
+  another seeing it, the same seed the same fight, behind the conditioner with the late events and the tick's cost
+  reported; a client of other tables refused. **Changed by design**: the end-to-end tests whose messages D12 renames;
+  the handshake tests for `Hello`'s new field (D8 (1)), in the infrastructure, the bot and the client.
 - **`rol-bot`**: targeting, attacking and picking up through its pump.
-- **`rol-client`**: picking (interface, actors, drops, ground); targeting and attacking; the own character during a
-  chase (D6); remote mirrors of monsters and drops; the HUD's view models (health, target, damage numbers rising and
-  fading, death and respawn, money); every text key in every language (D10); the selection circle's data (D11); the HUD
-  render data's layout test against WGSL (CONVENTIONS 7) if a pipeline is added; the shader test for any new or changed
-  shader. **Changed by design**: the mirror and online tests whose messages D12 renames.
+- **`rol-client`**: picking (interface, actors, drops, ground); D25's clicks; one command a tick (D20); the own
+  character during a chase (D6); a respawn resetting the prediction (D4); remote mirrors of monsters and drops; events
+  at their subject's drawn time (D18); the HUD's view models (health, target, damage numbers rising and fading, death
+  and respawn, money); every text key in every language (D10); the selection circle's data (D11); the HUD render data's
+  layout test against WGSL (CONVENTIONS 7) if a pipeline is added; the shader test for any new or changed shader.
+  **Changed by design**: the mirror and online tests whose messages D12 renames; the frame uniform's layout test
+  (`assert_layout_matches`) if D11 (a) adds the circles to it; the capture's scripted messages (`app/capture.rs` builds
+  `PlayerPresent` and the welcome) with D12's rename.
 - **`xtask`**: the new module layers and rows, their violations reported.
 
-`cargo xtask accept` (GPU): every existing acceptance test, unchanged (D14 (a));
+`cargo xtask accept` (GPU): every offline acceptance test unchanged (D14 (a)); the two online ones
+(`acceptance_remote_player_is_drawn_where_the_server_puts_it`, `acceptance_own_character_moves_before_the_server_answers`)
+with their scripted messages rewritten for D12 (by design), and the first's drawn time if D6 (y);
 `acceptance_selection_circle_lies_under_the_target` and `acceptance_hud_shows_health_and_damage` (new), fed through the
 scripted link.
 
@@ -882,6 +1042,13 @@ To explain to the owner in Portuguese in the pull request:
   from world points (damage numbers).
 - **Decals**: drawing a shape onto the ground (in the terrain's shader, projected with depth, or a draped mesh) and
   their costs.
+- **Events on the drawn timeline** (D18): every event carries its tick, and the client shows it when the mirror it
+  concerns is drawn at that tick, so a strike lands where the monster is drawn.
+- **Hysteresis in a chase's range** (D19): two thresholds so a chase does not flicker between walking and striking.
+- **A counter-based random generator** (D15): a roll as a hash of its inputs, stable whatever else happens.
+- **A damage count as a simple threat table** (D3, D5): who a monster fights and who owns a drop.
+- **Supercover line traversal** (D7): every grid square a segment touches, boundaries included.
+- **A glyph atlas** (if D9 (ii)): a font's glyphs rasterized once into a texture and drawn as quads.
 
 ## Notes for the plan
 
