@@ -77,7 +77,8 @@ Where the code goes (CONVENTIONS 4, 5 and 7.1):
   distance of a point" (D2), a new module placed in CONVENTIONS 5.1's layers and in the check.
 - **`rol-infrastructure`**: commands applied at their tick (D3); each connection's area of interest and what it is told
   (D2); the replication (D1); the round trip's answers (D3); the bytes per client in the metrics (D10).
-- **`rol-bot`**: bots that predict (D4), behind the conditioner (D9), in groups placed by the program's options.
+- **`rol-bot`**: bots that predict (D4), on ground and a clock by D14, behind the conditioner (D9), in groups placed
+  by the program's options.
 - **`rol-client`**: `net`: the conditioner around the link and its options (D9); `scene`: the own character predicted on
   top of the mirrors (D4), remote mirrors drawn from what D1 replicates; `app`: the client's clock (D3), the wiring, the
   overlay's network line (round trip, corrections, players in view, bytes), a debug key drawing the area of interest.
@@ -105,7 +106,7 @@ changed rule.
 3. **Commands at their tick** (`rol-infrastructure`, D3). A `WalkTo` tagged for a tick still to come waits for it
    (a bounded number of ticks ahead, a far-future tag refused by D3's rule); one tagged for a tick already run is
    applied at the next tick; the acknowledgement names the tick it was applied at. The tick loop's order stays the
-   arrival order within a tick.
+   arrival order within a tick. Where commands wait is D13's; how often a walk may change, D12's.
 4. **The client's clock** (`app`, D3). The client estimates the server's tick from what it hears and the round trip it
    measures, and runs its own simulation **ahead** of the server by the one-way latency plus a margin the tests pin, so a
    command arrives before its tick; it follows the server by D3's drift rule; a stall beyond the fixed step's cap of 5
@@ -186,7 +187,12 @@ Each decision lists the options with the facts behind them, this draft's recomme
 owner's choice. Facts checked on 2026-12-28 in milestone 13's code (`15695f1`) and its `docs/PLAN.md`; crate versions
 and requirements in the crates.io index (`renet` 2.0.1, `renet_netcode` 2.0.1 and `renetcode` 2.0.0, unchanged since
 milestone 13's expert review probed them against the three-platform lint). Byte counts are estimates from `postcard`'s
-encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measured 5.4 KB/s.
+encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measured 5.4 KB/s. The expert review
+(`game-architect`, 2026-12-28) read milestone 13's working copy (its latest state, with uncommitted changes), the
+crates.io index, `postcard` 1.2.0's serializer, RFC 6298 and Linux's TCP sources and documentation; it corrected the
+facts marked so (D1's bytes, D2's cell edge, D3's attribution, D4's convexity, D6's stalls, D7's reach) and raised D12
+to D14. The recommendations of D1 to D11 are this draft's own, written before the review and not rewritten after it
+(only a factual phrase of D1's corrected).
 
 - **D1. Snapshots or walk events** [open] (PLAN 5, raised by milestone 6's expert review: "movement is a pure function
   of (position, goal, starting tick, ground), so the server could send 'walks from P to G at tick T' and remote clients
@@ -195,10 +201,12 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
   - **(a) Snapshots, rewritten**: after every tick (or every other), the players in the connection's area of interest
     whose position changed since the last state sent to it (a delta: over TCP everything sent arrives, so "last sent" is
     "acknowledged"; over an unreliable channel it would need acknowledgements), positions quantized by D5. Remote
-    mirrors keep milestone 13's interpolation unchanged. About 8 to 11 bytes a moving player (an id of 1 or 2 bytes, x
-    and z in centimeters as variable-length integers of 3 bytes each, y if sent); 50 moving players in view at 20 per
-    second is 8 to 11 KB/s of payload, 100 is 16 to 22 KB/s, over the plan's 10 KB/s; at 10 per second half, with an
-    interpolation delay of about 150 ms. General: anything that moves (a knockback, a dash, later physics) is just a
+    mirrors keep milestone 13's interpolation unchanged. Sent as absolute centimeters, about 8 to 11 bytes a moving
+    player (an id of 1 or 2 bytes, x and z as variable-length integers of 3 bytes each, y if sent); **as differences
+    from the last state** (PLAN 3's form; corrected by the expert review), a tick's step of 0.25 m is 25 cm, one byte
+    each as a zigzag variable-length integer, so about 3 to 4 bytes a moving player: 100 moving players in view at 10
+    per second about 4 KB/s, at 20 per second about 8 KB/s; at 10 per second the interpolation delay grows to about
+    150 ms. General: anything that moves (a knockback, a dash, later physics) is just a
     state; it is what PLAN 3 describes ("state ... 10 to 20 times per second ... quantized ... as a difference from the
     last acknowledged state").
   - **(b) Walk events**: the server tells a walk when it starts (the player, where it stands, its `move_goal`, the tick,
@@ -209,9 +217,12 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     (shared in `rol-sim`, so on one platform the same bits as the server's, which the end-to-end test can assert), its
     height from the client's ground; a stop arriving after the mirror passed its point is corrected (the overshoot at
     most the speed times the lateness). About 30 to 35 bytes a walk; a bot wandering within 20 m starts a walk about
-    every 3.6 s, so 20 bots cost about 0.2 KB/s and 100 in view about 1 KB/s, against 5.4 KB/s for 20 today. A player
-    coming into view carries its current walk. The per-tick state goes; the client still needs the server's tick for
-    its clocks (D3), so a few bytes of tick are sent when nothing else is (about 0.1 KB/s). Costs: every kind of
+    every 3.6 s, so 20 bots cost about 0.2 KB/s and 100 in view about 1 KB/s, against 5.4 KB/s for 20 today; the cost
+    grows with how often players click (100 players clicking once a second, about 3.5 KB/s: the gap with delta
+    snapshots is then 1 to 3 times, not more; expert review). A player coming into view carries its current walk. The
+    per-tick state goes; with (i) below the client still needs the server's tick every tick, so 8 or 9 bytes of tick
+    are sent when nothing else is (about 0.16 to 0.18 KB/s of payload, and about 1 KB/s of headers; corrected by the
+    expert review). Costs: every kind of
     movement must be told as events (a knockback or a dash later becomes its own event; a monster chasing a moving
     target re-paths, so the server bounds how often a walk is retold); a missing event is a wrong mirror until the next
     one (TCP never loses one; an unreliable channel would need these as reliable messages).
@@ -220,11 +231,28 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
   - **The remote mirrors' clock** (sub-choice): **(i)** drawn 2 ticks behind the newest server tick heard, as milestone
     13's playback (its snap window kept); **(ii)** drawn from D3's estimate of the server's tick minus the one-way
     latency and a margin, no tick heard needed.
-  - **Recommendation: (b) with (i)**: the plan's leaning, an order of magnitude less bandwidth in a crowd (the ~10 KB/s
-    target with room for combat's events), the reference game's way, exact positions on one platform; D5 then becomes
-    moot (exact `f32` in a few messages), and D6's head-of-line blocking only delays events the own player's prediction
-    does not wait for. (i) keeps milestone 13's mirror clock and tests.
-  - **Expert view**: pending.
+  - **Recommendation: (b) with (i)**: the plan's leaning, less bandwidth in a crowd (the ~10 KB/s target with room for
+    combat's events; the margin is smaller than first written, see the corrected facts above), the reference game's
+    way, exact positions on one platform; D5 then becomes moot (exact `f32` in a few messages), and D6's head-of-line
+    blocking only delays events the own player's prediction does not wait for. (i) keeps milestone 13's mirror clock
+    and tests.
+  - **Expert view**: **keep (b), change the sub-choice to (ii)** (`game-architect`, 2026-12-28). (b) is right: the
+    reference game's way, exact positions on one platform (D5 moot), straight walks computed from a few events (exact
+    dead reckoning), the same format for milestone 15's monsters. On the bytes, (a) was overestimated (deltas, corrected
+    above) and (b)'s cost grows with clicks, so the real gap is 1 to 3 times, not "an order of magnitude": (b) still
+    wins on its other merits, but the bandwidth argument is weaker (see D12). **Against (i)**: a mirror never draws past
+    the newest tick heard (`Mirror::at` holds on the newest state, `advance` pulls the playback back outside its window
+    of 1 tick), so in a TCP stall every mirror stops, steps back up to 25 cm, then jumps about 1.5 m when the burst
+    arrives; and (i) needs a tick heartbeat to every client every tick: 20 segments a second, so at 2% loss about 24
+    stalls a minute (the spec's "a few" is wrong, D6). **With (ii)** mirrors keep following their known walk through a
+    stall, only those that changed direction meanwhile are corrected (smoothed as D4 (ii)); the client has **one clock**,
+    D3's: the own character at "estimate + lead", the others at "estimate - delay"; the heartbeat goes, D3's pings (1 to
+    2 Hz) suffice, saving about 1 KB/s of headers a client and about 10 000 writes a second on the server with 500
+    clients. Keep the mirrors' delay as data: at 0 they stand in the "present", which matters to milestone 15's aim and
+    range. Two conventions to fix: the walk event carries the state **before** tick T's step, T the tick the command
+    applies at; `Movement::step` recomputes the direction every tick, so the mirror **iterates** tick by tick (no closed
+    form). (c), the slow state as a safety net: defer, it hides bugs, and the bit-for-bit end-to-end tests already play
+    that role.
   - **Owner's choice**: pending.
 
 - **D2. The area of interest: its shape, its size and where it lives** [open] (PLAN 5, raised by milestone 5's expert
@@ -233,7 +261,8 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
   about 8 times the 70 686 m² of a 150 m circle, so about 8 times the players sent in an even crowd. The client's ground
   ring is 500 m, so anything within 150 m stands on loaded ground.
   - **(a) Cells**: the 3 x 3 cells around the player (the glossary as written); the cheapest to compute (a player's
-    cell is a division), the most players sent; a player 1 m across a cell border appears or vanishes at up to 384 m.
+    cell is a division), the most players sent; the edge where a player appears or vanishes lies between 256 and 512 m
+    along an axis, up to about 724 m on the diagonal (corrected by the expert review).
   - **(b) A circle with hysteresis**: a player comes into view within R of the viewer and goes out beyond R + h; the
     candidates come from a uniform grid of buckets (for example 32 or 64 m) the server keeps up to date as players move,
     so a tick costs about (players x neighbors), not players squared. R = 150 m (PLAN 1).
@@ -252,15 +281,21 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     the "who receives" where CONVENTIONS 5.6 puts it. PLAN 2's "AoI by cells", PLAN 3's "the same cell serves the server
     (AoI)" and the glossary then read "the same grid of cells for content; the area of interest is a distance, found
     through a finer grid".
-  - **Expert view**: pending.
+  - **Expert view**: **keep (b), (ii) and (x)** (`game-architect`, 2026-12-28). A circle of 150 m with 20 m of
+    hysteresis, buckets of 32 or 64 m (divisors of 256, aligned with the cells); the spatial index in the domain, in
+    layer 2 (a rule context: it owns no entity), the per-connection sets in the infrastructure as CONVENTIONS 5.6 says.
+    Milestone 15 needs the same query for aggro and area effects, so (y) would soon be redone. Corrected the 3 x 3
+    cells' edge (applied above). For milestone 25: recomputing the area of interest every 4 or 5 ticks is enough (20 m
+    of hysteresis is 4 s of walking); a teleport stays immediate.
   - **Owner's choice**: pending.
 
 - **D3. The client's clock, and when a command applies** [open] (notes of milestones 6 and 13: "prediction replays the
   unacknowledged commands (already tagged with their tick)"; "the client's clock follows the server's tick numbers";
   "dropping time beyond the cap of 5 ticks per frame becomes resynchronizing with the server's tick"). Today `WalkTo`
   has no tick and the server applies it at its next tick.
-  - **(a) Commands tagged with the server's tick they apply at, the client running ahead** (the model of Valve's Source
-    engine and Overwatch): the client estimates the server's tick from the ticks it hears and the round trip it measures,
+  - **(a) Commands tagged with the server's tick they apply at, the client running ahead** (the model Overwatch
+    described at GDC 2017; the expert review corrected the draft's attribution to Valve's Source engine too, which, from
+    its memory and not verified, runs commands on arrival with a per-player tick base): the client estimates the server's tick from the ticks it hears and the round trip it measures,
     and runs its simulation ahead by the one-way latency plus a margin (for example one tick plus the measured jitter),
     so a command arrives before its tick; the server holds a command until its tick (at most a bounded number of ticks
     ahead, for example 10, beyond which it is refused as invalid), applies a late one at its next tick, and
@@ -280,7 +315,16 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
   - **Recommendation: (a) with (iii)**: what the plan's notes describe, the comparison that makes a correction mean
     something (tests can assert "no correction when every command arrived in time"), and the clock combat needs; (b)
     is the simpler path if the owner prefers to defer clocks.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a) with (iii)** (`game-architect`, 2026-12-28). (b) is worse for click to walk: players
+    often redirect while walking, the server would apply the redirection about half a round trip further along the old
+    path, a sideways correction of about 0.4 m on every click with jitter; with (a) the server holds the command until
+    its tick, the comparison is tick by tick, and a correction appears only on a real disagreement. Adjustments: cite
+    only Overwatch (applied above); the `Pong` answered by the connection's task, not the tick loop, carrying the tick
+    **and how far into it** the server is (without it the estimate errs by up to 50 ms); the estimate filtered by the
+    lowest round trip of a window, so samples delayed by a stall are discarded; a command "too far ahead" **refused
+    with a named reason in its acknowledgement**, not a disconnection (disconnect only when absurd, for example more
+    than a minute ahead); the acknowledgement can be the own player's walk event carrying the tick tagged and the tick
+    applied, and if the client sends at most one `WalkTo` a tick (D12) the tag is the identifier.
   - **Owner's choice**: pending.
 
 - **D4. Prediction and reconciliation: corrections, unloaded ground and where the code lives** [open]. Scope item 5
@@ -297,11 +341,20 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     tested in the client against a fake server built from `rol-sim`.
   - **A step onto ground the client has not loaded** (milestone 7's note): **(α)** prediction holds there, the own
     character following the server's word as a mirror until the ground arrives; **(β)** prediction walks the straight
-    line without ground, corrected when the server's word arrives. A click can only pick loaded ground and the segment to
-    it lies within the loaded ring (a circle is convex), so this happens after a teleport or a cell that failed to load.
+    line without ground, corrected when the server's word arrives. A click can only pick loaded ground, but the loaded
+    set is a union of cells chosen by their nearest point (`rol_world::Ring`), not a circle, so a segment to a far
+    corner may cross a cell not loaded (corrected by the expert review); rare, since the ring moves with the character,
+    and also after a teleport or a cell that failed to load.
   - **Recommendation: (ii), (x) and (α)**: a 25 cm correction (one tick's stride) is invisible smoothed and visible
     snapped; sharing the core makes the gate's end-to-end tests cover what the client runs; (α) is the note's rule.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (ii), (x) and (α)** (`game-architect`, 2026-12-28). Smooth only the drawn position: the
+    predicted state and the streaming's center use the predicted value, not the smoothed one (and the camera follows
+    the smoothed one). Tests may demand bit-for-bit equality (one platform); in production, an ARM client on a Mac and an
+    x86 Linux server, CONVENTIONS 6 says not to count on it, so count as a "correction" only a difference above a
+    tolerance (about 1 mm), though `+ - * / sqrt` are correctly rounded on both sides and should agree. (x) is right,
+    but the bots then need ground (raised as D14: today a bot reads none). With D1 (b), (α)'s fallback is almost free:
+    without ground the own character is drawn by the mirror's walk code, which needs none. Corrected the convexity claim
+    (applied above). Pending commands older than a teleport are dropped.
   - **Owner's choice**: pending.
 
 - **D5. Quantization of positions** [open] (milestone 6's note: "decide whether the authoritative state is quantized
@@ -315,16 +368,22 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     the walk), and the offline character with it.
   - **Recommendation: follows D1**: with D1 (b), **(a)** (a walk is a few messages, the bytes do not matter, exact
     replays do); with D1 (a) or (c), **(c)**.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a), `f32`, provided D1 is (b)**; if D1 becomes (a), use (c) (`game-architect`,
+    2026-12-28).
   - **Owner's choice**: pending.
 
 - **D6. The transport under loss** [open] (milestone 13, D1: "head-of-line blocking shows only under loss, which
   milestone 14 measures"; the unreliable channel "(c) TCP+UDP or (d) `renet` with `renet_netcode`" if the numbers ask).
   Facts: over TCP a lost segment holds it and everything after it until it is retransmitted: after three duplicate
   acknowledgements (fast retransmit, about a round trip more; at 20 small messages a second the three take about 150
-  ms) or after the retransmission timeout (Linux's minimum 200 ms; RFC 6298 recommends at least 1 s), so under 2% loss
-  a few messages a minute arrive in a burst 200 to 400 ms late. With prediction (D4), the own player never waits for the
-  server; what is late is other players' starts and stops (D1 (b)) or states (D1 (a)).
+  ms) or after the retransmission timeout (Linux's minimum 200 ms, `TCP_RTO_MIN`; RFC 6298 recommends at least 1 s);
+  Linux's defaults (SACK, RACK, the tail loss probe) recover a loss at the end of the stream in about 2 round trips,
+  not at the timeout. A stall hits about 2% of the **segments**: at 20 segments a second (milestone 13's state every
+  tick, or D1 (i)'s heartbeat) about 24 stalls a minute of about 200 to 300 ms each (corrected by the expert review:
+  the draft said "a few a minute"). The client-to-server stream is sparse (clicks and pings) and retransmitted by the
+  client's system (macOS or Windows, whose values were not verified): a lost click arrives late, a correction of about
+  1 to 1.5 m. With prediction (D4), the own player never waits for the server; what is late is other players' starts
+  and stops (D1 (b)) or states (D1 (a)), and the own late commands.
   - **(a) Keep TCP**, the seam's two ways to send unchanged; the effect measured with the conditioner's model of TCP
     under loss (D9) and, optionally, real loss on the owner's Mac (macOS's `dnctl` and `pfctl` dummynet, root needed);
     the numbers recorded for when combat asks.
@@ -336,7 +395,10 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     dependencies and a rewrite of the transport under the seam.
   - **Recommendation: (a)**: with D1 (b) every movement message is an event that must arrive anyway, so an unreliable
     channel buys little before combat; measuring first is what milestone 13 asked.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a), TCP** (`game-architect`, 2026-12-28): with walks as events, everything must arrive
+    anyway, and an unreliable channel buys nothing before combat. Facts corrected (applied above: the stalls' count, RACK
+    and the tail loss probe, the sparse upstream). **Define now the measure that reopens D6**: the 99th percentile of
+    events' lateness beyond the mirrors' delay, and the corrections a minute at 150 ms and 2%.
   - **Owner's choice**: pending.
 
 - **D7. What the server accepts as a move goal** [open] (milestone 6's note: "the server checks the goal is on the
@@ -348,12 +410,18 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     as refused).
   - **(b) Refuse only a goal without ground** (outside the region, a hole); a goal on steep ground is accepted and the
     walk stops at its foot, as DESIGN 3 reads today.
-  - **A maximum distance** (sub-choice): **(i)** a goal farther than the client's unload ring (600 m) is refused: no
-    honest client can click there, since a click picks loaded ground; **(ii)** no limit (the walk is the server's anyway).
+  - **A maximum distance** (sub-choice): **(i)** a goal farther than the client's loaded ground can reach is refused:
+    no honest client can click there, since a click picks loaded ground. The ring loads a cell whose **nearest point** is
+    within 500 m and unloads it beyond 600 m, so loaded ground reaches about 500 + 362 = 862 m, and up to about 962 m
+    before unloading (corrected by the expert review: the draft put the limit at 600 m, which would silently refuse a
+    grazing click from a hilltop); the limit then about 1 km; **(ii)** no limit (the walk is the server's anyway).
   - **Recommendation: (b) with (i)**: DESIGN 3's behavior as written (walking to the foot of a cliff says "I cannot
     climb that" better than nothing happening), and the range check CONVENTIONS 10 asks for. (a) is a design change the
     owner may prefer; it needs DESIGN 3 updated.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (b), correct (i)** (`game-architect`, 2026-12-28). (b) is what DESIGN 3 says, and with
+    players' pathfinding later "walk as near as possible" coincides with it. The 600 m was wrong (applied above). The
+    constant belongs in `rol-sim`, covered by the rules' version (D8), at about 1 km (the ring's reach); its real value
+    is bounding the cost of the future A*, not fighting cheats.
   - **Owner's choice**: pending.
 
 - **D8. The rules' version in the handshake** [open] (PLAN 5, milestone 13's expert review: "changing `WALKABLE_SLOPE`
@@ -369,7 +437,11 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     way (`rol-sim` uses only correctly rounded operations, so in practice they agree).
   - **Recommendation: (b)**: a refusal that names what to update, rules apart from messages, and the golden walk making a
     forgotten bump fail the gate.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (b), with an optional refinement (b')** (`game-architect`, 2026-12-28): `RULES_VERSION`
+    **is** the golden walk's digest, recorded as a constant; a rule changes, the test fails showing the new digest, and
+    pasting it is the bump, which cannot be forgotten. With (b) the test only asks for the bump: an agent could update
+    the recorded bits without raising the version, and only the reviewer would catch it. The golden walk should also
+    cover the mirrors' arithmetic (D1), the goal's validation (D7) and the distance limit.
   - **Owner's choice**: pending.
 
 - **D9. The network conditioner: its model, where it lives and how the owner uses it** [open] (PLAN 3's tests:
@@ -391,7 +463,13 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
   - **Recommendation: (i), (1), (x) and (α)**: the model of the transport we have, the plan's number read as a round
     trip (the harder (2) as an extra test), one model for every user without a new crate, and a window the owner can
     judge without root; (β) stays a documented option for the real thing.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (i), (1), (x) and (α), with three adjustments** (`game-architect`, 2026-12-28): (1) applied
+    **both ways**: the upstream (commands) is what causes corrections; (2) the stall's length follows how dense the
+    stream is: a round trip plus a few ticks for a dense stream, something like the larger of the minimum timeout and
+    about 2 round trips for a sparse one (the clicks); (3) **a flaky-test risk**: determinism needs the bot's clock, and
+    the conditioner's in it, to be the test's `ManualClock`, but `rol-bot` may not depend on `rol-infrastructure`, where
+    the `Clock` trait lives today, so the spec must say where the bot's injected time comes from (raised as D14). For
+    (β), Apple's Network Link Conditioner is an alternative to dummynet (whether it needs root was not verified).
   - **Owner's choice**: pending.
 
 - **D10. What the ~10 KB/s counts, and the crowd it is measured in** [open] (PLAN 5, milestone 13's expert review;
@@ -405,7 +483,11 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
     traffic.
   - **Recommendation: (a) with (ii)**: the payload is what the code controls and a test can hold; 100 players in view
     is a crowded square for an MMO of 300 to 500 per region; the groups show the area of interest working.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a) with (ii), reframing the crowd's behavior** (`game-architect`, 2026-12-28): count the
+    payload with the wire's estimate beside it; 100 bots in view is right. But bots that change goal every 3.6 s
+    measure D1 (b)'s best case: the crowd test should click at a realistic pace (a new goal every 0.5 to 1 s) and
+    record the worst case (D12). D1 (i)'s heartbeat costs about 160 to 180 B/s of payload and about 1 KB/s of headers.
+    Move the bytes per connection to build step 1, to measure D1 before the area of interest.
   - **Owner's choice**: pending.
 
 - **D11. The size of the milestone** [open] (as milestone 13's D14). The roadmap's entry holds prediction,
@@ -418,7 +500,51 @@ encoding (variable-length integers, `f32` as 4 bytes) and milestone 13's measure
   - **(c) One milestone, no stop.**
   - **Recommendation: (a)**: the parts share the protocol's version 3 and the end-to-end tests; the stop keeps the
     choice open with the numbers in hand.
-  - **Expert view**: pending.
+  - **Expert view**: **keep (a), with the stopping point** (`game-architect`, 2026-12-28): step 1 already rewrites the
+    replication as walks, which reconciliation needs. If the owner splits, the area of interest's milestone must come
+    **before** combat: monsters without an area of interest would flood every client.
+  - **Owner's choice**: pending.
+
+- **D12. How often a walk may change** [open] (raised by the expert review). Every click is a `WalkTo`, and the server
+  tells every observer of each `MoveGoalSet` (D1 (b)); the rate limit (30 messages a second with bursts of 30) lets 100
+  players cause about 70 KB/s to each observer at worst.
+  - **(a) At most one a tick**: the client sends at most one `WalkTo` a tick (the last click of the tick), and the server
+    tells at most one walk a player a tick, taken from the state **after** the tick's commands rather than from each
+    `MoveGoalSet`; no design involved.
+  - **(b) (a) plus a minimum interval between changes**: a rule of design, which prediction must then follow too.
+  - **(c) Nothing**: as today.
+  - Whether holding the button walks continuously is a design question for the owner (DESIGN 4 does not say), which
+    changes this decision's numbers; not in this milestone's scope unless the owner adds it.
+  - **Recommendation** (written after the review): **(a)**: it bounds the worst case without a design rule; (b) only if
+    D10's measure asks.
+  - **Expert view**: **(a) now, and measure; (b) only if the numbers ask** (`game-architect`, 2026-12-28).
+  - **Owner's choice**: pending.
+
+- **D13. Where commands wait for their tick** [open] (raised by the expert review; D3 (a) holds a command until its
+  tick). (a) a **jitter buffer in the infrastructure**, which calls the `Space`'s operations when their tick comes, the
+  domain staying synchronous to the tick (it never sees a command's tag); (b) the domain owning a queue of tagged
+  commands (a domain `Command`), which would also be the seed of recording the applied commands for replays.
+  - **Recommendation** (written after the review): **(a)**: tags and lateness are network concerns; recording commands
+    for replays waits for a need.
+  - **Expert view**: **(a)**: a jitter buffer in the infrastructure calling the `Space`'s operations at the tick; the
+    domain stays synchronous to the tick; recording the applied commands for replays is deferred; the spec must say so
+    explicitly (`game-architect`, 2026-12-28).
+  - **Owner's choice**: pending.
+
+- **D14. The bots' ground and clock** [open] (raised by the expert review; required by D4 (x)). A predicting bot needs
+  the ground (today a bot reads none) and a clock the tests can drive (D3, D9), while `rol-bot` may not depend on
+  `rol-infrastructure`, where the `Clock` trait and `ManualClock` live.
+  - **The ground**: **(a)** the bot program loads the region's core heights once, shared by all its bots, as the server
+    does (about 258 MiB for the 8 km region; `rol-world`'s function), the tests handing the bots their small test
+    region; **(b)** each bot loads only the cells around it (milestone 13's D4 (b), `rol_world::Ground` over rings).
+  - **The clock**: **(i)** a small clock trait in `rol-bot`, the end-to-end test adapting its `ManualClock` to it;
+    **(ii)** the trait moved to a crate both can use (`rol-protocol`, or `rol-sim` next to the tick), the server's and
+    the bots' clocks one trait.
+  - **Recommendation** (written after the review): **(a) with (i)**: the server's loading reused, one copy per process;
+    the trait where its only new user is, without widening another crate's role.
+  - **Expert view**: the ground loaded once per bot program and shared between its bots, as the server does; the tests
+    hand over the test region; where the bots' clock trait lives, `rol-protocol` or `rol-bot` itself, is left to the
+    owner (`game-architect`, 2026-12-28).
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -582,3 +708,13 @@ To explain to the owner in Portuguese in the pull request:
   adaptive interpolation delay if the owner's walk under the conditioner shows stutter.
 - *Research and polish*: the terrain morph's offset under remote players beyond 80 m, if the owner's walk shows it
   (milestone 8's note).
+- *Open questions raised by the expert review* (for PLAN 5): **mirrors in the present (a delay of 0) or in the past,
+  and whether lag compensation is needed** (milestone 15: with exact walks, drawing the others at the server's
+  estimated tick may spare most of it in a click-to-target game); **holding the button to walk** (DESIGN, before
+  milestone 15; it changes D12 and the bandwidth); **the area of interest's cadence and the query's cost with 500
+  players** (milestone 25: every 4 or 5 ticks is enough with 20 m of hysteresis, teleports immediate).
+- *Notes from the expert review*: milestone 15's monsters retell walks at a bounded rate, closing to range becomes a walk
+  to a point, and D6 reopens if combat's events show head-of-line blocking; milestone 18's speed buffs retell the walk
+  with the new speed; milestone 25: a variable-length length prefix (3 bytes a message saved) only if bandwidth asks, a
+  journal of applied commands for replays, the bytes per connection in the exported metrics; if D11 splits the
+  milestone, the area of interest comes before combat.
