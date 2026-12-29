@@ -126,6 +126,15 @@ pub fn walk_of(walk: WalkState) -> Walk {
 }
 
 /// What a bot was told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
+    pub attacker: u64,
+    pub defender: u64,
+    pub damage: u32,
+    pub health: u32,
+    pub tick: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Observed {
     /// Its own player's id.
@@ -139,6 +148,8 @@ pub struct Observed {
     /// Monster kind ids and the health last received for the actors in view.
     pub monsters: BTreeMap<u64, u16>,
     pub health: BTreeMap<u64, u32>,
+    pub strikes: Vec<Hit>,
+    pub deaths: Vec<(u64, u64)>,
     /// Every walk it was told of each player, oldest first (a teleport is a walk standing where
     /// it landed, from the tick after it): where the player is at any tick follows from them.
     pub walks: BTreeMap<u64, Vec<Walk>>,
@@ -249,6 +260,44 @@ impl Observed {
                     self.heard(tick.saturating_sub(1));
                 }
                 self.acknowledged.push((tagged, outcome));
+            }
+            ServerMessage::ApproachChanged { tick, .. } => self.heard(tick),
+            ServerMessage::Strike {
+                attacker,
+                defender,
+                damage,
+                health,
+                tick,
+            } => {
+                self.heard(tick);
+                if let Some(known) = self.health.get_mut(&defender) {
+                    *known = health;
+                }
+                self.strikes.push(Hit {
+                    attacker,
+                    defender,
+                    damage,
+                    health,
+                    tick,
+                });
+            }
+            ServerMessage::Death {
+                actor,
+                position,
+                tick,
+            } => {
+                self.heard(tick);
+                self.deaths.push((actor, tick));
+                if let Some(walk) = self.walk(actor) {
+                    self.walked(
+                        actor,
+                        Walk::standing(
+                            Tick::new(tick + 1),
+                            glam::Vec3::new(position.x, position.y, position.z),
+                            walk.speed,
+                        ),
+                    );
+                }
             }
             ServerMessage::Pong {
                 id,

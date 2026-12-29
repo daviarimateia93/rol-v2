@@ -2,6 +2,20 @@
 
 use std::fmt;
 
+/// The number shared across the space's actor kinds, for operations on a picked target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ActorId(u64);
+
+impl ActorId {
+    pub fn new(number: u64) -> Self {
+        Self(number)
+    }
+
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// A player's id in its space. Given by the space from a counter that only goes up, so an id is
 /// never reused: a late message about a player who left never reaches another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

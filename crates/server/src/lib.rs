@@ -11,6 +11,7 @@
 //! and orchestrates the operations between them.
 
 mod area;
+mod combat;
 mod id;
 mod monster;
 mod name;
@@ -20,9 +21,12 @@ mod space;
 mod spatial;
 
 pub use area::Area;
-pub use id::{MonsterId, PlayerId};
+pub use combat::CombatProfile;
+pub use id::{ActorId, MonsterId, PlayerId};
 pub use monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};
 pub use player::{Player, PlayerFactory, SPAWN_POINT, TeleportDenial};
-pub use space::{DomainEvent, EnterDenial, LeaveDenial, Space, SpaceError, WalkToDenial};
+pub use space::{
+    AttackDenial, DomainEvent, EnterDenial, LeaveDenial, Space, SpaceError, WalkToDenial,
+};
 pub use spatial::{BUCKET, SpatialIndex};

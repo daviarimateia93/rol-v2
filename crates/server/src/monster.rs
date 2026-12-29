@@ -5,7 +5,9 @@ use rol_sim::{Movement, TICKS_PER_SECOND, Tick, Walk, is_walkable};
 use rol_world::Ground;
 
 use crate::area::Area;
-use crate::id::MonsterId;
+use crate::combat::Combat;
+use crate::combat::CombatProfile;
+use crate::id::{MonsterId, PlayerId};
 use crate::random::roll;
 
 const SEARCH_ATTEMPTS: u64 = 64;
@@ -19,7 +21,7 @@ const MAX_WANDER_TICKS: u64 = 8 * TICKS_PER_SECOND as u64;
 #[derive(Debug, Clone, Copy)]
 pub struct MonsterFactory {
     pub kind: u16,
-    pub health: u32,
+    pub combat: CombatProfile,
     pub walking_speed: f32,
     pub center: Vec2,
     pub radius: f32,
@@ -37,11 +39,13 @@ pub enum SpawnMonsterDenial {
 pub struct Monster {
     id: MonsterId,
     kind: u16,
-    health: u32,
+    combat: Combat,
     home: MonsterFactory,
     movement: Movement,
     seed: u64,
     wander_at: Tick,
+    died_at: Option<Tick>,
+    damage_by: std::collections::BTreeMap<PlayerId, u32>,
 }
 
 impl MonsterFactory {
@@ -67,11 +71,13 @@ impl MonsterFactory {
         Ok(Monster {
             id,
             kind: self.kind,
-            health: self.health,
+            combat: Combat::new(self.combat),
             home: self,
             movement,
             seed,
             wander_at: next_wander(seed, id, tick),
+            died_at: None,
+            damage_by: std::collections::BTreeMap::new(),
         })
     }
 
@@ -134,7 +140,22 @@ impl Monster {
     }
 
     pub fn health(&self) -> u32 {
-        self.health
+        self.combat.health()
+    }
+
+    pub fn radius(&self) -> f32 {
+        self.combat.radius()
+    }
+
+    pub(crate) fn take_damage(&mut self, attacker: PlayerId, damage: u32, tick: Tick) -> u32 {
+        let dealt = self.combat.take_damage(damage);
+        *self.damage_by.entry(attacker).or_default() += dealt;
+        if !self.combat.alive() {
+            let at = self.position();
+            self.movement = self.movement.walk_to(Vec2::new(at.x, at.z));
+            self.died_at = Some(tick);
+        }
+        dealt
     }
 
     pub fn position(&self) -> Vec3 {
@@ -156,6 +177,9 @@ impl Monster {
         region: Area,
         tick: Tick,
     ) -> Option<Walk> {
+        if self.died_at.is_some() {
+            return None;
+        }
         let prior = self.movement.move_goal();
         if tick >= self.wander_at {
             self.wander_at = next_wander(self.seed, self.id, tick);

@@ -397,6 +397,34 @@ fn monsters_enter_and_leave_the_area_of_interest() {
     });
 }
 
+#[test]
+fn a_bot_auto_attacks_and_an_observer_sees_the_strike() {
+    let test = TestServer::start_on("bot-attack", TestRegion::wide(), |_, _| 0.0, true, |_| {});
+    let player = test.join("fighter");
+    let observer = test.join("observer");
+    let target = *player.observed().monsters.keys().next().unwrap();
+    let tagged = test.server.tick() + 3;
+    test.send(
+        &player,
+        ClientMessage::Attack {
+            tick: tagged,
+            target,
+        },
+    );
+    test.step_until_seen(&player, "a strike", |seen| !seen.strikes.is_empty());
+    test.step_until_seen(&observer, "the observed strike", |seen| {
+        !seen.strikes.is_empty()
+    });
+    let hit = player.observed().strikes[0];
+    assert_eq!(hit, observer.observed().strikes[0]);
+    assert_eq!((hit.attacker, hit.defender), (player.id(), target));
+    assert!(hit.tick > tagged);
+    assert!((8..=12).contains(&hit.damage));
+    test.step_until_seen(&player, "the monster dies", |seen| {
+        seen.deaths.iter().any(|&(id, _)| id == target)
+    });
+}
+
 /// A client of other rules is refused by name (milestone 14, D8 (b')): it would predict walks
 /// the server does not walk.
 #[test]

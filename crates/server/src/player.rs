@@ -4,10 +4,11 @@
 //! owns it.
 
 use glam::{Vec2, Vec3};
-use rol_sim::{Movement, PLAYER_SPEED, Tick, Walk, is_walkable};
+use rol_sim::{Chase, ChaseWalk, Movement, PLAYER_SPEED, Tick, Walk, is_walkable};
 use rol_world::Ground;
 
-use crate::id::PlayerId;
+use crate::combat::{Combat, CombatProfile};
+use crate::id::{MonsterId, PlayerId};
 use crate::name::PlayerName;
 
 /// Where players enter the space (milestone 13, D8 (α)): every player at the same point, on the
@@ -20,7 +21,8 @@ pub struct Player {
     id: PlayerId,
     name: PlayerName,
     movement: Movement,
-    health: u32,
+    combat: Combat,
+    attack: Option<(MonsterId, Chase)>,
 }
 
 /// Why a teleport was refused.
@@ -48,7 +50,67 @@ impl Player {
     }
 
     pub fn health(&self) -> u32 {
-        self.health
+        self.combat.health()
+    }
+
+    pub fn radius(&self) -> f32 {
+        self.combat.radius()
+    }
+
+    pub(crate) fn melee_target(&self) -> Option<MonsterId> {
+        self.attack.map(|(id, _)| id)
+    }
+
+    pub(crate) fn attack(&mut self, target: MonsterId) -> bool {
+        if self.melee_target() == Some(target) {
+            return false;
+        }
+        self.attack = Some((target, Chase::default()));
+        true
+    }
+
+    pub(crate) fn cancel_attack(&mut self) -> bool {
+        if self.attack.take().is_some() {
+            let at = self.position();
+            self.movement = self.movement.walk_to(Vec2::new(at.x, at.z));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn approach(&mut self, tick: Tick, at: Vec2, defender_radius: f32) -> bool {
+        let from = self.position();
+        let from = Vec2::new(from.x, from.z);
+        let Some((_, chase)) = self.attack.as_mut() else {
+            return false;
+        };
+        let goal = match chase.approach(tick, from, at, self.combat.reach(defender_radius)) {
+            ChaseWalk::Hold => return false,
+            ChaseWalk::Stop => from,
+            ChaseWalk::MoveTo(goal) => goal,
+        };
+        let before = self.movement.move_goal();
+        self.movement = self.movement.walk_to(goal);
+        before != self.movement.move_goal()
+    }
+
+    pub(crate) fn strike(
+        &mut self,
+        seed: u64,
+        tick: Tick,
+        target: MonsterId,
+        distance_squared: f32,
+        radius: f32,
+    ) -> Option<u32> {
+        self.combat.strike(
+            seed,
+            self.id.number(),
+            target.number(),
+            tick,
+            distance_squared,
+            radius,
+        )
     }
 
     /// Where it stands, on the ground.
@@ -119,13 +181,13 @@ impl Player {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerFactory {
     spawn: Vec2,
-    health: u32,
+    combat: CombatProfile,
 }
 
 impl PlayerFactory {
     /// Players standing at `spawn` (x, z) when they enter.
-    pub fn new(spawn: Vec2, health: u32) -> Self {
-        Self { spawn, health }
+    pub fn new(spawn: Vec2, combat: CombatProfile) -> Self {
+        Self { spawn, combat }
     }
 
     /// The spawn point (x, z).
@@ -145,7 +207,8 @@ impl PlayerFactory {
             id,
             name,
             movement: Movement::standing(ground, self.spawn, PLAYER_SPEED).ok()?,
-            health: self.health,
+            combat: Combat::new(self.combat),
+            attack: None,
         })
     }
 }

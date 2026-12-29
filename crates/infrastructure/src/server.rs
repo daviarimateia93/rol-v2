@@ -13,7 +13,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use log::{info, warn};
-use rol_server::{MonsterFactory, PlayerFactory, SPAWN_POINT, Space, SpaceError};
+use rol_server::{CombatProfile, MonsterFactory, PlayerFactory, SPAWN_POINT, Space, SpaceError};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 
@@ -25,6 +25,16 @@ use crate::metrics::{TickSignal, Traffic};
 use crate::outbox::Outbox;
 use crate::region::LoadedRegion;
 use crate::tick_loop::TickLoop;
+
+fn combat(data: &rol_data::Combat) -> CombatProfile {
+    CombatProfile {
+        health: data.health,
+        damage: [data.damage_min, data.damage_max],
+        interval_ticks: data.attack_interval_ms / rol_sim::TICK.as_millis() as u64,
+        range: data.attack_range,
+        radius: data.radius,
+    }
+}
 
 /// Why the server could not start.
 #[derive(Debug)]
@@ -89,7 +99,7 @@ impl Server {
             region.cells,
             area,
             config.limits.capacity,
-            PlayerFactory::new(SPAWN_POINT, tables.player().combat.health),
+            PlayerFactory::new(SPAWN_POINT, combat(&tables.player().combat)),
         )
         .map_err(StartError::Space)?;
         let spawns = tables.spawns().iter().flat_map(|area| {
@@ -101,7 +111,7 @@ impl Server {
                     .expect("validated spawn groups reference an existing monster kind");
                 let factory = MonsterFactory {
                     kind: kind.id,
-                    health: kind.combat.health,
+                    combat: combat(&kind.combat),
                     walking_speed: kind.walking_speed,
                     center: glam::Vec2::from_array(area.center),
                     radius: area.radius,

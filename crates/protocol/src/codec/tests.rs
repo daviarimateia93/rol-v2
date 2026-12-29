@@ -79,6 +79,11 @@ fn client_messages() -> Vec<ClientMessage> {
         ClientMessage::KeepAlive,
         ClientMessage::Ping { id: 0 },
         ClientMessage::Ping { id: u32::MAX },
+        ClientMessage::Attack {
+            tick: u64::MAX,
+            target: u64::MAX,
+        },
+        ClientMessage::CancelApproach { tick: u64::MAX },
     ]
 }
 
@@ -193,6 +198,22 @@ fn server_messages() -> Vec<ServerMessage> {
             id: u32::MAX,
             tick: u64::MAX,
             into_tick: u32::MAX,
+        },
+        ServerMessage::ApproachChanged {
+            active: true,
+            tick: u64::MAX,
+        },
+        ServerMessage::Strike {
+            attacker: u64::MAX,
+            defender: 1,
+            damage: u32::MAX,
+            health: 0,
+            tick: u64::MAX,
+        },
+        ServerMessage::Death {
+            actor: u64::MAX,
+            position: position(9.0, 1.0, 13.0),
+            tick: u64::MAX,
         },
         ServerMessage::Disconnected {
             reason: DisconnectReason::Kicked,

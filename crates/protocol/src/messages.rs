@@ -72,6 +72,10 @@ pub enum ClientMessage {
     KeepAlive,
     /// Asks for a `Pong` with the same `id` (D3): the round trip and the server's tick.
     Ping { id: u32 },
+    /// Start auto-attacking the selected actor (milestone 15, D6).
+    Attack { tick: u64, target: ActorId },
+    /// Cancel an active approach when selection changes.
+    CancelApproach { tick: u64 },
 }
 
 /// What a game master may order from the game (milestone 13, D9); the console has more.
@@ -110,16 +114,23 @@ pub enum ServerMessage {
         actors: Vec<ActorPresent>,
     },
     /// The answer to a refused `Hello`; the server closes the connection after it.
-    Rejected { reason: RejectReason },
+    Rejected {
+        reason: RejectReason,
+    },
     /// A player came into this client's view (D2): it entered the space nearby, or walked or was
     /// teleported within the area of interest.
     ActorAppeared(ActorPresent),
     /// A player went out of this client's view: it left the space, or went beyond the area of
     /// interest.
-    ActorDisappeared { id: ActorId },
+    ActorDisappeared {
+        id: ActorId,
+    },
     /// A player's walk changed (D1 (b)): it started one, was told a new goal, or stopped short of
     /// its goal (a walk without a goal). Arriving at the goal is implied by the walk itself.
-    ActorWalked { id: ActorId, walk: WalkState },
+    ActorWalked {
+        id: ActorId,
+        walk: WalkState,
+    },
     /// Someone was teleported (milestone 13, D17): a discontinuity, so a mirror jumps to
     /// `position` at `tick` instead of flying across the map; it stands there.
     PlayerTeleported {
@@ -135,9 +146,31 @@ pub enum ServerMessage {
     },
     /// The answer to `Ping { id }` (D3): the server's last tick run, and how long ago it ran, in
     /// microseconds, when the `Pong` left.
-    Pong { id: u32, tick: u64, into_tick: u32 },
+    Pong {
+        id: u32,
+        tick: u64,
+        into_tick: u32,
+    },
     /// The server is closing this connection, and why.
-    Disconnected { reason: DisconnectReason },
+    Disconnected {
+        reason: DisconnectReason,
+    },
+    ApproachChanged {
+        active: bool,
+        tick: u64,
+    },
+    Strike {
+        attacker: ActorId,
+        defender: ActorId,
+        damage: u32,
+        health: u32,
+        tick: u64,
+    },
+    Death {
+        actor: ActorId,
+        position: Position,
+        tick: u64,
+    },
 }
 
 /// What became of a `WalkTo`.
@@ -161,6 +194,11 @@ pub enum CommandRefusal {
     /// Its tick is further ahead of the server's than the server holds commands for (D3 (2)): a
     /// clock that ran ahead for a moment, not a misbehaving client.
     TickTooFarAhead,
+    Dead,
+    UnknownTarget,
+    TargetDead,
+    NotHostile,
+    TargetTooFar,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

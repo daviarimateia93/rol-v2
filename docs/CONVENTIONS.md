@@ -81,10 +81,10 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
    (`crates/xtask/src/module_layers.rs`, the reference's `ServerArchitectureTest`): a module uses only modules of
    lower layers, and modules of one layer are independent. The layers by role, lowest first (milestone 13,
    D11 (c)):
-   1. **ids and value types** (`id`, `name`, `area`): what aggregates refer to each other by, and values with
-      rules of their own;
+   1. **ids and value types** (`id`, `name`, `area`, `random`): what aggregates refer to each other by,
+      values with rules of their own and the seeded arithmetic that produces rolls (milestone 15);
    2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
-      interest and the rules; `random`, seeded rolls for milestone 15): rules over values, shared
+      interest and the rules; `combat`, strike timing for milestone 15): rules over values, shared
       by several aggregates, owning no entity;
    3. **aggregates** (`player`, `monster`; later items): each protects its own data and refers to others only
       by id;

@@ -52,13 +52,24 @@ pub enum Inbound {
         x: f32,
         z: f32,
     },
+    Attack {
+        connection: ConnectionId,
+        tick: u64,
+        target: u64,
+    },
+    CancelApproach {
+        connection: ConnectionId,
+        tick: u64,
+    },
     TeleportSelf {
         connection: ConnectionId,
         x: f32,
         z: f32,
     },
     /// The connection is gone: its player leaves at the next tick.
-    Closed { connection: ConnectionId },
+    Closed {
+        connection: ConnectionId,
+    },
     /// A game master's command from the server's console; each line of its answer is sent
     /// through `reply`.
     Console {
@@ -431,6 +442,14 @@ impl Connection<'_> {
                         x,
                         z,
                     },
+                    ClientMessage::Attack { tick, target } => Inbound::Attack {
+                        connection,
+                        tick,
+                        target,
+                    },
+                    ClientMessage::CancelApproach { tick } => {
+                        Inbound::CancelApproach { connection, tick }
+                    }
                     ClientMessage::Ping { id } => {
                         // answered here, not by the tick loop, so the answer never waits for
                         // a tick: the tick it names and how far into it the server is

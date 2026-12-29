@@ -63,6 +63,21 @@ pub fn draw_target(target: Target<'_>, image_size: Vec2, out: &mut Vec<GlyphInst
     }
 }
 
+pub fn draw_damage(at: Vec2, damage: u32, age: f32, out: &mut Vec<GlyphInstance>) {
+    let number = damage.to_string();
+    let size = GLYPH_SIZE as f32 * 1.5;
+    let left = at.x - size * number.len() as f32 * 0.5;
+    let light = 1.0 - age * 0.75;
+    for (column, digit) in number.chars().enumerate() {
+        out.push(GlyphInstance {
+            position: [left + column as f32 * size, at.y],
+            size: [size, size],
+            glyph: glyph_index(digit),
+            color: [light, light * 0.78, light * 0.23],
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

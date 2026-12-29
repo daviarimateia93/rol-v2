@@ -26,7 +26,7 @@ use rol_protocol::{
     ActorId, ActorKind, ActorPresent, CommandOutcome, CommandRefusal, Point, Position,
     RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
-use rol_server::{DomainEvent, EnterDenial, PlayerId, Space, WalkToDenial};
+use rol_server::{AttackDenial, DomainEvent, EnterDenial, PlayerId, Space, WalkToDenial};
 use rol_sim::Walk;
 use rol_world::LoadedCells;
 
@@ -63,7 +63,21 @@ pub const ABSURD_TICKS_AHEAD: u64 = 60 * rol_sim::TICKS_PER_SECOND as u64;
 struct Waiting {
     connection: ConnectionId,
     tagged: u64,
-    goal: Vec2,
+    intent: Intent,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Intent {
+    Walk(Vec2),
+    Attack(ActorId),
+    CancelApproach,
+}
+
+#[derive(Clone, Copy)]
+enum Audience {
+    Actor(ActorId),
+    Fight(ActorId, ActorId),
+    Owner(ActorId),
 }
 
 /// The loop's state: the space and who is connected to it.
@@ -88,7 +102,7 @@ pub struct TickLoop<C> {
     /// The **jitter buffer** (D3 (a), D13 (a)): walks held until the tick they are tagged with,
     /// by tick, each tick's in the order they arrived. The domain never sees a tag: the tick
     /// loop calls the space's operation when the tick comes.
-    waiting: BTreeMap<u64, Vec<Waiting>>,
+    waiting: BTreeMap<u64, BTreeMap<ConnectionId, Waiting>>,
 }
 
 fn position(at: Vec3) -> Position {
@@ -124,6 +138,18 @@ fn refusal(denial: WalkToDenial) -> Option<CommandRefusal> {
         WalkToDenial::GoalOutsideRegion => Some(CommandRefusal::GoalOutsideRegion),
         WalkToDenial::GoalWithoutGround => Some(CommandRefusal::GoalWithoutGround),
         WalkToDenial::GoalTooFar => Some(CommandRefusal::GoalTooFar),
+        WalkToDenial::Dead => Some(CommandRefusal::Dead),
+    }
+}
+
+fn attack_refusal(denial: AttackDenial) -> Option<CommandRefusal> {
+    match denial {
+        AttackDenial::UnknownAttacker => None,
+        AttackDenial::Dead => Some(CommandRefusal::Dead),
+        AttackDenial::UnknownTarget => Some(CommandRefusal::UnknownTarget),
+        AttackDenial::TargetDead => Some(CommandRefusal::TargetDead),
+        AttackDenial::NotHostile => Some(CommandRefusal::NotHostile),
+        AttackDenial::TargetTooFar => Some(CommandRefusal::TargetTooFar),
     }
 }
 
@@ -306,7 +332,7 @@ impl<C: Clock> TickLoop<C> {
         while let Ok(inbound) = self.inbox.try_recv() {
             self.apply(inbound);
         }
-        self.walk_the_tick();
+        self.apply_due_commands();
         self.space.step();
         let events = self.space.take_events();
         self.send_events(&events);
@@ -354,7 +380,17 @@ impl<C: Clock> TickLoop<C> {
                 tick: tagged,
                 x,
                 z,
-            } => self.hold(connection, tagged, Vec2::new(x, z)),
+            } => self.hold(connection, tagged, Intent::Walk(Vec2::new(x, z))),
+            Inbound::Attack {
+                connection,
+                tick,
+                target,
+            } => {
+                self.hold(connection, tick, Intent::Attack(target));
+            }
+            Inbound::CancelApproach { connection, tick } => {
+                self.hold(connection, tick, Intent::CancelApproach);
+            }
             Inbound::TeleportSelf { connection, x, z } => {
                 if let Some(player) = self.player_of(connection)
                     && let Err(denial) = self.space.teleport(player, Vec2::new(x, z))
@@ -373,11 +409,11 @@ impl<C: Clock> TickLoop<C> {
     /// A `WalkTo` into the jitter buffer: held until its tick, or the next tick if that has run
     /// (a late command); refused when tagged too far ahead, the connection closed when absurdly
     /// far.
-    fn hold(&mut self, connection: ConnectionId, tagged: u64, goal: Vec2) {
+    fn hold(&mut self, connection: ConnectionId, tagged: u64, intent: Intent) {
         let next = self.space.tick().next().number();
         let ahead = tagged.saturating_sub(next);
         if ahead > ABSURD_TICKS_AHEAD {
-            warn!(conn = connection; "disconnected: a walk tagged for tick {tagged}, {ahead} ticks ahead");
+            warn!(conn = connection; "disconnected: a command tagged for tick {tagged}, {ahead} ticks ahead");
             if let Some(known) = self.connections.get(&connection) {
                 let absurd = ServerMessage::Disconnected {
                     reason: rol_protocol::DisconnectReason::AbsurdTick,
@@ -387,7 +423,7 @@ impl<C: Clock> TickLoop<C> {
             }
             self.leave(connection);
         } else if ahead > MAX_TICKS_AHEAD {
-            debug!(conn = connection; "walk refused: tagged {ahead} ticks ahead");
+            debug!(conn = connection; "command refused: tagged {ahead} ticks ahead");
             self.acknowledgements.push((
                 connection,
                 ServerMessage::Acknowledged {
@@ -396,50 +432,56 @@ impl<C: Clock> TickLoop<C> {
                 },
             ));
         } else {
-            self.waiting
-                .entry(tagged.max(next))
-                .or_default()
-                .push(Waiting {
+            self.waiting.entry(tagged.max(next)).or_default().insert(
+                connection,
+                Waiting {
                     connection,
                     tagged,
-                    goal,
-                });
+                    intent,
+                },
+            );
         }
     }
 
     /// The walks due at the tick about to run, in the order they arrived, each acknowledged.
-    fn walk_the_tick(&mut self) {
+    fn apply_due_commands(&mut self) {
         let next = self.space.tick().next().number();
         while let Some(entry) = self.waiting.first_entry() {
             if *entry.key() > next {
                 break;
             }
-            for waiting in entry.remove() {
-                self.walk(waiting);
+            for (_, waiting) in entry.remove() {
+                self.apply_command(waiting);
             }
         }
     }
 
-    fn walk(&mut self, waiting: Waiting) {
+    fn apply_command(&mut self, waiting: Waiting) {
         let Waiting {
             connection,
             tagged,
-            goal,
+            intent,
         } = waiting;
         let Some(player) = self.player_of(connection) else {
             return;
         };
-        let outcome = match self.space.walk_to(player, goal) {
+        let result = match intent {
+            Intent::Walk(goal) => self.space.walk_to(player, goal).map_err(refusal),
+            Intent::Attack(target) => self
+                .space
+                .attack(player, rol_server::ActorId::new(target))
+                .map_err(attack_refusal),
+            Intent::CancelApproach => self.space.cancel_approach(player).map_err(attack_refusal),
+        };
+        let outcome = match result {
             Ok(()) => CommandOutcome::Applied {
                 tick: self.space.tick().next().number(),
             },
-            Err(denial) => {
-                debug!(conn = connection, player = player.number(); "walk refused: {denial:?}");
-                match refusal(denial) {
-                    Some(refused) => CommandOutcome::Refused(refused),
-                    None => return,
-                }
+            Err(Some(reason)) => {
+                debug!(conn = connection, player = player.number(); "command refused: {reason:?}");
+                CommandOutcome::Refused(reason)
             }
+            Err(None) => return,
         };
         self.acknowledgements
             .push((connection, ServerMessage::Acknowledged { tagged, outcome }));
@@ -498,18 +540,18 @@ impl<C: Clock> TickLoop<C> {
         let mut broken = Vec::new();
         // each player's description and each walk or teleport, encoded once for everyone
         let mut presents: BTreeMap<ActorId, Bytes> = BTreeMap::new();
-        let told: Vec<(ActorId, Bytes)> = events
+        let told: Vec<(Audience, Bytes)> = events
             .iter()
             .filter_map(|event| match event {
                 DomainEvent::WalkChanged { player, walk } => Some((
-                    player.number(),
+                    Audience::Actor(player.number()),
                     bytes(&ServerMessage::ActorWalked {
                         id: player.number(),
                         walk: walk_state(*walk),
                     }),
                 )),
                 DomainEvent::MonsterWalkChanged { monster, walk } => Some((
-                    monster.number(),
+                    Audience::Actor(monster.number()),
                     bytes(&ServerMessage::ActorWalked {
                         id: monster.number(),
                         walk: walk_state(*walk),
@@ -520,9 +562,48 @@ impl<C: Clock> TickLoop<C> {
                     position: at,
                     tick,
                 } => Some((
-                    player.number(),
+                    Audience::Actor(player.number()),
                     bytes(&ServerMessage::PlayerTeleported {
                         id: player.number(),
+                        position: position(*at),
+                        tick: tick.number(),
+                    }),
+                )),
+                DomainEvent::ApproachChanged {
+                    player,
+                    active,
+                    tick,
+                } => Some((
+                    Audience::Owner(player.number()),
+                    bytes(&ServerMessage::ApproachChanged {
+                        active: *active,
+                        tick: tick.number(),
+                    }),
+                )),
+                DomainEvent::Strike {
+                    attacker,
+                    defender,
+                    damage,
+                    health,
+                    tick,
+                } => Some((
+                    Audience::Fight(attacker.number(), defender.number()),
+                    bytes(&ServerMessage::Strike {
+                        attacker: attacker.number(),
+                        defender: defender.number(),
+                        damage: *damage,
+                        health: *health,
+                        tick: tick.number(),
+                    }),
+                )),
+                DomainEvent::Death {
+                    actor,
+                    position: at,
+                    tick,
+                } => Some((
+                    Audience::Actor(actor.number()),
+                    bytes(&ServerMessage::Death {
+                        actor: actor.number(),
                         position: position(*at),
                         tick: tick.number(),
                     }),
@@ -541,6 +622,7 @@ impl<C: Clock> TickLoop<C> {
                 continue;
             };
             let view = self.view_of(known, Vec2::new(here.x, here.z));
+            let own = known.player.number();
             let known = self
                 .connections
                 .get_mut(&connection)
@@ -580,8 +662,15 @@ impl<C: Clock> TickLoop<C> {
                     sent = sent.and(outbox.send_event(Arc::clone(present)));
                 }
             }
-            for (player, message) in &told {
-                if view.contains(player) && !came.contains(player) {
+            for (audience, message) in &told {
+                let visible = match audience {
+                    Audience::Actor(actor) => view.contains(actor) && !came.contains(actor),
+                    Audience::Fight(attacker, defender) => {
+                        view.contains(attacker) || view.contains(defender)
+                    }
+                    Audience::Owner(player) => *player == own,
+                };
+                if visible {
                     sent = sent.and(outbox.send_event(Arc::clone(message)));
                 }
             }

@@ -21,11 +21,13 @@ use rol_sim::{GoalRefusal, Tick, Walk, check_goal};
 use rol_world::Ground;
 
 use crate::area::Area;
-use crate::id::{MonsterId, PlayerId};
+use crate::id::{ActorId, MonsterId, PlayerId};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
 use crate::player::{Player, PlayerFactory, TeleportDenial};
 use crate::spatial::SpatialIndex;
+
+mod fight;
 
 /// Something that happened in the space (glossary), recorded by its operations and taken by the
 /// infrastructure after each tick, which decides who is told and how.
@@ -47,6 +49,23 @@ pub enum DomainEvent {
     MonsterWalkChanged {
         monster: MonsterId,
         walk: Walk,
+    },
+    ApproachChanged {
+        player: PlayerId,
+        active: bool,
+        tick: Tick,
+    },
+    Strike {
+        attacker: ActorId,
+        defender: ActorId,
+        damage: u32,
+        health: u32,
+        tick: Tick,
+    },
+    Death {
+        actor: ActorId,
+        position: Vec3,
+        tick: Tick,
     },
     /// A player's walk changed at the walk's `start` tick (D1 (b)): told a goal (none if it was
     /// where it stands), or stopped short of its goal by the ground (a walk without a goal).
@@ -78,12 +97,24 @@ pub enum EnterDenial {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalkToDenial {
     UnknownPlayer,
+    Dead,
     /// The goal is outside the region, or not a point.
     GoalOutsideRegion,
     /// There is no ground at the goal.
     GoalWithoutGround,
     /// The goal is farther from the player than `rol_sim::MAX_GOAL_DISTANCE`.
     GoalTooFar,
+}
+
+/// Why a melee intent was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttackDenial {
+    UnknownAttacker,
+    Dead,
+    UnknownTarget,
+    TargetDead,
+    NotHostile,
+    TargetTooFar,
 }
 
 /// Why a player could not leave.
@@ -136,6 +167,7 @@ pub struct Space<G> {
     monsters: BTreeMap<MonsterId, Monster>,
     /// The next entity id: only goes up, never reused.
     next_id: u64,
+    seed: u64,
     /// The last tick stepped; the state read now is this tick's.
     tick: Tick,
     events: Vec<DomainEvent>,
@@ -175,6 +207,7 @@ impl<G: Ground> Space<G> {
             players: BTreeMap::new(),
             monsters: BTreeMap::new(),
             next_id: 1,
+            seed: 0,
             tick: Tick::ZERO,
             events: Vec::new(),
             walked: BTreeSet::new(),
@@ -203,6 +236,7 @@ impl<G: Ground> Space<G> {
             }
         }
         self.next_id += monsters.len() as u64;
+        self.seed = seed;
         for monster in monsters {
             let id = monster.id();
             self.monster_positions
@@ -296,13 +330,20 @@ impl<G: Ground> Space<G> {
             .players
             .get_mut(&player)
             .ok_or(WalkToDenial::UnknownPlayer)?;
+        if walker.health() == 0 {
+            return Err(WalkToDenial::Dead);
+        }
         let at = walker.position();
         check_goal(&self.ground, Vec2::new(at.x, at.z), goal).map_err(|refusal| match refusal {
             GoalRefusal::NotAPoint => WalkToDenial::GoalOutsideRegion,
             GoalRefusal::NoGround => WalkToDenial::GoalWithoutGround,
             GoalRefusal::TooFar => WalkToDenial::GoalTooFar,
         })?;
-        walker.walk_to(goal);
+        self.end_approach(player, self.tick.next());
+        self.players
+            .get_mut(&player)
+            .expect("walker known")
+            .walk_to(goal);
         self.walked.insert(player);
         Ok(())
     }
@@ -344,11 +385,16 @@ impl<G: Ground> Space<G> {
     /// where it stopped, which is where it stood before the step (a stopped tick does not move).
     pub fn step(&mut self) {
         let tick = self.tick.next();
+        self.prepare_player_approaches(tick);
+        let mut blocked = Vec::new();
         for player in self.players.values_mut() {
             let id = player.id();
             // the walk it was told this tick, from where it stands before the step
             let told = self.walked.contains(&id).then(|| player.walk(tick));
             let stopped = player.step(&self.ground, tick);
+            if stopped.is_some() && player.melee_target().is_some() {
+                blocked.push(id);
+            }
             self.spatial.place(id, horizontal(player.position()));
             if let Some(walk) = stopped.or(told) {
                 self.events
@@ -356,6 +402,10 @@ impl<G: Ground> Space<G> {
             }
         }
         self.walked.clear();
+        for id in blocked {
+            self.end_approach(id, tick);
+            self.walked.remove(&id);
+        }
         for monster in self.monsters.values_mut() {
             let id = monster.id();
             if let Some(walk) = monster.step(&self.ground, self.region, tick) {
@@ -365,6 +415,7 @@ impl<G: Ground> Space<G> {
             self.monster_positions
                 .place(id, horizontal(monster.position()));
         }
+        self.resolve_player_strikes(tick);
         self.tick = tick;
     }
 

@@ -73,6 +73,32 @@ struct MonsterVisual {
     health: u32,
 }
 
+#[derive(Clone, Copy)]
+enum Intent {
+    Walk(Vec2),
+    Attack(u64),
+    CancelApproach,
+}
+
+enum FightEvent {
+    Approach(bool),
+    Strike {
+        defender: u64,
+        damage: u32,
+        health: u32,
+    },
+    Death {
+        actor: u64,
+        position: Vec3,
+    },
+}
+
+struct DamageNumber {
+    actor: u64,
+    damage: u32,
+    shown_at: Duration,
+}
+
 /// The client online.
 pub struct Online {
     link: Box<dyn Link>,
@@ -101,7 +127,10 @@ pub struct Online {
     next_ping: u32,
     last_ping: Option<Duration>,
     /// The goal of the last click not sent yet: at most one `WalkTo` leaves a tick (D12 (a)).
-    click: Option<Vec2>,
+    click: Option<Intent>,
+    following: bool,
+    fight_events: VecDeque<(u64, FightEvent)>,
+    damage_numbers: Vec<DamageNumber>,
     /// The last click sent: its tag and its goal, marked on the ground until the own player
     /// stops or the server refuses it.
     requested: Option<(u64, Vec2)>,
@@ -172,6 +201,9 @@ impl Online {
             next_ping: 0,
             last_ping: None,
             click: None,
+            following: false,
+            fight_events: VecDeque::new(),
+            damage_numbers: Vec::new(),
             requested: None,
             area_of_interest: welcomed.area_of_interest,
             rates: (0.0, 0.0),
@@ -230,6 +262,22 @@ impl Online {
 
     pub fn select(&mut self, actor: Option<u64>) {
         self.selected = actor.filter(|id| self.actors.contains_key(id));
+    }
+
+    pub fn click_actor(&mut self, id: u64) {
+        if self.state != ConnectionState::Connected {
+            return;
+        }
+        if self.selected == Some(id) {
+            if matches!(self.actors.get(&id), Some((ActorKind::Monster { .. }, _))) {
+                self.click = Some(Intent::Attack(id));
+            }
+        } else {
+            self.select(Some(id));
+            if self.following || matches!(self.click, Some(Intent::Attack(_))) {
+                self.click = Some(Intent::CancelApproach);
+            }
+        }
     }
 
     pub fn selected_ring(&self) -> Option<TerrainRing> {
@@ -327,10 +375,42 @@ impl Online {
             }
             ServerMessage::Acknowledged { tagged, outcome } => {
                 if let CommandOutcome::Refused(refusal) = outcome {
-                    log::info!("the walk of tick {tagged} was refused: {refusal:?}");
+                    log::info!("the command of tick {tagged} was refused: {refusal:?}");
                 }
                 self.own.acknowledged(tagged);
                 self.heard = true;
+            }
+            ServerMessage::ApproachChanged { active, tick } => {
+                self.queue_fight(tick, FightEvent::Approach(active));
+            }
+            ServerMessage::Strike {
+                defender,
+                damage,
+                health,
+                tick,
+                ..
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::Strike {
+                        defender,
+                        damage,
+                        health,
+                    },
+                );
+            }
+            ServerMessage::Death {
+                actor,
+                position,
+                tick,
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::Death {
+                        actor,
+                        position: vec3(position),
+                    },
+                );
             }
             ServerMessage::Pong {
                 id,
@@ -354,6 +434,64 @@ impl Online {
         }
     }
 
+    fn queue_fight(&mut self, tick: u64, event: FightEvent) {
+        let index = self
+            .fight_events
+            .partition_point(|(queued, _)| *queued <= tick);
+        self.fight_events.insert(index, (tick, event));
+    }
+
+    fn show_fight_through(&mut self, drawn: f64) {
+        while self
+            .fight_events
+            .front()
+            .is_some_and(|(tick, _)| *tick as f64 <= drawn)
+        {
+            let (tick, event) = self.fight_events.pop_front().expect("a due event");
+            match event {
+                FightEvent::Approach(active) => self.following = active,
+                FightEvent::Strike {
+                    defender,
+                    damage,
+                    health,
+                } => {
+                    if let Some((_, current)) = self.actors.get_mut(&defender) {
+                        *current = health;
+                        self.damage_numbers.push(DamageNumber {
+                            actor: defender,
+                            damage,
+                            shown_at: self.local,
+                        });
+                    }
+                }
+                FightEvent::Death { actor, position } => {
+                    self.mirrors.teleported(actor, position, tick);
+                }
+            }
+        }
+        self.damage_numbers
+            .retain(|number| self.local - number.shown_at < Duration::from_secs(1));
+    }
+
+    /// Damage numbers at the drawn positions of the actors they follow.
+    pub fn damage_numbers(&self) -> impl Iterator<Item = (Vec3, u32, f32)> + '_ {
+        self.damage_numbers.iter().filter_map(|number| {
+            let mirror = self.mirrors.get(number.actor)?;
+            let (_, height) = self.actor_shape(number.actor)?;
+            let age = (self.local - number.shown_at).as_secs_f32().min(1.0);
+            let feet = if number.actor == self.own_id() {
+                self.own_drawn()
+            } else {
+                mirror.drawn()
+            };
+            Some((
+                feet + Vec3::Y * (height + 0.25 + age * 0.5),
+                number.damage,
+                age,
+            ))
+        })
+    }
+
     fn own_id(&self) -> u64 {
         self.mirrors.own_id()
     }
@@ -367,7 +505,7 @@ impl Online {
         }
         let here = self.own_now();
         match check_goal(ground, here, goal) {
-            Ok(()) => self.click = Some(goal),
+            Ok(()) => self.click = Some(Intent::Walk(goal)),
             Err(refusal) => log::info!("walk to ({}, {}) refused: {refusal:?}", goal.x, goal.y),
         }
     }
@@ -415,22 +553,35 @@ impl Online {
             let target = own_time.max(0.0).floor() as u64;
             let predicted = self.own.prediction().tick();
             if target > predicted
-                && let Some(goal) = self.click.take()
+                && let Some(intent) = self.click.take()
             {
                 // at most one a tick: the tick after the predicted one (D12 (a))
                 let tag = predicted + 1;
-                self.own.command(tag, goal);
-                self.link.send(&ClientMessage::WalkTo {
-                    tick: tag,
-                    x: goal.x,
-                    z: goal.y,
-                });
-                self.requested = Some((tag, goal));
+                let message = match intent {
+                    Intent::Walk(goal) => {
+                        self.own.command(tag, goal);
+                        self.following = false;
+                        self.requested = Some((tag, goal));
+                        ClientMessage::WalkTo {
+                            tick: tag,
+                            x: goal.x,
+                            z: goal.y,
+                        }
+                    }
+                    Intent::Attack(target) => {
+                        self.requested = None;
+                        ClientMessage::Attack { tick: tag, target }
+                    }
+                    Intent::CancelApproach => ClientMessage::CancelApproach { tick: tag },
+                };
+                self.link.send(&message);
             }
             self.own.advance_to(target, ground, loaded);
-            self.mirrors.place(now - self.clock.mirror_delay(), ground);
+            let drawn = now - self.clock.mirror_delay();
+            self.show_fight_through(drawn);
+            self.mirrors.place(drawn, ground);
             let held_at = self.mirrors.own().map(|mirror| mirror.drawn());
-            self.own.place(own_time, ground, held_at);
+            self.own.place(own_time, ground, held_at, self.following);
             self.forget_reached_goal();
         }
         self.window.0 += frame_time;

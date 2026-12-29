@@ -19,6 +19,7 @@
 //! docs/CONVENTIONS.md, section 6, still promises nothing across platforms (the server is
 //! the authority and corrects the client).
 
+mod chase;
 mod clock;
 mod goal;
 mod movement;
@@ -28,6 +29,7 @@ mod simulation;
 mod tick;
 mod walk;
 
+pub use chase::{Chase, ChaseWalk};
 pub use clock::{LEAD_MARGIN, MIRROR_MARGIN, ServerClock};
 pub use goal::{GoalRefusal, MAX_GOAL_DISTANCE, check_goal};
 pub use movement::{

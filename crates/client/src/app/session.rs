@@ -80,7 +80,7 @@ use crate::scene::terrain::{
 use crate::scene::{
     Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
 };
-use crate::ui::{draw_target, target_panel_contains};
+use crate::ui::{draw_damage, draw_target, target_panel_contains};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -584,7 +584,7 @@ impl Session {
             }
             ClickTarget::Actor(id) => {
                 if let Some(online) = &mut self.online {
-                    online.select(Some(id));
+                    online.click_actor(id);
                 }
             }
         }
@@ -859,14 +859,20 @@ impl Session {
             (TEXT_BACKDROP_PADDING * self.text_scale) as f32,
             TEXT_BACKDROP_COLOR,
         );
-        let glyphs = match self.online.as_ref().and_then(Online::selected_target) {
-            Some(target) => {
-                self.frame_glyphs.clear();
-                self.frame_glyphs.extend_from_slice(self.text.instances());
+        let glyphs = if let Some(online) = &self.online {
+            self.frame_glyphs.clear();
+            self.frame_glyphs.extend_from_slice(self.text.instances());
+            if let Some(target) = online.selected_target() {
                 draw_target(target, self.image_size, &mut self.frame_glyphs);
-                self.frame_glyphs.as_slice()
             }
-            None => self.text.instances(),
+            for (at, damage, age) in online.damage_numbers() {
+                if let Some(pixel) = viewpoint.project(at, self.image_size) {
+                    draw_damage(pixel, damage, age, &mut self.frame_glyphs);
+                }
+            }
+            self.frame_glyphs.as_slice()
+        } else {
+            self.text.instances()
         };
 
         // extract: plain data only, the renderer sees nothing else of the game. The
