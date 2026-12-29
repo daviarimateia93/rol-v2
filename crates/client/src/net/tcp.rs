@@ -13,9 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use rol_protocol::{
-    DisconnectReason, MessageReader, Preamble, RejectReason, encode, encode_to_vec,
-};
+use rol_protocol::{HandshakeError, MessageReader, encode_to_vec};
 
 use super::{ClientMessage, Link, NetEvent, ServerMessage, Traffic, Welcomed};
 
@@ -28,15 +26,12 @@ const KEEP_ALIVE: Duration = Duration::from_secs(10);
 const READ_SIZE: usize = 16 * 1024;
 
 /// Why the client could not join the server: the start fails naming it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ConnectError {
     Io(String),
-    /// The server speaks another protocol version.
-    OtherVersion(u32),
-    Rejected(RejectReason),
-    Disconnected(DisconnectReason),
-    /// The server's bytes are not the protocol.
-    Protocol(String),
+    /// The server's answer: another version, a refusal, a disconnection, not the protocol
+    /// (`rol-protocol`'s handshake, the same the bots read in the end-to-end tests).
+    Handshake(HandshakeError),
     /// No answer within the time limit.
     TimedOut,
 }
@@ -45,19 +40,7 @@ impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
-            Self::OtherVersion(version) => write!(
-                f,
-                "the server speaks protocol {version}, this client {}",
-                rol_protocol::PROTOCOL_VERSION
-            ),
-            Self::Rejected(RejectReason::DataMismatch { server_data_hash }) => write!(
-                f,
-                "the server has other data (data hash {server_data_hash:#x}): cook the same \
-                 region as the server's (`cargo xtask cook`)"
-            ),
-            Self::Rejected(reason) => write!(f, "refused: {reason:?}"),
-            Self::Disconnected(reason) => write!(f, "disconnected: {reason:?}"),
-            Self::Protocol(error) => write!(f, "the server does not speak the protocol: {error}"),
+            Self::Handshake(error) => write!(f, "{error}"),
             Self::TimedOut => write!(f, "the server did not answer in time"),
         }
     }
@@ -91,14 +74,7 @@ impl TcpLink {
         let mut stream = TcpStream::connect_timeout(&server, timeout).map_err(io)?;
         // Nagle's algorithm waits to fill a packet; a game's small messages must go at once
         stream.set_nodelay(true).map_err(io)?;
-        let mut hello = Preamble::ours().encode().to_vec();
-        encode(
-            &ClientMessage::Hello {
-                data_hash,
-                name: name.to_owned(),
-            },
-            &mut hello,
-        );
+        let hello = rol_protocol::hello(name, data_hash);
         stream.write_all(&hello).map_err(io)?;
 
         let mut reader = MessageReader::new(MAX_SERVER_MESSAGE);
@@ -128,41 +104,12 @@ impl TcpLink {
                 Err(error) => Err(io(error)),
             }
         };
-        let preamble = loop {
-            match reader.read_preamble() {
-                Ok(Some(preamble)) => break preamble,
+        let mut preamble_read = false;
+        let welcomed = loop {
+            match rol_protocol::read_answer(&mut reader, &mut preamble_read) {
+                Ok(Some(welcome)) => break welcome,
                 Ok(None) => fill(&mut reader)?,
-                Err(error) => return Err(ConnectError::Protocol(error.to_string())),
-            }
-        };
-        if !preamble.is_ours() {
-            return Err(ConnectError::OtherVersion(preamble.version));
-        }
-        let first = loop {
-            match reader.read_message::<ServerMessage>() {
-                Ok(Some(message)) => break message,
-                Ok(None) => fill(&mut reader)?,
-                Err(error) => return Err(ConnectError::Protocol(error.to_string())),
-            }
-        };
-        let welcomed = match first {
-            ServerMessage::Welcome {
-                player,
-                tick,
-                players,
-            } => Welcomed {
-                player,
-                tick,
-                players,
-            },
-            ServerMessage::Rejected { reason } => return Err(ConnectError::Rejected(reason)),
-            ServerMessage::Disconnected { reason } => {
-                return Err(ConnectError::Disconnected(reason));
-            }
-            other => {
-                return Err(ConnectError::Protocol(format!(
-                    "{other:?} before the welcome"
-                )));
+                Err(error) => return Err(ConnectError::Handshake(error)),
             }
         };
         stream.set_read_timeout(None).map_err(io)?;

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rol_protocol::{
-    ClientMessage, DisconnectReason, MessageReader, Position, Preamble, RejectReason,
+    ClientMessage, DisconnectReason, HandshakeError, MessageReader, Position, RejectReason,
     ServerMessage, encode_to_vec,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -125,34 +125,32 @@ impl Observed {
 }
 
 /// Why a bot could not join.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum JoinError {
     /// The connection failed or closed before an answer.
     Io(String),
-    /// The server speaks another protocol version.
-    OtherVersion(u32),
-    /// The server refused the `Hello`.
-    Rejected(RejectReason),
-    /// The server disconnected it before welcoming it.
-    Disconnected(DisconnectReason),
-    /// The server answered with something that is not a protocol message.
-    Protocol(String),
+    /// The server's answer: another version, a refusal, a disconnection, not the protocol
+    /// (`rol-protocol`'s handshake, the same the game client reads).
+    Handshake(HandshakeError),
     /// No answer in time.
     TimedOut,
+}
+
+impl JoinError {
+    /// The refusal, if the server refused the `Hello`.
+    pub fn rejected(&self) -> Option<RejectReason> {
+        match self {
+            Self::Handshake(HandshakeError::Rejected(reason)) => Some(*reason),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for JoinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "the connection failed: {error}"),
-            Self::OtherVersion(version) => write!(
-                f,
-                "the server speaks protocol {version}, this bot {}",
-                rol_protocol::PROTOCOL_VERSION
-            ),
-            Self::Rejected(reason) => write!(f, "refused: {reason:?}"),
-            Self::Disconnected(reason) => write!(f, "disconnected: {reason:?}"),
-            Self::Protocol(error) => write!(f, "not the protocol: {error}"),
+            Self::Handshake(error) => write!(f, "{error}"),
             Self::TimedOut => write!(f, "no answer in time"),
         }
     }
@@ -197,56 +195,30 @@ impl Bot {
         let stream = TcpStream::connect(server).await.map_err(io)?;
         stream.set_nodelay(true).map_err(io)?;
         let (mut read, mut write) = stream.into_split();
-        let mut hello = Preamble::ours().encode().to_vec();
-        rol_protocol::encode(
-            &ClientMessage::Hello {
-                data_hash,
-                name: name.to_owned(),
-            },
-            &mut hello,
-        );
-        write.write_all(&hello).await.map_err(io)?;
+        write
+            .write_all(&rol_protocol::hello(name, data_hash))
+            .await
+            .map_err(io)?;
 
         let mut reader = MessageReader::new(MAX_SERVER_MESSAGE);
         let deadline = Instant::now() + JOIN_TIMEOUT;
-        let preamble = loop {
-            match reader.read_preamble() {
-                Ok(Some(preamble)) => break preamble,
+        let mut preamble_read = false;
+        let welcome = loop {
+            match rol_protocol::read_answer(&mut reader, &mut preamble_read) {
+                Ok(Some(welcome)) => break welcome,
                 Ok(None) => fill(&mut read, &mut reader, deadline).await?,
-                Err(error) => return Err(JoinError::Protocol(error.to_string())),
+                Err(error) => return Err(JoinError::Handshake(error)),
             }
         };
-        if !preamble.is_ours() {
-            return Err(JoinError::OtherVersion(preamble.version));
+        let mut observed = Observed {
+            player: welcome.player,
+            welcome_tick: welcome.tick,
+            ..Observed::default()
+        };
+        for present in welcome.players {
+            observed.names.insert(present.id, present.name);
+            observed.positions.insert(present.id, present.position);
         }
-        let first = loop {
-            match reader.read_message::<ServerMessage>() {
-                Ok(Some(message)) => break message,
-                Ok(None) => fill(&mut read, &mut reader, deadline).await?,
-                Err(error) => return Err(JoinError::Protocol(error.to_string())),
-            }
-        };
-        let observed = match first {
-            ServerMessage::Welcome {
-                player,
-                tick,
-                players,
-            } => {
-                let mut observed = Observed {
-                    player,
-                    welcome_tick: tick,
-                    ..Observed::default()
-                };
-                for present in players {
-                    observed.names.insert(present.id, present.name);
-                    observed.positions.insert(present.id, present.position);
-                }
-                observed
-            }
-            ServerMessage::Rejected { reason } => return Err(JoinError::Rejected(reason)),
-            ServerMessage::Disconnected { reason } => return Err(JoinError::Disconnected(reason)),
-            other => return Err(JoinError::Protocol(format!("{other:?} before the welcome"))),
-        };
         let shared = Arc::new(Shared {
             observed: Mutex::new(observed),
             changed: Notify::new(),

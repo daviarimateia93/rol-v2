@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use glam::Vec2;
 use rol_bot::{Bot, JoinError, Observed};
-use rol_infrastructure::console::ConsoleCommand;
+use rol_infrastructure::console::parse;
 use rol_infrastructure::test_region::{TestRegion, ramp_ground};
 use rol_infrastructure::{Config, ManualClock, Server, load_region};
 use rol_protocol::{
@@ -282,10 +282,10 @@ fn a_client_of_another_data_hash_is_refused() {
     let test = TestServer::start("other-data", |_| {});
     let refused = test.join_as("alice", test.data_hash + 1);
     assert_eq!(
-        refused.err(),
-        Some(JoinError::Rejected(RejectReason::DataMismatch {
+        refused.err().and_then(|error| error.rejected()),
+        Some(RejectReason::DataMismatch {
             server_data_hash: test.data_hash
-        }))
+        })
     );
 }
 
@@ -294,17 +294,23 @@ fn a_full_space_a_taken_name_and_an_invalid_name_are_refused() {
     let test = TestServer::start("refusals", |config| config.limits.capacity = 2);
     let _alice = test.join("Alice");
     assert_eq!(
-        test.join_as("alice", test.data_hash).err(),
-        Some(JoinError::Rejected(RejectReason::NameTaken))
+        test.join_as("alice", test.data_hash)
+            .err()
+            .and_then(|error| error.rejected()),
+        Some(RejectReason::NameTaken)
     );
     assert_eq!(
-        test.join_as("two words", test.data_hash).err(),
-        Some(JoinError::Rejected(RejectReason::InvalidName))
+        test.join_as("two words", test.data_hash)
+            .err()
+            .and_then(|error| error.rejected()),
+        Some(RejectReason::InvalidName)
     );
     let _bob = test.join("bob");
     assert_eq!(
-        test.join_as("carol", test.data_hash).err(),
-        Some(JoinError::Rejected(RejectReason::ServerFull))
+        test.join_as("carol", test.data_hash)
+            .err()
+            .and_then(|error| error.rejected()),
+        Some(RejectReason::ServerFull)
     );
 }
 
@@ -436,10 +442,26 @@ fn a_client_that_does_not_read_is_disconnected() {
         .find(|(_, name)| *name == "stalled")
         .expect("announced")
         .0;
-    // every tick sends it the state; the kernel's buffers fill, then its outgoing queue
-    test.step_until_seen(&alice, "the stalled client leave", |seen| {
-        seen.left.contains(&stalled_id)
-    });
+    // every tick sends it the state; the kernel's buffers fill, then its outgoing queue. The
+    // ticks are paced by alice, who reads: a tick costs microseconds, and unpaced the ticks would
+    // outrun every reader, alice included, whose own queue would overflow first
+    let deadline = std::time::Instant::now() + DEADLINE;
+    while !alice.observed().left.contains(&stalled_id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stalled client never left"
+        );
+        let tick = test.server.tick();
+        test.wait(&alice, "the last state", |seen| {
+            seen.closed || seen.last_tick >= Some(tick)
+        });
+        assert!(
+            !alice.observed().closed,
+            "alice was disconnected: {:?}",
+            alice.observed().disconnected
+        );
+        test.step();
+    }
     drop(stalled);
 }
 
@@ -541,38 +563,27 @@ fn the_console_commands_do_what_they_say() {
     let test = TestServer::start("console", |_| {});
     let alice = test.join("alice");
     let bob = test.join("bob");
-    let answer = |command: ConsoleCommand| -> Vec<String> {
+    // typed lines, read by the console's parser as the server's standard input is
+    let answer = |line: &str| -> Vec<String> {
+        let command = parse(line).expect("a line").expect("a command");
         let replies = test.server.console(command);
         test.step();
         let mut lines = vec![replies.recv_timeout(DEADLINE).expect("an answer")];
         lines.extend(replies.try_iter());
         lines
     };
-    let lines = answer(ConsoleCommand::Teleport {
-        name: "Bob".into(),
-        x: 20.0,
-        z: 30.0,
-    });
+    let lines = answer("teleport Bob 20 30");
     assert_eq!(lines, ["teleported Bob to (20, 30)"]);
     test.wait(&alice, "bob's teleport", |seen| {
         seen.teleported
             .iter()
             .any(|&(id, at, _)| id == bob.id() && at == position(20.0, 0.0, 30.0))
     });
-    let refused = answer(ConsoleCommand::Teleport {
-        name: "bob".into(),
-        x: 44.0,
-        z: 30.0,
-    });
+    let refused = answer("teleport bob 44 30");
     assert_eq!(refused, ["teleport bob refused: NotWalkable"]);
-    assert_eq!(
-        answer(ConsoleCommand::Kick {
-            name: "carol".into()
-        }),
-        ["kick carol: no such player online"]
-    );
+    assert_eq!(answer("kick carol"), ["kick carol: no such player online"]);
 
-    let listed = answer(ConsoleCommand::List);
+    let listed = answer("list");
     assert_eq!(listed[0], "2 player(s) online");
     assert!(
         listed
@@ -586,19 +597,74 @@ fn the_console_commands_do_what_they_say() {
             .any(|line| line.contains("bob: (20.00, 0.00, 30.00)")),
         "{listed:?}"
     );
-    let metrics = answer(ConsoleCommand::Metrics);
+    let metrics = answer("metrics");
     assert!(
         metrics[0].contains("2 players, 2 connections"),
         "{metrics:?}"
     );
-    assert!(answer(ConsoleCommand::Help)[0].contains("teleport <name> <x> <z>"));
+    assert!(answer("help")[0].contains("teleport <name> <x> <z>"));
 
-    assert_eq!(
-        answer(ConsoleCommand::Kick { name: "BOB".into() }),
-        ["kicked BOB"]
-    );
+    assert_eq!(answer("kick BOB"), ["kicked BOB"]);
     test.wait(&bob, "the kick", |seen| seen.closed);
     assert_eq!(bob.observed().disconnected, Some(DisconnectReason::Kicked));
     test.step_until_seen(&alice, "bob leave", |seen| seen.left.contains(&bob.id()));
-    assert_eq!(answer(ConsoleCommand::List)[0], "1 player(s) online");
+    assert_eq!(answer("list")[0], "1 player(s) online");
+}
+
+/// A connection that ends abruptly (reset by the client, whichever of the server's tasks sees
+/// it first) makes its player leave: the others are told, and the name is free again.
+#[test]
+fn a_reset_connection_makes_its_player_leave() {
+    let test = TestServer::start("reset", |_| {});
+    let alice = test.join("alice");
+    let bob = test.join("bob");
+    let id = bob.id();
+    test.step_until_seen(&alice, "bob enter", |seen| seen.names.contains_key(&id));
+    // reset rather than closed: no orderly end of the stream
+    let reset = test.runtime.block_on(async {
+        let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+        let mut stream = socket.connect(test.addr()).await.expect("connects");
+        stream
+            .write_all(&rol_protocol::hello("carol", test.data_hash))
+            .await
+            .expect("sent");
+        stream
+    });
+    test.step_until_seen(&alice, "carol enter", |seen| {
+        seen.names.values().any(|name| name == "carol")
+    });
+    reset.set_zero_linger().expect("a reset on close");
+    drop(reset);
+    drop(bob);
+    test.step_until_seen(&alice, "bob and carol leave", |seen| {
+        seen.left.contains(&id) && !seen.names.values().any(|name| name == "carol")
+    });
+    let carol = test.join("carol");
+    assert!(carol.id() > id, "a new player, a new id");
+}
+
+/// The idle limit counts from the last whole message: a client dripping one byte now and then,
+/// never finishing a message, is disconnected all the same.
+#[test]
+fn a_client_dripping_bytes_is_disconnected_when_idle() {
+    let test = TestServer::start("drip", |config| {
+        config.limits.idle_timeout = Duration::from_millis(400);
+    });
+    let alice = test.join("alice");
+    // a length prefix announcing 100 bytes, then one byte every 100 ms: never a whole message
+    let dripped = test.runtime.block_on(async {
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        let mut ticker = tokio::time::interval(Duration::from_millis(100));
+        let mut drip: &[u8] = &100_u32.to_le_bytes();
+        while tokio::time::Instant::now() < deadline {
+            ticker.tick().await;
+            if alice.observed().closed || alice.send_bytes(drip).await.is_err() {
+                break;
+            }
+            drip = &[0];
+        }
+        alice.wait_until(DEADLINE, |seen| seen.closed).await
+    });
+    assert!(dripped, "the dripping client was never disconnected");
+    assert_eq!(alice.observed().disconnected, Some(DisconnectReason::Idle));
 }

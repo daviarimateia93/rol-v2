@@ -247,7 +247,7 @@ impl<C: Clock> TickLoop<C> {
                         },
                     );
                     self.by_player.insert(player, connection);
-                    let _ = verdict.send(true);
+                    let _ = verdict.send(Some(player.number()));
                 }
                 Err(denial) => {
                     let reason = match denial {
@@ -258,7 +258,7 @@ impl<C: Clock> TickLoop<C> {
                     info!(conn = connection; "refused {name:?}: {denial:?}");
                     let _ = outbox.send_event(bytes(&ServerMessage::Rejected { reason }));
                     outbox.finish();
-                    let _ = verdict.send(false);
+                    let _ = verdict.send(None);
                 }
             },
             Inbound::WalkTo { connection, x, z } => {

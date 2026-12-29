@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-29 (milestone 13 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Last updated: 2026-12-28 (milestone 13 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
 Current status: **milestone 13 done** (the game gets its server: `rol-protocol` version 2 (a fixed **preamble**,
 then `postcard` messages behind a length prefix, read whole whatever the split of the reads, fuzzed in the gate);
 the domain, `rol-server`, in DDD with a rich model (a `Space` owning `Player` aggregates by id, named denials,
@@ -627,6 +627,9 @@ and gets networking in phase 3.
       notebook (Apple M1 Pro), release, 1920 x 1080, GPU medians with shadows 1.25 / 1.75 / 1.37 / 1.28 / 1.10 ms
       (milestone 12: 1.25 / 1.75 / 1.38 / 1.28 / 1.11), without 0.28 / 0.58 / 0.76 / 1.02 / 0.69 ms, CPU 0.54 to
       0.63 ms with shadows (one 13.9 ms frame at the summit, its p95 0.92: a one-off stall of the machine).
+      The stopping point of D14 (b) was reached after the client online (step 3); the owner kept step 4 (the game
+      master's console, the stress run, the walk) in this milestone (2026-12-28). The owner's walk: two windows, `T`,
+      20 bots and a stopped server all worked as the spec says.
       *Notes from milestone 7*: the server reads the same cell files (`rol_world::Cell::decode` with
       `with_splat: false`); a missing or bad cell is a fatal error on the server, never flat ground; a GM
       teleport waits for the destination's ring, as the client's startup does.
@@ -660,7 +663,9 @@ and gets networking in phase 3.
       server's tick numbers (with D5's dropped ticks: numbers stay contiguous); the server checks a goal's
       walkability before accepting it (today any finite goal in the region is accepted); the own character stops
       being a plain mirror (prediction on top of `scene::mirror`); the measured baseline is 5.4 KB/s to each client
-      with 20 players
+      with 20 players. The domain has no `Command` type yet: the infrastructure's inbox queues what clients ask and
+      the tick loop calls the `Space`'s operations in arrival order (milestone 13's review); with ticks on `WalkTo`
+      and replays, a domain command (the glossary's, what a replay runs again) may take the inbox's place
 - [ ] 15. **Combat against a monster**: click to target, auto-attack, health, death, a simple drop, basic AI with
       pathfinding (A* on a grid over the heightmap); a HUD with texts as localization keys, damage numbers and a
       selection circle (decal).

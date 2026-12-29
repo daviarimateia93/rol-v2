@@ -40,7 +40,7 @@ A milestone, or any task that touches code, is only done when:
 | `cargo xtask check --quick` | formatting, clippy for this machine only, `cargo-deny`'s offline checks, architecture rules and milestone spec rules (no tests) |
 | `cargo xtask deny` (from milestone 13) | every `cargo-deny` check, the **advisories** included (the RustSec database, fetched over the network, so a new advisory can fail an unchanged tree overnight): run by `finish-milestone` and whenever a dependency is added |
 | `cargo xtask specs` | only the milestone spec rules (section 13a, `docs/milestones/README.md`) |
-| `cargo xtask arch` | only the architecture rules: between crates (section 4) and between the layers of the client's modules (section 7.1) |
+| `cargo xtask arch` | only the architecture rules: between crates (section 4), and between the layers of the client's modules (section 7.1) and of the domain's (section 5.1) |
 | `cargo xtask accept` (from milestone 3) | the GPU acceptance tests (`acceptance_...`, `#[ignore]`d in the normal check): render offscreen and check pixels. Needs a GPU, so it runs on the owner's Mac and agents running on it, not in the Stop hook |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
 | Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files, the milestone specs or `docs/PLAN.md` changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
@@ -61,7 +61,7 @@ Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exce
 | `rol-cooked` | the cooked data's formats (meshes, materials, textures, the region's far props) and the keys of cooked files, shared by the cooker and the client, as `rol-protocol` is for the network | data, pure encoders and decoders; opens no file | nothing (at most `glam`, `bytemuck`) | renderer, cooker, server, file decoders (`png`, `gltf`, `serde_json`), the texture encoder (`block_compression`) |
 | `rol-assets` | cooker: sources (glTF, the region's generator) in, the game format with LODs and HLOD out; a program, `cargo xtask cook` | pure offline functions | `rol-world`, `rol-cooked` | renderer, server |
 | `rol-server` | the game domain | **DDD with a rich model** (section 5) | `rol-sim`, `rol-world`, `glam` | renderer, protocol, infrastructure, network (`tokio`), database |
-| `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim`, `rol-cooked` (the cooked files' keys), `tokio` (`rol-bot` only as a dev-dependency: its tests run bots) | renderer |
+| `rol-infrastructure` | server executable: network, protocol ↔ domain translation, persistence, loop clock, wiring | adapters | `rol-server`, `rol-protocol`, `rol-world`, `rol-sim`, `rol-cooked` (the cooked files' keys), `glam`, `tokio` (`rol-bot` only as a dev-dependency: its tests run bots) | renderer |
 | `rol-bot` | a client without a window driven by code, for the end-to-end tests and load: a library and a program | a client like any other | `rol-protocol`, `rol-world` and `rol-cooked` (the manifest's data hash), `tokio` | `rol-server`, `rol-infrastructure`, renderer |
 | `rol-client` | window, renderer, scene, input, camera, UI, network | presentation, **not DDD** (section 7) | `rol-sim`, `rol-world`, `rol-protocol`, `rol-cooked` (`rol-assets` only as a dev-dependency: its tests cook) | `rol-server`, `rol-infrastructure`, `rol-assets`, `png` (it reads cooked textures, milestone 10), `block_compression`, `tokio` (one connection on two plain threads, milestone 13) |
 | `xtask` | project automation | tool | only the standard library | — |
@@ -193,7 +193,7 @@ Rules that go with the layers:
    No globs of the crate root (`crate::*`) and no aliases of it (`use crate as ...`). The check reads the code
    without comments and strings: `crate::` paths, `super::` chains that climb to the crate root (inline `mod`
    blocks counted), globs and aliases of the root, the names of forbidden crates as whole identifiers, and the
-   modules `main.rs` declares. What a text check cannot see (reaching wgpu through a lower layer's public
+   modules the crate root declares (`main.rs`, or `lib.rs` for `rol-server`). What a text check cannot see (reaching wgpu through a lower layer's public
    field, a module placed in a layer its role does not belong to) is the reviewer's job.
 5. **Debug tools are immediate mode** (collected during the frame, drawn once, cleared) and always compiled in;
    they cost nothing when nothing is drawn.

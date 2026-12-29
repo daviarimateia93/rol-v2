@@ -31,16 +31,8 @@ pub enum NetEvent {
     Lost(String),
 }
 
-/// What the server said when it let the client in.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Welcomed {
-    /// The client's own player.
-    pub player: u64,
-    /// The server's tick.
-    pub tick: u64,
-    /// Who is there, the client's own player included.
-    pub players: Vec<PlayerPresent>,
-}
+/// What the server said when it let the client in (`rol-protocol`'s handshake).
+pub type Welcomed = rol_protocol::Welcome;
 
 /// Bytes read from and written to the connection since it opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

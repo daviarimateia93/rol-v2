@@ -87,7 +87,16 @@ impl Config {
             match option.as_str() {
                 "--listen" => config.listen = parsed(option, value()?)?,
                 "--cooked" => config.cooked_root = PathBuf::from(value()?),
-                "--game-master" => config.game_masters.push(value()?.clone()),
+                "--game-master" => {
+                    let name = value()?;
+                    if rol_server::PlayerName::new(name).is_err() {
+                        return Err(format!(
+                            "--game-master: {name:?} is not a player's name (1 to 24 ASCII \
+                             letters, digits, _ or -)"
+                        ));
+                    }
+                    config.game_masters.push(name.clone());
+                }
                 "--capacity" => limits.capacity = parsed(option, value()?)?,
                 "--max-connections" => max_connections = Some(parsed(option, value()?)?),
                 "--max-message-bytes" => limits.max_message_bytes = parsed(option, value()?)?,

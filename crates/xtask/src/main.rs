@@ -210,11 +210,20 @@ fn run_deny(args: &[&str]) -> bool {
         .current_dir(workspace_root())
         .output()
         .is_ok_and(|output| output.status.success());
+    deny_step(installed, args)
+}
+
+/// The step itself: without `cargo-deny`, a failure naming the command that installs it.
+fn deny_step(installed: bool, args: &[&str]) -> bool {
     if !installed {
-        eprintln!("cargo-deny is not installed; install it with: {DENY_INSTALL}");
+        eprintln!("{}", deny_missing());
         return false;
     }
     cargo(args)
+}
+
+fn deny_missing() -> String {
+    format!("cargo-deny is not installed; install it with: {DENY_INSTALL}")
 }
 
 /// `cargo xtask accept`: the GPU acceptance tests. They are `#[ignore]`d (the normal check may run
@@ -600,6 +609,17 @@ mod tests {
             client_args(&strings(&["--", "--far"])),
             strings(&["run", "--package", "rol-client", "--", "--far"])
         );
+    }
+
+    /// Milestone 13 (D13): without `cargo-deny` the step fails, naming the command that installs
+    /// the version `deny.toml` is written for; the gate's step runs the offline checks only.
+    #[test]
+    fn a_missing_cargo_deny_fails_naming_its_install_command() {
+        assert!(!deny_step(false, &DENY_OFFLINE));
+        assert!(deny_missing().contains("cargo install cargo-deny --version 0.22.3 --locked"));
+        assert!(DENY_OFFLINE.contains(&"--offline"));
+        assert!(!DENY_OFFLINE.contains(&"advisories"));
+        assert_eq!(DENY_ALL, ["deny", "check", "all"]);
     }
 
     /// Milestone 13: `server` runs the server's program with its arguments passed through.

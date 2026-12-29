@@ -19,7 +19,7 @@ use tokio::runtime::Runtime;
 
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::connection::{self, Inbound, Shared};
+use crate::connection::{self, Inbound, Open, Shared};
 use crate::console::ConsoleCommand;
 use crate::metrics::{TickSignal, Traffic};
 use crate::outbox::Outbox;
@@ -197,7 +197,9 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(error) => {
+                // for example too many open files: wait a little rather than spin on it
                 warn!("cannot accept a connection: {error}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 continue;
             }
         };
@@ -207,7 +209,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             drop(stream);
             continue;
         }
-        shared.open.fetch_add(1, Ordering::Relaxed);
+        let open = Open::count(&shared.open);
         let connection = next.fetch_add(1, Ordering::Relaxed);
         let outbox = Outbox::new(shared.limits.outgoing_queue_bytes);
         let task = tokio::spawn(connection::run(
@@ -215,6 +217,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             connection,
             Arc::clone(&outbox),
             Arc::clone(&shared),
+            open,
         ));
         outbox.attach(task.abort_handle());
     }

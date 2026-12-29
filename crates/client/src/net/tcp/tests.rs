@@ -4,7 +4,7 @@
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
-use rol_protocol::{PlayerPresent, PlayerState, Position};
+use rol_protocol::{PlayerPresent, PlayerState, Position, Preamble, RejectReason, encode};
 
 use super::*;
 
@@ -123,11 +123,16 @@ fn a_refusal_or_another_version_fails_the_join_naming_it() {
     );
     assert_eq!(
         TcpLink::connect(addr, "me", 7, DEADLINE).err(),
-        Some(ConnectError::Rejected(RejectReason::NameTaken))
+        Some(ConnectError::Handshake(HandshakeError::Rejected(
+            RejectReason::NameTaken
+        )))
     );
     let (addr, _server) = fake_server(Preamble { version: 9 }, Vec::new(), |_| {});
     let refused = TcpLink::connect(addr, "me", 7, DEADLINE).err();
-    assert_eq!(refused, Some(ConnectError::OtherVersion(9)));
+    assert_eq!(
+        refused,
+        Some(ConnectError::Handshake(HandshakeError::OtherVersion(9)))
+    );
     assert!(refused.expect("refused").to_string().contains("protocol 9"));
 }
 

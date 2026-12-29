@@ -37,12 +37,12 @@ pub type ConnectionId = u64;
 #[derive(Debug)]
 pub enum Inbound {
     /// A client passed its preamble and data hash and asks to enter with this name; the tick
-    /// loop answers through `verdict` (entered or refused) and the outbox.
+    /// loop answers through `verdict` (the player's id, or `None` when refused) and the outbox.
     Hello {
         connection: ConnectionId,
         name: String,
         outbox: Arc<Outbox>,
-        verdict: oneshot::Sender<bool>,
+        verdict: oneshot::Sender<Option<u64>>,
     },
     WalkTo {
         connection: ConnectionId,
@@ -78,14 +78,40 @@ pub struct Shared {
 
 impl Shared {
     fn is_game_master(&self, name: &str) -> bool {
-        self.game_masters
-            .iter()
-            .any(|game_master| game_master.eq_ignore_ascii_case(name))
+        self.game_masters.iter().any(|game_master| {
+            rol_server::PlayerName::new(game_master)
+                .is_ok_and(|listed| listed.is_same_name_as(name))
+        })
     }
 }
 
-/// Counts an open connection for as long as it lives, even when its task is aborted.
-struct Open(Arc<AtomicUsize>);
+/// Counts an open connection for as long as it lives, even when its task is aborted (or never
+/// polled): made where the connection is counted, moved into its task.
+pub struct Open(Arc<AtomicUsize>);
+
+impl Open {
+    /// Counts one more open connection.
+    pub fn count(open: &Arc<AtomicUsize>) -> Self {
+        open.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(open))
+    }
+}
+
+/// Tells the tick loop the connection is gone when its reading task ends, however it ends:
+/// returning, or aborted (by the writing task when a write fails, or by back-pressure). The tick
+/// loop ignores a connection whose player never entered.
+struct Closed {
+    connection: ConnectionId,
+    inbox: mpsc::Sender<Inbound>,
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        let _ = self.inbox.send(Inbound::Closed {
+            connection: self.connection,
+        });
+    }
+}
 
 impl Drop for Open {
     fn drop(&mut self) {
@@ -107,15 +133,20 @@ fn message(message: &ServerMessage) -> Arc<[u8]> {
     encode_to_vec(message).into()
 }
 
-/// The connection's reading task: the handshake, then every message, until it ends. The caller
-/// has counted the connection in `shared.open`; this task uncounts it when it ends.
+/// The connection's reading task: the handshake, then every message, until it ends. `open`
+/// counts the connection until the task ends; then its player leaves at the next tick.
 pub async fn run(
     stream: TcpStream,
     connection: ConnectionId,
     outbox: Arc<Outbox>,
     shared: Arc<Shared>,
+    open: Open,
 ) {
-    let _open = Open(Arc::clone(&shared.open));
+    let _open = open;
+    let _closed = Closed {
+        connection,
+        inbox: shared.inbox.clone(),
+    };
     // Nagle's algorithm waits to fill a packet; a game's small messages must go at once
     if let Err(error) = stream.set_nodelay(true) {
         warn!(conn = connection; "cannot turn Nagle's algorithm off: {error}");
@@ -132,36 +163,36 @@ pub async fn run(
     outbox.attach(writer.abort_handle());
 
     let mut reader = MessageReader::new(shared.limits.max_message_bytes);
-    let mut connected = Connected {
+    let mut connected = Connection {
         connection,
         read: &mut read,
         reader: &mut reader,
         shared: &shared,
         outbox: &outbox,
     };
-    let (end, name) = match connected.handshake(&peer).await {
-        Ok(name) => (connected.play(&name).await, Some(name)),
-        Err(end) => (end, None),
+    let (end, player, name) = match connected.handshake(&peer).await {
+        Ok((player, name)) => (connected.play(player, &name).await, Some(player), name),
+        Err(end) => (end, None, String::new()),
     };
-    let player = name.as_deref().unwrap_or("-");
+    let player = player.unwrap_or(0);
     match end {
         End::Gone => {
-            info!(conn = connection, player = player; "connection closed by the client");
+            info!(conn = connection, player = player, name = name.as_str(); "connection closed by the client");
             outbox.abort();
         }
         End::Disconnect(reason) => {
-            warn!(conn = connection, player = player; "disconnected: {reason:?}");
+            warn!(conn = connection, player = player, name = name.as_str(); "disconnected: {reason:?}");
             let _ = outbox.send_event(message(&ServerMessage::Disconnected { reason }));
             outbox.finish();
         }
         End::Quiet => {}
     }
-    if name.is_some() {
-        let _ = shared.inbox.send(Inbound::Closed { connection });
-    }
 }
 
 /// The writing task: writes what the outbox gives, in order, until it is finished or aborted.
+/// A failed write, or the last message of a finished outbox written (a refusal, a disconnection,
+/// a kick), ends the whole connection: the reading task is stopped too, and its end tells the
+/// tick loop.
 async fn write_all(mut write: OwnedWriteHalf, outbox: Arc<Outbox>, traffic: Arc<Traffic>) {
     while let Some(bytes) = outbox.next().await {
         if write.write_all(&bytes).await.is_err() {
@@ -171,9 +202,12 @@ async fn write_all(mut write: OwnedWriteHalf, outbox: Arc<Outbox>, traffic: Arc<
         traffic.add_out(bytes.len());
     }
     let _ = write.shutdown().await;
+    outbox.abort();
 }
 
-struct Connected<'a> {
+/// One client's connection, as its reading task drives it (glossary: a connection, never a
+/// session).
+struct Connection<'a> {
     connection: ConnectionId,
     read: &'a mut OwnedReadHalf,
     reader: &'a mut MessageReader,
@@ -184,7 +218,7 @@ struct Connected<'a> {
 /// Bytes read at a time.
 const READ_SIZE: usize = 4096;
 
-impl Connected<'_> {
+impl Connection<'_> {
     /// Reads more bytes before `deadline`: `Ok(false)` when the client closed the connection,
     /// `Err(())` when the deadline passed.
     async fn fill(&mut self, deadline: Instant) -> Result<bool, ()> {
@@ -200,9 +234,9 @@ impl Connected<'_> {
         }
     }
 
-    /// The preamble and the `Hello`, within the handshake's time limit: the name the player
-    /// entered with, or how the connection ends.
-    async fn handshake(&mut self, peer: &str) -> Result<String, End> {
+    /// The preamble and the `Hello`, within the handshake's time limit: the player's id and the
+    /// name it entered with, or how the connection ends.
+    async fn handshake(&mut self, peer: &str) -> Result<(u64, String), End> {
         let connection = self.connection;
         let deadline = Instant::now() + self.shared.limits.handshake_timeout;
         let preamble = loop {
@@ -279,9 +313,9 @@ impl Connected<'_> {
             return Err(End::Quiet);
         }
         match entered.await {
-            Ok(true) => {
-                info!(conn = connection, player = name.as_str(); "{peer} entered");
-                Ok(name)
+            Ok(Some(player)) => {
+                info!(conn = connection, player = player, name = name.as_str(); "{peer} entered");
+                Ok((player, name))
             }
             // refused: the tick loop answered and finished the outbox
             _ => Err(End::Quiet),
@@ -294,9 +328,12 @@ impl Connected<'_> {
     }
 
     /// Every message after the handshake, until the connection ends.
-    async fn play(&mut self, name: &str) -> End {
+    async fn play(&mut self, player: u64, name: &str) -> End {
         let connection = self.connection;
         let start = Instant::now();
+        // the idle limit counts from the last whole message, never from a byte: a client
+        // dripping a byte now and then holds no connection open
+        let mut last_message = Instant::now();
         let mut rate = RateLimit::new(
             self.shared.limits.messages_per_second,
             self.shared.limits.message_burst,
@@ -309,6 +346,7 @@ impl Connected<'_> {
                     Ok(None) => break,
                     Err(error) => return self.malformed(error),
                 };
+                last_message = Instant::now();
                 if !rate.allow(start.elapsed()) {
                     return End::Disconnect(DisconnectReason::TooManyMessages);
                 }
@@ -320,7 +358,7 @@ impl Connected<'_> {
                         }
                         let GameMasterOrder::TeleportSelf { x, z } = order;
                         info!(
-                            conn = connection, player = name;
+                            conn = connection, player = player, name = name;
                             "game master {name}: teleport {name} to ({x}, {z})"
                         );
                         Inbound::TeleportSelf { connection, x, z }
@@ -334,7 +372,7 @@ impl Connected<'_> {
                     return End::Quiet;
                 }
             }
-            let deadline = Instant::now() + self.shared.limits.idle_timeout;
+            let deadline = last_message + self.shared.limits.idle_timeout;
             match self.fill(deadline).await {
                 Ok(true) => {}
                 Ok(false) => return End::Gone,

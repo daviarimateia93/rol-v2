@@ -20,10 +20,12 @@
 //! leaves bytes over, is an error, never a panic.
 
 mod codec;
+mod handshake;
 mod messages;
 mod preamble;
 
 pub use codec::{LENGTH_PREFIX_SIZE, MessageReader, ReadError, encode, encode_to_vec};
+pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
     ClientMessage, DisconnectReason, GameMasterOrder, PlayerId, PlayerPresent, PlayerState,
     Position, RejectReason, ServerMessage,
