@@ -74,6 +74,7 @@ pub type Now = Arc<dyn Fn() -> Duration + Send + Sync>;
 pub struct Shared {
     pub limits: Limits,
     pub data_hash: u64,
+    pub tables_hash: u64,
     pub game_masters: Vec<String>,
     pub inbox: mpsc::Sender<Inbound>,
     pub traffic: Arc<Traffic>,
@@ -90,6 +91,7 @@ impl std::fmt::Debug for Shared {
         f.debug_struct("Shared")
             .field("limits", &self.limits)
             .field("data_hash", &self.data_hash)
+            .field("tables_hash", &self.tables_hash)
             .field("game_masters", &self.game_masters)
             .finish_non_exhaustive()
     }
@@ -312,6 +314,7 @@ impl Connection<'_> {
         };
         let ClientMessage::Hello {
             data_hash,
+            tables_hash,
             rules_version,
             name,
         } = hello
@@ -340,6 +343,21 @@ impl Connection<'_> {
             );
             let reason = RejectReason::DataMismatch {
                 server_data_hash: self.shared.data_hash,
+            };
+            let _ = self
+                .outbox
+                .send_event(message(&ServerMessage::Rejected { reason }));
+            self.outbox.finish();
+            return Err(End::Quiet);
+        }
+        if tables_hash != self.shared.tables_hash {
+            info!(
+                conn = connection;
+                "refused {peer}: combat tables hash {tables_hash:#x}, this server's {:#x}",
+                self.shared.tables_hash
+            );
+            let reason = RejectReason::TablesMismatch {
+                server_tables_hash: self.shared.tables_hash,
             };
             let _ = self
                 .outbox

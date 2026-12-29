@@ -61,12 +61,13 @@ pub struct TcpLink {
 }
 
 impl TcpLink {
-    /// Connects to `server` as `name` with the region's `data_hash` and waits, at most
+    /// Connects as `name` with the region and combat-table hashes and waits, at most
     /// `timeout`, for the welcome. Blocks: before the first frame only.
     pub fn connect(
         server: SocketAddr,
         name: &str,
         data_hash: u64,
+        tables_hash: u64,
         timeout: Duration,
     ) -> Result<(Self, Welcomed), ConnectError> {
         let io = |error: std::io::Error| ConnectError::Io(format!("{server}: {error}"));
@@ -74,7 +75,7 @@ impl TcpLink {
         let mut stream = TcpStream::connect_timeout(&server, timeout).map_err(io)?;
         // Nagle's algorithm waits to fill a packet; a game's small messages must go at once
         stream.set_nodelay(true).map_err(io)?;
-        let hello = rol_protocol::hello(name, data_hash, rol_sim::RULES_VERSION);
+        let hello = rol_protocol::hello(name, data_hash, tables_hash, rol_sim::RULES_VERSION);
         stream.write_all(&hello).map_err(io)?;
 
         let mut reader = MessageReader::new(MAX_SERVER_MESSAGE);

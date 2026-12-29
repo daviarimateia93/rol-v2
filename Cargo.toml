@@ -26,6 +26,7 @@ rol-protocol = { path = "crates/protocol" }
 rol-world = { path = "crates/world" }
 rol-sim = { path = "crates/sim" }
 rol-cooked = { path = "crates/cooked" }
+rol-data = { path = "crates/data" }
 rol-assets = { path = "crates/assets" }
 rol-server = { path = "crates/server" }
 rol-bot = { path = "crates/bot" }

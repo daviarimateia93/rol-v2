@@ -17,6 +17,7 @@ rol-sim.workspace = true
 rol-world.workspace = true
 glam.workspace = true
 rol-cooked.workspace = true
+rol-data.workspace = true
 tokio.workspace = true
 log.workspace = true
 env_logger.workspace = true

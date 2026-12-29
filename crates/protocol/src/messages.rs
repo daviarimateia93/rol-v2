@@ -1,8 +1,9 @@
-//! The messages, version 3 (milestone 14). Plain data with primitives and ids only: the server
+//! The messages, version 4 (milestone 15). Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
-//! What changed from version 2: the server no longer sends every player's position every tick;
+//! Version 4 checks the combat tables independently of the region and rules. Since version 3,
+//! the server no longer sends every player's position every tick;
 //! it tells **walks** (D1 (b)), once each, and every client follows them with `rol-sim`'s
 //! arithmetic. A client's `WalkTo` carries the server's tick it should apply at (D3 (a)), and is
 //! acknowledged; `Ping` and `Pong` measure the round trip and the server's clock; `Hello` carries
@@ -55,6 +56,8 @@ pub enum ClientMessage {
         /// The cooked region's `source` stamp (milestone 13, D8 (a)): both sides must walk on
         /// the same ground.
         data_hash: u64,
+        /// The versioned combat tables' hash (milestone 15, D8).
+        tables_hash: u64,
         /// `rol_sim::RULES_VERSION` (D8 (b')): both sides must walk by the same rules.
         rules_version: u64,
         name: String,
@@ -168,6 +171,8 @@ pub enum RejectReason {
     InvalidName,
     /// The client walks by other rules (D8 (b')): another `rol_sim::RULES_VERSION`.
     RulesMismatch { server_rules_version: u64 },
+    /// The client has a different set of combat tables (milestone 15, D8).
+    TablesMismatch { server_tables_hash: u64 },
 }
 
 /// Why the server closes a connection.

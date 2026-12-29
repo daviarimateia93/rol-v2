@@ -64,14 +64,23 @@ fn join(options: &OnlineOptions) -> Result<(TcpLink, crate::net::Welcomed), Stri
     let manifest =
         super::cooked::read_manifest(&super::assets::cooked_root(), super::cooked::REGION)
             .map_err(|error| error.to_string())?;
+    let root = super::assets::asset_root().join("tables");
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| std::fs::read(root.join(file)))
+        .map_err(|error| format!("cannot read the combat tables: {error}"))?;
     log::info!(
         "joining {} as {} (data hash {:#x})",
         options.server,
         options.name,
         manifest.source
     );
-    TcpLink::connect(options.server, &options.name, manifest.source, JOIN_TIMEOUT)
-        .map_err(|error| format!("cannot join the server at {}: {error}", options.server))
+    TcpLink::connect(
+        options.server,
+        &options.name,
+        manifest.source,
+        tables.hash(),
+        JOIN_TIMEOUT,
+    )
+    .map_err(|error| format!("cannot join the server at {}: {error}", options.server))
 }
 
 /// Everything that exists once the window is open.

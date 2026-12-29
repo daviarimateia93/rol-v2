@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use log::error;
 use rol_infrastructure::console::CONSOLE_HELP;
 use rol_infrastructure::server::ConsoleSender;
-use rol_infrastructure::{Config, Server, SystemClock, load_region};
+use rol_infrastructure::{Config, Server, SystemClock, load_region, load_tables};
 
 /// `target/cooked/` at the workspace root, found from where this crate was built (as the
 /// client finds it).
@@ -67,7 +67,14 @@ fn main() -> ExitCode {
         region.cells.len(),
         region.data_hash()
     );
-    match Server::start(&config, region, SystemClock::new()) {
+    let tables = match load_tables() {
+        Ok(tables) => tables,
+        Err(reason) => {
+            error!("cannot read the combat tables: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match Server::start(&config, region, &tables, SystemClock::new()) {
         Ok(server) => {
             read_console(server.console_sender());
             server.wait();

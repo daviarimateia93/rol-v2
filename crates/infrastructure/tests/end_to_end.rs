@@ -13,7 +13,7 @@ use glam::Vec2;
 use rol_bot::{Bot, JoinError, Observed};
 use rol_infrastructure::console::parse;
 use rol_infrastructure::test_region::{TestRegion, ramp_ground};
-use rol_infrastructure::{Config, ManualClock, Server, load_region};
+use rol_infrastructure::{Config, ManualClock, Server, load_region, load_tables};
 use rol_protocol::{
     ClientMessage, CommandOutcome, DisconnectReason, GameMasterOrder, MessageReader,
     PROTOCOL_VERSION, Position, Preamble, RejectReason, ServerMessage, encode_to_vec,
@@ -32,6 +32,7 @@ struct TestServer {
     server: Server,
     clock: ManualClock,
     data_hash: u64,
+    tables_hash: u64,
     root: PathBuf,
     runtime: Runtime,
 }
@@ -64,7 +65,9 @@ impl TestServer {
         configure(&mut config);
         let clock = ManualClock::new();
         let loaded = load_region(&root).expect("the region loads");
-        let server = Server::start(&config, loaded, clock.clone()).expect("the server starts");
+        let tables = load_tables().expect("the tables load");
+        let server =
+            Server::start(&config, loaded, &tables, clock.clone()).expect("the server starts");
         // the first tick runs at once, at time zero
         assert!(server.wait_for_tick(1, DEADLINE), "the first tick runs");
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -77,6 +80,7 @@ impl TestServer {
             server,
             clock,
             data_hash: region.source,
+            tables_hash: tables.hash(),
             root,
             runtime,
         }
@@ -110,11 +114,11 @@ impl TestServer {
         panic!("{what} did not happen in time");
     }
 
-    fn join_as(&self, name: &str, data_hash: u64) -> Result<Bot, JoinError> {
+    fn join_as(&self, name: &str, data_hash: u64, tables_hash: u64) -> Result<Bot, JoinError> {
         let (addr, owned) = (self.addr(), name.to_owned());
         let joining = self
             .runtime
-            .spawn(async move { Bot::join(addr, &owned, data_hash).await });
+            .spawn(async move { Bot::join(addr, &owned, data_hash, tables_hash).await });
         self.step_until(&format!("{name} joining"), || joining.is_finished());
         self.runtime
             .block_on(joining)
@@ -122,7 +126,7 @@ impl TestServer {
     }
 
     fn join(&self, name: &str) -> Bot {
-        self.join_as(name, self.data_hash)
+        self.join_as(name, self.data_hash, self.tables_hash)
             .unwrap_or_else(|error| panic!("{name} joins: {error}"))
     }
 
@@ -321,7 +325,7 @@ fn server_messages(bytes: &[u8]) -> Vec<ServerMessage> {
 #[test]
 fn a_client_of_another_data_hash_is_refused() {
     let test = TestServer::start("other-data", |_| {});
-    let refused = test.join_as("alice", test.data_hash + 1);
+    let refused = test.join_as("alice", test.data_hash + 1, test.tables_hash);
     assert_eq!(
         refused.err().and_then(|error| error.rejected()),
         Some(RejectReason::DataMismatch {
@@ -330,14 +334,34 @@ fn a_client_of_another_data_hash_is_refused() {
     );
 }
 
+#[test]
+fn a_client_with_other_tables_is_refused() {
+    let test = TestServer::start("other-tables", |_| {});
+    let refused = test.join_as("alice", test.data_hash, test.tables_hash ^ 1);
+    assert_eq!(
+        refused.err().and_then(|error| error.rejected()),
+        Some(RejectReason::TablesMismatch {
+            server_tables_hash: test.tables_hash,
+        })
+    );
+    assert_eq!(test.join("alice").name(), "alice");
+}
+
 /// A client of other rules is refused by name (milestone 14, D8 (b')): it would predict walks
 /// the server does not walk.
 #[test]
 fn a_client_of_other_rules_is_refused() {
     let test = TestServer::start("other-rules", |_| {});
-    let (addr, data_hash) = (test.addr(), test.data_hash);
+    let (addr, data_hash, tables_hash) = (test.addr(), test.data_hash, test.tables_hash);
     let joining = test.runtime.spawn(async move {
-        Bot::join_with_rules(addr, "alice", data_hash, rol_sim::RULES_VERSION ^ 1).await
+        Bot::join_with_rules(
+            addr,
+            "alice",
+            data_hash,
+            tables_hash,
+            rol_sim::RULES_VERSION ^ 1,
+        )
+        .await
     });
     test.step_until("the refusal", || joining.is_finished());
     let refused = test
@@ -358,20 +382,20 @@ fn a_full_space_a_taken_name_and_an_invalid_name_are_refused() {
     let test = TestServer::start("refusals", |config| config.limits.capacity = 2);
     let _alice = test.join("Alice");
     assert_eq!(
-        test.join_as("alice", test.data_hash)
+        test.join_as("alice", test.data_hash, test.tables_hash)
             .err()
             .and_then(|error| error.rejected()),
         Some(RejectReason::NameTaken)
     );
     assert_eq!(
-        test.join_as("two words", test.data_hash)
+        test.join_as("two words", test.data_hash, test.tables_hash)
             .err()
             .and_then(|error| error.rejected()),
         Some(RejectReason::InvalidName)
     );
     let _bob = test.join("bob");
     assert_eq!(
-        test.join_as("carol", test.data_hash)
+        test.join_as("carol", test.data_hash, test.tables_hash)
             .err()
             .and_then(|error| error.rejected()),
         Some(RejectReason::ServerFull)
@@ -496,7 +520,12 @@ fn a_client_that_does_not_read_is_disconnected() {
         let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
         socket.set_recv_buffer_size(1024).expect("a small buffer");
         let mut stream = socket.connect(test.addr()).await.expect("connects");
-        let bytes = rol_protocol::hello("stalled", test.data_hash, rol_sim::RULES_VERSION);
+        let bytes = rol_protocol::hello(
+            "stalled",
+            test.data_hash,
+            test.tables_hash,
+            rol_sim::RULES_VERSION,
+        );
         stream.write_all(&bytes).await.expect("sent");
         stream
     });
@@ -709,6 +738,7 @@ fn a_reset_connection_makes_its_player_leave() {
             .write_all(&rol_protocol::hello(
                 "carol",
                 test.data_hash,
+                test.tables_hash,
                 rol_sim::RULES_VERSION,
             ))
             .await
@@ -1003,12 +1033,18 @@ fn run_under_loss(
             ..rol_bot::Setup::direct()
         };
         let bot_name = format!("bot{index}");
-        let hello = rol_protocol::hello(&bot_name, test.data_hash, rol_sim::RULES_VERSION).len();
+        let hello = rol_protocol::hello(
+            &bot_name,
+            test.data_hash,
+            test.tables_hash,
+            rol_sim::RULES_VERSION,
+        )
+        .len();
         let (handled, _) = test.server.traffic_totals();
-        let (addr, hash) = (test.addr(), test.data_hash);
+        let (addr, hash, tables_hash) = (test.addr(), test.data_hash, test.tables_hash);
         let joining = test
             .runtime
-            .spawn(async move { Bot::join_with(addr, &bot_name, hash, setup).await });
+            .spawn(async move { Bot::join_with(addr, &bot_name, hash, tables_hash, setup).await });
         let deadline = std::time::Instant::now() + DEADLINE;
         while test.server.traffic_totals().0 < handled + hello as u64 {
             assert!(
@@ -1306,10 +1342,15 @@ fn crowd(test: &TestServer, count: u32, wanderer: impl Fn(u32) -> rol_bot::Wande
             clock: std::sync::Arc::clone(&clock),
             ..rol_bot::Setup::direct()
         };
-        let (addr, hash, name) = (test.addr(), test.data_hash, format!("bot{index}"));
+        let (addr, hash, tables_hash, name) = (
+            test.addr(),
+            test.data_hash,
+            test.tables_hash,
+            format!("bot{index}"),
+        );
         let joining = test
             .runtime
-            .spawn(async move { Bot::join_with(addr, &name, hash, setup).await });
+            .spawn(async move { Bot::join_with(addr, &name, hash, tables_hash, setup).await });
         test.step_until("a bot joining", || joining.is_finished());
         let bot = test
             .runtime

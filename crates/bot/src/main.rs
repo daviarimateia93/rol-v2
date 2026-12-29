@@ -69,6 +69,13 @@ impl Options {
     }
 }
 
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crates/bot is two levels below the workspace root")
+}
+
 fn parse(arguments: &[String]) -> Result<Options, String> {
     let mut options = Options {
         server: SocketAddr::from(([127, 0, 0, 1], 7777)),
@@ -76,12 +83,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
         seed: 1,
         name: "bot".into(),
         radius: 30.0,
-        cooked: Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("crates/bot is two levels below the workspace root")
-            .join("target")
-            .join("cooked"),
+        cooked: workspace_root().join("target").join("cooked"),
         latency: 0,
         jitter: 0,
         loss: 0.0,
@@ -148,6 +150,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let tables_root = workspace_root().join("assets").join("tables");
+    let tables_hash = match rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(tables_root.join(file))
+    }) {
+        Ok(tables) => tables.hash(),
+        Err(reason) => {
+            error!("cannot read the combat tables: {reason}");
+            return ExitCode::FAILURE;
+        }
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_io()
         .enable_time()
@@ -193,13 +205,16 @@ fn main() -> ExitCode {
                 };
                 tokio::spawn(async move {
                     let name = format!("{}-{index}", options.name);
-                    let bot = match Bot::join_with(options.server, &name, data_hash, setup).await {
-                        Ok(bot) => bot,
-                        Err(reason) => {
-                            warn!("{name} could not join: {reason}");
-                            return;
-                        }
-                    };
+                    let bot =
+                        match Bot::join_with(options.server, &name, data_hash, tables_hash, setup)
+                            .await
+                        {
+                            Ok(bot) => bot,
+                            Err(reason) => {
+                                warn!("{name} could not join: {reason}");
+                                return;
+                            }
+                        };
                     let center = options.group_center(index);
                     info!(
                         "{name} joined as player {}, wandering around ({:.0}, {:.0})",

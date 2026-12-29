@@ -10,10 +10,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-pub const PLAYER_FILE: &str = "assets/tables/player.ron";
-pub const MONSTERS_FILE: &str = "assets/tables/monsters.ron";
-pub const SPAWNS_FILE: &str = "assets/tables/spawns.ron";
-pub const DROPS_FILE: &str = "assets/tables/drops.ron";
+const PLAYER_FILE: &str = "player.ron";
+const MONSTERS_FILE: &str = "monsters.ron";
+const SPAWNS_FILE: &str = "spawns.ron";
+const DROPS_FILE: &str = "drops.ron";
 
 const VERSION: u16 = 1;
 
@@ -98,6 +98,10 @@ pub struct DropTable {
 
 #[derive(Debug)]
 pub enum TableError {
+    Read {
+        file: &'static str,
+        source: std::io::Error,
+    },
     Decode {
         file: &'static str,
         source: ron::error::SpannedError,
@@ -112,6 +116,7 @@ pub enum TableError {
 impl fmt::Display for TableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Read { file, source } => write!(f, "{file}: {source}"),
             Self::Decode { file, source } => write!(f, "{file}: {source}"),
             Self::Invalid { file, key, reason } => write!(f, "{file}: {key}: {reason}"),
         }
@@ -131,6 +136,23 @@ pub struct Tables {
 }
 
 impl Tables {
+    /// Load the required files through the caller's reader, then validate them as one set.
+    pub fn read_with(
+        tick: Duration,
+        mut read: impl FnMut(&str) -> std::io::Result<Vec<u8>>,
+    ) -> Result<Self, TableError> {
+        let mut required = |file| read(file).map_err(|source| TableError::Read { file, source });
+        Self::parse(
+            TableBytes {
+                player: &required(PLAYER_FILE)?,
+                monsters: &required(MONSTERS_FILE)?,
+                spawns: &required(SPAWNS_FILE)?,
+                drops: &required(DROPS_FILE)?,
+            },
+            tick,
+        )
+    }
+
     /// Loads version 1 tables. Intervals must be exact multiples of the simulation's tick.
     pub fn parse(bytes: TableBytes<'_>, tick: Duration) -> Result<Self, TableError> {
         let player: Player = parse_file(PLAYER_FILE, bytes.player)?;

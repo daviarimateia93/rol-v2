@@ -57,6 +57,11 @@ impl std::fmt::Display for HandshakeError {
                 "the server has other data (data hash {server_data_hash:#x}): both sides must \
                  cook the same region (`cargo xtask cook`)"
             ),
+            Self::Rejected(RejectReason::TablesMismatch { server_tables_hash }) => write!(
+                f,
+                "the server has other combat tables (hash {server_tables_hash:#x}): both sides \
+                 must use the same files under assets/tables"
+            ),
             Self::RulesMismatch {
                 server_rules_version,
             } => write!(
@@ -75,13 +80,14 @@ impl std::fmt::Display for HandshakeError {
 impl std::error::Error for HandshakeError {}
 
 /// The bytes a client opens a connection with: its preamble, then `Hello` with its name, the
-/// data hash of its region and the version of its rules (`rol_sim::RULES_VERSION`, which this
+/// region and combat-table hashes and the version of its rules (`rol_sim::RULES_VERSION`, which this
 /// crate cannot name: it knows no rules).
-pub fn hello(name: &str, data_hash: u64, rules_version: u64) -> Vec<u8> {
+pub fn hello(name: &str, data_hash: u64, tables_hash: u64, rules_version: u64) -> Vec<u8> {
     let mut bytes = Preamble::ours().encode().to_vec();
     encode(
         &ClientMessage::Hello {
             data_hash,
+            tables_hash,
             rules_version,
             name: name.to_owned(),
         },
@@ -192,12 +198,13 @@ mod tests {
     #[test]
     fn the_client_opens_with_its_preamble_and_hello() {
         let mut reader = MessageReader::new(1024);
-        reader.push(&hello("Owner", 0xB16F, 0x5EED));
+        reader.push(&hello("Owner", 0xB16F, 0xC01A, 0x5EED));
         assert_eq!(reader.read_preamble(), Ok(Some(Preamble::ours())));
         assert_eq!(
             reader.read_message::<ClientMessage>(),
             Ok(Some(ClientMessage::Hello {
                 data_hash: 0xB16F,
+                tables_hash: 0xC01A,
                 rules_version: 0x5EED,
                 name: "Owner".into()
             }))

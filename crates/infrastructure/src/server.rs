@@ -79,9 +79,11 @@ impl Server {
     pub fn start(
         config: &Config,
         region: LoadedRegion,
+        tables: &rol_data::Tables,
         clock: impl Clock,
     ) -> Result<Self, StartError> {
         let data_hash = region.data_hash();
+        let tables_hash = tables.hash();
         let area = region.area();
         let space = Space::new(
             region.cells,
@@ -112,6 +114,7 @@ impl Server {
         let shared = Arc::new(Shared {
             limits: config.limits.clone(),
             data_hash,
+            tables_hash,
             game_masters: config.game_masters.clone(),
             inbox: inbox.clone(),
             traffic: Arc::clone(&traffic),
@@ -137,7 +140,9 @@ impl Server {
             })
             .map_err(StartError::Io)?;
         runtime.spawn(accept(listener, shared));
-        info!("listening on {local_addr} (data hash {data_hash:#x})");
+        info!(
+            "listening on {local_addr} (region hash {data_hash:#x}, tables hash {tables_hash:#x})"
+        );
         Ok(Self {
             local_addr,
             inbox,

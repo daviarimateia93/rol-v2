@@ -20,3 +20,14 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::Config;
 pub use region::{LoadedRegion, load_region};
 pub use server::{Server, StartError};
+
+/// Reads the authored combat tables before the server starts.
+pub fn load_tables() -> Result<rol_data::Tables, rol_data::TableError> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crates/infrastructure is two levels below the workspace root")
+        .join("assets")
+        .join("tables");
+    rol_data::Tables::read_with(rol_sim::TICK, |file| std::fs::read(root.join(file)))
+}

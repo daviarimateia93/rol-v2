@@ -353,8 +353,13 @@ impl Drop for Bot {
 impl Bot {
     /// Connects to `server` as `name` with this `data_hash`, directly (no conditions, no
     /// prediction), and waits for the welcome.
-    pub async fn join(server: SocketAddr, name: &str, data_hash: u64) -> Result<Self, JoinError> {
-        Self::join_with(server, name, data_hash, Setup::direct()).await
+    pub async fn join(
+        server: SocketAddr,
+        name: &str,
+        data_hash: u64,
+        tables_hash: u64,
+    ) -> Result<Self, JoinError> {
+        Self::join_with(server, name, data_hash, tables_hash, Setup::direct()).await
     }
 
     /// [`Self::join`] with another rules' version: for the test of a client of other rules.
@@ -362,13 +367,14 @@ impl Bot {
         server: SocketAddr,
         name: &str,
         data_hash: u64,
+        tables_hash: u64,
         rules_version: u64,
     ) -> Result<Self, JoinError> {
         let setup = Setup {
             rules_version,
             ..Setup::direct()
         };
-        Self::join_with(server, name, data_hash, setup).await
+        Self::join_with(server, name, data_hash, tables_hash, setup).await
     }
 
     /// Connects as `setup` says and waits for the welcome (the handshake is never conditioned).
@@ -377,13 +383,14 @@ impl Bot {
         server: SocketAddr,
         name: &str,
         data_hash: u64,
+        tables_hash: u64,
         setup: Setup,
     ) -> Result<Self, JoinError> {
         let io = |error: std::io::Error| JoinError::Io(error.to_string());
         let stream = TcpStream::connect(server).await.map_err(io)?;
         stream.set_nodelay(true).map_err(io)?;
         let (mut read, mut write) = stream.into_split();
-        let hello = rol_protocol::hello(name, data_hash, setup.rules_version);
+        let hello = rol_protocol::hello(name, data_hash, tables_hash, setup.rules_version);
         write.write_all(&hello).await.map_err(io)?;
 
         let mut reader = MessageReader::new(MAX_SERVER_MESSAGE);

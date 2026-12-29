@@ -41,16 +41,19 @@ fn client_messages() -> Vec<ClientMessage> {
     vec![
         ClientMessage::Hello {
             data_hash: 0,
+            tables_hash: 0,
             rules_version: 0,
             name: "a".into(),
         },
         ClientMessage::Hello {
             data_hash: u64::MAX,
+            tables_hash: u64::MAX,
             rules_version: u64::MAX,
             name: LONGEST_NAME.into(),
         },
         ClientMessage::Hello {
             data_hash: 0x1234_5678_9ABC_DEF0,
+            tables_hash: 0x8FE3,
             rules_version: 0x6448_6099_D0DB_5542,
             name: String::new(),
         },
@@ -127,6 +130,11 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerMessage::Rejected {
             reason: RejectReason::RulesMismatch {
                 server_rules_version: u64::MAX,
+            },
+        },
+        ServerMessage::Rejected {
+            reason: RejectReason::TablesMismatch {
+                server_tables_hash: u64::MAX,
             },
         },
         ServerMessage::PlayerAppeared(present(7, LONGEST_NAME, walking)),
@@ -231,16 +239,17 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 3, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 4, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
             encode_to_vec(&ClientMessage::Hello {
                 data_hash: 300,
+                tables_hash: 129,
                 rules_version: 1,
                 name: "Ab_1".into(),
             }),
-            &[9, 0, 0, 0, 0, 172, 2, 1, 4, b'A', b'b', b'_', b'1'],
+            &[11, 0, 0, 0, 0, 172, 2, 129, 1, 1, 4, b'A', b'b', b'_', b'1'],
         ),
         (
             encode_to_vec(&ClientMessage::WalkTo {
@@ -373,8 +382,9 @@ fn an_oversized_message_is_refused_unread() {
     let mut reader = MessageReader::new(1024);
     let hello = ClientMessage::Hello {
         data_hash: 1,
+        tables_hash: 1,
         rules_version: 1,
-        name: "x".repeat(1024 - 5),
+        name: "x".repeat(1024 - 6),
     };
     let encoded = encode_to_vec(&hello);
     assert_eq!(encoded.len(), LENGTH_PREFIX_SIZE + 1024);
