@@ -138,6 +138,8 @@ pub struct GlobalsUniform {
     pub eye: [f32; 4],
     /// The fog's density, falloff and end; w unused.
     pub fog: [f32; 4],
+    /// Ring center relative to the render origin in x/z, its radius and half width.
+    pub terrain_ring: [f32; 4],
 }
 
 /// Lighting: one sun plus ambient light. Colors are linear RGB. The values are the
@@ -249,6 +251,15 @@ pub struct TerrainFrame<'a> {
     pub lod_center: Vec3,
     /// Debug setting (`L`): tint the terrain by level of detail.
     pub tint_lod: bool,
+    pub ring: Option<TerrainRing>,
+}
+
+/// A ring painted on the drawn terrain. Center and widths are in world meters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerrainRing {
+    pub center: glam::Vec2,
+    pub radius: f32,
+    pub half_width: f32,
 }
 
 /// What one cascade's shadow pass draws (milestone 12): the terrain's nodes its own selection
@@ -957,6 +968,14 @@ impl Renderer {
                 .extend(frame.viewpoint.eye.y)
                 .to_array(),
             fog: [frame.fog.density, frame.fog.falloff, frame.fog.end, 0.0],
+            terrain_ring: frame.terrain.ring.map_or([0.0; 4], |ring| {
+                [
+                    ring.center.x - origin.x,
+                    ring.center.y - origin.z,
+                    ring.radius,
+                    ring.half_width,
+                ]
+            }),
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
         self.prepare_shadows(device, queue, &frame.shadows, &globals, origin);
@@ -2009,6 +2028,7 @@ mod tests {
                 ("sun_glow", offset_of!(GlobalsUniform, sun_glow)),
                 ("eye", offset_of!(GlobalsUniform, eye)),
                 ("fog", offset_of!(GlobalsUniform, fog)),
+                ("terrain_ring", offset_of!(GlobalsUniform, terrain_ring)),
             ],
         );
         // every 3D shader starts with it

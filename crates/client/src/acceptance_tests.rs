@@ -1371,6 +1371,87 @@ fn acceptance_remote_player_is_drawn_where_the_server_puts_it() {
     );
 }
 
+/// Milestone 15, D11: the selection ring is painted on the ground where the monster is drawn.
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_selection_circle_lies_under_the_target() {
+    use crate::app::assets::asset_root;
+    use crate::app::capture::{render_with, scripted_welcome};
+    use crate::app::online::Online;
+    use crate::net::ScriptedLink;
+    use crate::ui::{Catalogs, Language};
+
+    let root = asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .expect("combat tables");
+    let english =
+        std::fs::read_to_string(root.join("text").join("en.ftl")).expect("English catalog");
+    let portuguese =
+        std::fs::read_to_string(root.join("text").join("pt-BR.ftl")).expect("Portuguese catalog");
+    let texts = Catalogs::parse(&english, &portuguese).expect("valid catalogs");
+    let walk = RemoteWalk {
+        from: Vec2::new(5.0, 9.5),
+        to: Vec2::new(5.0, 9.5),
+        speed: 2.0,
+    };
+    let draw = |selected| {
+        render_with(
+            1,
+            CAPTURE_WIDTH,
+            CAPTURE_HEIGHT,
+            plain(ViewMode::Character),
+            |session| {
+                let mut welcome = scripted_welcome(session, walk);
+                let monster = &mut welcome.actors[1];
+                monster.what = rol_protocol::ActorKind::Monster {
+                    kind: tables.monsters()[0].id,
+                };
+                monster.health = tables.monsters()[0].combat.health;
+                let (link, _) = ScriptedLink::new();
+                let mut online = Online::new(Box::new(link), "script".into(), &welcome);
+                online.set_combat_presentation(&tables, &texts, Language::BrazilianPortuguese)?;
+                if selected {
+                    online.select(Some(SCRIPTED_REMOTE));
+                }
+                session.go_online(online);
+                Ok(())
+            },
+        )
+        .expect("the acceptance tests need a GPU")
+    };
+    let selected = draw(true);
+    let unselected = draw(false);
+    let at = selected
+        .mirrors
+        .as_ref()
+        .unwrap()
+        .get(SCRIPTED_REMOTE)
+        .unwrap()
+        .drawn();
+    let radius = tables.monsters()[0].combat.radius;
+    let is_ring = |color: Vec3| color.x > 0.80 && color.y > 0.48 && color.z < 0.50;
+    let hits = (0..16)
+        .filter(|index| {
+            let angle = *index as f32 * std::f32::consts::TAU / 16.0;
+            let (x, z) = angle.sin_cos();
+            let point = at + Vec3::new(x * radius, 0.0, z * radius);
+            let point = point.with_y(selected.scene.ground.height(point.x, point.z).unwrap());
+            let Some(pixel) = selected.project(point) else {
+                return false;
+            };
+            !selected.under_text(pixel)
+                && selected.any_near(pixel, 2, is_ring)
+                && !unselected.any_near(pixel, 2, is_ring)
+        })
+        .count();
+    assert!(
+        hits >= 4,
+        "only {hits} projected points on the selection ring"
+    );
+}
+
 /// Milestone 14 (D4): the own character predicted ahead of the server is drawn where the
 /// prediction puts it. A capture online through a scripted link that never answers clicks
 /// towards a point: at the last frame the own capsule has walked several meters towards it,

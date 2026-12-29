@@ -57,6 +57,32 @@ fn joined() -> (Online, Script) {
     )
 }
 
+#[test]
+fn selecting_an_actor_uses_the_nearest_hit_and_its_drawn_position() {
+    let (mut online, _) = joined();
+    online.apply(ServerMessage::ActorAppeared(present(
+        3,
+        "nearer",
+        standing(11, 15.0),
+    )));
+    let eye = Vec3::new(10.0, 0.9, 13.0);
+    let clicked = online.pointed_actor(eye, Vec3::X, 30.0);
+    assert_eq!(clicked, Some(3));
+    assert_eq!(online.pointed_actor(eye, Vec3::X, 2.0), None);
+    online.select(clicked);
+    let target = online.selected_target().expect("selected actor");
+    assert_eq!(
+        (target.name, target.health, target.maximum),
+        ("nearer", 100, 100)
+    );
+    let ring = online.selected_ring().expect("selection ring");
+    assert_eq!(ring.center, Vec2::new(15.0, 13.0));
+    assert_eq!(ring.radius, crate::scene::character::CHARACTER_RADIUS);
+    online.apply(ServerMessage::ActorDisappeared { id: 3 });
+    assert!(online.selected_target().is_none());
+    assert!(online.selected_ring().is_none());
+}
+
 /// One frame of `time`: what arrived is applied, then the update.
 fn frame(online: &mut Online, time: Duration) {
     online.receive(time);

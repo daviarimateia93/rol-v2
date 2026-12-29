@@ -25,7 +25,7 @@ use winit::{
 };
 
 use super::cli::{OnlineOptions, WorldOptions};
-use super::click::ClickOrDrag;
+use super::click::{ClickOrDrag, ClickTarget};
 use super::online::Online;
 use super::session::Session;
 use crate::net::TcpLink;
@@ -45,6 +45,7 @@ pub struct App {
     /// The server to join, if online (milestone 13).
     online: Option<OnlineOptions>,
     texts: Catalogs,
+    language: Language,
     window_title: String,
 }
 
@@ -66,6 +67,7 @@ impl App {
             world,
             online,
             texts,
+            language,
             window_title,
         })
     }
@@ -111,7 +113,7 @@ struct Running {
     session: Session,
     last_frame: Instant,
     /// The left button: a click (walk) or a drag (turn the camera).
-    click: ClickOrDrag,
+    click: ClickOrDrag<ClickTarget>,
     scale_factor: f64,
 }
 
@@ -128,6 +130,7 @@ impl Running {
         world: &WorldOptions,
         online: Option<&OnlineOptions>,
         texts: &Catalogs,
+        language: Language,
     ) -> Result<Self, String> {
         let (width, height) = surface.size();
         let joined = online.map(|options| join(options, texts)).transpose()?;
@@ -178,7 +181,7 @@ impl Running {
                 None => Box::new(link),
             };
             let mut online = Online::new(link, options.server.to_string(), &welcomed);
-            online.set_monster_kinds(tables.monsters());
+            online.set_combat_presentation(&tables, texts, language)?;
             session.go_online(online);
         }
         let scale_factor = surface.scale_factor();
@@ -275,13 +278,12 @@ impl Running {
         match state {
             ElementState::Pressed => {
                 if let Some(cursor) = self.session.cursor {
-                    self.click.press(cursor, self.session.pointed());
+                    self.click.press(cursor, self.session.click_target(cursor));
                 }
             }
             ElementState::Released => {
-                if let Some(goal) = self.click.release() {
-                    log::debug!("walk to {goal}");
-                    self.session.walk_to(goal);
+                if let Some(target) = self.click.release() {
+                    self.session.click(target);
                 }
             }
         }
@@ -340,6 +342,7 @@ impl ApplicationHandler for App {
             &self.world,
             self.online.as_ref(),
             &self.texts,
+            self.language,
         ) {
             Ok(running) => self.state = Some(running),
             Err(error) => {

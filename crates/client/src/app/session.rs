@@ -44,6 +44,7 @@ use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
 use super::cli::WorldOptions;
+use super::click::ClickTarget;
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
 use super::online::Online;
@@ -55,6 +56,7 @@ use crate::debug::stats::{
     CellStats, FarOverlay, FrameReport, FrameTimes, PropOverlay, ShadowOverlay, write_overlay,
 };
 use crate::debug::{DebugLines, DebugText};
+use crate::render::GlyphInstance;
 use crate::render::MeshInstance;
 use crate::render::shadow::{
     Cascade, MAX_CASCADES, ShadowUniform, ShadowView, fit_cascades, sun_at_elevation,
@@ -78,6 +80,7 @@ use crate::scene::terrain::{
 use crate::scene::{
     Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
 };
+use crate::ui::{draw_target, target_panel_contains};
 
 /// Debug text color, linear RGB.
 pub const TEXT_COLOR: Vec3 = Vec3::ONE;
@@ -177,6 +180,7 @@ pub struct Session {
     image_size: Vec2,
     lines: DebugLines,
     text: DebugText,
+    frame_glyphs: Vec<GlyphInstance>,
     text_scale: u32,
     frame_times: FrameTimes,
     report: FrameReport,
@@ -373,6 +377,7 @@ impl Session {
             image_size: Vec2::new(width as f32, height as f32),
             lines: DebugLines::default(),
             text: DebugText::default(),
+            frame_glyphs: Vec::new(),
             text_scale,
             frame_times: FrameTimes::default(),
             report: FrameReport::default(),
@@ -550,9 +555,39 @@ impl Session {
         }
     }
 
-    /// The ground point under the cursor, found by the last update: what a click walks to.
-    pub fn pointed(&self) -> Option<Vec3> {
-        self.pointed
+    /// Resolve a press against the frame that the cursor is over.
+    pub fn click_target(&self, cursor: Vec2) -> Option<ClickTarget> {
+        if let Some(online) = &self.online {
+            if online.selected_target().is_some() && target_panel_contains(cursor, self.image_size)
+            {
+                return None;
+            }
+            let view = self.cameras.active().viewpoint();
+            let ray = view.ray_through_pixel(cursor, self.image_size);
+            let limit = self
+                .pointed
+                .map_or(f32::INFINITY, |hit| view.eye.distance(hit));
+            if let Some(id) = online.pointed_actor(view.eye, ray, limit) {
+                return Some(ClickTarget::Actor(id));
+            }
+        }
+        self.pointed.map(ClickTarget::Ground)
+    }
+
+    pub fn click(&mut self, target: ClickTarget) {
+        match target {
+            ClickTarget::Ground(goal) => {
+                if let Some(online) = &mut self.online {
+                    online.select(None);
+                }
+                self.walk_to(goal);
+            }
+            ClickTarget::Actor(id) => {
+                if let Some(online) = &mut self.online {
+                    online.select(Some(id));
+                }
+            }
+        }
     }
 
     /// Advances the world by `frame_time`, the time since the previous frame: the animated
@@ -824,6 +859,15 @@ impl Session {
             (TEXT_BACKDROP_PADDING * self.text_scale) as f32,
             TEXT_BACKDROP_COLOR,
         );
+        let glyphs = match self.online.as_ref().and_then(Online::selected_target) {
+            Some(target) => {
+                self.frame_glyphs.clear();
+                self.frame_glyphs.extend_from_slice(self.text.instances());
+                draw_target(target, self.image_size, &mut self.frame_glyphs);
+                self.frame_glyphs.as_slice()
+            }
+            None => self.text.instances(),
+        };
 
         // extract: plain data only, the renderer sees nothing else of the game. The
         // character is not one of the scene's objects (cubes): it joins them here
@@ -960,12 +1004,13 @@ impl Session {
                     nodes: self.lod.nodes(),
                     lod_center: position,
                     tint_lod: self.show_lod,
+                    ring: self.online.as_ref().and_then(Online::selected_ring),
                 },
                 meshes: self.meshes.batch(),
                 far: self.props.far_frame(),
                 shadows,
                 lines: self.lines.vertices(),
-                glyphs: self.text.instances(),
+                glyphs,
                 mipmaps: self.mipmaps,
             },
         );

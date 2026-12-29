@@ -253,7 +253,6 @@ impl Mirrors {
         self.own
     }
 
-    #[cfg(test)]
     pub fn get(&self, id: u64) -> Option<&Mirror> {
         self.mirrors.get(&id)
     }

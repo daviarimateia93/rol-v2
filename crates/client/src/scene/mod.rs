@@ -93,6 +93,13 @@ impl MonsterLook {
         })
     }
 
+    pub fn shape(self) -> (f32, f32) {
+        (
+            self.scale.x * character::CHARACTER_RADIUS,
+            self.scale.y * character::CHARACTER_HEIGHT,
+        )
+    }
+
     pub fn instance(self, at: Vec3) -> MeshInstance {
         MeshInstance {
             mesh: CAPSULE_MESH,
@@ -100,6 +107,41 @@ impl MonsterLook {
             material: self.material,
         }
     }
+}
+
+/// Entry distance of a ray into an upright selection cylinder, including its caps.
+pub fn actor_hit(eye: Vec3, direction: Vec3, feet: Vec3, radius: f32, height: f32) -> Option<f32> {
+    let relative = eye - feet;
+    let horizontal = Vec2::new(relative.x, relative.z);
+    let heading = Vec2::new(direction.x, direction.z);
+    let a = heading.length_squared();
+    let c = horizontal.length_squared() - radius * radius;
+    let (near, far) = if a == 0.0 {
+        if c > 0.0 {
+            return None;
+        }
+        (f32::NEG_INFINITY, f32::INFINITY)
+    } else {
+        let b = horizontal.dot(heading);
+        let discriminant = b * b - a * c;
+        if discriminant < 0.0 {
+            return None;
+        }
+        let root = discriminant.sqrt();
+        ((-b - root) / a, (-b + root) / a)
+    };
+    let (bottom, top) = if direction.y == 0.0 {
+        if !(0.0..=height).contains(&relative.y) {
+            return None;
+        }
+        (f32::NEG_INFINITY, f32::INFINITY)
+    } else {
+        let bottom = -relative.y / direction.y;
+        let top = (height - relative.y) / direction.y;
+        (bottom.min(top), bottom.max(top))
+    };
+    let enter = near.max(bottom).max(0.0);
+    (enter <= far.min(top)).then_some(enter)
 }
 
 // Texture asset keys: logical names, resolved to files by the application layer.

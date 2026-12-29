@@ -192,6 +192,17 @@ pub fn render_frames(
 /// Renders frames `0..frames` of what `setup` describes at `width` x `height` and returns
 /// the last.
 pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capture, String> {
+    render_with(frames, width, height, setup, |_| Ok(()))
+}
+
+/// Render a capture after applying an additional scripted setup.
+pub(crate) fn render_with(
+    frames: u32,
+    width: u32,
+    height: u32,
+    setup: Setup,
+    script: impl FnOnce(&mut Session) -> Result<(), String>,
+) -> Result<Capture, String> {
     // the tests' captures cook what they read first, once per process (milestone 10)
     #[cfg(test)]
     super::cooked::tests::cooked_everything();
@@ -269,6 +280,7 @@ pub fn render(frames: u32, width: u32, height: u32, setup: Setup) -> Result<Capt
             session.walk_to(glam::Vec3::new(goal.x, 0.0, goal.y));
         }
     }
+    script(&mut session)?;
     for frame in 0..frames {
         // frame 0 is the start: no time has passed yet
         let frame_time = if frame == 0 {
@@ -311,10 +323,15 @@ fn position(scene: &Scene, at: Vec2) -> Position {
 /// the own player standing where the character stands and the remote player walking its walk.
 fn go_online_scripted(session: &mut Session, walk: RemoteWalk) {
     let (link, _script) = ScriptedLink::new();
+    let welcomed = scripted_welcome(session, walk);
+    session.go_online(Online::new(Box::new(link), "script".into(), &welcomed));
+}
+
+pub(crate) fn scripted_welcome(session: &Session, walk: RemoteWalk) -> Welcomed {
     let own = session.scene.character.simulation().character().position();
     let own_at = position(&session.scene, Vec2::new(own.x, own.z));
     let remote = walk.walk(position(&session.scene, walk.from).y);
-    let welcomed = Welcomed {
+    Welcomed {
         player: SCRIPTED_OWN,
         tick: SCRIPTED_WELCOME_TICK,
         area_of_interest: 150.0,
@@ -349,8 +366,7 @@ fn go_online_scripted(session: &mut Session, walk: RemoteWalk) {
                 },
             },
         ],
-    };
-    session.go_online(Online::new(Box::new(link), "script".into(), &welcomed));
+    }
 }
 
 /// The verification mode: renders, writes the BMP, reports the result.

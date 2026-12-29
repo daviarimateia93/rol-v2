@@ -26,9 +26,15 @@ use crate::net::{
     ClientMessage, CommandOutcome, GameMasterOrder, Link, NetEvent, Position, ServerMessage,
     Traffic, WalkState, Welcomed,
 };
-use crate::render::MeshInstance;
+use crate::render::{MeshInstance, TerrainRing};
 use crate::scene::predicted::PredictedCharacter;
 use crate::scene::{Mirrors, MonsterLook};
+use crate::scene::{
+    actor_hit,
+    character::{CHARACTER_HEIGHT, CHARACTER_RADIUS},
+};
+use crate::ui::{Catalogs, Language, Target};
+use rol_protocol::ActorKind;
 
 fn vec3(position: Position) -> Vec3 {
     Vec3::new(position.x, position.y, position.z)
@@ -61,14 +67,22 @@ const FIRST_PINGS: u32 = 5;
 /// Pings older than this are forgotten unanswered.
 const MAX_PINGS_WAITING: usize = 32;
 
+struct MonsterVisual {
+    look: MonsterLook,
+    name: String,
+    health: u32,
+}
+
 /// The client online.
 pub struct Online {
     link: Box<dyn Link>,
     /// The server's address, as the overlay shows it.
     server: Arc<str>,
     pub mirrors: Mirrors,
-    monsters: BTreeMap<u64, u16>,
-    monster_looks: BTreeMap<u16, MonsterLook>,
+    actors: BTreeMap<u64, (ActorKind, u32)>,
+    monster_visuals: BTreeMap<u16, MonsterVisual>,
+    player_health: u32,
+    selected: Option<u64>,
     /// The own character, predicted (D4).
     own: PredictedCharacter,
     /// The server's word about the own character changed: reconcile at the next update.
@@ -135,15 +149,18 @@ impl Online {
             link,
             server: server.into(),
             mirrors,
-            monsters: welcomed
+            actors: welcomed
                 .actors
                 .iter()
-                .filter_map(|actor| match actor.what {
-                    rol_protocol::ActorKind::Monster { kind } => Some((actor.id, kind)),
-                    rol_protocol::ActorKind::Player { .. } => None,
-                })
+                .map(|actor| (actor.id, (actor.what.clone(), actor.health)))
                 .collect(),
-            monster_looks: BTreeMap::new(),
+            monster_visuals: BTreeMap::new(),
+            player_health: welcomed
+                .actors
+                .iter()
+                .find(|actor| actor.id == welcomed.player)
+                .map_or(1, |actor| actor.health),
+            selected: None,
             own: PredictedCharacter::new(own_walk),
             heard: false,
             state: ConnectionState::Connected,
@@ -162,13 +179,84 @@ impl Online {
         }
     }
 
-    pub fn set_monster_kinds(&mut self, kinds: &[rol_data::MonsterKind]) {
-        self.monster_looks = kinds
+    pub fn set_combat_presentation(
+        &mut self,
+        tables: &rol_data::Tables,
+        catalogs: &Catalogs,
+        language: Language,
+    ) -> Result<(), String> {
+        self.player_health = tables.player().combat.health;
+        for kind in tables.monsters() {
+            let name = catalogs.text(language, &kind.name, &[])?;
+            let look = MonsterLook::new(kind.visual_id, kind.combat.radius).ok_or_else(|| {
+                format!(
+                    "unknown monster visual {} for kind {}",
+                    kind.visual_id, kind.id
+                )
+            })?;
+            self.monster_visuals.insert(
+                kind.id,
+                MonsterVisual {
+                    look,
+                    name,
+                    health: kind.combat.health,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub fn pointed_actor(&self, eye: Vec3, ray: Vec3, ground_distance: f32) -> Option<u64> {
+        self.mirrors
             .iter()
-            .filter_map(|kind| {
-                MonsterLook::new(kind.visual_id, kind.combat.radius).map(|look| (kind.id, look))
+            .filter(|&(id, _)| id != self.own_id())
+            .filter_map(|(id, mirror)| {
+                let (radius, height) = self.actor_shape(id)?;
+                let distance = actor_hit(eye, ray, mirror.drawn(), radius, height)?;
+                (distance <= ground_distance).then_some((id, distance))
             })
-            .collect();
+            .min_by(|(left, distance), (right, other)| {
+                distance.total_cmp(other).then(left.cmp(right))
+            })
+            .map(|(id, _)| id)
+    }
+
+    fn actor_shape(&self, id: u64) -> Option<(f32, f32)> {
+        match &self.actors.get(&id)?.0 {
+            ActorKind::Player { .. } => Some((CHARACTER_RADIUS, CHARACTER_HEIGHT)),
+            ActorKind::Monster { kind } => Some(self.monster_visuals.get(kind)?.look.shape()),
+        }
+    }
+
+    pub fn select(&mut self, actor: Option<u64>) {
+        self.selected = actor.filter(|id| self.actors.contains_key(id));
+    }
+
+    pub fn selected_ring(&self) -> Option<TerrainRing> {
+        let id = self.selected?;
+        let at = self.mirrors.get(id)?.drawn();
+        let (radius, _) = self.actor_shape(id)?;
+        Some(TerrainRing {
+            center: Vec2::new(at.x, at.z),
+            radius,
+            half_width: 0.045,
+        })
+    }
+
+    pub fn selected_target(&self) -> Option<Target<'_>> {
+        let (what, health) = self.actors.get(&self.selected?)?;
+        let (name, maximum) = match what {
+            ActorKind::Player { name } => (name.as_str(), self.player_health),
+            ActorKind::Monster { kind } => {
+                let visual = self.monster_visuals.get(kind)?;
+                (visual.name.as_str(), visual.health)
+            }
+        };
+        Some(Target {
+            name,
+            health: *health,
+            maximum,
+        })
     }
 
     #[cfg(test)]
@@ -215,15 +303,17 @@ impl Online {
             }
             ServerMessage::ActorAppeared(present) => {
                 log::info!("actor {} came into view: {:?}", present.id, present.what);
-                if let rol_protocol::ActorKind::Monster { kind } = present.what {
-                    self.monsters.insert(present.id, kind);
-                }
+                self.actors
+                    .insert(present.id, (present.what, present.health));
                 self.mirrors.appeared(present.id, walk_of(present.walk));
             }
             ServerMessage::ActorDisappeared { id } => {
                 log::info!("actor {id} went out of view");
                 self.mirrors.disappeared(id);
-                self.monsters.remove(&id);
+                self.actors.remove(&id);
+                if self.selected == Some(id) {
+                    self.select(None);
+                }
             }
             ServerMessage::PlayerTeleported { id, position, tick } => {
                 self.mirrors.teleported(id, vec3(position), tick);
@@ -438,12 +528,12 @@ impl Online {
             self.mirrors
                 .iter()
                 .filter(|&(id, _)| id != own)
-                .filter_map(|(id, mirror)| match self.monsters.get(&id) {
-                    Some(kind) => self
-                        .monster_looks
+                .filter_map(|(id, mirror)| match &self.actors.get(&id)?.0 {
+                    ActorKind::Monster { kind } => self
+                        .monster_visuals
                         .get(kind)
-                        .map(|look| look.instance(mirror.drawn())),
-                    None => Some(mirror.instance()),
+                        .map(|visual| visual.look.instance(mirror.drawn())),
+                    ActorKind::Player { .. } => Some(mirror.instance()),
                 }),
         );
         out.push(self.own.instance());

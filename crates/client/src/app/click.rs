@@ -24,30 +24,42 @@ use glam::{Vec2, Vec3};
 pub const CLICK_THRESHOLD: f32 = 4.0;
 
 /// The state of the left button: up, or down since a press.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct ClickOrDrag {
-    press: Option<Press>,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClickOrDrag<T = Vec3> {
+    press: Option<Press<T>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Press {
+pub enum ClickTarget {
+    Ground(Vec3),
+    Actor(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Press<T> {
     /// Where the button went down, in physical pixels.
     at: Vec2,
     /// The latest cursor position, in physical pixels.
     last: Vec2,
     /// The ground point under the cursor at the press, if any.
-    ground: Option<Vec3>,
+    target: Option<T>,
     /// Whether the cursor went beyond the threshold.
     dragging: bool,
 }
 
-impl ClickOrDrag {
+impl<T> Default for ClickOrDrag<T> {
+    fn default() -> Self {
+        Self { press: None }
+    }
+}
+
+impl<T> ClickOrDrag<T> {
     /// The button went down with the cursor at `cursor` (physical pixels), over `ground`.
-    pub fn press(&mut self, cursor: Vec2, ground: Option<Vec3>) {
+    pub fn press(&mut self, cursor: Vec2, target: Option<T>) {
         self.press = Some(Press {
             at: cursor,
             last: cursor,
-            ground,
+            target,
             dragging: false,
         });
     }
@@ -72,9 +84,9 @@ impl ClickOrDrag {
 
     /// The button came up. Returns the ground point to walk to if it was a click on the
     /// ground; nothing after a drag, a click on the background or no press.
-    pub fn release(&mut self) -> Option<Vec3> {
+    pub fn release(&mut self) -> Option<T> {
         let press = self.press.take()?;
-        if press.dragging { None } else { press.ground }
+        if press.dragging { None } else { press.target }
     }
 
     /// The cursor left the window or the window lost focus: the press is forgotten.
@@ -114,7 +126,7 @@ mod tests {
         assert_eq!(guard.release(), Some(GROUND));
         assert!(!guard.is_pressed());
         // a click on the background walks nowhere
-        let mut guard = ClickOrDrag::default();
+        let mut guard: ClickOrDrag = ClickOrDrag::default();
         guard.press(Vec2::ZERO, None);
         assert_eq!(guard.release(), None);
     }

@@ -46,7 +46,7 @@ pub use material::Registry;
 pub use readback::OffscreenTarget;
 pub use renderer::{
     DrawCounts, DrawKind, KindCounts, Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement,
-    RenderFrame, Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TextureFiltering,
+    RenderFrame, Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TerrainRing, TextureFiltering,
 };
 // the shadow passes' counts by cascade, for the stress report's tests (milestone 12)
 #[cfg(test)]
