@@ -1,6 +1,6 @@
 # Milestone 15: Combat against a monster
 
-Status: Done (2026-12-29)
+Status: Done (2026-12-29, PR #32)
 
 ## Goal
 
