@@ -12,6 +12,9 @@
 //! `target/cooked/`, and `cargo xtask run` cooks, then starts the client (milestone 9,
 //! D2 (c)): the daily command, since the client only reads cooked data.
 //!
+//! `cargo xtask server` cooks, then starts the server (milestone 13), as `cargo xtask run` does
+//! for the client.
+//!
 //! `cargo xtask stress` cooks, then runs the world stress scene (milestone 10, D11): the client
 //! built in the release profile renders fixed views without a window and writes a report of
 //! what a frame costs under `target/stress/`.
@@ -53,6 +56,8 @@ commands:
   cook [--force] the cooker: cooks what is stale under target/cooked (the region's cells,
                  its manifest and horizon map); --force cooks everything again
   run [args]     cooks, then runs the client with its arguments (cargo run -p rol-client)
+  server [args]  cooks, then runs the server with its arguments (cargo run -p
+                 rol-infrastructure); it listens on 127.0.0.1:7777 by default
   stress         cooks, then runs the world stress scene in the release profile: fixed views
                  without a window, measured; the report goes to target/stress/<commit>.md
   worktree <branch>
@@ -118,6 +123,9 @@ fn main() -> ExitCode {
         Some("deny") => finish(&[("deny".to_string(), run_deny(&DENY_ALL))]),
         Some("cook") => exit_with(run_cargo(&cook_args(&args[1..]))),
         Some("run") => exit_with(run_cargo(&cook_args(&[])) && run_cargo(&client_args(&args[1..]))),
+        Some("server") => {
+            exit_with(run_cargo(&cook_args(&[])) && run_cargo(&server_args(&args[1..])))
+        }
         Some("stress") => {
             exit_with(run_cargo(&cook_args(&[])) && run_cargo(&stress_args(&commit())))
         }
@@ -450,6 +458,20 @@ fn client_args(arguments: &[String]) -> Vec<String> {
     args
 }
 
+/// `cargo` arguments that run the server with `arguments` (milestone 13), as [`client_args`]
+/// runs the client.
+fn server_args(arguments: &[String]) -> Vec<String> {
+    let mut args = ["run", "--package", "rol-infrastructure", "--"]
+        .map(String::from)
+        .to_vec();
+    let arguments = match arguments.split_first() {
+        Some((first, rest)) if first == "--" => rest,
+        _ => arguments,
+    };
+    args.extend_from_slice(arguments);
+    args
+}
+
 /// `cargo` arguments that run the world stress scene (milestone 10, D11 (i)): the client in the
 /// **release** profile (what a player runs: the dev profile builds our own code at
 /// `opt-level = 1`, which overstates its CPU cost), writing its report to
@@ -577,6 +599,27 @@ mod tests {
         assert_eq!(
             client_args(&strings(&["--", "--far"])),
             strings(&["run", "--package", "rol-client", "--", "--far"])
+        );
+    }
+
+    /// Milestone 13: `server` runs the server's program with its arguments passed through.
+    #[test]
+    fn server_starts_the_server_with_its_arguments() {
+        let strings = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            server_args(&strings(&["--", "--game-master", "Owner"])),
+            strings(&[
+                "run",
+                "--package",
+                "rol-infrastructure",
+                "--",
+                "--game-master",
+                "Owner"
+            ])
+        );
+        assert_eq!(
+            server_args(&[]),
+            strings(&["run", "--package", "rol-infrastructure", "--"])
         );
     }
 

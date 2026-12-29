@@ -1,0 +1,26 @@
+[package]
+name = "rol-infrastructure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The server executable (docs/CONVENTIONS.md, section 4): the network, the translation between
+# messages and the domain, the tick loop, logs, metrics and configuration.
+[dependencies]
+rol-server.workspace = true
+rol-protocol.workspace = true
+rol-world.workspace = true
+rol-sim.workspace = true
+rol-cooked.workspace = true
+glam.workspace = true
+tokio.workspace = true
+# key-value fields on log lines (milestone 13, D10 (a)): the connection's and the player's ids
+log = { workspace = true, features = ["kv"] }
+env_logger = { workspace = true, features = ["kv"] }
+
+[dev-dependencies]
+rol-bot.workspace = true
