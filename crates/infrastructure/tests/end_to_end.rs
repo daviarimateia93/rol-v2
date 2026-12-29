@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use glam::Vec2;
 use rol_bot::{Bot, JoinError, Observed};
+use rol_infrastructure::console::ConsoleCommand;
 use rol_infrastructure::test_region::{TestRegion, ramp_ground};
 use rol_infrastructure::{Config, ManualClock, Server, load_region};
 use rol_protocol::{
@@ -530,4 +531,74 @@ fn the_tick_loop_catches_up_at_most_five_ticks_after_a_stall() {
         0,
         "the states' ticks stay contiguous"
     );
+}
+
+/// The game master's console (D9 (iii)): each command does what it says, at the next tick, and
+/// answers; `teleport` is seen by everyone as a teleport, `kick` tells the player and the others,
+/// `list` and `metrics` describe the space.
+#[test]
+fn the_console_commands_do_what_they_say() {
+    let test = TestServer::start("console", |_| {});
+    let alice = test.join("alice");
+    let bob = test.join("bob");
+    let answer = |command: ConsoleCommand| -> Vec<String> {
+        let replies = test.server.console(command);
+        test.step();
+        let mut lines = vec![replies.recv_timeout(DEADLINE).expect("an answer")];
+        lines.extend(replies.try_iter());
+        lines
+    };
+    let lines = answer(ConsoleCommand::Teleport {
+        name: "Bob".into(),
+        x: 20.0,
+        z: 30.0,
+    });
+    assert_eq!(lines, ["teleported Bob to (20, 30)"]);
+    test.wait(&alice, "bob's teleport", |seen| {
+        seen.teleported
+            .iter()
+            .any(|&(id, at, _)| id == bob.id() && at == position(20.0, 0.0, 30.0))
+    });
+    let refused = answer(ConsoleCommand::Teleport {
+        name: "bob".into(),
+        x: 44.0,
+        z: 30.0,
+    });
+    assert_eq!(refused, ["teleport bob refused: NotWalkable"]);
+    assert_eq!(
+        answer(ConsoleCommand::Kick {
+            name: "carol".into()
+        }),
+        ["kick carol: no such player online"]
+    );
+
+    let listed = answer(ConsoleCommand::List);
+    assert_eq!(listed[0], "2 player(s) online");
+    assert!(
+        listed
+            .iter()
+            .any(|line| line.contains("alice: (9.00, 0.00, 13.00)")),
+        "{listed:?}"
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|line| line.contains("bob: (20.00, 0.00, 30.00)")),
+        "{listed:?}"
+    );
+    let metrics = answer(ConsoleCommand::Metrics);
+    assert!(
+        metrics[0].contains("2 players, 2 connections"),
+        "{metrics:?}"
+    );
+    assert!(answer(ConsoleCommand::Help)[0].contains("teleport <name> <x> <z>"));
+
+    assert_eq!(
+        answer(ConsoleCommand::Kick { name: "BOB".into() }),
+        ["kicked BOB"]
+    );
+    test.wait(&bob, "the kick", |seen| seen.closed);
+    assert_eq!(bob.observed().disconnected, Some(DisconnectReason::Kicked));
+    test.step_until_seen(&alice, "bob leave", |seen| seen.left.contains(&bob.id()));
+    assert_eq!(answer(ConsoleCommand::List)[0], "1 player(s) online");
 }

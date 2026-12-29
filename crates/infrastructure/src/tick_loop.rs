@@ -26,7 +26,8 @@ use rol_world::LoadedCells;
 
 use crate::clock::Clock;
 use crate::connection::{ConnectionId, Inbound};
-use crate::metrics::{TickMetrics, TickSignal, Traffic};
+use crate::console::{CONSOLE_HELP, ConsoleCommand};
+use crate::metrics::{TickMetrics, TickSignal, Traffic, WindowReport};
 use crate::outbox::{Bytes, Outbox, Overflow};
 use crate::scheduler::Scheduler;
 
@@ -127,9 +128,13 @@ impl<C: Clock> TickLoop<C> {
     /// bytes per second.
     fn log_window(&mut self) {
         let report = self.metrics.take_window();
+        let traffic = self.traffic.take();
+        info!("{}", self.metrics_line(&report, traffic));
+    }
+
+    fn metrics_line(&self, report: &WindowReport, (bytes_in, bytes_out): (u64, u64)) -> String {
         let seconds = f64::from(report.ticks) / f64::from(rol_sim::TICKS_PER_SECOND);
-        let (bytes_in, bytes_out) = self.traffic.take();
-        info!(
+        format!(
             "tick {}: {:.2} ms average, {:.2} ms worst, {} over budget, {} dropped; {} players, \
              {} connections; {:.0} B/s in, {:.0} B/s out",
             self.space.tick(),
@@ -141,7 +146,72 @@ impl<C: Clock> TickLoop<C> {
             self.open.load(Ordering::Relaxed),
             bytes_in as f64 / seconds.max(f64::EPSILON),
             bytes_out as f64 / seconds.max(f64::EPSILON),
-        );
+        )
+    }
+
+    /// A game master's command from the console, each logged naming who, what and the target;
+    /// its answer goes back line by line.
+    fn console(&mut self, command: &ConsoleCommand, reply: &mpsc::Sender<String>) {
+        let answer = |line: String| {
+            info!("console: {line}");
+            let _ = reply.send(line);
+        };
+        info!("game master console: {command}");
+        match command {
+            ConsoleCommand::Teleport { name, x, z } => {
+                let Some(player) = self.space.player_named(name).map(|found| found.id()) else {
+                    return answer(format!("teleport {name}: no such player online"));
+                };
+                match self.space.teleport(player, Vec2::new(*x, *z)) {
+                    Ok(()) => answer(format!("teleported {name} to ({x}, {z})")),
+                    Err(denial) => answer(format!("teleport {name} refused: {denial:?}")),
+                }
+            }
+            ConsoleCommand::Kick { name } => {
+                let found = self
+                    .space
+                    .player_named(name)
+                    .and_then(|found| self.by_player.get(&found.id()).copied());
+                let Some(connection) = found else {
+                    return answer(format!("kick {name}: no such player online"));
+                };
+                if let Some(known) = self.connections.get(&connection) {
+                    let kicked = ServerMessage::Disconnected {
+                        reason: rol_protocol::DisconnectReason::Kicked,
+                    };
+                    let _ = known.outbox.send_event(bytes(&kicked));
+                    known.outbox.finish();
+                }
+                self.leave(connection);
+                answer(format!("kicked {name}"));
+            }
+            ConsoleCommand::List => {
+                answer(format!("{} player(s) online", self.space.players().len()));
+                let lines: Vec<String> = self
+                    .space
+                    .players()
+                    .map(|player| {
+                        let at = player.position();
+                        format!(
+                            "player {} {}: ({:.2}, {:.2}, {:.2})",
+                            player.id(),
+                            player.name(),
+                            at.x,
+                            at.y,
+                            at.z
+                        )
+                    })
+                    .collect();
+                for line in lines {
+                    answer(line);
+                }
+            }
+            ConsoleCommand::Metrics => {
+                let line = self.metrics_line(&self.metrics.current(), self.traffic.peek());
+                answer(line);
+            }
+            ConsoleCommand::Help => answer(CONSOLE_HELP.to_owned()),
+        }
     }
 
     /// One tick.
@@ -209,6 +279,7 @@ impl<C: Clock> TickLoop<C> {
                 }
             }
             Inbound::Closed { connection } => self.leave(connection),
+            Inbound::Console { command, reply } => self.console(&command, &reply),
         }
     }
 

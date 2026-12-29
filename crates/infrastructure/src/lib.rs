@@ -6,6 +6,7 @@
 pub mod clock;
 pub mod config;
 pub mod connection;
+pub mod console;
 pub mod metrics;
 pub mod outbox;
 pub mod rate;

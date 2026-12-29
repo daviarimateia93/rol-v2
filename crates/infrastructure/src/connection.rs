@@ -56,6 +56,12 @@ pub enum Inbound {
     },
     /// The connection is gone: its player leaves at the next tick.
     Closed { connection: ConnectionId },
+    /// A game master's command from the server's console; each line of its answer is sent
+    /// through `reply`.
+    Console {
+        command: crate::console::ConsoleCommand,
+        reply: mpsc::Sender<String>,
+    },
 }
 
 /// What every connection shares.

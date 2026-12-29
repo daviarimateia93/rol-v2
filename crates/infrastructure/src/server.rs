@@ -19,7 +19,8 @@ use tokio::runtime::Runtime;
 
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::connection::{self, Shared};
+use crate::connection::{self, Inbound, Shared};
+use crate::console::ConsoleCommand;
 use crate::metrics::{TickSignal, Traffic};
 use crate::outbox::Outbox;
 use crate::region::LoadedRegion;
@@ -45,9 +46,27 @@ impl std::fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
+/// Sends console commands to a running server from another thread.
+#[derive(Debug, Clone)]
+pub struct ConsoleSender {
+    inbox: mpsc::Sender<Inbound>,
+}
+
+impl ConsoleSender {
+    /// Sends `command`, its answer arriving through the receiver; `None` once the server has
+    /// stopped.
+    pub fn send(&self, command: ConsoleCommand) -> Option<mpsc::Receiver<String>> {
+        let (reply, answer) = mpsc::channel();
+        self.inbox.send(Inbound::Console { command, reply }).ok()?;
+        Some(answer)
+    }
+}
+
 /// A server taking connections. Dropping it stops it.
 pub struct Server {
     local_addr: SocketAddr,
+    /// The tick loop's inbox, for the console's commands.
+    inbox: mpsc::Sender<Inbound>,
     signal: Arc<TickSignal>,
     stop: Arc<AtomicBool>,
     tick_thread: Option<JoinHandle<()>>,
@@ -88,7 +107,7 @@ impl Server {
             limits: config.limits.clone(),
             data_hash,
             game_masters: config.game_masters.clone(),
-            inbox,
+            inbox: inbox.clone(),
             traffic: Arc::clone(&traffic),
             open: Arc::clone(&open),
         });
@@ -113,6 +132,7 @@ impl Server {
         info!("listening on {local_addr} (data hash {data_hash:#x})");
         Ok(Self {
             local_addr,
+            inbox,
             signal,
             stop,
             tick_thread: Some(tick_thread),
@@ -123,6 +143,21 @@ impl Server {
     /// Where it listens (the port the system chose, when started on port 0).
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// A game master's command from the console, carried out at the next tick; the lines of
+    /// its answer arrive through the receiver.
+    pub fn console(&self, command: ConsoleCommand) -> mpsc::Receiver<String> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.inbox.send(Inbound::Console { command, reply });
+        answer
+    }
+
+    /// A sender of console commands for another thread (the standard input's reader).
+    pub fn console_sender(&self) -> ConsoleSender {
+        ConsoleSender {
+            inbox: self.inbox.clone(),
+        }
     }
 
     /// The last tick run.

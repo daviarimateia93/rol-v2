@@ -60,15 +60,20 @@ impl TickMetrics {
         self.ticks >= WINDOW_TICKS
     }
 
-    /// The window's summary, starting a new window.
-    pub fn take_window(&mut self) -> WindowReport {
-        let report = WindowReport {
+    /// The window's summary so far, the window going on.
+    pub fn current(&self) -> WindowReport {
+        WindowReport {
             ticks: self.ticks,
             average: self.total.checked_div(self.ticks).unwrap_or_default(),
             worst: self.worst,
             overruns: self.overruns,
             dropped: self.dropped,
-        };
+        }
+    }
+
+    /// The window's summary, starting a new window.
+    pub fn take_window(&mut self) -> WindowReport {
+        let report = self.current();
         *self = Self::default();
         report
     }
@@ -89,6 +94,14 @@ impl Traffic {
 
     pub fn add_out(&self, bytes: usize) {
         self.bytes_out.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    /// (bytes in, bytes out) since the last time they were taken, leaving them.
+    pub fn peek(&self) -> (u64, u64) {
+        (
+            self.bytes_in.load(Ordering::Relaxed),
+            self.bytes_out.load(Ordering::Relaxed),
+        )
     }
 
     /// (bytes in, bytes out) since the last time they were taken.
