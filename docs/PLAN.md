@@ -1,7 +1,18 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-28 (milestone 13 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 13 done** (the game gets its server: `rol-protocol` version 2 (a fixed **preamble**,
+Last updated: 2026-12-29 (milestone 14 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 14 done** (the click answers at once and the network gets its shape: `rol-protocol`
+version 3 tells **walks** instead of every position every tick (from tick T, from here to there at this speed),
+every client following them with `rol-sim`'s arithmetic, bit for bit on one platform; the client keeps an estimate
+of the server's **clock** from pings, **predicts** its own character ahead of the server by its lead and
+**reconciles** with the server's word by replaying the commands not yet acknowledged, a correction smoothed; the
+server holds commands in a **jitter buffer** until the tick they are tagged with, checks a goal with the rule the
+client checks (`rol-sim`'s `check_goal`, at most 1 km), compares the **rules' version** (the golden walk's digest)
+in the handshake, and tells each client only the players in its **area of interest** (150 m, 20 m of hysteresis,
+a spatial index of 64 m buckets in the domain); a **network conditioner** (TCP's latency, jitter and loss, pure) in
+the tests, the window and the bots; predicting bots end bit for bit where the server puts them at 150 ms and 2% of
+loss, deterministically; 100 players in view clicking every 0.5 to 1 s cost each client 4.4 KB/s), on top of
+milestone 13 (the game gets its server: `rol-protocol` version 2 (a fixed **preamble**,
 then `postcard` messages behind a length prefix, read whole whatever the split of the reads, fuzzed in the gate);
 the domain, `rol-server`, in DDD with a rich model (a `Space` owning `Player` aggregates by id, named denials,
 domain events, a determinism test), its modules in layers checked by `cargo xtask arch`; the server,
@@ -73,7 +84,7 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 14** (authoritative movement; its spec is being drafted).
+Next: **milestone 15** (combat against a monster; its spec is being drafted).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -110,8 +121,8 @@ a loading screen, connected to the world through portals.
 | Stress scene | 200 characters, 50 simultaneous spells, maximum and minimum zoom, camera parked at the densest spot of the map | run at the end of every milestone (`cargo xtask stress`, milestone 10; the characters and spells come with milestones 16 to 18) |
 | Players per region | 300 to 500 (load bots) | sets the budget of the server and of the AoI |
 | Server simulation | 20 ticks per second (50 ms per tick) | same as the reference; the client renders at 60 fps by interpolating |
-| Entity AoI radius | ~150 m | players and monsters only exist on the network nearby; far away only the static world shows |
-| Bandwidth per player | up to ~10 KB/s on average in a crowded area | fits any home connection; measured with bots |
+| Entity AoI radius | ~150 m (milestone 14: a circle of 150 m, out beyond 170 m) | players and monsters only exist on the network nearby; far away only the static world shows |
+| Bandwidth per player | up to ~10 KB/s on average in a crowded area: the payload, the messages with their length prefixes (milestone 14, D10 (a)); measured 4.4 KB/s with 100 players in view clicking every 0.5 to 1 s (about 9.9 KB/s with the headers' estimate), 0.9 KB/s wandering | fits any home connection; measured with bots |
 | Maximum loss in a server crash | the checkpoint interval (1 to 5 min), **never** a duplicated item | a sound economy is what keeps an MMO alive |
 
 ## 2. Decisions and reasons
@@ -162,7 +173,7 @@ a loading screen, connected to the world through portals.
 | `rol-client` in **layers of modules** (decided by the owner during milestone 3): `render` and `net` (platform: the GPU, the network adapter since milestone 13; later `input`, `audio`) < `debug` (tools) < `scene` (presentation, the mirrors since milestone 13; later `ui` with MVVM) < `app` (the program and the frame loop). A module uses only lower layers, peers are independent, `debug` and `scene` never name wgpu or winit; checked by `cargo xtask arch`. The renderer draws a `RenderFrame` of plain data extracted every frame and never reads game state; camera controllers produce a `Viewpoint` (`docs/CONVENTIONS.md`, section 7.1) | the client was a flat list of modules and only crate boundaries were checked; a renderer that knows the game cannot be tested, reused or moved to another thread, and every later milestone (terrain, character, network, UI) would add to the tangle. The same separation as Bevy's extract phase and Unreal's render proxies; the reference's client has the same spirit (views, view models, orchestrators, adapters), adapted to Rust modules |
 | **Cooker and client** (milestone 9, D1 (b), D2 (c)): the cooker, **`rol-assets`**, is pure offline functions and a program (`cargo xtask cook [--force]`, the dev profile, only stale outputs, an up-to-date prop not even imported, stamps a stable FNV-1a hash of what made them); **`rol-cooked`** holds only the cooked formats (mesh, material; since milestone 10 the textures, `TextureData` and the mip builder, and the region's far props) and the cooked files' keys, with no dependency at all, as `rol-protocol` holds the network's messages; the client depends on `rol-cooked` and **never on `rol-assets`** (an architecture rule; its tests cook through it as a dev-dependency, which the check does not see), and fails its start naming `cargo xtask cook` when the cooked region is missing or of another version; `cargo xtask run` cooks, then starts the client. Cooked files are written atomically without `sync_all` (a cache). The tie: a C++ build script in `rol-assets` would break the client's cross-target lint (through the dev-dependency), which is why `meshopt` waits (D4) | the client links only what it reads, the boundary enforced by the compiler; one daily command; no manual step for the tests |
 
-### Network and server (milestone 13)
+### Network and server (milestones 13 and 14)
 
 | Decision | Reason |
 |---|---|
@@ -183,6 +194,15 @@ a loading screen, connected to the world through portals.
 | **`rol-bot`**, a crate of its own (a library and a program), on `rol-protocol`, `rol-world` and `rol-cooked` (the manifest's data hash) and `tokio`, never on the server's crates or the renderer (an architecture rule); its goals from its own seeded generator (D12 (a)) | the compiler keeps the bot honest, a client like any other; one process holds hundreds |
 | **`cargo-deny` 0.22.3** (installed with `cargo install`, configured by `deny.toml`): licenses (an allow list), bans (duplicate versions a warning; `ring`, `aws-lc-sys` and `openssl-sys` banned, the machine-readable "no C"), sources (crates.io only) offline in `cargo xtask check`; the advisories in `cargo xtask deny`, run by `finish-milestone` and when a dependency is added; the manual CI workflow installs it (D13 (c)) | what a commit can break is checked on every commit without the network; what the world can break overnight is checked when a milestone ends |
 | **The end-to-end tests** (`crates/infrastructure/tests/end_to_end.rs`): the server in the test's process on port 0 over a small region the test writes with `rol-world`'s encoder, its tick loop on a `ManualClock` the test advances tick by tick, real sockets, bots; every wait on a condition with a real-time deadline (a tick costs microseconds, so a bound in ticks raced the network) | the first test of the whole chain; deterministic positions compared bit for bit with `rol-sim` alone |
+| **Walks, not states** (milestone 14, D1 (b) with (ii), D5 (a), D12 (a)): the server tells a player's walk when it changes (from tick T, from where it stands before T's step, to its `move_goal`, at its speed; a stop short of the goal is a walk without one; arriving is implied), at most one a player a tick, from the state after the tick's commands; positions as exact `f32`; every client follows a walk tick by tick with `rol-sim`'s arithmetic (`stride_toward`, `WalkCursor`); remote mirrors drawn at the client's clock minus a delay (the one-way latency, a tick and a margin), so they keep walking through a stall; nothing is sent every tick (no heartbeat), so the outbox's second way to send (state where the newest wins) went; a slow safety-net state (D1 (c)) deferred | exact positions on one platform (the end-to-end tests compare bits), a few messages a walk instead of 20 states a second (5.4 KB/s for 20 players became 0.1 KB/s), the format milestone 15's monsters reuse, the reference game's way; drawing from the clock rather than from what arrives spares the mirrors TCP's stalls |
+| **The client's clock and commands at their tick** (D3 (a) with (iii) and (2), D13 (a)): pings once or twice a second, answered by the connection's task with the tick and how far into it; the estimate from the lowest round trip of 16 pongs; the client's clock drifts up to 5% towards it and snaps beyond 2 ticks; the client predicts at the clock plus its lead (the one-way latency, the median round trip's excess and a tick) and tags each `WalkTo` with the tick it applies at; the server holds it in a **jitter buffer** in the infrastructure (the domain never sees a tag) until that tick, applies a late one at the next tick, refuses one more than 10 ticks ahead with its reason (CONVENTIONS 10's exception) and disconnects one more than a minute ahead; every `WalkTo` is acknowledged (`Acknowledged`, after the walk it changed) | a correction then means a real disagreement (a late command, a refused goal), never a timing artifact; the clock combat's casting times and cooldowns need; the jitter as the median's excess, not the highest round trip, since a stalled pong pushed commands beyond the window in the first test |
+| **Prediction and reconciliation** (D4 (ii), (x), (α), (2)): a pure core in `rol-sim` (`Prediction`) shared by the client and the bots: commands kept by tick, applied at once, replayed from the server's word with the same functions; a difference within 1 mm is not a correction; a step onto ground not loaded is held (the client then draws the own mirror); a teleport resets it; the client draws its own character between its last two predicted ticks, a correction fading over about 150 ms and one beyond 2 m snapping, only the drawn position smoothed (the streaming's center and the goal's check use the prediction) | the click answers within two ticks whatever the latency (milestone 13: about one tick, the delay and the round trip); the end-to-end tests run the client's own reconciliation; CONVENTIONS 6 promises nothing across platforms, hence the tolerance |
+| **The goal's validation** (D7 (b) with (i)): `rol_sim::check_goal`, checked by the server before it accepts a walk and by the client before it predicts one: a goal must have ground and be at most 1 km away; a goal on steep ground is accepted and the walk stops at its foot (DESIGN unchanged) | the rule both sides share, so an honest client is refused only where its ground differs; the distance bounds what a walk asks of the server (milestone 15's pathfinding) beyond any honest click (loaded ground reaches about 862 to 962 m) |
+| **The rules' version** (D8 (b')): `rol_sim::RULES_VERSION` is the digest of a golden walk (walks over a fixed synthetic ground with a cliff and edges, the mirrors' arithmetic, the goal's check and its limit, the constants), recorded as a constant; `Hello` carries it and another one is refused by name (`RulesMismatch`) | a client predicting by other rules would disagree on every walk; with the digest as the version, recording the new bits is the bump and cannot be forgotten |
+| **The area of interest** (D2 (b), (ii), (x)): a circle of 150 m around a client's player, a player going out beyond 170 m; the domain's spatial index (`rol-server`'s `spatial`, a rule context in layer 2: buckets of 64 m) answers who stands within a distance; the infrastructure recomputes each connection's view after every tick: `PlayerAppeared` with the walk, `PlayerDisappeared`, walks and teleports only to those who see the player; the radius in `Welcome` (`I` draws it) | the plan's ~150 m; cells (768 x 768 m for 3 x 3) would send about 8 times as many players; the hysteresis keeps a player at the edge from coming and going; milestone 15's rules ask the same question in the domain |
+| **The network conditioner** (D9 (i), (1), (x), (α)): `rol_protocol::Conditioner`, a pure model of TCP under latency, jitter and loss (in order; a lost segment holds the stream for a round trip and the fast retransmit when dense, the larger of 200 ms and two round trips when sparse), over the times its caller passes; both ways around the window's link (`--simulate-latency <ms>` round trip, `--simulate-jitter`, `--simulate-loss`) and the bot program's; the plan's 150 ms read as the round trip, 300 ms an extra test | the transport we have; deterministic on the test clock; the owner sees a bad connection without root; the operating system's tools (dummynet, Apple's Network Link Conditioner) remain for the real thing |
+| **The transport under loss stays TCP** (D6 (a)): measured with the conditioner at 150 ms, 20 ms of jitter and 2% of loss over two minutes: 3.1% of the others' walks late for their mirrors, the 99th percentile 262 ms beyond the mirrors' delay, about 1 correction a minute a player, each a command that arrived late | with walks every message must arrive anyway; D6 reopens when combat's events need better than these numbers |
+| **Bots that predict** (D14 (a), (i)): `rol-bot` on `rol-sim` (and `glam`), the region's ground loaded once per bot program and shared, a clock trait of its own (the end-to-end tests drive it with their manual clock), driven by `pump`; groups and a player's pace in the program (`--groups`, `--spread`, `--center`, `--restless`) | the end-to-end tests run the client's reconciliation; a deterministic run needs one time for the server, the conditioners and the bots; the tests settle (every byte sent handled, every byte queued read) before moving the clock |
 
 ### World and LOD
 
@@ -191,7 +211,7 @@ a loading screen, connected to the world through portals.
 | Continuous world **within each region**; regions connected by a transition | continuity across server processes is the hardest part; left for later |
 | Right-handed coordinates, +Y up, 1 unit = 1 meter, `f32` local to the region | the same convention as glTF (assets without axis conversion, a lesson from roseonline-like); in an 8 km region `f32` still has ~1 mm of precision |
 | **Camera-relative rendering** and **reversed-Z** | without them, objects far from the origin jitter and depth loses precision in the distance (today 10 m already use 99% of the depth range); this is what Unreal does with *Large World Coordinates* |
-| A grid of cells streamed in rings (*World Partition* style) | only what is near is loaded; the same cell serves the server (AoI), the editor and the client |
+| A grid of cells streamed in rings (*World Partition* style) | only what is near is loaded; the same grid of cells serves the server's content, the editor and the client; the area of interest is a distance found through a finer grid (milestone 14, D2) |
 | **Continuous terrain LOD up to the horizon: CDLOD** (milestone 8, D1 (a), Strugar 2009): one patch of 32 x 32 squares drawn once per node of a quadtree (an instance with integer sample coordinates, a step, a level and a morph range), heights read in the vertex shader; level k drawn up to `R0 x 2^k` m with **R0 = 120 m as data** (D4 (a)), 32 m leaves, a level 3 node a cell, 2 km roots laid from the region's corner (any region size); the **LOD center is the streaming center** (the character, D5 (b)); vertices morph over the last third of each range, each odd vertex onto its even neighbor with the ground query's diagonal, the target selected (not blended) when fully morphed; the selection runs on the CPU every frame (`scene::lod`) with frustum culling per node, boxes from min/max pyramids (85 ranges per cell, built on the loader thread, the horizon map's at load), a split child beyond its range drawn as a quarter of its parent; reused buffers | terrain is what you see kilometers away; CDLOD maps onto the cells and the streamer (a node's data is a cell up to level 2, the horizon map from level 3; data not loaded means "do not split"), culls per node, follows the 3D distance, and the same selection serves the shadows (milestone 12): each cascade selects with its box and the same center, so a node both select is the same node with the same morph. Measured at the spawn: 37 376 triangles in the character view, 585 728 for the whole region without culling (milestone 7: 2.36 million) |
 | **The horizon map** (milestone 8, D2 (a), D14 (b)): the whole region's heights and splat at one sample every 8 m (1 025 x 1 025 for 8 km), always loaded, in its own versioned file next to the manifest (magic `ROLHRZN`, heights as `i32` steps of the global step in an `HI32` section, the splat in `SPLT`), heights **decimated** (exactly the cells' every 8th sample), splat **averaged** over the 8 m square around each sample; generated with the cells from world positions (each cell's contribution as it is generated); a missing or bad one fails the startup naming its file; about 12 MiB on the GPU, counted as its own kind outside the cells' budget | no hole while cells stream, exact where it meets the cells (no crack between level 2 and 3), the server never reads it; `i32` steps keep the relief limit per cell (a single 16-bit base would cap the whole region at 256 m) |
 | **Cells on the GPU as textures** (milestone 8, D13 (b), D6 (a), D7 (b), D3 (a)): a cell's drawn data is its bordered heights as `R32Float` meters (the very values the queries read), its splat map and an `Rg8Snorm` normal map (x and z, the up component rebuilt; central differences of the bordered heights, identical on both sides of an edge), both with odd-size mipmaps (257, 128 ... 1, the half-texel drift accepted), and its uniform: about 0.76 MiB instead of 1.76; one bind group per cell, one pipeline and one vertex function for the cells and the horizon map, instances sorted by source (at most two instanced draws per source) | one layout for both sources so a texture array of cell slots (GPU-driven rendering, "Research and polish") changes only the renderer; normals in a texture keep the lighting independent of the level (far hills keep their shading, the hand-over to the horizon map stays continuous) |
@@ -254,7 +274,7 @@ a loading screen, connected to the world through portals.
 
 | Decision | Reason |
 |---|---|
-| Authoritative server, AoI by cells | without AoI the server's cost grows quadratically |
+| Authoritative server, an area of interest by distance (150 m, found through a grid of 64 m buckets; milestone 14) | without an area of interest the server's cost grows quadratically |
 | Movement sent as intent, not position | anti-cheat and reconciliation |
 | From BotW come **only the world and the visuals**; no climbing, gliding or elaborate character physics | ROSE-style movement (walk, run, click to walk) keeps authoritative movement simple |
 | ROSE-style controls: click on the ground to walk, drag to rotate the camera (telling clicks from drags), scroll to zoom, click on the target | it is the reference game; the old project already validated this flow |
@@ -291,16 +311,16 @@ a loading screen, connected to the world through portals.
 
 | Crate | Role | Status |
 |---|---|---|
-| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages; no sockets, no rendering, no rules | milestone 13 (version 2) |
-| `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`) and the mirrors; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 13 (online) |
+| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 14 (version 3) |
+| `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`), the mirrors and the predicted character; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 14 (prediction) |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, `cargo-deny` offline, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask deny`, `cook`, `run`, `server` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
-| `rol-sim` | shared deterministic rules (a functional core, `glam` and `rol-world` only, no `png`): the tick, walking on the ground (any `rol_world::Ground`), later formulas | milestone 7 (walking on a region) |
+| `rol-sim` | shared deterministic rules (a functional core, `glam` and `rol-world` only, no `png`): the tick, walking on the ground (any `rol_world::Ground`), the walks clients follow, the goal's check, the rules' version, a client's clock and its prediction; later formulas | milestone 14 (prediction) |
 | `rol-cooked` | the cooked data's formats (mesh with its levels, material, texture with `TextureData` and the mip builder, the region's far props, the impostor with the hemi-octahedral map's math) and the cooked files' keys, shared by the cooker and the client (no file IO) | milestone 11 (material version 2, impostor, linear BC7) |
 | `rol-assets` | the cooker: the region's generator and the scatter, glTF import, the LOD chain, the textures (PNG, the texture generator, masked textures, BC7), the far props, the impostor baker, writing every cooked file; a program (`cargo xtask cook`). The asset table (counts, loading states) lives in the client's `app::streaming` | milestone 11 |
-| `rol-server` | the game domain (DDD with a rich model): the `Space`, the `Player` aggregate, denials, domain events; later AoI and every authoritative rule | milestone 13 |
-| `rol-infrastructure` | server executable: the region, connections on `tokio`, protocol ↔ domain translation, the tick loop, metrics, the console; later persistence | milestone 13 |
-| `rol-bot` | windowless clients for the end-to-end tests and the owner (`cargo run -p rol-bot -- --count 20`); later load tests | milestone 13 |
+| `rol-server` | the game domain (DDD with a rich model): the `Space`, the `Player` aggregate, the spatial index, denials, domain events; later every authoritative rule | milestone 14 |
+| `rol-infrastructure` | server executable: the region, connections on `tokio`, protocol ↔ domain translation, the tick loop and its jitter buffer, each client's area of interest, metrics, the console; later persistence | milestone 14 |
+| `rol-bot` | windowless clients that predict as the game client does, for the end-to-end tests and the owner (`cargo run -p rol-bot -- --count 20`, in groups, behind a simulated bad connection); later load tests | milestone 14 |
 | editor | editing mode (`egui`) inside the client; a module of `rol-client` or its own crate, decided in milestone 20 | planned (milestone 20) |
 
 Each crate's role, style and allowed dependencies are in `docs/CONVENTIONS.md`, section 4, and are checked by
@@ -309,7 +329,8 @@ server; `rol-server` knows no network, database or protocol.
 
 ### Spaces, regions and standalone maps
 
-- A **space** is an authoritative simulation over a map, with AoI by cell.
+- A **space** is an authoritative simulation over a map; each client is told what is within its area of interest
+  (a distance, milestone 14).
 - **Overworld region** = a persistent space over a large map, streamed on the client.
 - **Standalone map** (dungeon, interior, closed city) = a small space, instanced on demand or shared, loaded
   whole on the client behind a loading screen.
@@ -335,12 +356,14 @@ directory returns the destination and a single-use token; the client reconnects 
 loading screen. A player never exists in two spaces at the same time.
 
 **Network, tick and area of interest** (milestones 13 and 14)
-- The server simulates at 20 ticks/s; the client renders at 60+ fps interpolating between states (~100 ms
-  behind) and predicts only its own movement.
-- State goes out 10 to 20 times per second, only for entities inside the AoI (~150 m), quantized (position in
-  centimeters, angles in 16 bits) and as a difference from the last acknowledged state.
-- Events (damage, skill, item) are reliable; position may be unreliable (the next state replaces it). This
-  guides the choice of transport.
+- The server simulates at 20 ticks/s; the client renders at 60+ fps, keeps an estimate of the server's clock,
+  predicts its own movement ahead of it by its lead and draws the others behind it by a delay ("you see yourself
+  in the future and the others in the past"; milestone 14).
+- Movement goes out as **walks** (milestone 14, D1 (b)): told once when they change, followed by every client,
+  only for entities inside the area of interest (150 m, out beyond 170 m), exact `f32` (quantizing and deltas, the
+  plan's first idea for per-tick states, became unnecessary).
+- Everything is reliable over TCP (milestone 14, D6 (a), measured under loss); an unreliable channel returns if
+  combat's events need it.
 - Terrain view distance (kilometers) and the AoI (~150 m) are different things: far away only the static world
   shows.
 
@@ -466,7 +489,7 @@ Test in layers, according to what needs a GPU. Most things do not.
 | Procedural generation | the same seed generates the same world; biome rules are respected | no |
 | Cooker | LODs with fewer triangles than the original, error bounds, versioned output format | no |
 | Server (end-to-end) | bots (windowless clients) that connect, walk and attack; assertions on the state | no |
-| Network under bad conditions | bots with simulated latency, jitter and loss (150 ms, 2%); prediction converges | no |
+| Network under bad conditions | predicting bots behind `rol-protocol`'s conditioner (150 ms of round trip, 20 ms of jitter, 2% of loss; and 300 ms) on the test clock, settled before every step: each ends bit for bit where the server puts it, every correction a late command, the same seed the same run (milestone 14) | no |
 | Economy | property tests: no sequence of operations creates or destroys items or money outside the rules; a crash in the middle of a transaction duplicates nothing | no |
 | Load | 300 to 500 bots against one space; tick within budget | no |
 | Shaders | validate the WGSL with `naga` in a test, without opening a window | no |
@@ -637,8 +660,26 @@ and gets networking in phase 3.
       map, no props); if the server ever cooks its own cells, the props' positions match the client's because the
       scatter uses only correctly rounded operations; `cargo-deny` comes with the server's dependencies (milestone
       9, D15 (b))
-- [ ] 14. **Authoritative movement** with client-side prediction and reconciliation + AoI by cells; tests with
-      simulated latency and loss.
+- [x] 14. **Authoritative movement** (`docs/milestones/14-authoritative-movement.md`): `rol-protocol` version 3
+      (walks, `WalkTo` tagged with its tick and acknowledged, `Ping`/`Pong`, the rules' version in `Hello`,
+      players appearing and disappearing, the conditioner); `rol-sim`'s walk and cursor, `check_goal`,
+      `RULES_VERSION` (the golden walk's digest), `ServerClock` and `Prediction`; the domain's goal denials, one walk
+      a player a tick and its spatial index (layer 2), `Area` moved to the value types; the infrastructure's jitter
+      buffer, pings, area of interest per connection and bytes per client; bots that predict (ground loaded once, a
+      clock of their own, `pump`, groups, a player's pace); the client's clock, predicted character, mirrors
+      following walks, `--simulate-latency/-jitter/-loss`, `I` (the area of interest) and the overlay's second
+      network line (round trip, ahead, behind, corrections); 15 new end-to-end tests (31 in all) and 1 new GPU
+      acceptance test (44). Measured: the click moves the own capsule within two ticks whatever the latency (milestone
+      13: a tick, the delay and the round trip); 20 bots cost each client about 0.1 KB/s (milestone 13: 5.4 KB/s); 100
+      players in view clicking every 0.5 to 1 s, 4.4 KB/s of payload (about 9.9 KB/s with the headers), wandering
+      0.9 KB/s; under 150 ms, 20 ms of jitter and 2% of loss, 3.1% of the others' walks late for their mirrors, p99
+      262 ms beyond the delay, about 1 correction a minute a player, each a late command (D6's measure); the tick
+      0.04 ms on average with 10 bots. The renderer changed only by a debug drawing, and so did the stress scene's
+      numbers on the owner's notebook (Apple M1 Pro), release, 1920 x 1080, GPU medians with shadows 1.24 / 1.75 /
+      1.37 / 1.27 / 1.10 ms (milestone 13: 1.25 / 1.75 / 1.37 / 1.28 / 1.10), without 0.28 / 0.58 / 0.76 / 1.01 /
+      0.69 ms, CPU 0.54 to 0.63 ms with shadows.
+      The stopping point of D11 was reached after prediction (step 2); the owner kept step 3 (the area of interest,
+      the crowd's bandwidth, the bots' groups) in this milestone (2026-12-29).
       *Note from milestone 5*: the granularity of the area of interest is an open question (section 5)
       *Notes from milestone 6*: the client steps `rol-sim` at the server's 20 ticks per second and draws one tick
       behind by interpolation; prediction replays the unacknowledged commands (already tagged with their tick)
@@ -684,12 +725,20 @@ and gets networking in phase 3.
       move to the scripted link (`net::ScriptedLink`, as `acceptance_remote_player_is_drawn_where_the_server_puts_it`)
       and `OfflineCharacter` goes once it stops being cheap; a rule context (the damage calculation) takes the second
       layer of the domain (CONVENTIONS 5.1)
+      *Notes from milestone 14*: monsters walk with the walks' messages (a walk retold when a chase re-paths, the
+      rate bounded by the server; closing to range becomes a walk to a point); the spatial index answers who a
+      monster notices and whom an area skill reaches; **lag compensation** (judging a hit against where the attacker
+      saw the target; the client's clock gives the ticks) and targeting a remote mirror drawn in the past; D6 (TCP)
+      reopens if combat's events show head-of-line blocking beyond milestone 14's measure; the area of interest came
+      before combat as asked (monsters without one would flood every client)
 
 ### Phase 4: looking like a game
 
 - [ ] 16. **Character** with GPU skinning, animation with events, equipment in sockets.
       *Note from milestone 13*: facing (`yaw`) returns to the protocol with the skinned character (the state carries
       positions only); remote characters' names over their heads come with the game interface
+      *Note from milestone 14*: with walks, a remote character's facing follows its walk's direction for free; `yaw`
+      returns to the protocol only for turning in place
       *Note from milestone 8*: remote characters beyond 80 m stand on the 1 m ground while the terrain is drawn
       morphing (see milestone 14's note)
       *Notes from milestone 6*: the capsule is replaced by the skinned character (mesh origin at the feet, as the
@@ -710,6 +759,8 @@ and gets networking in phase 3.
       animations it skips today; vertex colors (`COLOR_0`) may be a likelier need of a stylized look than normal maps
       (a new vertex layout value in the cooked mesh); the client's ECS question is revisited here
 - [ ] 17. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals.
+      *Note from milestone 14*: effects as compact reliable events (PLAN 3), counted against the ~10 KB/s budget
+      (the payload per client, which the server's metrics line reports)
       *Note from milestone 8*: a physically based sky and aerial perspective (milestone 8, D9 (c), D10 (c)) need HDR
       and tonemapping; the sky's and fog's colors, and the ambient light, may then come from one atmosphere model
       *Note from milestone 10*: impostors baked with lighting or with normals behave differently under HDR, day and
@@ -773,6 +824,8 @@ and gets networking in phase 3.
       commands (today a log line naming who, what and the target); the configuration file (D10, today command-line
       options); reconnecting after a lost connection, with sessions and their tokens (today the connection is lost
       for good and the window says so)
+      *Note from milestone 14*: the unreliable channel and encryption together if combat's events and D6's measure
+      ask for one (`renet` with `renet_netcode`'s connect tokens fit a login service); TCP stays until then
 - [ ] 23. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
       classes (jobs), refining and gems, elements, clan; the social service across spaces
 - [ ] 24. **Second region** and the transition between regions.
@@ -785,6 +838,11 @@ and gets networking in phase 3.
       graceful shutdown telling the clients, the metrics of entities and memory, crash reports (PLAN 3's
       operations); `cargo-deny`'s advisories in a scheduled job; `postcard` 2.0 once stable (the fixed-bytes test
       shows whether the format changed)
+      *Notes from milestone 14*: the load test reads the bytes per client (the metrics line) and the area of
+      interest's cost with 300 to 500 bots (recomputing it every 4 or 5 ticks is enough with 20 m of hysteresis,
+      teleports at once); an adaptive delay for the mirrors following measured jitter if the owner's walk under the
+      conditioner shows stutter; a journal of the applied commands for replays; a variable-length length prefix
+      (3 bytes a message) only if bandwidth asks; the bytes per connection among the exported metrics
       *Note from milestone 7*: cells are always read through a `CellSource` (the streaming tests' fake loader is
       that seam), so loose files can become packages without touching the streamer.
       *Note from milestone 9*: the prop kinds' assets are read through an `AssetSource`, the same seam for packages
@@ -793,6 +851,8 @@ and gets networking in phase 3.
 
 - Nanite-style cluster LOD (only with a measured reason and confirmed Metal support)
 - Water with reflections and waves; dense grass with wind; day and night cycle; weather
+- *From milestone 14*: the terrain morph's offset under remote players beyond 80 m (milestone 8's note), if the
+  owner's walk shows it (raise R0, or the morph's CPU twin)
 - Graphics quality levels; highlighting the selected target (outline). *From milestone 8*: R0 and the fog's
   density, falloff and end are data, the seeds of quality settings. *From milestone 12*: the shadows' settings
   (`Scene::shadows`: cascades, resolution, split, filter, bias) and the options `--shadow-reach`,
@@ -842,10 +902,9 @@ and gets networking in phase 3.
 |---|---|---|
 | GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
 | How materials are bound for GPU-driven rendering | when the stress scene shows the draws or the selection costing about a tenth of the frame on the owner's notebook (milestone 10, D12 (a); "Research and polish") | a bind group per material until then; texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
-| Granularity of the area of interest (raised by milestone 5's expert review) | milestone 14 | with 256 m cells an AoI of the 3 × 3 cells around a player covers 768 × 768 m, about 8 times the ~150 m circle, so about 8 times more replicated entities, which threatens the ~10 KB/s per player target. Leaning: the AoI has its own granularity (a 32 to 64 m grid, or a distance filter after finding the cell); "AoI by cells" (section 2), "the same cell serves the server (AoI)" (section 3) and the glossary's "area of interest" would then read "the same grid of cells for content; the AoI uses a finer grid or a distance filter" |
-| Movement replication: snapshots or walk events (raised by milestone 6's expert review) | milestone 14 | movement is a pure function of (position, goal, starting tick, ground), so the server could send "walks from P to G at tick T" and remote clients simulate it with `rol-sim`, as ROSE does; may cut bandwidth well below snapshots at 10 to 20 Hz, important for the ~10 KB/s per player target |
-| The rules' version in the handshake (milestone 13's expert review) | milestone 14 | changing `WALKABLE_SLOPE` does not change `PROTOCOL_VERSION`; harmless while the online client does not simulate, but with prediction a client and a server from different commits diverge: the protocol's version must cover `rol-sim`'s rules, or a hash of them joins the handshake |
-| What the ~10 KB/s per player counts (milestone 13's expert review) | milestone 14 | payload or bytes on the wire: TCP/IP headers add about 1 KB/s at 20 packets a second. Milestone 13's baseline: 5.4 KB/s of messages to each client with 20 players, the whole state every tick |
+| Mirrors in the present or in the past, and whether lag compensation is needed (milestone 14's expert review) | milestone 15 | the mirrors' delay is data: at 0 they stand at the server's estimated tick, and with exact walks that may spare most of lag compensation in a click-to-target game |
+| Holding the button to walk (milestone 14's expert review) | before milestone 15 (DESIGN) | not designed (DESIGN 4 says nothing); it would change how often a walk is told (D12) and the bandwidth |
+| The area of interest's cadence and the query's cost with 500 players (milestone 14's expert review) | milestone 25 | recomputed every tick today; every 4 or 5 ticks is enough with 20 m of hysteresis, teleports at once |
 | Pathfinding for players (milestone 6) | milestone 15 | players walk straight and stop at steep ground today; with the A* grid of monsters, clicking behind a cliff could walk around it |
 | Format of the data tables (items, skills, monsters, drops) | milestone 15 | versioned RON or CSV, validated by tests, with its hash in the handshake |
 | Localization format and first languages | milestone 15 | key → text files per language (for example Fluent); first languages to be decided (Portuguese and English are the natural candidates) |
