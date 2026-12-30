@@ -1,0 +1,296 @@
+# Milestone 19: Attributes and combat formulas
+
+Status: Draft
+
+## Goal
+
+Fight the existing monsters in the normal online encounter and see basic attacks, movement and the
+health display follow the approved combat profiles. A second client follows the same authoritative
+walks and sees the same strike outcomes on its presentation clock. The player can still cast Ground
+Burst and collect and equip the waystaff.
+
+## Scope
+
+This builds on milestones 15 and 18 and the roadmap entry in [PLAN](../PLAN.md#phase-4-looking-like-a-game).
+Today `player.ron` and `monsters.ron` supply maximum health, a damage range, attack interval, reach
+and body radius. The player walks at 5 m/s. Monsters already have separate walk and chase speeds.
+Basic melee always hits when a strike is due and the target is in reach. Skill damage has its own
+event. The client receives current health and reads maximum health from the shared tables.
+
+1. **Authored inputs and derived values.** Extend the versioned player and monster tables with the
+   inputs selected in D1–D2 and D7–D13. Validate bounds and units in `rol-data`, with diagnostics by
+   file, row and field. Keep the tables in the existing handshake hash. The infrastructure adapter
+   passes validated inputs through `PlayerFactory` and `MonsterFactory`. The rule calculations live
+   in `rol-server`'s combat context and the aggregates own their resulting values and current
+   health. Use the existing crates and dependencies. Define any new domain terms in the glossary
+   when implementing them.
+2. **Melee resolution and timing.** Replace the provisional range roll with the D3–D6 resolution
+   for player-versus-monster and monster-versus-player. Keep the existing action order, target
+   validation, contribution, death, drop and respawn paths. `Space` coordinates roles and records
+   outcomes. The actor's combat state owns the next eligible strike tick. Derive the interval and
+   reach from the approved profile and use one reach calculation for approach, facing and strike
+   eligibility. Measure from the actors' horizontal edges as in milestone 15. Walking and retargeting
+   preserve the next eligible tick. If enabled, a miss consumes its scheduled attempt and follows
+   D3's retaliation policy. A miss never applies damage or contributes to loot.
+3. **Movement and recovery.** Establish authoritative movement speed at actor creation and
+   preserve it across ordinary walks, approaches, teleports and respawn as appropriate to the
+   approved profile. `WalkState` already carries the speed. Predicting clients and bots take the
+   server's speed at initialization, reconciliation and resets, including the current constant-speed
+   fallbacks in `app::online` and `rol-bot`. Keep the tick and terrain rules in `rol-sim`. Refresh
+   the golden-walk fixture and `RULES_VERSION` as planned for the speed change, exercising the
+   selected speed range. Keep the separate offline capture path usable.
+4. **Online presentation.** Update the existing compact combat outcome and health paths as needed
+   by D3, D5, D10 and D14. The server adapter keeps the current combat audience. In the client,
+   `app::online` consumes the outcome on the existing presentation clock, `scene` plays the
+   appropriate motion and impact, and `ui` draws localized feedback and the health display from
+   authoritative values. If a miss is enabled, its swing needs a path through the combat timeline
+   without defender contact. Skill hits keep their separate presentation. The renderer still
+   receives plain extracted frame data.
+5. **Playable fixture.** Use the existing player, two monster kinds, animations and HUD. Before
+   approval, record the selected formulas with units, valid ranges, coefficients, floors, rounding
+   and initial authored values. Include worked examples for both directions of melee, an exact
+   strike tick sequence and representative reaches and speeds. Use controlled fixtures to exercise
+   each approved outcome and the normal encounter for the owner check.
+
+## Out of scope
+
+- Weapon types, weapon clip cadence and equipment modifiers (20), progression, classes and
+  allocation (21), passive modifiers (22), active skill costs, buffs, debuffs and status
+  lifecycles (23), and ranged combat and projectiles (24).
+- Persistence (30), elemental matchups and regeneration (31), a wider character interface and
+  broader observer health policy. D6 and D10 cover only the current encounter and the existing HUD.
+- New monsters, meshes, animation clips, renderer pipelines, navigation systems, lag compensation,
+  predicted combat results or audio (27).
+
+## Decisions needed before starting
+
+The ROSE references below are design sources. See the sibling `roseonline-like` repository's
+`docs/reference/combat-units.md` and `docs/plans/job-system.md` at the path in
+[CLAUDE.md](../../CLAUDE.md). [DESIGN](../DESIGN.md) sections 4–6 leave the new rules open.
+
+- **D1. Primary attribute set** [open]. Choose all six reference attributes (Strength, Dexterity,
+  Intelligence, Concentration, Charm and Sense), an initial subset with immediate roles, or an
+  original set. For the chosen set, say which derived values each primary can affect and which
+  primaries become active in later milestones. The reference links Concentration to HIT and
+  Dexterity to movement ("HIT e chance de acerto" and "moveSpeed" in `combat-units.md`), while
+  job-dependent resources use Strength and Intelligence ("Formulas HP/MP por job" in `job-system.md`).
+  - **Recommendation**. Start with Strength for attack, Concentration for hit and Dexterity for
+    dodge and movement. Add other primaries when an approved formula uses them. Leave any defence,
+    reach and cadence mapping to the decisions below.
+  - **Owner's choice**: pending.
+- **D2. Attribute sources and fixture values** [open]. Choose one authored default for all joining
+  players, distinct fixed test profiles, or player-selected presets. An authored default uses the
+  current factory and keeps the milestone independent of class and allocation screens. Distinct
+  unit and socket fixtures can demonstrate actual scaling even if the live encounter has one player
+  profile.
+  - **Recommendation**. Ship one fixed player profile in `player.ron` and use additional test
+    profiles to show differences. Start balance review from the existing encounter's 100 player HP,
+    60 monster HP and damage bands of 8–12 and 3–6, adjusting the authored inputs through approval.
+    Decide the actual values and valid ranges together with the selected formulas.
+  - **Owner's choice**: pending.
+- **D3. Hit, dodge and retaliation** [open]. Choose guaranteed contact with dodge as mitigation,
+  one bounded chance based on attacker hit and defender dodge, or the reference's level-sensitive
+  multi-roll approach. The reference's PvE success rate can still reach an escape roll when the
+  intermediate rate is low or negative ("ATK do arco e dano físico normal contra Woopie Chef" in
+  `combat-units.md`). Its level term and weapon HIT inputs need placeholder
+  policy before milestones 20–21. If misses exist, choose the chance scale, cap, floor and comparison
+  boundary. Decide whether a missed hostile swing alerts a retaliating monster or the monster keeps
+  reacting to damage only, as it does today.
+  - **Recommendation**. Use one seeded integer roll against a clamped base chance plus hit minus
+    dodge, with the conversion factors and limits approved explicitly. Spend the interval on an
+    in-range miss, leave health and contribution alone, and keep the retaliating monster's
+    damage-based trigger for this encounter.
+  - **Owner's choice**: pending.
+- **D4. Physical damage and defence** [open]. Choose flat subtraction with a damage floor,
+  diminishing-return mitigation, or the reference's ATK/DEF/DODGE expression. Decide whether to
+  retain damage variance, its bounds and when to roll it, and the rounding order and minimum
+  successful damage. Flat subtraction is straightforward to inspect but can drive an entire
+  damage range to the floor. A ratio adds a tuning parameter and makes extra defence matter less
+  at higher values. The reference's normal physical PvE example in `combat-units.md` uses a damage
+  floor of 5 and lets dodge also affect damage.
+  - **Recommendation**. Keep dodge in the contact decision. Start with attack plus a bounded
+    variance roll minus defence, with a positive floor approved for this encounter. Use distinct
+    roll purposes for contact and variance, and pin exact results in tests.
+  - **Owner's choice**: pending.
+- **D5. Critical strikes** [open]. Defer criticals, add a bounded chance and multiplier after a
+  successful hit, or adopt a separate critical damage expression, as described in the physical PvE
+  section of `combat-units.md`. If included, approve the chance source, multiplier, mitigation order
+  and rounding, plus visible feedback.
+  - **Recommendation**. Defer criticals to the passive-skill spec (22), where a source and its
+    composition can be chosen. Keep the distinction between a missed attempt and damage applied
+    whichever way the owner answers.
+  - **Owner's choice**: pending.
+- **D6. Physical and magical damage** [open]. Keep Ground Burst's approved fixed 12 damage, run it
+  through the same defence as melee, or give it a magical path with a separate resistance input.
+  The current skill follows the milestone 18 cast, target and contribution rules and has no
+  resource cost. The monster rows under "moveSpeed" in `combat-units.md` distinguish defence and
+  resistance, as do the second-job bonuses in `job-system.md`.
+  - **Recommendation**. Apply the formulas to physical basic attacks and leave Ground Burst's
+    damage and cast rules in place. Decide mitigation and resistance for magical skills in 23.
+  - **Owner's choice**: pending.
+- **D7. Attack interval** [open]. Choose a base duration divided by a bounded speed index, a tick
+  formula that subtracts a stat-based amount from a base duration, or a profile that supplies its
+  effective interval directly. The "attackSpeed" section of `combat-units.md` uses a base attack
+  duration times 100 divided by an index floored at 30. The current player and monster intervals
+  here are 20 and 30 ticks. For a formula, pick the input or primary, index bounds, conversion
+  to 50 ms ticks and minimum interval.
+  Choose whether cues keep the current clip behavior or need scaling if the selected cadence overlaps
+  the existing motion.
+  - **Recommendation**. Use a base duration and bounded index, with 100 meaning base speed,
+    round the resulting duration up to a whole tick and require at least one tick. Approve a
+    fixture interval range that lets the existing cues read, keep the server timing independent
+    of clip assets and revisit per-weapon clip scaling in 20.
+  - **Owner's choice**: pending.
+- **D8. Attack reach** [open]. Use a profile-supplied base reach, add a bounded primary-attribute
+  contribution to that reach, or keep an invariant reach until weapon types. Any choice keeps the
+  existing edge-to-edge measurement. The reference adds a body allowance for player weapons
+  ("attackRange" in `combat-units.md`). Here,
+  the strike comparison already accounts for each body radius, so an extra allowance would extend
+  actual reach independently of either body. Approve the base, any attribute and coefficient, and
+  the interval of allowed reaches.
+  - **Recommendation**. Make reach a bounded derived profile value with an authored base and a
+    small Strength contribution if primary scaling is desired. Anchor the fixture near the
+    current 2 m edge reach and reserve weapon contributions for 20.
+  - **Owner's choice**: pending.
+- **D9. Movement speed and modes** [open]. Choose one effective player speed from a base plus
+  Dexterity, authored speeds without primary scaling, or separate player walking and running speeds
+  with a new mode intent. The "moveSpeed" section of `combat-units.md` uses a Dexterity term. Today
+  there is one player speed and two authored monster speeds. Choose the speed gained per attribute
+  point, the reference point and the limits of any stat-based formula, and whether monster speeds
+  are direct inputs or scale. Endpoint slope checks can miss a steep segment at a larger stride.
+  Approve the supported range against a steep-corner fixture and
+  decide whether to constrain the range or extend the segment check if it can skip one.
+  - **Recommendation**. Use one bounded Dexterity-based player speed anchored at 5 m/s, with
+    the existing monster walk and chase values as profile inputs. Defer a player mode switch.
+    Use the server's existing walk speed field for remote movement and own prediction.
+  - **Owner's choice**: pending.
+- **D10. Maximum health and mana** [open]. Set maximum health from authored values or derive it
+  from an approved primary, with level and class coefficients added in 21. For mana, choose
+  whether to introduce a maximum now or wait until a resource has a use. The reference's job
+  formulas include level, class coefficients and Strength or Intelligence ("Formulas HP/MP por
+  job" in `job-system.md`). If health varies across players, choose where the owner and current
+  target HUD get the correct maximum.
+  - **Recommendation**. Keep the authored maximums for this slice and settle health scaling in
+    21. Leave mana for 21 and 23 to coordinate with class formulas and actual spend rules.
+    If derivation is approved now, supply the authoritative maximum alongside current health
+    when the actor appears, within the existing HUD audience, and refill to that value on respawn
+    or heal as before.
+  - **Owner's choice**: pending.
+- **D11. PvP formula policy** [open]. Keep current player targeting inspect-only or define what
+  formulas could apply later to PvP. The PvE damage section of `combat-units.md` also documents
+  the separate PvP expression and its boundary cases. An actionable PvP mode needs permission,
+  area and consequence rules beyond the monster encounter.
+  - **Recommendation**. Preserve inspect-only player targeting and defer a PvP formula to the
+    PvP design in 31.
+  - **Owner's choice**: pending.
+- **D12. Elements** [open]. Keep formulas free of element inputs or name a future place for a
+  matchup modifier in the damage order. DESIGN section 5 names elements on weapons, armor and
+  monsters, and `roseonline-like/docs/ROADMAP.md` records that their formula integration was still
+  pending. A neutral element field today would add an authored field with no live behavior.
+  - **Recommendation**. Defer the fields, matchups and modifier ordering to 31.
+  - **Owner's choice**: pending.
+- **D13. Monster table shape** [open]. Give monster kinds authored combat inputs, derive them from
+  the same primaries as players, or combine a base with per-kind overrides. Today each kind owns
+  raw health, damage, interval, reach, walk speed and chase speed. The reference authors monster
+  values in separate rows (the NPC table under "moveSpeed" in `combat-units.md`). Decide which
+  columns are consumed now, how cadence and reach are authored, and whether an approved formula
+  needs a level input.
+  - **Recommendation**. Author the monster values consumed by the selected formulas and resolve
+    both kinds through the same melee context. Keep temperament, radius, leash, respawn and loot in
+    their current roles. Introduce level, resistance and other fields when a chosen formula reads
+    them. Version the files with changed schemas and continue reading the existing skill and item
+    schema versions.
+  - **Owner's choice**: pending.
+- **D14. Visible outcome and wire representation** [open]. Use the current encounter HUD with
+  localized outcome feedback, or add a small readout of effective values for the owner. If outcomes
+  need encoding, choose one result field on the compact strike message or a distinct message for a
+  miss. Today `Strike` carries applied damage, current health and tick, and `app::online` schedules
+  both swing and contact. Treating a miss as numeric zero along that path would still schedule a
+  contact and make it ambiguous with zero applied damage.
+  - **Recommendation**. Keep the existing HUD, show localized miss feedback if enabled and use
+    an explicit outcome in the ticked melee event. Pass health and damage only where the outcome
+    needs them, keep the existing audience and bump the preamble version when the message layout
+    changes. Exercise contrasting profiles with fixtures and use the existing overlays for
+    development diagnostics.
+  - **Owner's choice**: pending.
+
+## Acceptance criteria
+
+- Same seed and applied commands produce the same ordered attempts, outcomes, applied health, deaths
+  and drops. Pin exact expected examples for both attacker roles, hit boundaries, mitigation,
+  rounding, selected damage and chance floors or caps, and criticals if selected. Health saturates
+  at zero. An enabled miss emits a distinct result, contributes zero damage, follows the approved
+  aggro policy and cannot kill. Ground Burst follows D6 and retains its cast, target and cooldown
+  rules. [check: server formula, combat replay and skill regression tests]
+- The clocked fight verifies exact strike ticks for the selected intervals, including converted
+  durations on and between tick boundaries. Walk interruptions, chase and retargets preserve the
+  timer. Use the same approved reach inside the approach and strike logic. Test just inside, at
+  and outside the horizontal edge limit and prove that an invalid or out-of-range target consumes
+  no attempt. [check: server melee cadence and reach lifecycle tests]
+- Table loads accept approved player and monster fixtures and diagnose unsupported versions,
+  missing or invalid inputs, non-finite distances and arithmetic bounds. Changing an authored
+  gameplay input changes the tables hash and causes the existing handshake rejection for a
+  different hash. The server factories build the expected profile from the shipped tables.
+  [check: gameplay table, version and startup tests]
+- A real-socket trace exercises walking at an approved non-default speed and the existing
+  walk, approach, teleport and death/respawn transitions. The owner and a remote mirror receive
+  the authoritative speed and predicting bots converge under the existing latency and loss
+  fixture. Test the slope boundary throughout the approved speed range and pin the updated
+  rules version with the golden walk. [check: speed propagation, terrain boundary and prediction tests]
+- A clocked socket encounter verifies the hit and any approved miss or critical outcome for the
+  attacker, defender and eligible observers. Check actors newly in view, health initialization,
+  healing and respawn with the correct maximum, plus exclusion of an out-of-view observer under
+  the current audience rules. Round-trip any changed wire type, pin its bytes, test version
+  rejection and run the decoder fuzz tests. Record combat payload bytes per client against the
+  milestone 18 crowd trace if the wire shape changes.
+  [check: combat audience, health lifecycle and protocol tests]
+- A scripted-link timeline presents each applicable outcome once at the intended drawn tick,
+  including late delivery. Damage uses the authored impact and updates the existing health
+  presentation. An enabled miss plays a swing and localized feedback in English and Brazilian
+  Portuguese without damage text or contact particles. Skill impact remains separate.
+  [check: client outcome timeline and localized HUD tests]
+- The existing scripted impact capture keeps its hit and health feedback. If miss feedback ships,
+  pair it with an offscreen scripted miss case that probes the HUD feedback and absence of
+  defender contact particles. [accept: acceptance_melee_outcomes_match_authoritative_combat]
+- In two windows, walk and fight the existing monsters, compare the approved cadence and reach
+  against the current encounter and judge the readability of the outcome cues. Cast Ground Burst
+  and equip the dropped waystaff in the same encounter. Compare the regular release stress report
+  at both crowd zooms on the M1 Pro with milestone 18, recording valid timings against the 16.6 ms
+  frame target. [owner]
+
+## Tests
+
+- `cargo xtask check`. Add formula boundary cases and deterministic traces in `rol-server`.
+  Update the provisional damage assertions in `damage_follows_the_rule_and_health_stays_at_or_above_zero`
+  and keep its range and health checks. Extend `switching_targets_and_walking_preserve_the_next_strike_tick`,
+  `a_strike_reaches_whoever_sees_either_actor` and `predicting_bots_converge_under_latency_and_loss`
+  to cover the selected profile and outcomes. Cover table loading, version and hash changes, and
+  script the presentation clock and HUD.
+- `cargo xtask accept`. Keep the existing skinned melee, Ground Burst and equipment checks.
+  Probe the approved melee outcome feedback using the same scripted-link path.
+- `cargo xtask stress`. Run the existing release views, including the 200-actor, 50-effect crowd
+  at both zooms. Record the adapter and valid sample counts. For a wire change, record
+  length-prefixed traffic in the comparable 100-player and 100-monster trace with the same
+  applied command ticks for direct and conditioned variants.
+
+## New concepts
+
+- **Primary attributes and derived values**. An authored input such as Dexterity can affect
+  effective dodge and speed. The combat context derives those values from approved inputs, and
+  the actor owns the results used by its rules.
+- **Combat outcome and mitigation**. An eligible melee attempt resolves contact separately from
+  how much damage the defender takes. Defence affects damage, and a miss can consume an attempt
+  without transferring damage to the defender.
+- **Tick quantization**. A derived duration is converted to whole 50 ms simulation steps so the
+  combat state can store the next eligible tick. The clip marker controls the visible cue.
+- **Authoritative speed**. A walk already includes the speed chosen by the server. The client and
+  bots consume it for prediction and remote playback, with corrections from later server messages.
+
+## Notes for the plan
+
+- Milestone 20 should compose weapon reach, attack and cadence with the chosen profile and decide
+  that transition's effect on an already scheduled strike.
+- Milestones 21–23 should decide recalculation triggers for class changes, attribute allocation,
+  passive ranks and timed modifiers, including current health when its maximum changes. Revisit
+  movement segment checking before approving faster buffs if the range in D9 did not need it.
+- Milestone 31 should settle regeneration, health visibility and PvP and elemental formulas.
