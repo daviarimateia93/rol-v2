@@ -108,6 +108,11 @@ The client resolves health display values and translates strike messages in
   provide the inputs needed for formula and presentation tests. Milestone 28 revisits obstacles
   and routes for ordinary clicks with authored content. A broader navigation system, new kind,
   clip or pipeline for this encounter has no agreed destination.
+- **Extra engagement margin.** The first encounter uses the approved reach for both approach and
+  strike. The reference's extra engagement band is a candidate for the reach and pursuit review
+  in milestone 24.
+- **Damage absorption.** Absorption and other effects that change damage without an accuracy
+  miss belong with active skills and states in milestone 23.
 - **Broader character UI and observer health policy.** D14 concerns visible outcomes in the
   current encounter and D10 covers the values needed by its HUD. The wider interface has an
   open destination. The roadmap places observer health policy and regeneration in milestone 31.
@@ -150,7 +155,10 @@ probe described under D9 ran against the current rol-v2 crates.
   index. `Animate::tickMeleeSwing` consumes accumulator time before checking range, as tested in
   `AnimateTest`. In rol-v2, `Combat::strike` checks range before advancing its deadline, and the
   deadline survives walking and retargeting. Both measure horizontal distance. Rol-v2 derives the
-  center-to-center strike limit from authored edge reach and the actor radii.
+  center-to-center strike limit from authored edge reach and the actor radii. The reference's
+  `isInsideMeleeEngagementBand` uses the configured 0.5 m margin to maintain engagement. Its
+  strike still uses `isInsideAttackRange`. The planned encounter uses a single reach threshold
+  for deciding that the target is in range.
 - **D9. Movement.** `PlayerAttributeCalculator` reads Dexterity for movement speed. The reference's
   ordinary movement uses horizontal positions. Rol-v2's `Movement::step` reads actual terrain,
   including slopes, and must enforce DESIGN's 45-degree rule across the move.
@@ -161,7 +169,9 @@ probe described under D9 ran against the current rol-v2 crates.
   hydrate direct attributes and the base attack duration. `AnimateNode` distinguishes a critical
   visually with its hit effect, and `AnimateFloatingTextOverlay` displays `MISS` for zero damage.
   `CombatOrchestrator` coordinates the presentation of basic hits on the cue or projectile arrival.
-  Rol-v2's proposed event carries the actual applied result, including the remaining-health cap.
+  The reference's `Animate::applyOutgoingHit` also publishes zero after full absorption, and
+  sends the damage before clipping to remaining health. Rol-v2's proposed event distinguishes
+  a miss and carries the actual applied damage, including the remaining-health cap.
 
 ## Decisions needed before starting
 
@@ -334,8 +344,9 @@ rules open.
   - **Owner's choice**: Use 1 s (20 ticks) between attacks for both player profiles and 1.5 s
     (30 ticks) for both monster kinds in the first test (2026-12-30). The approved fixture keeps
     the existing swing cadence. Conversion and bounds for other authored indices remain open.
-- **D8. Attack reach** (answered 2026-12-30). The encounter uses the existing 2 m edge-to-edge
-  reach. The reference adds a body allowance for player weapons ("attackRange" in
+- **D8. Attack reach** [open]. The owner approved the existing 2 m edge-to-edge reach for the
+  first encounter. Confirm the scope of primary-attribute reach scaling outside that benchmark.
+  The reference adds a body allowance for player weapons ("attackRange" in
   `combat-units.md`). This game's strike comparison already accounts for each body radius. The
   formula for this encounter uses those radii and the authored edge reach.
   - **Recommendation**. Make reach a bounded derived profile value with an authored base and a
@@ -352,7 +363,8 @@ rules open.
     with weapon types in milestone 20 if approved.
   - **Owner's choice**: Keep 2 m between actor edges for the first encounter (2026-12-30).
     With current radii of 0.35 m and 0.25 m, each player–monster pair has a 2.6 m center limit.
-    Weapon and primary-attribute contributions to reach belong to milestone 20.
+    The synthesis proposes deferring primary-attribute reach contributions alongside weapons in
+    milestone 20. This scope proposal remains pending.
 - **D9. Movement speed and modes** (answered 2026-12-30). The approved player speeds derive from
   Dexterity, following the relationship in the reference in rol-v2 units. The two monster speeds
   are authored. DESIGN section 3 already sets the terrain rule at 45 degrees. Segment checking is
@@ -539,16 +551,25 @@ and the implemented reference behavior above. It proposes one set of remaining c
   examples, including the 10–95% hit bounds, positive damage floor of 1 and critical chance cap
   of 25%. The two monsters have zero critical chance for this test. They supply effective combat
   inputs per kind while the same PvE resolution handles both attacker roles. Version the changed
-  tables individually and validate finite inputs, units and arithmetic bounds. Set wider stat
-  ranges when progression supplies them.
+  tables individually. The supported inputs for this milestone are the two named player profiles
+  and two existing monster kinds. Validate profile references, nonnegative integer primaries,
+  finite distances and speeds, and representable intermediate and wire values. Wider gameplay
+  stat ranges belong with progression.
 - **Attack and movement timing (D7–D9).** Use the documented index conversion with the approved
-  index-100 fixture, tested upward rounding and the existing strike deadline rule. Leave equipment
-  index limits and weapon reach to milestone 20. The 45-degree terrain rule and the demonstrated
-  corner crossing call for a shared segment check in `rol-sim`, using `rol-world` terrain data.
+  index-100 fixture, tested upward rounding and the existing strike deadline rule. Derive cadence
+  from the authored attack-speed index and reach from the authored edge reach and actor radii.
+  PLAN calls for interval and reach derived from attributes. Confirm deferring contributions from
+  player primaries to those two derived values to milestone 20, where weapon contributions and
+  supported index ranges will be decided. The fixture uses index 100. The rounding test can
+  exercise other indices such as 84 without exposing them as authored options for this encounter.
+  The approved Dexterity movement scaling stays in 19.
+  The 45-degree terrain rule and the demonstrated corner crossing call for a shared segment
+  check in `rol-sim`, using `rol-world` terrain data.
 - **Combat feedback (D14).** Use one compact ticked result for hit, critical and miss. Display
-  actual applied damage in the current HUD, with distinguishable critical feedback. A miss gets
-  localized feedback and finishes the swing without contact. Keep the existing combat audience
-  and measure traffic under the chosen cadence.
+  actual applied damage in the current HUD. Propose a localized critical marker alongside the
+  damage number and a localized miss marker at the same target feedback anchor. A miss finishes
+  the swing without contact. Keep the existing combat audience and measure traffic under the
+  chosen cadence.
 
 The approved outcomes already fix the basic trade-off. Under the proposed fixture formulas,
 including criticals, expected damage per attempted strike is about 8.71 for Strength and 7.17 for
@@ -565,8 +586,8 @@ fixed inputs. Evaluate the movement advantage and encounter duration in two wind
   rules. [check: server formula, combat replay and skill regression tests]
 - The clocked fight verifies exact strike ticks for the selected intervals, including converted
   durations on and between tick boundaries. Walk interruptions, chase and retargets preserve the
-  timer. Use the same approved reach inside the approach and strike logic. Test just inside, at
-  and outside the horizontal edge limit and prove that an invalid or out-of-range target consumes
+  timer. Use the same approved threshold in approach and strike logic to determine whether the
+  target is in reach. Test just inside, at and outside that limit and prove that an invalid or out-of-range target consumes
   no attempt. With a player swing at tick 100, the next eligible tick is 120. If reach is restored
   at tick 126, the next deadline is 146. A monster swing at tick 100 gives a deadline of 130.
   [check: server melee cadence and reach lifecycle tests]
@@ -602,9 +623,10 @@ fixed inputs. Evaluate the movement advantage and encounter duration in two wind
   miss followed by a hit, including recovery after a late outcome. A critical has distinguishable
   feedback. Skill impact remains separate.
   [check: client outcome timeline and localized HUD tests]
-- Offscreen scripted outcomes probe normal impact and health feedback, the distinction for a
-  critical and the miss HUD feedback with no defender contact particles. Retain the existing
-  skinned impact capture.
+- Offscreen scripted outcomes probe normal impact and health feedback. Under the proposed HUD
+  choice, probe the critical marker alongside the applied damage and the miss marker at the
+  defender's projected feedback anchor. For a miss, probe the defender's projected contact region
+  for the absence of contact particles. Retain the existing skinned impact capture.
   [accept: acceptance_melee_outcomes_match_authoritative_combat]
 - In two windows with distinct starting profiles, walk and fight the existing monsters, compare
   the approved cadence, reach and other stats against the current encounter, and judge the
@@ -664,8 +686,10 @@ fixed inputs. Evaluate the movement advantage and encounter duration in two wind
   The reference's `WeaponType::ammoCategory` includes pistols and dual guns, and
   `ProjectileSourceResolver.resolve(AnimateEquipmentSourceData)` also handles a wand's basic
   projectile using the weapon effect without ammunition. Pistols, dual guns and magic wand shots
-  are open weapon scope decisions for milestones 20 and 24. Decide any basic magic mitigation
-  with the physical and magical damage rules discussed in D6.
+  are open weapon scope decisions for milestones 20 and 24. Check magical basic attacks with the
+  weapon families in 20, their mitigation in 23 and their delivery in 24. The reference includes
+  both a magical melee staff and a magical projectile wand. Milestone 26 should revisit the
+  reference's grade and durability contributions to hit and dodge alongside equipment wear.
 - Milestone 31 should settle regeneration, health visibility and PvP and elemental formulas.
 - Personal shops are listed as a reference mechanic in [DESIGN](../DESIGN.md), section 7. Their
   scope and milestone destination are open.
