@@ -103,8 +103,9 @@ The client resolves health display values and translates strike messages in
 
 ### Proposed deferrals awaiting a decision
 
-- **Critical outcomes (D5).** The recommendation places them with passive skills in milestone 22,
-  which can exercise a source of critical chance and how it composes with Sense.
+- **Critical outcomes (D5).** The initial recommendation places them with passive skills in
+  milestone 22. The synthesis proposes a basic critical outcome in milestone 19 to give Sense a
+  direct role. Passive bonuses remain a milestone 22 decision.
 - **Magical damage and resistance (D6).** The recommendation places these in milestone 23 so a
   skill can exercise the chosen rules. The approved Ground Burst fixture currently requests 12
   damage regardless of defence.
@@ -142,6 +143,11 @@ rules open.
     observable now. Dexterity fits dodge if D3 uses it and speed if D9 selects derivation.
     Define units and bounds, and keep the primary inputs separate from the derived results so
     milestones 20–23 can compose changes.
+  - **Synthesis**: Keep the six approved primaries. Propose Strength for physical attack and
+    defence, Dexterity for dodge and movement, Concentration for hit, and Sense plus
+    Concentration for the critical stat if D5 is accepted. Reserve Intelligence for mana and
+    magic and Charm for skill scaling. Confirm their roles where milestones 21–23 introduce
+    the corresponding rules. The 19 profile can carry values for roles activated later.
   - **Owner's choice**: Include all six primary attributes (2026-12-30). The roles active in
     milestone 19 remain pending.
 - **D2. Starting profiles and assignment** [open]. Players can enter the same online encounter
@@ -160,6 +166,11 @@ rules open.
   - **Expert view**: The initial review supported one shipped profile with contrasting test
     profiles. Its balance advice also applies to distinct shipped profiles. Calibrate encounter
     duration alongside health and damage, since chance and interval change expected damage over time.
+  - **Synthesis**: Use the approved local name mapping to compare two fixed profiles in the
+    same encounter. Propose one weighted toward Strength and one toward Dexterity and
+    Concentration, with the same maximum health to make the combat trade-off visible. An unlisted
+    name can enter with a designated default test profile. Approve the roster and its six values
+    after the hit, damage and movement formulas are chosen.
   - **Owner's choice**: Use distinct starting player profiles in milestone 19 (2026-12-30).
     Assign them by name in the local server test setup only (2026-12-30). The roster, values,
     bounds and behavior for an unlisted name remain pending.
@@ -180,6 +191,12 @@ rules open.
     consume the interval on a miss. Preserve the damage-based retaliation in DESIGN section 8.
     Skip `Monster::take_damage` on a miss because even a zero argument can affect contribution and
     start a chase.
+  - **Synthesis**: Use one deterministic roll against a bounded hit chance that rises with
+    accuracy and falls with dodge. The reference's PvE hit gate uses level, hit and defender
+    dodge, can use a second factor roll, and can still roll escape below the success threshold.
+    The single roll is a proposed first-slice choice while weapon accuracy modifiers and levels are
+    absent. Revisit the level and weapon terms in milestones 20–21. A miss uses the scheduled
+    attempt and leaves the retaliating monster's damage trigger intact.
   - **Owner's choice**: pending.
 - **D4. Physical damage and defence** [open]. Choose flat subtraction with a damage floor,
   diminishing-return mitigation, or the reference's ATK/DEF/DODGE expression. Choose the source
@@ -197,6 +214,13 @@ rules open.
     mitigation formula. Subtraction, bounded variance and a positive floor fit this slice if the
     examples show defence having an effect above the floor. Pin operation order and use wide,
     signed intermediate values to handle subtraction safely.
+  - **Synthesis**: Propose a physical attack value with a Strength term and defence with its
+    own Strength term, each over an authored base for players. Use bounded damage variance, flat
+    subtraction and a positive floor for a landed hit. Pin examples in both directions before
+    approving coefficients. The reference example with ATK 51 and 59, DEF 99, DODGE 87 and success
+    rate zero yields 13 and 16 damage. Flat subtraction of those same attack and defence values
+    with variance fixed at zero would put both results at a positive floor. Calibrate this game's
+    values to the selected equation so that the two profiles differ above the floor.
   - **Owner's choice**: pending.
 - **D5. Critical strikes** [open]. Defer criticals, add a bounded chance and multiplier after a
   successful hit, or adopt a separate critical damage expression, as described in the physical PvE
@@ -207,6 +231,11 @@ rules open.
     whichever way the owner answers.
   - **Expert view**: **Defer** to milestone 22, when a passive can use a critical outcome. Use a separate roll
     purpose if that milestone adds criticals and avoid carrying an unused attribute today.
+  - **Synthesis**: Include a basic critical outcome if the owner wants Sense to have a
+    visible role in this encounter. Follow the reference's link from Sense and Concentration to a
+    critical stat. Propose a separate seeded roll after a successful hit and an explicitly
+    approved damage multiplier and order, with visible feedback. Keep passive critical bonuses
+    for milestone 22. This adds a result case to the strike event proposed in D14.
   - **Owner's choice**: pending.
 - **D6. Physical and magical damage** [open]. Keep Ground Burst's approved fixed 12 damage, run it
   through the same defence as melee, or give it a magical path with a separate resistance input.
@@ -220,6 +249,10 @@ rules open.
   - **Expert view**: **Keep**. Preserve the approved Ground Burst value of 12 before limiting actual damage to
     the defender's remaining health, and retain the separate cast path. Introduce resistance and
     magical damage with a skill that uses them in milestone 23.
+  - **Synthesis**: Apply the new formulas to physical basic strikes and keep Ground Burst's
+    approved request for 12 damage and existing cast rules. Treat magical resistance and mana cost
+    with the first skill that uses them in milestone 23. Basic magic projectiles remain a separate
+    weapon-scope decision in milestone 24.
   - **Owner's choice**: pending.
 - **D7. Attack interval** [open]. Choose a base duration divided by a bounded speed index, a tick
   formula that subtracts a stat-based amount from a base duration, or a profile that supplies its
@@ -238,6 +271,11 @@ rules open.
     validated intermediates and boundary tests. Bound cadence for the existing clips and traffic.
     The combat state should keep owning the next strike tick. A future profile change needs a
     decision before it can restart that deadline.
+  - **Synthesis**: Derive the interval from an authored base duration and a speed index with
+    100 as normal, and round the ratio up once to a 50 ms tick. For illustration, 1000 ms at index
+    84 becomes 24 ticks. Approve authored fixture indices and their bounds. Defer primary or
+    weapon scaling of the index to milestone 20 if the owner accepts this scope split. Keep the
+    scheduled strike deadline through movement and retargeting.
   - **Owner's choice**: pending.
 - **D8. Attack reach** [open]. Use a profile-supplied base reach, add a bounded primary-attribute
   contribution to that reach, or keep an invariant reach until weapon types. Any choice keeps the
@@ -253,6 +291,11 @@ rules open.
     adding the two body radii. Defer a Strength contribution until milestone 20, when weapons can
     differentiate reach. Strength scaling would tie connection distance to damage. If the owner
     chooses this option, record the deferral of primary scaling explicitly against the roadmap.
+  - **Synthesis**: Follow the expert proposal. Author reach between the actors' edges and add
+    each radius to obtain the server's center-to-center limit. The existing 2 m edge reach and
+    0.35 m and 0.25 m radii produce a 2.6 m center limit. A Strength bonus would make the same
+    primary govern both damage and contact distance. Reschedule the reach contribution question
+    with weapon types in milestone 20 if approved.
   - **Owner's choice**: pending.
 - **D9. Movement speed and modes** [open]. Choose one effective player speed from a base plus
   Dexterity, authored speeds without primary scaling, or separate player walking and running speeds
@@ -273,6 +316,11 @@ rules open.
     detection of every narrow crossing at a triangle corner. Verify authoritative speed on join,
     approach, teleport, respawn and stationary reconciliation. Decide running and in-flight speed
     changes when their gameplay exists.
+  - **Synthesis**: Use one bounded horizontal player speed derived from Dexterity, anchored
+    at the current 5 m/s at the approved reference value. Keep the authored monster walk and
+    chase speeds. The server transmits the resulting speed through the existing walk contract.
+    Test the approved stride range in both directions at steep corners and add the shared segment
+    check if the endpoint behavior fails the agreed terrain rule. Keep a separate run mode open.
   - **Owner's choice**: pending.
 - **D10. Maximum health and mana** [open]. Set maximum health from authored values or derive it
   from an approved primary, with level and class coefficients added in 21. For mana, choose
@@ -288,6 +336,11 @@ rules open.
   - **Expert view**: **Keep**. Use authored maximum health and defer mana. If a later choice makes the maximum
     vary per character, project it authoritatively at entry and when it changes. Heal and respawn
     use the current maximum. The shared data already covers the case with one maximum for all players.
+  - **Synthesis**: Start the fixture at the existing authored maximums (100 for players
+    and 60 for each monster kind) to isolate changes in combat. If the owner chooses different
+    maximums per profile, ensure both views use the actor's authoritative value. Defer class and
+    level scaling to milestone 21, skill costs to milestone 23 and general regeneration to
+    milestone 31.
   - **Owner's choice**: pending.
 - **D11. PvP formula policy** [open]. Keep current player targeting inspect-only or define what
   formulas could apply later to PvP. The PvE damage section of `combat-units.md` also documents
@@ -297,6 +350,9 @@ rules open.
     PvP design in 31.
   - **Expert view**: **Defer**. Keep player selection for inspection. Combat permissions and consequences
     belong with PvP in milestone 31.
+  - **Synthesis**: Retain inspection of other players. Choose the PvP formula with the
+    permission, area and consequence rules in milestone 31, where the formula can be exercised
+    in an approved PvP scenario.
   - **Owner's choice**: pending.
 - **D12. Elements** [open]. Keep formulas free of element inputs or name a future place for a
   matchup modifier in the damage order. DESIGN section 5 names elements on weapons, armor and
@@ -305,6 +361,8 @@ rules open.
   - **Recommendation**. Defer the fields, matchups and modifier ordering to 31.
   - **Expert view**: **Defer**. Choose elemental inputs and damage ordering in milestone 31 when there are real
     elemental attacks and defences to test.
+  - **Synthesis**: Schedule elemental matchups and their place in the damage formula for
+    milestone 31, with an attack and defence that exercise the selected rules.
   - **Owner's choice**: pending.
 - **D13. Monster table shape** [open]. Give monster kinds authored combat inputs, derive them from
   the same primaries as players, or combine a base with per-kind overrides. Today each kind owns
@@ -320,6 +378,10 @@ rules open.
   - **Expert view**: **Keep**. Use authored monster inputs to the same melee rules without requiring player
     primaries. The current reader has one global `VERSION`. Version changed schemas per file
     so unchanged tables remain readable.
+  - **Synthesis**: Keep the two existing monster kinds and author the inputs the chosen
+    formulas consume. Use the same PvE resolution for both directions and leave temperament,
+    leash, loot and respawn in their current roles. Read each changed file at its own schema
+    version, since the current reader shares one version constant.
   - **Owner's choice**: pending.
 - **D14. Visible outcome and wire representation** [open]. Use the current encounter HUD with
   localized outcome feedback, or add a small readout of effective values for the owner. If outcomes
@@ -336,6 +398,11 @@ rules open.
     animation attempt on the presentation clock without contact on the defender. Check late
     and consecutive misses. Measure message frequency as well as bytes per event under the
     approved cadence. Bump the preamble version for a changed wire format.
+  - **Synthesis**: Use an explicit outcome on the compact, ticked melee event and the
+    current localized HUD. A miss completes the swing and lets it recover without a contact cue.
+    A critical, if approved in D5, shows its own feedback. Keep the existing audience, advance
+    the protocol version if the layout changes, and measure bytes per client at the approved
+    cadence.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
