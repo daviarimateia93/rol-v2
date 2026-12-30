@@ -78,7 +78,8 @@ The client resolves health display values and translates strike messages in
   weapon type and how weapon styles affect clip timing. The milestone 18 waystaff has a visual
   effect and carries no stat bonus under the approved encounter rules.
 - **Classes, levels, experience and allocation.** Milestone 21 provides these sources of attributes.
-  D2 chooses the starting values and their source for this encounter.
+  D2 chooses the starting values and their source for this encounter. Class and level contributions
+  to maximum health and mana belong to milestone 21 under D10.
 - **Weapon and level terms in the reference's accuracy formula.** D3 uses a single draw for this
   encounter. Revisit those terms and the separate escape draw while deciding weapon accuracy and
   levels in milestones 20–21.
@@ -86,7 +87,8 @@ The client resolves health display values and translates strike messages in
   attributes and derived values, including critical bonuses, after milestone 21 introduces advancement.
 - **Active skill costs, buffs, debuffs, statuses and monster casting.** Milestone 23 supplies the
   resource and timed effects rules needed by those systems. Ground Burst gives this milestone an
-  existing cast to exercise alongside basic attacks.
+  existing cast to exercise alongside basic attacks. Magical resistance and mana spending belong
+  to milestone 23 under D6 and D10.
 - **Basic ranged attacks and projectile travel.** Milestone 24 follows the weapon and skill work.
   The roadmap names bows, crossbows and launchers. It leaves projectile authority and ranged
   monster attacks open. It also revisits lag compensation for ranged combat and skills. Predicted
@@ -111,11 +113,6 @@ The client resolves health display values and translates strike messages in
 
 ### Proposed deferrals awaiting a decision
 
-- **Magical damage and resistance (D6).** The recommendation places these in milestone 23 so a
-  skill can exercise the chosen rules. The approved Ground Burst fixture currently requests 12
-  damage regardless of defence.
-- **Maximum resource scaling (D10).** The recommendation places class and level contributions to
-  maximum health and mana in milestone 21, and mana spending in milestone 23.
 - **Player run and walk modes (D9).** The recommendation uses one derived player speed for the
   encounter. A mode switch would need a new intent and rules, with its destination open.
 - **PvP and elements (D11–D12).** The recommendation leaves both to milestone 31, where combat
@@ -249,15 +246,13 @@ rules open.
     approved damage multiplier and order, with visible feedback. Keep passive critical bonuses
     for milestone 22. This adds a result case to the strike event proposed in D14.
   - **Owner's choice**: Include basic critical strikes in milestone 19, with Sense and
-    Concentration contributing (2026-12-30). The chance conversion, coefficients, multiplier,
-    mitigation order and rounding remain pending.
-- **D6. Physical and magical damage** [open]. Keep Ground Burst's approved fixed 12 damage, run it
-  through the same defence as melee, or give it a magical path with a separate resistance input.
-  The current skill follows the milestone 18 cast, target and contribution rules and has no
-  resource cost. The monster rows under "moveSpeed" in `combat-units.md` distinguish defence and
-  resistance, as do the second-job bonuses in `job-system.md`.
-  Applying mitigation would supersede the fixture damage rule in DESIGN section 6. Record the
-  approved replacement there and update the cast damage assertions if that option is chosen.
+    Concentration contributing (2026-12-30). The first test uses critical chances of 7% of hits
+    for Strength and 8% for Mobility, then multiplies mitigated damage by 1.5 and rounds up
+    (2026-12-30). The general chance conversion, caps and monster critical chance remain pending.
+- **D6. Physical and magical damage** (answered 2026-12-30). The basic attack formulas apply
+  to physical strikes. Ground Burst continues following the approved milestone 18 cast, target,
+  damage, resource and contribution rules in DESIGN section 6. The monster rows under "moveSpeed"
+  in `combat-units.md` distinguish defence and resistance, as do the second-job bonuses in `job-system.md`.
   - **Recommendation**. Apply the formulas to physical basic attacks and leave Ground Burst's
     damage and cast rules in place. Decide mitigation and resistance for magical skills in 23.
   - **Expert view**: **Keep**. Preserve the approved Ground Burst value of 12 before limiting actual damage to
@@ -267,7 +262,8 @@ rules open.
     approved request for 12 damage and existing cast rules. Treat magical resistance and mana cost
     with the first skill that uses them in milestone 23. Basic magic projectiles remain a separate
     weapon-scope decision in milestone 24.
-  - **Owner's choice**: pending.
+  - **Owner's choice**: Keep Ground Burst's requested 12 damage before limiting it to the target's
+    remaining health (2026-12-30). Introduce magical resistance with skills in milestone 23.
 - **D7. Attack interval** [open]. Choose a base duration divided by a bounded speed index, a tick
   formula that subtracts a stat-based amount from a base duration, or a profile that supplies its
   effective interval directly. The "attackSpeed" section of `combat-units.md` uses a base attack
@@ -340,12 +336,10 @@ rules open.
     first test (2026-12-30). That gives 4.8 m/s for Strength and 5.2 m/s for Mobility. Keep the
     existing 45-degree terrain rule and use the steep-corner fixture to verify both strides and
     settle the supported speed range and terrain check. A separate run mode remains open.
-- **D10. Maximum health and mana** [open]. Set maximum health from authored values or derive it
-  from an approved primary, with level and class coefficients added in 21. For mana, choose
-  whether to introduce a maximum now or wait until a resource has a use. The reference's job
-  formulas include level, class coefficients and Strength or Intelligence ("Formulas HP/MP por
-  job" in `job-system.md`). If health varies across players, choose where the owner and current
-  target HUD get the correct maximum.
+- **D10. Maximum health and mana** (answered 2026-12-30). The fixture uses authored maximum
+  health shared by player profiles and authored maximum health for each monster kind. The
+  reference's job formulas include level, class coefficients and Strength or Intelligence
+  ("Formulas HP/MP por job" in `job-system.md`).
   - **Recommendation**. Keep the authored maximums for this slice and settle health scaling in
     21. Leave mana for 21 and 23 to coordinate with class formulas and actual spend rules.
     If the chosen profiles have different maximums, supply the authoritative maximum alongside
@@ -359,7 +353,9 @@ rules open.
     maximums per profile, ensure both views use the actor's authoritative value. Defer class and
     level scaling to milestone 21, skill costs to milestone 23 and general regeneration to
     milestone 31.
-  - **Owner's choice**: pending.
+  - **Owner's choice**: Keep 100 maximum health for both player profiles and 60 for both monster
+    kinds in the test (2026-12-30). Move class-based health and mana to milestone 21 and mana
+    spending to milestone 23.
 - **D11. PvP formula policy** [open]. Keep current player targeting inspect-only or define what
   formulas could apply later to PvP. The PvE damage section of `combat-units.md` also documents
   the separate PvP expression and its boundary cases. An actionable PvP mode needs permission,
@@ -425,10 +421,11 @@ rules open.
 
 ## Opening combat benchmarks and worked examples
 
-The owner approved the two hit chances and normal damage bands below for the first local melee
-test. The input values document how to reproduce those benchmarks. D5's critical coefficients
-remain proposed. The current encounter values in `player.ron` and `monsters.ron` serve as the
-comparison baseline. Review the two profiles' fight times after D7–D10 are decided.
+The owner approved the two hit chances, normal damage bands, critical outcomes and health values
+below for the first local melee test. The input values document how to reproduce those benchmarks.
+The general critical conversion and monster chance remain proposed. The current encounter values
+in `player.ron` and `monsters.ron` serve as the comparison baseline. Use the chosen first-test
+cadence, reach and movement to compare the two profiles in the encounter.
 
 - **D3. Hit chance.** Start with `clamp(85 + hit - dodge, 10, 95)` percent. For players, propose
   `hit = Concentration` and `dodge = Dexterity`. Roll an integer from 0 through 99 and hit
