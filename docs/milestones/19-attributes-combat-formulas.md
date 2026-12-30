@@ -40,7 +40,10 @@ The client resolves health display values and translates strike messages in
 2. **Melee resolution and timing.** Replace the provisional range roll with the D3–D6 resolution
    for player-versus-monster and monster-versus-player. Keep the existing action order, target
    validation, contribution, death, drop and respawn paths. `Space` coordinates roles and records
-   outcomes. The actor's combat state owns the next eligible strike tick. Derive the interval and
+   outcomes. The damage calculation consumes the attacker's effective attack power and the defender's
+   physical defence. For this melee fixture, Strength contributes to player attack power. Milestone
+   20 decides how each equipped weapon and its attributes supply that input. The actor's combat
+   state owns the next eligible strike tick. Derive the interval and
    reach from the approved profile and use one reach calculation for approach, facing and strike
    eligibility. Measure from the actors' horizontal edges as in milestone 15. Walking and retargeting
    preserve the next eligible tick. A miss consumes its scheduled attempt and follows D3's
@@ -71,8 +74,9 @@ The client resolves health display values and translates strike messages in
 ## Out of scope
 
 - **Weapon types and equipment modifiers.** Milestone 20 composes weapon attack, cadence and reach
-  with this profile and decides how weapon styles affect clip timing. The milestone 18 waystaff
-  has a visual effect and carries no stat bonus under the approved encounter rules.
+  with this profile. It decides both which primary attributes contribute to attack power for each
+  weapon type and how weapon styles affect clip timing. The milestone 18 waystaff has a visual
+  effect and carries no stat bonus under the approved encounter rules.
 - **Classes, levels, experience and allocation.** Milestone 21 provides these sources of attributes.
   D2 chooses the starting values and their source for this encounter.
 - **Weapon and level terms in the reference's accuracy formula.** D3 uses a single draw for this
@@ -144,14 +148,14 @@ rules open.
     observable now. Dexterity fits dodge if D3 uses it and speed if D9 selects derivation.
     Define units and bounds, and keep the primary inputs separate from the derived results so
     milestones 20–23 can compose changes.
-  - **Synthesis**: Keep the six approved primaries. Propose Strength for physical attack and
-    defence, Dexterity for dodge and movement, Concentration for hit, and Sense plus
-    Concentration for the critical stat if D5 is accepted. Reserve Intelligence for mana and
+  - **Synthesis**: Keep the six approved primaries. Propose Strength for physical attack in the
+    melee fixture and for physical defence, Dexterity for dodge and movement, Concentration for hit,
+    and Sense plus Concentration for the critical stat if D5 is accepted. Reserve Intelligence for mana and
     magic and Charm for skill scaling. Confirm their roles where milestones 21–23 introduce
     the corresponding rules. The 19 profile can carry values for roles activated later.
   - **Owner's choice**: Include all six primary attributes (2026-12-30). The approved direction
-    for D4 and D5 uses Strength for attack and physical defence and Sense with Concentration for
-    criticals. The remaining mappings and all coefficients stay open.
+    for D4 and D5 uses Strength for attack power in this melee fixture and for physical defence,
+    and Sense with Concentration for criticals. The remaining mappings and all coefficients stay open.
 - **D2. Starting profiles and assignment** [open]. Players can enter the same online encounter
   with distinct starting profiles through an explicitly enabled local test setup. Choose which
   profiles the fixture includes, their six primary values and bounds, and the behavior for a
@@ -201,7 +205,9 @@ rules open.
     hit and defender dodge (2026-12-30). Revisit level and weapon terms in milestones 20–21.
     The exact input mappings, coefficients, limits and comparison rule remain pending.
 - **D4. Physical damage and defence** [open]. Set the Strength contribution and authored base
-  values for player attack and defence. Choose their units and bounds, the variance range and roll
+  values for the melee fixture's player attack power and physical defence. The resolution takes
+  effective attack power as an input so milestone 20 can derive it from the equipped weapon and
+  its chosen attributes. Choose units and bounds for the resulting values, the variance range and roll
   order, the rounding order and minimum successful damage. Flat subtraction can drive an entire
   damage range to the floor. The reference's normal physical PvE example in `combat-units.md`
   uses a damage floor of 5 and lets dodge also affect damage.
@@ -213,16 +219,17 @@ rules open.
     mitigation formula. Subtraction, bounded variance and a positive floor fit this slice if the
     examples show defence having an effect above the floor. Pin operation order and use wide,
     signed intermediate values to handle subtraction safely.
-  - **Synthesis**: Propose a physical attack value with a Strength term and defence with its
-    own Strength term, each over an authored base for players. Use bounded damage variance, flat
-    subtraction and a positive floor for a landed hit. Pin examples in both directions before
+  - **Synthesis**: Propose a physical attack value for the melee fixture with a Strength term and
+    defence with its own Strength term, each over an authored base for players. Use bounded damage
+    variance, flat subtraction and a positive floor for a landed hit. Pin examples in both directions before
     approving coefficients. The reference example with ATK 51 and 59, DEF 99, DODGE 87 and success
     rate zero yields 13 and 16 damage. Flat subtraction of those same attack and defence values
     with variance fixed at zero would put both results at a positive floor. Calibrate this game's
     values to the selected equation so that the two profiles differ above the floor.
-  - **Owner's choice**: Strength contributes to attack and defence. A landed hit uses bounded
-    variance, flat defence subtraction and a positive damage floor (2026-12-30). The exact
-    coefficients, base values, variance limits and arithmetic details remain pending.
+  - **Owner's choice**: Strength contributes to melee fixture attack power and physical defence.
+    A landed hit uses bounded variance, flat defence subtraction and a positive damage floor
+    (2026-12-30). The exact coefficients, base values, variance limits and arithmetic details
+    remain pending. Weapon-dependent attack power belongs to milestone 20.
 - **D5. Critical strikes** [open]. Set the formula and chance bounds for the critical stat,
   critical damage and rounding, and its order relative to mitigation. Use the visible outcome in
   D14. Keep passive critical bonuses for milestone 22.
@@ -417,8 +424,8 @@ Review the two profiles' fight times when those choices are made.
   `hit = Concentration` and `dodge = Dexterity`. Roll an integer from 0 through 99 and hit
   when it is strictly below the chance. A miss spends the interval, leaves health and contribution
   intact and leaves the damage-triggered retaliation rule in place.
-- **D4. Physical damage.** Set player attack to `10 + floor(Strength / 2)` and physical defence
-  to `floor(Strength / 2)` with an authored defence base of zero for these profiles. After a hit,
+- **D4. Physical damage.** Set attack power for the melee fixture to `10 + floor(Strength / 2)`
+  and physical defence to `floor(Strength / 2)` with an authored defence base of zero for these profiles. After a hit,
   roll an inclusive variance of −2 through +2 for players and −1 through +2 for these monsters.
   Compute `max(1, attack + variance - defence)` using signed intermediate values.
 - **D5. Criticals.** Propose `Sense + floor((Concentration + 20) / 5)` for the player critical stat,
@@ -540,7 +547,12 @@ Worked cases with prescribed draws and the defender at full health:
 - Record any owner-approved deferral of primary scaling for interval, reach or movement against
   the current roadmap entry when recording the selected formulas.
 - Milestone 20 should compose weapon reach, attack and cadence with the chosen profile and decide
-  that transition's effect on an already scheduled strike.
+  that transition's effect on an already scheduled strike. Choose and verify attack-power inputs
+  per weapon family, including the unarmed baseline. The reference's `WeaponStatFormula` loads
+  one formula per `WeaponType`. The bow and crossbow rows in `server/src/main/resources/server.properties`
+  use Dexterity, Strength and Sense, while the staff and wand rows use different attributes.
+  Check the reference's weapon and attribute interactions before deciding which to adopt. Coordinate
+  any ammunition contribution with milestone 24.
 - Milestones 21–23 should decide recalculation triggers for class changes, attribute allocation,
   passive ranks and timed modifiers, including current health when its maximum changes. Revisit
   movement segment checking before approving faster buffs if the range in D9 did not need it.
