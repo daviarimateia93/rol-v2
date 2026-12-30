@@ -102,7 +102,8 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   `combat-units.md`). Its level term and weapon HIT inputs need placeholder
   policy before milestones 20–21. If misses exist, choose the chance scale, cap, floor and comparison
   boundary. Decide whether a missed hostile swing alerts a retaliating monster or the monster keeps
-  reacting to damage only, as it does today.
+  reacting to damage only, as it does today. Alerting on a miss would replace the milestone 15 rule
+  in DESIGN section 8. Record that change there and update the retaliation tests if approved.
   - **Recommendation**. Use one seeded integer roll against a clamped base chance plus hit minus
     dodge, with the conversion factors and limits approved explicitly. Spend the interval on an
     in-range miss, leave health and contribution alone, and keep the retaliating monster's
@@ -144,6 +145,8 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   The current skill follows the milestone 18 cast, target and contribution rules and has no
   resource cost. The monster rows under "moveSpeed" in `combat-units.md` distinguish defence and
   resistance, as do the second-job bonuses in `job-system.md`.
+  Applying mitigation would supersede the fixture damage rule in DESIGN section 6. Record the
+  approved replacement there and update the cast damage assertions if that option is chosen.
   - **Recommendation**. Apply the formulas to physical basic attacks and leave Ground Burst's
     damage and cast rules in place. Decide mitigation and resistance for magical skills in 23.
   - **Expert view**: **Keep**. Preserve the approved Ground Burst value of 12 before limiting actual damage to
@@ -189,9 +192,11 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   there is one player speed and two authored monster speeds. Choose the speed gained per attribute
   point, the reference point and the limits of any stat-based formula, and whether monster speeds
   are direct inputs or scale. Endpoint slope checks can miss a steep segment at a larger stride.
-  Approve the supported range against a steep-corner fixture. If the approved movement must detect
-  every steep crossing, add a segment check. If the current endpoint behavior is acceptable,
-  document its limitation and the bounded range exercised by the fixture.
+  Choose endpoint or segment checking against the existing DESIGN section 3 movement rule.
+  Ground steeper than 45 degrees blocks movement both ways and an actor already on it can leave
+  without climbing further. Exercise the approved speed range on a steep-corner fixture in both
+  directions. If the owner chooses a different rule, record it explicitly in DESIGN and update
+  the fixture's expectations.
   - **Recommendation**. Use one bounded Dexterity-based player speed anchored at 5 m/s, with
     the existing monster walk and chase values as profile inputs. Defer a player mode switch.
     Use the server's existing walk speed field for remote movement and own prediction.
@@ -287,15 +292,17 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   walk, approach, teleport and death/respawn transitions. The owner and a remote mirror receive
   the authoritative speed and predicting bots converge under the existing latency and loss
   fixture. A stationary prediction also adopts a different authoritative speed before its next
-  walk if it receives one. Test the agreed terrain behavior over the approved speed range and
-  pin the updated rules version with the golden walk.
+  walk if it receives one. Test the agreed terrain behavior in both directions at a steep corner
+  and from a steep start over the approved speed range. Pin the updated rules version with the
+  golden walk.
   [check: speed propagation, terrain boundary and prediction tests]
 - A clocked socket encounter verifies the hit and any approved miss or critical outcome for the
   attacker, defender and eligible observers. Check actors newly in view, health initialization,
   healing and respawn with the correct maximum, plus exclusion of an out-of-view observer under
   the current audience rules. Round-trip any changed wire type, pin its bytes, test version
-  rejection and run the decoder fuzz tests. Record attempts, outcomes and payload bytes per
-  client against the milestone 18 crowd trace if outcome frequency or wire shape changes.
+  rejection and run the decoder fuzz tests. Under the approved profiles and cadence, record
+  attempts, outcomes and average length-prefixed message bytes per second for each client.
+  Compare with the milestone 18 crowd trace and PLAN's approximately 10 KB/s per-client target.
   [check: combat audience, health lifecycle and protocol tests]
 - A scripted-link timeline presents each applicable outcome once at the intended drawn tick,
   including late delivery. Damage uses the authored impact and updates the existing health
@@ -303,9 +310,10 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   Brazilian Portuguese without damage text or contact particles. Verify consecutive misses and a
   miss followed by a hit, including recovery after a late outcome. Skill impact remains separate.
   [check: client outcome timeline and localized HUD tests]
-- The existing scripted impact capture keeps its hit and health feedback. If miss feedback ships,
-  pair it with an offscreen scripted miss case that probes the HUD feedback and absence of
-  defender contact particles. [accept: acceptance_melee_outcomes_match_authoritative_combat]
+- An offscreen scripted hit probes the impact and health feedback. If miss feedback ships, add a
+  scripted miss case to the same test and probe the HUD feedback and absence of defender contact
+  particles. Retain the existing skinned impact capture.
+  [accept: acceptance_melee_outcomes_match_authoritative_combat]
 - In two windows, walk and fight the existing monsters, compare the approved cadence and reach
   against the current encounter and judge the readability of the outcome cues. Cast Ground Burst
   and equip the dropped waystaff in the same encounter. Compare the regular release stress report
@@ -323,9 +331,10 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
 - `cargo xtask accept`. Keep the existing skinned melee, Ground Burst and equipment checks.
   Probe the approved melee outcome feedback using the same scripted-link path.
 - `cargo xtask stress`. Run the existing release views, including the 200-actor, 50-effect crowd
-  at both zooms. Record the adapter and valid sample counts. For a change to outcome frequency
-  or wire shape, record length-prefixed traffic in the comparable 100-player and 100-monster trace
-  with the same applied command ticks for direct and conditioned variants.
+  at both zooms. Record the adapter and valid sample counts. In the comparable 20-second trace
+  with 100 players and 100 monsters, measure length-prefixed traffic with the same applied command
+  ticks for direct and conditioned variants. Use milestone 18's conditioned settings of 150 ms
+  round trip, 20 ms jitter and 2% loss.
 
 ## New concepts
 
@@ -342,6 +351,8 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
 
 ## Notes for the plan
 
+- Record any owner-approved deferral of primary scaling for interval, reach or movement against
+  the current roadmap entry when recording the selected formulas.
 - Milestone 20 should compose weapon reach, attack and cadence with the chosen profile and decide
   that transition's effect on an already scheduled strike.
 - Milestones 21–23 should decide recalculation triggers for class changes, attribute allocation,
