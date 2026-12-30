@@ -14,7 +14,7 @@
 //! the digest is the same on every platform in practice; the manual CI runs the test on the three.
 
 /// The digest of the golden walk: the rules' version both sides compare in the handshake.
-pub const RULES_VERSION: u64 = 0x6448_6099_d0db_5542;
+pub const RULES_VERSION: u64 = 0xc6f9_399d_38e0_96cd;
 
 #[cfg(test)]
 mod tests {
@@ -24,7 +24,7 @@ mod tests {
     use super::*;
     use crate::goal::{GoalRefusal, MAX_GOAL_DISTANCE, check_goal};
     use crate::movement::{Movement, PLAYER_SPEED, WALKABLE_SLOPE, is_walkable};
-    use crate::test_ground::{Hash, from_function, random_ground};
+    use crate::test_ground::{Hash, from_function, random_ground, steep_corner};
     use crate::tick::{TICKS_PER_SECOND, Tick};
     use crate::walk::Walk;
 
@@ -85,7 +85,7 @@ mod tests {
         let mut hash = Hash::new(8);
         let mut movement =
             Movement::standing(&ground, Vec2::new(30.0, 40.0), PLAYER_SPEED).expect("ground");
-        for walk in 0..120 {
+        for walk in 0..240 {
             // goals a little beyond the ground too, so some walks end at its edge
             let goal = Vec2::new(hash.next_f32() * 110.0 - 6.0, hash.next_f32() * 110.0 - 6.0);
             let here = Vec2::new(movement.position().x, movement.position().z);
@@ -131,6 +131,31 @@ mod tests {
             )));
             digest.word(walk);
         }
+        let corner = steep_corner();
+        let midpoint = Vec2::splat(1.95);
+        let direction = Vec2::new(1.0, -1.0).normalize();
+        for speed in [4.8, 5.2] {
+            digest.float(speed);
+            for direction in [direction, -direction] {
+                let offset = direction * (speed / 40.0);
+                let movement = Movement::standing(&corner, midpoint - offset, speed)
+                    .expect("ground")
+                    .walk_to(midpoint + offset)
+                    .step(&corner);
+                let feet = movement.position();
+                digest.point(Vec2::new(feet.x, feet.z));
+                digest.float(feet.y);
+                digest.word(u32::from(movement.is_walking()));
+            }
+        }
+        // An escape step may finish at a shared edge without climbing the next triangle.
+        let valley = from_function(3, Vec2::ZERO, |x, _| 2.0 * (x - 1.0).abs());
+        let escape = Movement::standing(&valley, Vec2::new(0.8, 0.5), 4.8)
+            .expect("steep ground")
+            .walk_to(Vec2::new(1.0, 0.5))
+            .step(&valley);
+        digest.float(escape.position().x);
+        digest.float(escape.position().y);
         // the distance limit and the refusals at their edges
         let from = Vec2::new(48.0, 48.0);
         for goal in [

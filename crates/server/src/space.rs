@@ -22,11 +22,12 @@ use rol_world::Ground;
 
 pub use self::drop::{DropContents, GroundDrop};
 use crate::area::Area;
+use crate::combat::MeleeOutcome;
 use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId};
 use crate::item::{InventoryState, ItemInstance, ItemLocation};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
-use crate::player::{HealDenial, Player, PlayerFactory, TeleportDenial};
+use crate::player::{HealDenial, Player, PlayerFactory, PlayerProfile, TeleportDenial};
 use crate::skill::{Cast, CastPhase, Skill};
 use crate::spatial::SpatialIndex;
 
@@ -69,8 +70,7 @@ pub enum DomainEvent {
     Strike {
         attacker: ActorId,
         defender: ActorId,
-        damage: u32,
-        health: u32,
+        outcome: MeleeOutcome,
         tick: Tick,
     },
     CastChanged {
@@ -438,6 +438,15 @@ impl<G: Ground> Space<G> {
 
     /// A player named `name` enters, standing at the spawn point, with a new id.
     pub fn enter(&mut self, name: &str) -> Result<PlayerId, EnterDenial> {
+        self.enter_with_profile(name, None)
+    }
+
+    /// Enter with the starting profile assigned by the adapter.
+    pub fn enter_with_profile(
+        &mut self,
+        name: &str,
+        profile: Option<PlayerProfile>,
+    ) -> Result<PlayerId, EnterDenial> {
         let name = PlayerName::new(name).map_err(|_| EnterDenial::InvalidName)?;
         if self.players.len() >= self.capacity {
             return Err(EnterDenial::SpaceFull);
@@ -448,7 +457,7 @@ impl<G: Ground> Space<G> {
         let id = PlayerId::new(self.next_id);
         let player = self
             .factory
-            .create(id, name.clone(), &self.ground)
+            .create(id, name.clone(), profile, &self.ground)
             .expect("the space checked the ground at the spawn point when it was made");
         self.next_id += 1;
         self.events.push(DomainEvent::PlayerEntered {

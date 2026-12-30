@@ -334,6 +334,36 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
     }
 }
 
+fn place_trace_actors(test: &TestServer, bots: &[Bot]) -> Vec<u64> {
+    let mut replies = Vec::new();
+    for (index, bot) in bots.iter().enumerate() {
+        let Point { x, z } = station(index);
+        let teleport = format!("teleport {} {x} {z}", bot.name());
+        let spawn = format!("spawn 1 {} {z}", x + 2.0);
+        replies.push([
+            test.server.console(parse(&teleport).unwrap().unwrap()),
+            test.server.console(parse(&spawn).unwrap().unwrap()),
+        ]);
+    }
+    test.step();
+    let monsters = replies
+        .into_iter()
+        .map(|[teleport, spawn]| {
+            assert!(
+                teleport
+                    .recv_timeout(DEADLINE)
+                    .unwrap()
+                    .starts_with("teleported")
+            );
+            let answer = spawn.recv_timeout(DEADLINE).unwrap();
+            assert!(answer.starts_with("spawned monster"));
+            answer.split_whitespace().nth(2).unwrap().parse().unwrap()
+        })
+        .collect();
+    run_crowd(test, bots, 14);
+    monsters
+}
+
 fn run_cast_trace(
     name: &str,
     conditions: Option<rol_protocol::Conditions>,
@@ -345,21 +375,7 @@ fn run_cast_trace(
         config.limits.message_burst = 100_000;
     });
     let bots = trace_bots(&test, conditions);
-    let mut replies = Vec::new();
-    for (index, bot) in bots.iter().enumerate() {
-        let Point { x, z } = station(index);
-        for command in [
-            format!("teleport {} {x} {z}", bot.name()),
-            format!("spawn 1 {} {z}", x + 2.0),
-        ] {
-            replies.push(test.server.console(parse(&command).unwrap().unwrap()));
-        }
-    }
-    test.step();
-    for reply in replies {
-        assert!(!reply.recv_timeout(DEADLINE).unwrap().contains("refused"));
-    }
-    run_crowd(&test, &bots, 14);
+    let _monsters = place_trace_actors(&test, &bots);
     let baseline: Vec<_> = bots.iter().map(|bot| bot.observed().clone()).collect();
     assert!(
         baseline
@@ -450,6 +466,120 @@ fn cast_crowd_trace_reports_traffic_and_matching_authoritative_results() {
     std::fs::write(
         root.join("cast-traffic.txt"),
         format!("{direct_report}\n{conditioned_report}"),
+    )
+    .unwrap();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MeleeTrace {
+    attempts: Vec<rol_bot::MeleeAttempt>,
+    deaths: Vec<(u64, u64)>,
+    drops: Vec<u64>,
+    applied: Vec<(u64, CommandOutcome)>,
+}
+
+fn run_melee_trace(
+    name: &str,
+    conditions: Option<rol_protocol::Conditions>,
+) -> (MeleeTrace, String) {
+    use rol_protocol::MeleeOutcome;
+    use std::fmt::Write as _;
+
+    let test = TestServer::start_wide(name, |config| {
+        config.test_profiles = (0..CROWD_PLAYERS)
+            .step_by(2)
+            .map(|index| format!("bot{index}=Mobility"))
+            .collect();
+    });
+    let bots = trace_bots(&test, conditions);
+    let monsters = place_trace_actors(&test, &bots);
+    let initial: Vec<_> = bots.iter().map(|bot| bot.traffic().1).collect();
+    let first_tick = test.server.tick();
+    let tagged = first_tick + 9;
+    for (bot, target) in bots.iter().zip(monsters) {
+        send_action(&test, bot, tagged, 1, Action::Attack { target });
+    }
+    run_crowd(&test, &bots, TRACE_TICKS as u32);
+    assert_eq!(test.server.tick(), first_tick + TRACE_TICKS);
+
+    let seconds = TICK.as_secs_f64() * TRACE_TICKS as f64;
+    let mut report = format!(
+        "{name}: {CROWD_PLAYERS} players, {CROWD_PLAYERS} monsters, {seconds:.0} s
+"
+    );
+    let mut peak = 0.0_f64;
+    let mut applied = Vec::new();
+    let mut expected = None;
+    for (bot, before) in bots.iter().zip(initial) {
+        let seen = bot.observed();
+        assert!(!seen.closed);
+        assert_eq!(
+            seen.actions,
+            [(1, CommandOutcome::Applied { tick: tagged })]
+        );
+        let mut counts = [0; 3];
+        for attempt in &seen.melee_attempts {
+            counts[match attempt.outcome {
+                MeleeOutcome::Miss => 0,
+                MeleeOutcome::Hit { .. } => 1,
+                MeleeOutcome::Critical { .. } => 2,
+            }] += 1;
+        }
+        let [misses, hits, criticals] = counts;
+        assert!(counts.iter().all(|&count| count > 0), "{counts:?}");
+        let rate = (bot.traffic().1 - before) as f64 / seconds;
+        peak = peak.max(rate);
+        writeln!(
+            report,
+            "{}: {rate:.0} B/s, {} attempts ({misses} missed, {hits} hits, {criticals} critical)",
+            bot.name(),
+            counts.into_iter().sum::<usize>()
+        )
+        .unwrap();
+        applied.extend(seen.actions.iter().copied());
+        let trace = (
+            seen.melee_attempts.clone(),
+            seen.deaths.clone(),
+            seen.drops.keys().copied().collect(),
+        );
+        if let Some(expected) = &expected {
+            assert_eq!(&trace, expected, "same authority in each client's view");
+        } else {
+            expected = Some(trace);
+        }
+    }
+    let (attempts, deaths, drops) = expected.unwrap();
+    writeln!(
+        report,
+        "Maximum length-prefixed payload per client: {peak:.0} B/s"
+    )
+    .unwrap();
+    assert!(peak <= 10_000.0, "{report}");
+    (
+        MeleeTrace {
+            attempts,
+            deaths,
+            drops,
+            applied,
+        },
+        report,
+    )
+}
+
+#[test]
+fn melee_crowd_trace_reports_traffic_and_matching_authoritative_outcomes() {
+    let (direct, direct_report) = run_melee_trace("melee-direct", None);
+    let (conditioned, conditioned_report) =
+        run_melee_trace("melee-conditioned", Some(fight_conditions()));
+    assert_eq!(conditioned, direct);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("melee-traffic.txt"),
+        format!(
+            "{direct_report}
+{conditioned_report}"
+        ),
     )
     .unwrap();
 }

@@ -75,6 +75,8 @@ pub struct Config {
     pub cooked_root: PathBuf,
     /// The names allowed to send game master orders from the game (D9 (iii)); none by default.
     pub game_masters: Vec<String>,
+    /// Local fixture overrides as NAME=PROFILE pairs. An empty list uses Strength for every join.
+    pub test_profiles: Vec<String>,
     pub limits: Limits,
     /// Each client's area of interest.
     pub area_of_interest: AreaOfInterest,
@@ -89,6 +91,7 @@ impl Config {
             listen: SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT)),
             cooked_root,
             game_masters: Vec::new(),
+            test_profiles: Vec::new(),
             limits: Limits::default(),
             area_of_interest: AreaOfInterest::default(),
             seed: 1,
@@ -113,6 +116,7 @@ impl Config {
                 "--listen" => config.listen = parsed(option, value()?)?,
                 "--cooked" => config.cooked_root = PathBuf::from(value()?),
                 "--seed" => config.seed = parsed(option, value()?)?,
+                "--test-profile" => config.test_profiles.push(value()?.clone()),
                 "--game-master" => {
                     let name = value()?;
                     if rol_server::PlayerName::new(name).is_err() {
@@ -161,6 +165,7 @@ options:
   --seed <n>                    seed for deterministic monster and combat rolls (default 1)
   --game-master <name>          a name allowed to send game master orders from the game
                                 (repeatable; none by default)
+  --test-profile <name=profile> local-only Strength or Mobility override (repeatable)
   --capacity <n>                the most players (default 500)
   --max-connections <n>         the most open connections, handshakes included (default
                                 capacity + 32)

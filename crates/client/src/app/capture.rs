@@ -345,6 +345,7 @@ pub(crate) fn scripted_welcome(session: &Session, walk: RemoteWalk) -> Welcomed 
                     name: "capture".into(),
                 },
                 health: 100,
+                maximum_health: 100,
                 facing: [0.0, 1.0],
                 walk: WalkState {
                     tick: SCRIPTED_WELCOME_TICK + 1,
@@ -360,6 +361,7 @@ pub(crate) fn scripted_welcome(session: &Session, walk: RemoteWalk) -> Welcomed 
                     name: "remote".into(),
                 },
                 health: 100,
+                maximum_health: 100,
                 facing: [0.0, 1.0],
                 walk: WalkState {
                     tick: remote.start.number(),

@@ -20,7 +20,7 @@ use std::fmt;
 use glam::{Vec2, Vec3};
 
 use super::grid::{CellCoord, RegionGrid};
-use super::ground::Ground;
+use super::ground::{Ground, all_grid_spans};
 use super::heightmap::Heightmap;
 use super::raycast::RayHit;
 
@@ -275,6 +275,40 @@ impl Ground for LoadedCells {
 
     fn raycast(&self, origin: Vec3, direction: Vec3, t_min: f32, t_max: f32) -> Option<RayHit> {
         LoadedCells::raycast(self, origin, direction, t_min, t_max)
+    }
+
+    fn all_segment_gradients(
+        &self,
+        from: Vec2,
+        to: Vec2,
+        accepts: &mut dyn FnMut(Vec2) -> bool,
+    ) -> bool {
+        if self.at(from.x, from.y).is_none() || self.at(to.x, to.y).is_none() {
+            return false;
+        }
+        let from = from.as_dvec2();
+        let delta = to.as_dvec2() - from;
+        let size = f64::from(self.grid.cell_size);
+        all_grid_spans(
+            (from / size).to_array(),
+            (delta / size).to_array(),
+            |start, end| {
+                let middle = (from + delta * ((start + end) * 0.5)) / size;
+                let extent = self.grid.extent;
+                let index = |value: f64, maximum: i32| {
+                    if value == f64::from(maximum) {
+                        maximum - 1
+                    } else {
+                        value.floor() as i32
+                    }
+                };
+                let cell =
+                    CellCoord::new(index(middle.x, extent.max.x), index(middle.y, extent.max.z));
+                self.cells.get(&cell).is_some_and(|map| {
+                    map.visit_segment_gradients(from + delta * start, from + delta * end, accepts)
+                })
+            },
+        )
     }
 
     fn heightmaps_near(&self, center: Vec2, radius: f32, visit: &mut dyn FnMut(&Heightmap)) {

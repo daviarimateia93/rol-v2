@@ -31,6 +31,88 @@ fn step_until(
 }
 
 #[test]
+fn a_miss_spends_the_attempt_without_starting_retaliation_or_contributing_damage() {
+    let mut space = space(2);
+    let attributes = PrimaryAttributes {
+        strength: 12,
+        dexterity: 9,
+        concentration: 9,
+        sense: 10,
+        ..PrimaryAttributes::default()
+    };
+    let player = space
+        .enter_with_profile(
+            "fighter",
+            Some(PlayerProfile {
+                attributes,
+                combat: CombatProfile {
+                    melee: attributes.melee(),
+                    ..combat(100)
+                },
+            }),
+        )
+        .unwrap();
+    space.populate_monsters([], 338).unwrap();
+    let monster = space
+        .spawn_monster(
+            MonsterFactory {
+                combat: CombatProfile {
+                    radius: 0.25,
+                    interval_ticks: 30,
+                    melee: MeleeStats {
+                        attack: 10,
+                        defence: 6,
+                        hit: 10,
+                        dodge: 10,
+                        critical_chance: 0,
+                        variance: [-1, 2],
+                    },
+                    ..combat(60)
+                },
+                ..test_monster()
+            },
+            SPAWN + Vec2::X,
+        )
+        .unwrap();
+    let attacker = ActorId::new(player.number());
+    let defender = ActorId::new(monster.number());
+    space.attack(player, defender).unwrap();
+    space.step();
+    assert!(space.take_events().contains(&DomainEvent::Strike {
+        attacker,
+        defender,
+        outcome: MeleeOutcome::Miss,
+        tick: Tick::new(1),
+    }));
+    let passive = space.monster(monster).unwrap();
+    assert_eq!(passive.health(), 60);
+    assert_eq!(passive.melee_target(), None);
+    assert_eq!(passive.top_contributor(), None);
+    for _ in 2..=20 {
+        space.step();
+    }
+    assert!(
+        !space
+            .take_events()
+            .iter()
+            .any(|event| matches!(event, DomainEvent::Strike { .. }))
+    );
+    space.step();
+    assert!(space.take_events().contains(&DomainEvent::Strike {
+        attacker,
+        defender,
+        outcome: MeleeOutcome::Critical {
+            damage: 18,
+            health: 42
+        },
+        tick: Tick::new(21),
+    }));
+    let retaliating = space.monster(monster).unwrap();
+    assert_eq!(retaliating.melee_target(), Some(player));
+    assert_eq!(retaliating.top_contributor(), Some(player));
+}
+
+#[test]
 fn an_aggressive_monster_notices_a_player() {
     let mut space = space(2);
     let player = entered(&mut space, "fighter");
@@ -41,7 +123,7 @@ fn an_aggressive_monster_notices_a_player() {
         space.player(player).unwrap().health() < 100
     });
     assert!(space.take_events().iter().any(|event| matches!(event,
-        DomainEvent::Strike { attacker, defender, damage: 8..=12, health: 88..=92, .. }
+        DomainEvent::Strike { attacker, defender, outcome: MeleeOutcome::Hit { damage: 8..=12, health: 88..=92 }, .. }
             if attacker.number() == monster.number() && defender.number() == player.number()
     )));
 }
@@ -264,8 +346,10 @@ fn a_dead_actor_does_not_strike() {
         [DomainEvent::Strike {
             attacker: ActorId::new(player.number()),
             defender: ActorId::new(monster.number()),
-            damage: 1,
-            health: 0,
+            outcome: MeleeOutcome::Hit {
+                damage: 1,
+                health: 0
+            },
             tick: Tick::new(1),
         }]
     );
@@ -284,7 +368,7 @@ fn a_monster_walks_around_a_cliff_to_its_target() {
         cliff,
         REGION,
         2,
-        PlayerFactory::new(Vec2::new(36.0, 16.0), combat(100)),
+        PlayerFactory::new(Vec2::new(36.0, 16.0), player_profile(100)),
     )
     .unwrap();
     let player = entered(&mut space, "fighter");
@@ -332,7 +416,7 @@ fn attacking_a_target_too_far_is_denied() {
         ground(257, |_, _| 0.0),
         area,
         2,
-        PlayerFactory::new(SPAWN, combat(100)),
+        PlayerFactory::new(SPAWN, player_profile(100)),
     )
     .unwrap();
     let player = entered(&mut space, "fighter");
@@ -383,7 +467,7 @@ fn a_monster_gives_up_when_its_target_cannot_be_reached() {
         cliff,
         REGION,
         2,
-        PlayerFactory::new(Vec2::new(36.0, 16.0), combat(100)),
+        PlayerFactory::new(Vec2::new(36.0, 16.0), player_profile(100)),
     )
     .unwrap();
     let player = entered(&mut space, "fighter");

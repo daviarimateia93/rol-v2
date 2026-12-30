@@ -6,12 +6,10 @@
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
-use rol_sim::{
-    Chase, ChaseWalk, Movement, PLAYER_SPEED, TICKS_PER_SECOND, Tick, Walk, is_walkable,
-};
+use rol_sim::{Chase, ChaseWalk, Movement, TICKS_PER_SECOND, Tick, Walk, is_walkable};
 use rol_world::Ground;
 
-use crate::combat::{Combat, CombatProfile};
+use crate::combat::{Combat, CombatProfile, MeleeDefence, PrimaryAttributes, Strike};
 use crate::facing::Facing;
 use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId};
 use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance};
@@ -31,6 +29,7 @@ pub struct Player {
     movement: Movement,
     facing: Facing,
     combat: Combat,
+    attributes: PrimaryAttributes,
     attack: Option<(MonsterId, Chase)>,
     pickup: Option<(DropId, Chase)>,
     respawn_at: Option<Tick>,
@@ -73,6 +72,18 @@ impl Player {
 
     pub fn health(&self) -> u32 {
         self.combat.health()
+    }
+
+    pub fn maximum_health(&self) -> u32 {
+        self.combat.maximum_health()
+    }
+
+    pub fn attributes(&self) -> PrimaryAttributes {
+        self.attributes
+    }
+
+    pub(crate) fn melee_defence(&self) -> MeleeDefence {
+        self.combat.defence()
     }
 
     pub fn money(&self) -> u64 {
@@ -174,7 +185,7 @@ impl Player {
         Some(self.money)
     }
 
-    pub(crate) fn take_damage(&mut self, damage: u32, tick: Tick) -> u32 {
+    pub(crate) fn take_damage(&mut self, damage: u64, tick: Tick) -> u32 {
         let applied = self.combat.take_damage(damage);
         if self.health() == 0 {
             let position = self.position();
@@ -201,7 +212,7 @@ impl Player {
         if tick < self.respawn_at? {
             return None;
         }
-        self.movement = Movement::standing(ground, spawn, PLAYER_SPEED).ok()?;
+        self.movement = Movement::standing(ground, spawn, self.movement.speed()).ok()?;
         self.respawn_at = None;
         self.combat.restore();
         Some(self.position())
@@ -274,7 +285,7 @@ impl Player {
         let Some((_, chase)) = self.pickup.as_mut() else {
             return false;
         };
-        let goal = match chase.approach(tick, from, at, range, self.movement.is_walking()) {
+        let goal = match chase.approach_pickup(tick, from, at, range, self.movement.is_walking()) {
             ChaseWalk::Hold => return false,
             ChaseWalk::Stop => from,
             ChaseWalk::MoveTo(goal) => goal,
@@ -290,15 +301,15 @@ impl Player {
         tick: Tick,
         target: MonsterId,
         distance_squared: f32,
-        radius: f32,
-    ) -> Option<u32> {
+        defence: MeleeDefence,
+    ) -> Option<Strike> {
         self.combat.strike(
             seed,
             self.id.number(),
             target.number(),
             tick,
             distance_squared,
-            radius,
+            defence,
         )
     }
 
@@ -369,18 +380,25 @@ impl Player {
     }
 }
 
+/// The starting authored attributes and effective combat values assigned at entry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerProfile {
+    pub attributes: PrimaryAttributes,
+    pub combat: CombatProfile,
+}
+
 /// The only way the infrastructure gets a player (docs/CONVENTIONS.md, section 5.10): standing
 /// at the spawn point, at the player's speed. The space uses it when a player enters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerFactory {
     spawn: Vec2,
-    combat: CombatProfile,
+    default: PlayerProfile,
 }
 
 impl PlayerFactory {
     /// Players standing at `spawn` (x, z) when they enter.
-    pub fn new(spawn: Vec2, combat: CombatProfile) -> Self {
-        Self { spawn, combat }
+    pub fn new(spawn: Vec2, default: PlayerProfile) -> Self {
+        Self { spawn, default }
     }
 
     /// The spawn point (x, z).
@@ -394,13 +412,17 @@ impl PlayerFactory {
         &self,
         id: PlayerId,
         name: PlayerName,
+        profile: Option<PlayerProfile>,
         ground: &(impl Ground + ?Sized),
     ) -> Option<Player> {
+        let profile = profile.unwrap_or(self.default);
         Some(Player {
             id,
             name,
-            movement: Movement::standing(ground, self.spawn, PLAYER_SPEED).ok()?,
-            combat: Combat::new(self.combat),
+            movement: Movement::standing(ground, self.spawn, profile.attributes.movement_speed())
+                .ok()?,
+            combat: Combat::new(profile.combat),
+            attributes: profile.attributes,
             facing: Facing::default(),
             attack: None,
             pickup: None,

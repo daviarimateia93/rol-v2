@@ -448,6 +448,11 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | cast | `Cast` | one execution of a skill, from authorized start through completion or cancellation |
 | cooldown | `cooldown_until` | the server tick at which a skill becomes ready again |
 | attacker / defender | `attacker` / `defender` | the roles in the damage calculation |
+| primary attributes | `PrimaryAttributes` | the six authored player inputs: Strength, Dexterity, Intelligence, Concentration, Charm and Sense |
+| combat profile | `CombatProfile` | an actor's effective melee values, maximum health, body radius, edge reach and interval |
+| hit and dodge | `hit`, `dodge` | the attacker's accuracy and defender's avoidance, compared to choose the chance of contact |
+| physical defence | `defence` | the defender's flat reduction from a landed physical strike |
+| melee outcome | `MeleeOutcome` | a miss, normal hit or critical, reporting applied damage and remaining health on contact |
 | melee target | `melee_target` | the target of the basic attack in progress |
 | splash epicenter | `splash_epicenter` | the center of an area effect |
 | move goal | `move_goal` | the point the character is walking to |

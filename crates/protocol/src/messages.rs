@@ -142,6 +142,7 @@ pub struct ActorPresent {
     pub what: ActorKind,
     pub walk: WalkState,
     pub health: u32,
+    pub maximum_health: u32,
     /// Horizontal direction in x, z order.
     pub facing: [f32; 2],
     pub equipment: Option<u16>,
@@ -151,6 +152,14 @@ pub struct ActorPresent {
 pub enum ActorKind {
     Player { name: String },
     Monster { kind: u16 },
+}
+
+/// Applied damage and remaining health are present only when the strike makes contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MeleeOutcome {
+    Miss,
+    Hit { damage: u32, health: u32 },
+    Critical { damage: u32, health: u32 },
 }
 
 /// Messages sent by the server.
@@ -214,8 +223,7 @@ pub enum ServerMessage {
     Strike {
         attacker: ActorId,
         defender: ActorId,
-        damage: u32,
-        health: u32,
+        outcome: MeleeOutcome,
         tick: u64,
     },
     Death {

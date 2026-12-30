@@ -113,7 +113,7 @@ impl<G: Ground> Space<G> {
                 self.hit_monster(
                     caster,
                     defender,
-                    cast.skill.damage,
+                    cast.skill.damage.into(),
                     HitKind::Skill(cast.execution),
                     tick,
                 );

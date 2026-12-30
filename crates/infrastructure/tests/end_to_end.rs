@@ -18,7 +18,7 @@ use rol_protocol::{
     ClientMessage, CommandOutcome, DisconnectReason, GameMasterOrder, MessageReader,
     PROTOCOL_VERSION, Position, Preamble, RejectReason, ServerMessage, encode_to_vec,
 };
-use rol_sim::{Movement, PLAYER_SPEED, TICK};
+use rol_sim::{Movement, TICK};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
@@ -297,7 +297,7 @@ fn two_bots_see_each_other_walk() {
 
     // the same walk alone, by the walking rule on the same ground
     let ground = load_region(&test.root).expect("the region loads").cells;
-    let mut alone = Movement::standing(&ground, SPAWN, PLAYER_SPEED)
+    let mut alone = Movement::standing(&ground, SPAWN, 4.8)
         .expect("ground at the spawn")
         .walk_to(goal);
     let mut expected = Vec::new();
@@ -306,7 +306,7 @@ fn two_bots_see_each_other_walk() {
         let p = alone.position();
         expected.push(Vec2::new(p.x, p.z));
     }
-    assert_eq!(expected.len(), 44, "11 m at 0.25 m a tick");
+    assert_eq!(expected.len(), 46, "11 m at 0.24 m a tick");
     let bits = |v: Vec2| [v.x.to_bits(), v.y.to_bits()];
     for (watcher, seen) in [
         ("bob", bob.observed().clone()),
@@ -404,7 +404,16 @@ fn a_client_of_another_data_hash_is_refused() {
 #[test]
 fn a_client_with_other_tables_is_refused() {
     let test = TestServer::start("other-tables", |_| {});
-    let refused = test.join_as("alice", test.data_hash, test.tables_hash ^ 1);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
+    let modified = rol_data::Tables::read_with(TICK, |file| match file {
+        "player.ron" => std::fs::read_to_string(root.join(file))
+            .map(|data| data.replace("strength: 12", "strength: 13").into_bytes()),
+        "spawns.ron" => Ok(b"(version: 1, data: [])".to_vec()),
+        _ => std::fs::read(root.join(file)),
+    })
+    .unwrap();
+    assert_ne!(modified.hash(), test.tables_hash);
+    let refused = test.join_as("alice", test.data_hash, modified.hash());
     assert_eq!(
         refused.err().and_then(|error| error.rejected()),
         Some(RejectReason::TablesMismatch {
@@ -1208,6 +1217,7 @@ fn run_under_loss(
 ) -> UnderLoss {
     // the test's time runs faster than the wall clock that limits rates: no limit to meet here
     let test = TestServer::start(name, |config| {
+        config.test_profiles.push("bot1=Mobility".into());
         config.limits.messages_per_second = 100_000;
         config.limits.message_burst = 100_000;
     });
@@ -1728,6 +1738,101 @@ fn console(test: &TestServer, command: &str) -> String {
 }
 
 #[test]
+fn starting_profiles_are_assigned_by_name_and_survive_lifecycle_transitions() {
+    let normal = TestServer::start("test-profiles-disabled", |_| {});
+    assert_eq!(
+        normal.join("fast").observed().own_walk().unwrap().speed,
+        4.8
+    );
+
+    let test = TestServer::start_wide("test-profiles-enabled", |config| {
+        config.test_profiles = vec!["fast=Mobility".into(), "strong=Strength".into()];
+    });
+    let fast = test.join("FAST");
+    let strong = test.join("strong");
+    let unlisted = test.join("unlisted");
+    let all = [&fast, &strong, &unlisted];
+    let (fast_id, strong_id, unlisted_id) = (fast.id(), strong.id(), unlisted.id());
+    test.settle(&all);
+    for observer in all {
+        let seen = observer.observed();
+        for (id, speed) in [(fast_id, 5.2), (strong_id, 4.8), (unlisted_id, 4.8)] {
+            assert_eq!(seen.walk(id).unwrap().speed, speed);
+            assert_eq!(seen.maximum_health[&id], 100);
+        }
+    }
+
+    let tagged = test.server.tick() + 2;
+    for player in [&fast, &strong] {
+        test.send(
+            player,
+            ClientMessage::WalkTo {
+                tick: tagged,
+                x: 40.0,
+                z: 13.0,
+            },
+        );
+    }
+    test.settle(&all);
+    for _ in 0..4 {
+        test.step();
+        test.settle(&all);
+    }
+    let seen = strong.observed().clone();
+    let tick = test.server.tick();
+    assert!(
+        seen.horizontal_at(fast_id, tick).unwrap().x
+            > seen.horizontal_at(strong_id, tick).unwrap().x
+    );
+    assert!(console(&test, "teleport FAST 40 40").starts_with("teleported"));
+    assert!(console(&test, "spawn 2 42 40").starts_with("spawned monster"));
+    test.settle(&all);
+    let enemy = *fast.observed().monsters.keys().next().unwrap();
+    let hit = |seen: &Observed| {
+        seen.strikes
+            .iter()
+            .any(|hit| hit.attacker == enemy && hit.defender == fast_id)
+    };
+    test.step_until_seen(&fast, "damage from the aggressive monster", hit);
+    assert_eq!(console(&test, "heal FAST"), "healed FAST to 100 health");
+    test.wait(&fast, "healed to the authored maximum", |seen| {
+        seen.health[&fast_id] == seen.maximum_health[&fast_id]
+    });
+    test.step_until_seen(&fast, "authoritative death", |seen| {
+        seen.deaths.iter().any(|&(id, _)| id == fast_id)
+    });
+    test.step_until_seen(&fast, "authoritative respawn", |seen| {
+        seen.respawned.iter().any(|&(id, _)| id == fast_id)
+    });
+    test.settle(&all);
+    for observer in all {
+        let seen = observer.observed();
+        assert_eq!(seen.walk(fast_id).unwrap().speed, 5.2);
+        assert_eq!(seen.health[&fast_id], 100);
+        assert_eq!(seen.maximum_health[&fast_id], 100);
+    }
+}
+
+#[test]
+fn an_unknown_test_profile_is_refused_at_server_startup() {
+    let fixture = TestServer::start("invalid-test-profile", |_| {});
+    let mut config = Config::new(fixture.root.clone());
+    config.test_profiles = vec!["tester=unknown".into()];
+    let error = Server::start(
+        &config,
+        load_region(&fixture.root).unwrap(),
+        &load_tables().unwrap(),
+        ManualClock::new(),
+    )
+    .err()
+    .expect("invalid mapping must fail before listening");
+    assert_eq!(
+        error.to_string(),
+        r#"--test-profile: unknown profile "unknown" for tester"#
+    );
+}
+
+#[test]
 fn the_console_spawns_and_heals() {
     let test = TestServer::start("spawn-and-heal", |_| {});
     let fighter = test.join("fighter");
@@ -1808,6 +1913,7 @@ fn pump_fighter(test: &TestServer, fighter: &Bot, steps: u32) {
 
 #[derive(Debug, PartialEq)]
 struct FightResult {
+    attempts: Vec<rol_bot::MeleeAttempt>,
     strikes: Vec<rol_bot::Hit>,
     deaths: Vec<(u64, u64)>,
     money: u64,
@@ -1849,6 +1955,7 @@ fn clocked_fight(
         action_at(pickup, rol_protocol::Action::PickUp { drop }),
     );
     pump_fighter(&test, &fighter, 105);
+    let fighter_id = fighter.id();
     let seen = fighter.observed();
     assert!(!seen.closed);
     assert!(seen.actions.iter().any(|&(tag, outcome)| tag == tagged
@@ -1867,6 +1974,17 @@ fn clocked_fight(
         .iter()
         .filter(|&&delay| delay > 0.0)
         .count();
+    for (id, period) in [(fighter_id, 20), (target, 30)] {
+        let ticks: Vec<_> = seen
+            .melee_attempts
+            .iter()
+            .filter(|attempt| attempt.attacker == id)
+            .map(|attempt| attempt.tick)
+            .collect();
+        assert!(ticks.len() >= 2, "cadence must cover repeated attempts");
+        assert!(ticks.windows(2).any(|pair| pair[1] - pair[0] == period));
+        assert!(ticks.windows(2).all(|pair| pair[1] - pair[0] >= period));
+    }
     let count = seen.fight_lateness.len();
     let click_delay = (seen.visible_approaches[0] - sent).as_secs_f64() * 1000.0;
     let report = format!(
@@ -1875,6 +1993,7 @@ fn clocked_fight(
     );
     (
         FightResult {
+            attempts: seen.melee_attempts.clone(),
             strikes: seen.strikes.clone(),
             deaths: seen.deaths.clone(),
             money: seen.money,
@@ -1982,7 +2101,7 @@ fn a_crowd_fighting_stays_under_the_bandwidth_target() {
                     index as u32 + 1,
                     (x, z),
                     7.0,
-                    (10, 20),
+                    (6, 12),
                 )));
             }
             test.runtime.block_on(bot.pump()).unwrap();
@@ -2075,7 +2194,9 @@ fn a_strike_reaches_whoever_sees_either_actor() {
     assert!(console(&test, "teleport near_fighter 8 13").starts_with("teleported"));
     assert!(console(&test, "teleport near_monster 12.5 13").starts_with("teleported"));
     assert!(console(&test, "spawn 1 11.5 13").starts_with("spawned monster"));
-    let all = [&fighter, &attacker_view, &defender_view];
+    let distant = test.join("distant");
+    assert!(console(&test, "teleport distant 35 35").starts_with("teleported"));
+    let all = [&fighter, &attacker_view, &defender_view, &distant];
     test.settle(&all);
     let attacker = fighter.id();
     let defender = defender_view
@@ -2100,7 +2221,7 @@ fn a_strike_reaches_whoever_sees_either_actor() {
     });
     for observer in [&attacker_view, &defender_view] {
         test.wait(observer, "the same strike", |seen| {
-            seen.strikes
+            seen.melee_attempts
                 .iter()
                 .any(|hit| (hit.attacker, hit.defender, hit.tick) == (attacker, defender, tick))
         });
@@ -2108,15 +2229,15 @@ fn a_strike_reaches_whoever_sees_either_actor() {
     let matching_strike = |observer: &Bot| {
         observer
             .observed()
-            .strikes
+            .melee_attempts
             .iter()
             .find(|hit| (hit.attacker, hit.defender, hit.tick) == (attacker, defender, tick))
             .cloned()
     };
-    assert_eq!(
-        matching_strike(&attacker_view),
-        matching_strike(&defender_view)
-    );
+    let result = matching_strike(&fighter).expect("the attacker sees its attempt");
+    assert_eq!(matching_strike(&attacker_view), Some(result));
+    assert_eq!(matching_strike(&defender_view), Some(result));
+    assert_eq!(matching_strike(&distant), None);
 }
 
 #[test]

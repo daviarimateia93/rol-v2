@@ -1,6 +1,7 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestones 19 to 26 inserted before audio, the later ones renumbered 27 to 33, and the offline toolkit documented; milestone 18 implementation and measurements recorded; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Last updated: 2026-12-30 (milestone 19 implementation and verification, with the owner checks pending;
+milestones 19 to 26 inserted before audio and the offline toolkit documented earlier today).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -94,6 +95,9 @@ demand).
 the M1 Pro reference measurement are owner checks before closing it.
 **Milestone 18** is implemented and locally verified on its task branch. The M1 Pro reference
 measurement and the two-window review are owner checks before closing it.
+
+**Milestone 19** is implemented and locally verified on its task branch. The two-window encounter review and
+M1 Pro reference measurement are owner checks before closing it.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -322,7 +326,7 @@ a loading screen, connected to the world through portals.
 
 | Crate | Role | Status |
 |---|---|---|
-| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 18 (version 6) |
+| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 19 (version 7) |
 | `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`), the mirrors and the predicted character; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 14 (prediction) |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, `cargo-deny` offline, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask deny`, `cook`, `run`, `server` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
@@ -860,39 +864,50 @@ and gets networking in phase 3.
       *Follow-ups*. Revisit a window toolkit, a scalable font and remote nameplates when the interface
       needs them. Consider predicting an approach and lag compensation when their combat rules exist.
       Speed buffs may require testing slope along each walk step to avoid crossing a steep corner.
-- [ ] 19. **Attributes and combat formulas**: the attribute set, the hit, defence, dodge and damage formulas, and the
-      attack interval, reach and movement speed derived from attributes instead of constants.
-      *Starting point*. Combat is milestone 15's provisional rule: a player has 100 health and rolls 8 to 12 damage
-      every 20 ticks within 2 m, a monster 3 to 6 every 30, every strike hits (`assets/tables/player.ron` and
-      `monsters.ron`; integers, D16; the roll from the counter-based generator, D15). Walking speed is the constant
-      `PLAYER_SPEED` = 5 m/s in `rol-sim`, told in every walk, and `RULES_VERSION` is the digest of a golden walk:
-      deriving the speed changes it (recording the new bits is the bump). No server type knows an attribute.
-      *Reference* (roseonline-like: `docs/reference/combat-units.md` and `docs/plans/job-system.md`; adopted only as
-      the owner decides in the spec). Six attributes (DESIGN 4). Attack speed is an index (100 = normal) and the
-      interval is the clip's base duration x 100 / max(index, 30); reach is the weapon's range plus a body range
-      (milestone 15 measures reach between the actors' horizontal edges); move speed is a base plus a share of
-      Dexterity; the hit chance combines level, HIT and DODGE with two rolls; normal physical damage comes from ATK,
-      DEF and DODGE with a floor of 5, PvP has its own form, and mitigation is physical or magical (resistance).
-      Maximum health grows with level, job and Strength and maximum mana with level, job and Intelligence, plus
-      equipment. A monster's row has the same fields: level, health multiplier, attack, hit, defence, resistance,
-      avoid, attack speed, walk speed, range and base attack duration. Elements (on weapons, armor and monsters)
-      enter the damage formula; DESIGN 5 lists them and this plan keeps them with milestone 31.
-      *Open for the spec* (DESIGN 4 and 5 leave them open): which attributes, and whether all six; the hit, damage,
-      critical and dodge formulas, and whether a strike can miss; physical against magical damage; PvP; the haste
-      formula and its floor; whether movement speed comes from an attribute, whether running and walking are two
-      speeds (DESIGN 4) and how the walk tells it; maximum health and mana (from attributes here, or with the levels
-      of milestone 21); the shape of the monsters' rows in `monsters.ron`; where the elements go; where attributes
-      come from before progression (milestone 21), for example fixed per character.
-      *Depends on*: nothing. *Feeds*: 20 to 24.
-      *Note from milestone 15*: replace the provisional damage rule with attribute-based formulas; regeneration
-      and what health each observer sees stay with milestone 31 unless the spec takes them.
-      *Note from milestone 18*: decide stats and resources here and in milestone 23.
+- [ ] 19. **Attributes and combat formulas** ([spec](milestones/19-attributes-combat-formulas.md)).
+      *Profiles and resolution (D1–D6, D10 and D13)*. The six authored player primaries provide
+      attack power, physical defence, hit, dodge, critical chance and movement speed for the two
+      opening profiles. Strength is the default, and `--test-profile <name=profile>` switches a
+      named player on a loopback server. The two monster kinds author their effective values
+      directly. Version 2 of the player and monster tables contributes to the existing handshake
+      hash. Each eligible physical melee attempt spends the interval and resolves one contact roll.
+      On contact, signed variance and defence determine damage before the critical multiplier and
+      the defender's remaining-health cap. A miss leaves retaliation and loot contribution alone.
+      Ground Burst keeps its milestone 18 rules. No dependencies added.
+      *Cadence, reach and movement (D7–D9)*. The server rounds the authored period and speed index
+      up to whole ticks, preserving the scheduled deadline through movement and retargeting.
+      The 2 m edge reach and the two body radii give a 2.6 m center threshold shared by approach,
+      facing and strike. Primary and weapon contributions to cadence and reach move to milestone 20.
+      The authoritative player speeds are 4.8 and 5.2 m/s. Client and bot prediction consume the
+      server's walk speed, and the shared rule checks every crossed terrain triangle against the
+      slope limit, including narrow corners. The golden walk pins the changed rules version.
+      *Presentation (D14)*. Protocol 7 carries a ticked result (miss, hit or critical), actual
+      damage and remaining health on contact, and maximum health on appearance. The standing
+      prediction adopts speed changes even when its position agrees. The presentation clock releases
+      missed swings into recovery and the bilingual HUD displays feedback at the visible
+      defender, with an attacker fallback.
+      *Network measurement*. The 20 s real-socket trace with 100 players and 100 monsters produced
+      the same 1,295 attempts in both runs (177 misses, 1,074 normal hits and 44 criticals).
+      The maximum average length-prefixed traffic per client was 1,582 B/s directly and 1,583 B/s
+      at 150 ms round trip, 20 ms jitter and 2% loss, under the 10 KB/s target. This trace uses
+      basic attacks. Repeating milestone 18's cast and item workload on protocol 7 gave
+      3,938 and 3,939 B/s, versus its 3,906 and 3,907 B/s baseline.
+      *Render measurement*. Release at 1920 x 1080 on Apple M4 Metal, 120 warm-up and 300 measured
+      frames. With HDR, particles and bloom, the near and far views kept 200 visible characters
+      and 50 requested effects. CPU medians were 1.15 and 0.98 ms, compared with milestone 18's
+      0.99 and 0.92 ms. Scene medians were 3.05 and 3.06 ms and bloom medians 1.67 and 1.98 ms,
+      with 300 valid samples each. Milestone 18 measured 3.05 and 3.06 ms for the scene and
+      1.66 and 1.99 ms for bloom. Whole-frame GPU timings had seven valid samples near and two far.
+      *Owner checks*. Compare both profiles in the two-window encounter, including outcome cue
+      readability, casting and equipping the dropped waystaff. Compare the two crowd zooms against
+      the 16.6 ms frame target on the M1 Pro.
 - [ ] 20. **Equipment stats and weapon types**: weapon types with attack, attack interval and reach, equipment stat
       bonuses and the combat profile composed from attributes and equipment.
       *Starting point*. Milestone 18 has one `MainHand` slot beside eight non-stacking bag slots (`items.ron`: id,
       name key, slot, visual and icon ids), one waystaff with no stat bonus, equip and unequip by instance id, and
-      the appearance told as one visual id. A player's `CombatProfile` is built once from `player.ron`
-      (`attack_interval_ms`, `attack_range`, damage), so no weapon can change the cadence yet. The client already
+      the appearance told as one visual id. At entry the server derives the player's `CombatProfile`
+      from the primaries and authored `base_period_ms`, `attack_speed_index` and edge reach in
+      `player.ron`. Equipped weapons have no effect on that profile yet. The client already
       binds a clip and its authored impact marker to a weapon id (`weapon_attacks`, milestone 18 D10); both
       entries use the shipped `Attack` clip today.
       *Reference*. Weapon and armor types, with attack speed and range columns per weapon and the unarmed hand as its
@@ -907,6 +922,10 @@ and gets networking in phase 3.
       interval (play it faster, or choose another clip); the empty hand's numbers; whether armor and DEF are here
       or later.
       *Depends on*: 19.
+      *Note from milestone 19*: compose weapon reach, attack and cadence with the profile and
+      decide the effect on an already scheduled strike. Verify the reference's per-weapon
+      attribute formulas, including the unarmed baseline, and coordinate ammunition with
+      milestone 24. Review accuracy terms and magical melee weapon eligibility here.
       *Note from milestone 16*: a compatible weapon selects its clip and authored impact through existing asset
       data, pose playback and rendering.
       *Note from milestone 18*: decide weapon requirements and wider equipment rules here, with 22 and 26.
@@ -924,6 +943,8 @@ and gets networking in phase 3.
       is chosen; each class's health and mana profile and any flat bonus; experience from a kill and who earns it;
       whether death loses experience (DESIGN 11).
       *Depends on*: 19. *Feeds*: 22 and 26. Level and experience persist with milestone 30.
+      *Note from milestone 19*: choose class and level contributions to health, mana and accuracy.
+      Decide when to recalculate the effective profile and how current health follows a maximum change.
 - [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
       *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
       times, damage and a target cap, one skill, no learning and no ranks.
@@ -938,6 +959,7 @@ and gets networking in phase 3.
       prerequisites a skill may have; how the skill book is organised; how a skill ranks up; the passives'
       composition rule; whether a passive needs a weapon type.
       *Depends on*: 19 and 21.
+      *Note from milestone 19*: decide how passive ranks recalculate the effective profile, including critical chance.
       *Note from milestone 18*: decide skill learning and its requirements here.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
       debuffs and heals.
@@ -961,6 +983,8 @@ and gets networking in phase 3.
       reference's skill types and states this game has, summons and resurrection included; the success roll
       against resistance; whether monsters use the same skill system (DESIGN 8: monster skills with cooldowns).
       *Depends on*: 22.
+      *Note from milestone 19*: decide timed profile recalculation, magical mitigation and mana spending.
+      Exercise the shared terrain segment check at any new buffed speed.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for testing the slope along
       the tick's segment (the raycast's DDA, stopping exactly at the border), not only at its end point.
       *Note from milestone 18*: decide target filters and resources here.
@@ -979,6 +1003,9 @@ and gets networking in phase 3.
       milestone 15's expert view reopened for ranged attacks and skills; line of sight (`rol-world`'s raycast
       exists); the range and the chase of a ranged attacker; whether monsters shoot.
       *Depends on*: 20 and 23.
+      *Note from milestone 19*: compare the reference's projectile-arrival presentation for normal
+      player and monster shots. Review pistols, dual guns and magical wand shots with ammunition,
+      and coordinate magical weapon eligibility and mitigation with milestones 20 and 23.
       *Note from milestone 15*: evaluate predicting an approach and lag compensation for skills and ranged combat
       when those rules exist.
 - [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
@@ -1007,6 +1034,7 @@ and gets networking in phase 3.
       *Open for the spec* (DESIGN 7 and 11): whether refining can fail or break the item; money sinks (the plan's
       "money sources and sinks"); how an item wears (per strike, per hit taken, at death) and whether dropped items
       start worn; gem types and sockets; where repair happens (it needs the NPCs of milestone 31).
+      *Note from milestone 19*: revisit the reference's grade and durability contributions to hit and dodge.
       *Depends on*: 20, 21 and 25. Durable, audited transactions arrive with milestone 30: until then the state
       lives in memory like the instances of milestone 18.
 - [ ] 27. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
@@ -1063,6 +1091,8 @@ and gets networking in phase 3.
       around players through `rol_world::Ground`)
 - [ ] 30. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
       transactions and the audit log
+      *Note from milestone 19*: load persistent attributes from the chosen character. Keep the
+      milestone 19 name-to-profile mapping confined to the loopback fixture.
       *Note from milestone 18*: replace space-lifetime instance IDs with a durable identity policy
       and persist item creation, transfers and removals in the audit log.
       *Note from milestone 15*: persist health and balances, with a pickup credit in the economy's transaction
@@ -1083,6 +1113,8 @@ and gets networking in phase 3.
       (the attribute-based formulas moved to milestone 19).
       *Note from milestone 18*: its target filters, weapon requirements, stats, resources, skill learning and wider
       equipment rules moved to milestones 19 to 23 and 26, where those systems are designed.
+      *Note from milestone 19*: decide observer health, regeneration, PvP and elemental formulas,
+      and the scope of extra monster temperaments when those encounter types are chosen.
       *Note from milestone 16*: revisit approach slots if crowded melee needs attackers to stay apart.
 - [ ] 32. **Second region** and the transition between regions.
       *Note from milestone 8*: a region's edge seen from afar is designed (a pass, PLAN 3), not only fogged
@@ -1170,6 +1202,8 @@ and gets networking in phase 3.
 | Server database | milestone 30 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
 | Repository license | now (the repository is public) | without a license the code is visible but all rights reserved; choose one (permissive such as MIT/Apache-2.0, or keep all rights reserved) |
 | Authorized local asset samples and conversion | separate tools and asset policy task | agree on local use and provenance before evaluating the candidate naROSE 667 catalog. Keep distribution rights separate. Use a repeatable offline tool under `tools/` with stable source IDs, accepted and unresolved entries and links between meshes, materials, clips and sockets. Cook GLBs and annotations under the game's own logical keys |
+| Player running and walking modes | when the gameplay calls for separate movement intents | milestone 19 uses one derived speed per profile |
+| Personal shops | when their economy scope is decided | DESIGN section 7 lists them as a reference mechanic |
 | Plan B trigger | always | if phase 2 stalls for weeks, swap the render crate for Bevy |
 
 ## 6. Lessons from roseonline-like (`~/Dev/Repositories/personal/roseonline-like`)

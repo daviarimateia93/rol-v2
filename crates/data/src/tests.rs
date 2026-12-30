@@ -1,20 +1,16 @@
 use super::*;
 
 const TICK: Duration = Duration::from_millis(50);
-const PLAYER: &[u8] = br#"(
-    version: 1,
-    data: (combat: (
-        health: 100, damage_min: 8, damage_max: 12, attack_interval_ms: 1000,
-        attack_range: 2.0, radius: 0.35,
-    )),
-)"#;
+const PLAYER: &[u8] = include_bytes!("../../../assets/tables/player.ron");
 const MONSTERS: &[u8] = br#"(
-    version: 1,
+    version: 2,
     data: [(
         id: 7, name: "monster-test-name", visual_id: 1, combat: (
-            health: 60, damage_min: 3, damage_max: 6, attack_interval_ms: 1500,
+            health: 60, base_period_ms: 1500, attack_speed_index: 100,
             attack_range: 2.0, radius: 0.25,
         ),
+        melee: (attack: 10, defence: 6, hit: 10, dodge: 10, critical_chance: 0,
+                variance_min: -1, variance_max: 2),
         temperament: Aggressive, notice_distance: 8.0,
         walking_speed: 2.0, chasing_speed: 4.5, leash_distance: 30.0,
         respawn_ms: 15000, drop_table: 11,
@@ -48,6 +44,28 @@ fn the_initial_combat_tables_load() {
     };
     let tables = Tables::parse(bytes, TICK).unwrap();
     assert_eq!(tables.monsters().len(), 2);
+    assert_eq!(
+        tables.player().strength,
+        PrimaryAttributes {
+            strength: 12,
+            dexterity: 9,
+            intelligence: 10,
+            concentration: 9,
+            charm: 10,
+            sense: 10,
+        }
+    );
+    assert_eq!(
+        tables.player().mobility,
+        PrimaryAttributes {
+            strength: 8,
+            dexterity: 11,
+            intelligence: 10,
+            concentration: 11,
+            charm: 10,
+            sense: 10,
+        }
+    );
     assert_eq!(tables.skills()[0].cast_ms, 600);
     assert_eq!(tables.items()[0].id, 1);
     assert_eq!(tables.drops()[1].item, Some(1));
@@ -114,9 +132,13 @@ fn speed_and_timing_validation_reject_bad_content() {
         TICK,
     )
     .unwrap_err();
-    assert!(matches!(error, TableError::Invalid { file: MONSTERS_FILE, key, .. } if key == "7"));
+    assert!(
+        matches!(error, TableError::Invalid { file: MONSTERS_FILE, key, .. } if key == "7.walking_speed")
+    );
 
-    let player = std::str::from_utf8(PLAYER).unwrap().replace("1000", "1001");
+    let player = std::str::from_utf8(PLAYER)
+        .unwrap()
+        .replace("1000", "18446744073709551615");
     let error = Tables::parse(
         TableBytes {
             player: player.as_bytes(),
@@ -129,7 +151,7 @@ fn speed_and_timing_validation_reject_bad_content() {
         error,
         TableError::Invalid {
             file: PLAYER_FILE,
-            reason: "attack interval must be a positive number of whole ticks",
+            reason: "base attack period must be positive and fit the cadence calculation",
             ..
         }
     ));
@@ -139,10 +161,12 @@ fn speed_and_timing_validation_reject_bad_content() {
 fn the_tables_hash_follows_their_bytes() {
     let hash = Tables::parse(BYTES, TICK).unwrap().hash();
     assert_eq!(hash, Tables::parse(BYTES, TICK).unwrap().hash());
-    let changed = [PLAYER, b"\n// A content edit"].concat();
+    let changed = std::str::from_utf8(PLAYER)
+        .unwrap()
+        .replace("strength: 12", "strength: 13");
     let changed = Tables::parse(
         TableBytes {
-            player: &changed,
+            player: changed.as_bytes(),
             ..BYTES
         },
         TICK,
@@ -214,5 +238,45 @@ fn casts_items_and_loot_references_are_validated_and_hashed() {
         },
     ] {
         assert_ne!(Tables::parse(bytes, TICK).unwrap().hash(), hash);
+    }
+}
+
+#[test]
+fn changed_schemas_report_version_and_row_errors() {
+    let text = std::str::from_utf8(PLAYER).unwrap();
+    for (edited, key) in [
+        (text.replace("version: 2", "version: 1"), "version"),
+        (
+            text.replace("dexterity: 11", "dexterity: 8"),
+            "mobility.dexterity",
+        ),
+        (text.replace("radius: 0.35", "radius: inf"), "combat.radius"),
+        (text.replace("health: 100", "health: 0"), "combat.health"),
+    ] {
+        assert!(
+            matches!(
+                Tables::parse(TableBytes { player: edited.as_bytes(), ..BYTES }, TICK),
+                Err(TableError::Invalid { file: PLAYER_FILE, key: invalid, .. }) if invalid == key
+            ),
+            "{edited}"
+        );
+    }
+    for edited in [
+        text.replace("charm: 10, ", ""),
+        text.replace("strength: 12", "strength: -1"),
+    ] {
+        assert!(matches!(
+            Tables::parse(
+                TableBytes {
+                    player: edited.as_bytes(),
+                    ..BYTES
+                },
+                TICK
+            ),
+            Err(TableError::Decode {
+                file: PLAYER_FILE,
+                ..
+            })
+        ));
     }
 }

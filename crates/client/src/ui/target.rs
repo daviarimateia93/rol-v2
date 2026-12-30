@@ -113,18 +113,45 @@ pub(super) fn line(
     }
 }
 
-pub fn draw_damage(at: Vec2, damage: u32, age: f32, out: &mut Vec<GlyphInstance>) {
-    let number = damage.to_string();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatFeedback {
+    Miss,
+    Hit(u32),
+    Critical(u32),
+}
+
+pub fn draw_combat_feedback(
+    at: Vec2,
+    feedback: CombatFeedback,
+    miss: &str,
+    critical: &str,
+    age: f32,
+    out: &mut Vec<GlyphInstance>,
+) {
+    let (number, marker, color) = match feedback {
+        CombatFeedback::Miss => (String::new(), miss, [0.80, 0.88, 1.0]),
+        CombatFeedback::Hit(damage) => (damage.to_string(), "", [1.0, 0.78, 0.23]),
+        CombatFeedback::Critical(damage) => (damage.to_string(), critical, [1.0, 0.62, 0.16]),
+    };
+    let space = matches!(feedback, CombatFeedback::Critical(_)).then_some(' ');
     let size = GLYPH_SIZE as f32 * 1.5;
-    let left = at.x - size * number.len() as f32 * 0.5;
-    let opacity = 1.0 - age;
-    for (column, digit) in number.chars().enumerate() {
-        out.push(GlyphInstance {
-            position: [left + column as f32 * size, at.y],
-            size: [size, size],
-            glyph: glyph_index(digit),
-            color: [1.0, 0.78, 0.23, opacity],
-        });
+    let columns = number.len() + usize::from(space.is_some()) + marker.chars().count();
+    let left = at.x - size * columns as f32 * 0.5;
+    for (column, character) in number
+        .chars()
+        .chain(space)
+        .chain(marker.chars())
+        .enumerate()
+    {
+        let glyph = glyph_index(character);
+        if glyph_is_visible(glyph) {
+            out.push(GlyphInstance {
+                position: [left + column as f32 * size, at.y],
+                size: [size, size],
+                glyph,
+                color: [color[0], color[1], color[2], 1.0 - age],
+            });
+        }
     }
 }
 

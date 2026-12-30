@@ -29,7 +29,13 @@ fn casting_resolves_once_on_its_due_tick() {
         // A dead center must be removed before the cap. Spawn the boundary first so equal
         // distances must be broken by id, independently of the order candidates are visited.
         let dead = space.spawn_monster(test_monster(), epicenter).unwrap();
-        space.hit_monster(caster, dead, 60, HitKind::Melee, Tick::ZERO);
+        space.hit_monster(
+            caster,
+            dead,
+            60,
+            HitKind::Melee { critical: false },
+            Tick::ZERO,
+        );
         let targets: Vec<_> = (0..9)
             .map(|index| {
                 let offset = if index % 2 == 0 { 2.5 } else { -2.5 };
@@ -227,7 +233,13 @@ fn staff_drop(space: &mut Space<Heightmap>, owner: PlayerId) -> (DropId, ItemIns
         ..test_monster()
     };
     let source = space.spawn_monster(monster, SPAWN).unwrap();
-    space.hit_monster(owner, source, 60, HitKind::Melee, space.tick().next());
+    space.hit_monster(
+        owner,
+        source,
+        60,
+        HitKind::Melee { critical: false },
+        space.tick().next(),
+    );
     space
         .drops
         .values()

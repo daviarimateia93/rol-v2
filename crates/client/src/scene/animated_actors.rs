@@ -45,6 +45,10 @@ pub enum MotionEvent {
         defender: u64,
         tick: u64,
     },
+    Miss {
+        attacker: u64,
+        tick: u64,
+    },
     Contact {
         attacker: u64,
         defender: u64,
@@ -88,7 +92,7 @@ struct Actor {
     discontinuity: u64,
     started_dying: Option<f64>,
     swings: VecDeque<Swing>,
-    contact: Option<(u64, f64)>,
+    recovery: Option<(u64, f64)>,
     marker_clip: Option<(Role, Option<MotionId>)>,
     markers: Markers,
 }
@@ -109,7 +113,7 @@ impl Actor {
             discontinuity: input.discontinuity,
             started_dying: None,
             swings: VecDeque::new(),
-            contact: None,
+            recovery: None,
             marker_clip: None,
             markers: Markers::default(),
         }
@@ -122,16 +126,16 @@ impl Actor {
                 self.travel = 0.0;
                 self.started_dying = None;
                 self.swings.clear();
-                self.contact = None;
+                self.recovery = None;
                 self.marker_clip = None;
                 self.markers = Markers::default();
             }
             MotionEvent::Swing { tick, defender, .. } => {
                 self.swings.push_back(Swing { tick, defender })
             }
-            MotionEvent::Contact { attacker, tick, .. } => {
+            MotionEvent::Miss { attacker, tick } | MotionEvent::Contact { attacker, tick, .. } => {
                 self.swings.retain(|swing| swing.tick > tick);
-                self.contact = Some((tick, elapsed));
+                self.recovery = Some((tick, elapsed));
                 self.advance_markers(
                     attacker,
                     Role::Attack,
@@ -187,7 +191,7 @@ impl Actor {
         }
         let (role, motion, elapsed, clip) = if !input.alive {
             self.swings.clear();
-            self.contact = None;
+            self.recovery = None;
             let start = self.started_dying.get_or_insert(time.elapsed);
             (
                 Role::Death,
@@ -274,13 +278,13 @@ impl Actor {
             };
             let phase = impact + (clock - swing.tick as f64) / rol_sim::TICKS_PER_SECOND as f64;
             if phase >= 0.0 && impact > 0.0 {
-                // Until Contact, a clock jump can advance the pose only up to the marker.
+                // Until the result is shown, the pose can advance only up to the marker.
                 let windup_end = f64::from((impact as f32).next_down());
                 return Some((swing.tick, phase.min(windup_end)));
             }
         }
-        if let Some((tick, contact)) = self.contact {
-            let phase = impact + (time.elapsed - contact);
+        if let Some((tick, released_at)) = self.recovery {
+            let phase = impact + (time.elapsed - released_at);
             if phase <= f64::from(clip.duration) {
                 return Some((tick, phase));
             }
@@ -437,9 +441,9 @@ impl AnimatedActors {
         for &event in events {
             let id = match event {
                 MotionEvent::Reset(id) => id,
-                MotionEvent::Swing { attacker, .. } | MotionEvent::Contact { attacker, .. } => {
-                    attacker
-                }
+                MotionEvent::Swing { attacker, .. }
+                | MotionEvent::Miss { attacker, .. }
+                | MotionEvent::Contact { attacker, .. } => attacker,
             };
             if let Some(actor) = self.actors.get_mut(&id) {
                 let visual = visual_for(&self.assets, actor.look);
@@ -851,6 +855,36 @@ mod tests {
         );
         assert_eq!(actor.marker_clip, Some((Role::Idle, None)));
         assert_eq!(actor.markers.elapsed, Some(0.0));
+    }
+
+    #[test]
+    fn late_misses_release_recovery_after_the_impact_marker() {
+        let visual = visual(test_character());
+        let attack = attack_clip(&visual, None);
+        let mut actor = Actor::new(input());
+        for tick in [40, 60] {
+            let mut presented = time(tick as f64 + 10.0);
+            actor.event(
+                MotionEvent::Swing {
+                    attacker: 1,
+                    defender: 2,
+                    tick,
+                },
+                presented.elapsed,
+                attack,
+            );
+            assert!(actor.swing(presented, attack).unwrap().1 < attack.1);
+            actor.event(
+                MotionEvent::Miss { attacker: 1, tick },
+                presented.elapsed,
+                attack,
+            );
+            assert_eq!(actor.swing(presented, attack), Some((tick, attack.1)));
+            presented.elapsed += 0.125;
+            assert!(actor.swing(presented, attack).unwrap().1 > attack.1);
+            presented.elapsed += f64::from(attack.0.duration);
+            assert_eq!(actor.swing(presented, attack), None);
+        }
     }
 
     #[test]
