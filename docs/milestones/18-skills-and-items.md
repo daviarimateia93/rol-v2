@@ -1,0 +1,259 @@
+# Milestone 18: Skills and items
+
+Status: Draft
+
+## Goal
+
+Join an encounter, cast one original skill, see its wind-up, effect and cooldown, then pick up an
+equipment item and equip or remove it. The item keeps its identity through those moves. A second
+client sees the skill and the equipped appearance while the owner sees inventory and cooldown state.
+
+## Scope
+
+This starts from milestones 15–17 on main. Protocol 5 carries walks, combat results and coin drops.
+`rol-server` owns the 50 ms tick and the melee approach. `rol-data` validates versioned combat tables
+whose hash the peers compare at login. The client has a localized health and target HUD, an authored
+hand socket and one rigid waystaff, which today's character path loads as a shared presentation
+choice. Milestone 17 supplies the effect catalog, budgeted bursts and a terrain indicator. Its
+owner checks remain tracked by its own spec.
+
+1. **One playable skill.** Add one provisionally available skill with a wind-up and cooldown, using
+   the targeting and gameplay profile chosen in D1. Add stable skill and item definition IDs in
+   versioned authored tables. `rol-data` validates their gameplay fields and references and includes
+   them in the gameplay tables hash. The infrastructure translates definitions to domain values at
+   startup. The domain owns skill availability, start, cancellation, resolution and the cooldown
+   clock. Keep one pending cast per player and define its interaction with movement, auto-attacks,
+   pickup, equipment, death and teleport in D2. Use named denials and domain events. `Space`
+   coordinates across actors and shares the existing damage, death, contribution and respawn
+   lifecycle when a skill hits. The player owns their cast state and the domain resolves in a
+   deterministic order when several effects are due.
+2. **Authoritative presentation.** Extend `rol-protocol` and bump its version. The infrastructure
+   maps validated intents and domain outcomes to compact gameplay messages over the current TCP
+   connection. `app::online` consumes them on the presentation clock. `scene` maps skill ID and
+   phase to logical effect keys, places the ground cue when the selected profile uses one, and
+   plays the burst or marker once per execution. Keep a skill's damage presentation distinct from
+   the melee contact so it cannot cause a second melee burst. D3 settles command ordering, audience
+   and late delivery. D7 settles the clip and effect data contract. `render` receives plain frame
+   data via the existing render path.
+3. **One equipment family and a small inventory.** Reuse the waystaff as the first equipment
+   definition. Extend the existing reserved ground-drop flow with one item source settled in D4.
+   Give each result an instance ID distinct from its item definition and its ground-drop ID.
+   Keep that ID across the ground, the player's inventory and the equipped hand. The scope is
+   the carry, equip, replace and unequip lifecycle in D5, with atomic success and stable denials.
+   `Player` protects inventory and equipment through domain operations. `Space` orchestrates
+   transfer from the ground, including reservation, pickup range and expiry. Preserve coin behavior
+   and record successful item transfers as audit records through the server adapter. D6 defines
+   identity and owner versus observer replication. The client maps shared definitions to icon,
+   ground mesh and held appearance, including the correct visible item when an actor enters view.
+4. **A visible interface.** Provide one skill action with pending, casting and cooldown feedback and
+   a small view for carrying, equipping and removing the item. The choice of interaction and
+   toolkit stays open in D8. `ui` owns localized views and view models. `app` routes input and
+   handles command results, and `scene` owns the world preview, attachment and playback. Mouse
+   actions consumed by the interface must stay out of world input. The server remains authoritative
+   over the UI state.
+5. **Verification and measurement.** Cover skill resolution, cancellation, cooldown and item identity
+   with deterministic tests and at least one real-socket encounter. Use the existing scripted link
+   for the GPU tests and stress replay so they exercise the client's real presentation paths.
+   Add paired checks for the cast cue and equipped/unequipped appearance. At both crowd zooms,
+   compare a fixed timeline for 200 animated actors and 50 simultaneous cast effects before
+   budgeting. Keep milestone 17's memory, visibility and per-pass timing measures and add the
+   cast traffic and presentation measurements from D9.
+
+## Out of scope
+
+- Player classes and skill learning, levels and rank trees, status effects, PvP, full combat formulas
+  and monster skill AI. This milestone uses one approved provisional skill profile.
+- General equipment slots and armor, refining, gems, item stacks, durability wear, trading, shops,
+  persistence, account login, cross-space inventory and economy services. Use a single equipment
+  slot and process-lifetime state for the first playable slice. A future compatible item uses the
+  same authored and runtime contracts after the corresponding rules are decided.
+- Audio dispatch (milestone 19), editor integration (milestone 20), full inventory or skill-book
+  tooling, a new art pipeline and general renderer work. Remote nameplates belong with the wider
+  interface unless the owner explicitly chooses them in D8.
+
+## Decisions needed before starting
+
+- **D1. Skill profile and target geometry** [open]. Choose one original fixture among (a) a
+  ground-targeted area burst that cues the epicenter, (b) a point-blank burst centered on the caster
+  or (c) a single-monster strike. Set the range, cast time, cooldown, damage, eligible actors, area
+  boundary and target cap if applicable. Decide whether the fixture needs a weapon or resource
+  cost. DESIGN commits to casting and cooldown, while area combat, costs and damage formulas are open.
+  The existing terrain indicator and spatial index make an area fixture possible.
+  - **Recommendation**: Choose (a), monster-only, with a fixed ground point. Try 8 m horizontal
+    caster range, 2.5 m inclusive horizontal radius to monster centers, a 600 ms wind-up (12 ticks),
+    a 2.5 s cooldown (50 ticks), 12 damage and up to eight eligible monsters ordered by distance then
+    ID. Add no resource meter or equipment requirement for this fixture. Keep the values authored,
+    provisional and reviewed by the owner. The approved skill should exercise a shared ground cue
+    and separate hit results.
+  - **Owner's choice**: pending.
+- **D2. Cast lifecycle and conflict rules** [open]. Decide when range and visibility are checked,
+  whether an out-of-range attempt starts an approach, which actions interrupt a wind-up, and whether
+  a cooldown starts at authorization or resolution. Choose what happens on an empty ground cast,
+  a late target disappearance, and a command arriving on the completion tick. The player currently
+  has a server-managed attack or pickup approach and a separate melee strike interval.
+  - **Recommendation**: Start only from a valid ground point in range and with terrain line of sight,
+    without a new approach or rewind. Check ground, reach and visibility at start and resolution
+    using current authoritative positions and heights. A valid start stops the walk and clears the
+    old approach. Cancel on a legal new walk, explicit cancel, death or teleport. Refuse equip,
+    pickup and new attack/cast intents during the wind-up. Apply due commands in stable order
+    before resolving the cast at that tick. Start cooldown once at valid resolution, even if
+    the area is empty, and leave it unchanged on cancellation or denial. Leave melee cadence
+    separate and make the exact terrain visibility probe part of the approved rule.
+  - **Owner's choice**: pending.
+- **D3. Cast message correlation, audience and latency** [open]. Choose (a) a private command result
+  with ticked public start, cancel and completion cues or (b) a private result and one
+  completion-only public cue. Decide whether the audience is the caster's current view, the
+  affected area, or both, and how an observer arriving mid-cast learns the remaining phase.
+  The current walk acknowledgement is cumulative by tagged tick. Adjacent commands or multiple
+  intents on a tick make that acknowledgement a poor identity for a cast.
+  - **Recommendation**: Choose (a) with a connection-scoped request ID and a server execution ID.
+    Retain the existing tagged tick window and document deterministic same-tick ordering. Publish
+    a single cue per execution phase to the caster and observers of the caster or epicenter.
+    Continue to route each damage/health result to the corresponding combat audience. Send only
+    active phase and timing to a late entrant in scope. Use mirror time for others and an
+    authoritative cast clock for the caster. A late start can skip the elapsed wind-up, a late
+    completion can show the effect once, and a cancelled or expired execution ends its cue.
+    A transient local aim preview can appear immediately. The client waits for the server before
+    showing damage or starting its cooldown.
+  - **Owner's choice**: pending.
+- **D4. Source and reservation for the first item** [open]. Choose a reserved item drop from an
+  existing test encounter, an inventory grant at spawn, or developer-seeded ground loot. Decide
+  the eligible source, whether it also drops coins, and whether the milestone 15 reservation,
+  60 s lifetime and 2 m pickup rule carry over. DESIGN requires a declared source and atomic,
+  audited transfers. Current ground drops carry coins only.
+  - **Recommendation**: Add one guaranteed waystaff result to an explicitly chosen existing test
+    monster's provisional table. Keep its current coin drop as a separate result and reuse the
+    reservation, pickup range and expiry for the item. If inventory is full, refuse the pickup
+    with a reason and leave the same reserved item on the ground until its normal expiry.
+  - **Owner's choice**: pending.
+- **D5. Capacity and equip semantics** [open]. Choose a small fixed bag, a larger slot inventory
+  or weight-based storage for this fixture. Decide the first slot, whether equipped items occupy
+  bag space, and replacement and unequip behavior when the bag is full. A definition can describe
+  many instances but cannot stand in for an instance in an equip request.
+  - **Recommendation**: Use an eight-slot non-stacking bag and a separate main-hand slot. Equip
+    and unequip by instance ID and check ownership and slot compatibility. Replace the existing
+    hand item atomically into the bag slot vacated by the new one, even with a full bag. A plain
+    unequip needs a free slot. Give the fixture no stat bonuses so the milestone isolates the
+    lifecycle and visible socket. Leave invalid and stale requests without state changes.
+  - **Owner's choice**: pending.
+- **D6. Instance identity and replication** [open]. Choose process-lifetime monotonic IDs or
+  IDs intended to survive reconnects and transfers, and decide private inventory snapshot versus
+  changes per operation. Current sessions have no account or durable character identity. Public
+  appearances already describe visible actors, while coins are private.
+  - **Recommendation**: Allocate opaque monotonic item instance IDs within the running space,
+    never reuse them during its lifetime, and keep the ID when transferring the item between
+    ground, bag and hand. Session state is ephemeral until the persistence milestone. Use bounded
+    owner-only initial inventory and equipment state plus an authoritative update on each successful
+    operation, preferably a compact full replacement for this small bag if it fits the codec
+    limits. Send only appearance IDs and the affected actor and tick to observers, including
+    initial visibility. Record successful source and transfer events with the instance ID and
+    endpoints for a future durable economy ledger.
+  - **Owner's choice**: pending.
+- **D7. Gameplay tables, socket and clip selection** [open]. Decide (a) keep visual references as
+  opaque IDs in shared gameplay data with a separate client catalog, or (b) compile the registries
+  into a new runtime asset contract now. Decide whether the first item only changes the mesh, or
+  selects an authored cast/attack clip through a weapon-style key. The cooked character currently
+  requires Idle, Walk, Attack and Death roles, and milestone 17's catalog currently selects specific
+  melee and preview definitions at startup.
+  - **Recommendation**: Use existing versioned RON for item and skill rows, stable numeric IDs,
+    localization keys and opaque slot, icon and appearance IDs. Keep effect key and asset path
+    resolution in the client. Wire a generic skill/phase-to-effect mapping and a small
+    weapon-style/role-to-clip mapping with a valid fallback. Use the existing waystaff and hand
+    socket. Allow a compatible authored cast clip with a named resolution marker, validating
+    optional roles and references through the existing cooker. The server tick decides the result,
+    and the marker aligns its display. Reuse one appearance registry for the ground mesh, hand
+    mesh and icon. Keep the first set to the minimum compatible clips needed to show a cast and
+    an equipment change.
+  - **Owner's choice**: pending.
+- **D8. Skill input, inventory UI and typography** [open]. Decide what the first hotbar and bag
+  need to display and whether to use the existing localized glyph HUD or adopt a toolkit/font
+  stack now. The official crates.io index mirror lists `egui-wgpu` 0.38.1 with egui/epaint 0.38.1,
+  wgpu ^30.0, winit ^0.30.13 and Rust 1.95. The project uses wgpu 31.0.1, winit 0.30.13 and
+  Rust 1.100.1. The wgpu major remains the mismatch. The inventory can be demonstrated using
+  the existing UI path. A scalable font would add font loading, coverage, licensing and atlas work.
+  - **Recommendation**: Keep the current HUD and bilingual glyph path. Start with one provisional
+    shortcut and obvious aim confirmation/cancellation, a cast and cooldown indicator, and a
+    small bag/hand panel with clickable equip and unequip and localized denial feedback. Reuse
+    the current click routing so an interaction in the panel does not send a walk. Revisit a
+    toolkit, scalable fonts and nameplates when the interface needs their capabilities.
+  - **Owner's choice**: pending.
+- **D9. Crowd replay and traffic budget** [open]. Decide whether to reuse the fixed 200-character
+  fixture with 50 script-driven casts, or demand 50 negotiating network inputs inside the renderer
+  benchmark. Pick the standalone network sampling scenario and findings to track. Milestone 17
+  already records GPU samples at both zooms, and the plan's roughly 10 KB/s target counts protocol
+  payload per client in a crowded area.
+  - **Recommendation**: Exercise production client consumption using a fixed scripted link with
+    50 unique cast executions visible before budgeting across the same 200 actors at both zooms.
+    Keep the prior control runs available. Separately measure the real-socket scenario with a fixed
+    trace, audience, duration, tick schedule and declared load. Report bytes per client by skill
+    phases, damage and inventory/appearance so the estimate can be compared with the plan's
+    budget. Include one conditioned case at the project's existing 150 ms RTT, 20 ms jitter and
+    2% loss to report late cues and check that gameplay outcomes match the same inputs.
+  - **Owner's choice**: pending.
+
+## Acceptance criteria
+
+- The approved skill, item and loot definitions load and are covered by the gameplay tables hash.
+  Invalid definitions, keys, slots, payload bounds and missing visual references are reported at
+  startup with their source. A visual-only catalog edit stays outside the gameplay hash.
+  [check: versioned gameplay tables and visual registry tests]
+- A valid cast resolves on its exact tick, applies each eligible result once in stable order and
+  enforces cooldown. Invalid targets or intents, movement, death, teleport and same-tick
+  interruption follow the approved policy. Gameplay replay is deterministic.
+  [check: rol-server casting_resolves_once_on_its_due_tick]
+- One reserved item retains its identity through pickup, equip, replacement and unequip.
+  Simultaneous pickup, full bag, stale ID, wrong ownership and expiry preserve the state prescribed
+  by the approved rules. An item is in one place after any successful or denied operation and
+  coins keep their previous behavior. [check: rol-server item_transfers_preserve_unique_ownership]
+- Real sockets reproduce the accepted cast lifecycle and item appearance on two clients, including
+  visibility entry with an equipped actor, owner-only state, named denials, and cancellation and late
+  delivery. Test the wire representation and message-size bounds for the selected form.
+  [check: rol-infrastructure skill_and_equipment_follow_authoritative_state]
+- The scripted client shows one shared cast cue and individual damage feedback at the authoritative
+  result time, including late and cancelled phases, with the approved ground indicator or target
+  projection. The HUD shows the agreed cast and cooldown presentation.
+  [accept: acceptance_skill_cues_follow_authoritative_timing]
+- The captured actor switches from the empty hand to the item on the real socket when equipped and
+  back when unequipped. The owner inventory shows the same instance and an observer gets the
+  appropriate appearance. [accept: acceptance_equipment_updates_inventory_and_socket]
+- The repeatable crowd fixture proves the configured 50 cast effects are in view before budgeting
+  with 200 posed actors at both zooms. Reports include requested and drawn effects, available GPU
+  pass samples, clip work, payload bytes by message kind and the timing outcomes of the conditioned
+  case. [check: combined cast stress fixture and report tests]
+- Compare the release crowd and network runs with the earlier baselines. Review a cast from both
+  windows, the rarity of lost cues, the item's placement and the clarity of the inventory and
+  cooldown UI. [owner]
+
+## Tests
+
+- `cargo xtask check`: schema and codec contracts, exact outcomes and timed denials, ownership and
+  audit events, deterministic simultaneous targets and pickups, UI input routing and localized
+  states, and real-socket acceptance/denial and visibility replication on the manual clock.
+- `cargo xtask accept`: compare pixel probes for cast and cooldown presentation, damage and the
+  item socket across the approved transitions. Keep the previous melee effects and skinning tests.
+- `cargo xtask stress`: retain the comparison views while adding the repeatable cast sequence in
+  release. Record and label valid samples per pass and run the separate network trace.
+
+## New concepts
+
+- **Cast lifecycle and cooldown clock**. A request, authorized wind-up, cancellation or resolution,
+  and readiness are distinct. Server ticks determine when each transition can happen.
+- **Execution identity and presentation cue**. One authoritative cast can notify multiple observers
+  and yield multiple hits. Its identity joins the start, completion and cancellation without
+  duplicating the shared visual.
+- **Definition, instance and ground-drop identity**. A definition says what a kind of item is.
+  An instance identifies one owned object. The ground drop identifies its presence in the world.
+- **Atomic inventory move**. The item's owner and location change together. A failed replacement
+  preserves both previous locations and IDs.
+- **Private state and public appearance**. The owner receives inventory and action results, and
+  nearby observers receive the presentation data needed to draw the actor.
+- **Weapon role and authored marker**. Client data selects a compatible clip and its cue time.
+  The server decides the skill result independently of the animation.
+
+## Notes for the plan
+
+- Milestone 19 can consume the cast phases and authored markers for sound with the same execution identity.
+- Persistence and cross-space transfer in milestones 21 and 22 will need an explicit durable identity policy
+  and persistent audit records.
+- Revisit target filters, weapon restrictions, stats, resources, learning trees and wider equipment rules
+  when their design is approved. The provisional fixture does not define the full game economy.
