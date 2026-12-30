@@ -66,9 +66,17 @@ fingerprint=$(printf '%s' "$changes" | hash_changes | cut -d' ' -f1)
 stamp="$(git rev-parse --git-dir)/xtask-check-passed"
 [ -n "$fingerprint" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ] && exit 0
 
+# The same check, never a weaker one: when the online run fails because crates.io cannot be reached (a network
+# without it, docs/CONVENTIONS.md, section 3a), it runs again through the offline toolkit, if there is one.
+network_failure='Could not resolve host|Couldn.t resolve host|failed to download|download of config.json failed|Network is unreachable|failed to get `'
 if output=$(cargo xtask check 2>&1); then
   printf '%s' "$fingerprint" > "$stamp"
   exit 0
+elif printf '%s' "$output" | grep -qE "$network_failure" && tools/offline-rust.sh --available 2>/dev/null; then
+  if output=$(tools/offline-rust.sh cargo xtask check 2>&1); then
+    printf '%s' "$fingerprint" > "$stamp"
+    exit 0
+  fi
 fi
 
 summary=$(printf '%s\n' "$output" | tail -n 60)

@@ -5,8 +5,15 @@ description: Start working on a rol-v2 milestone from its approved spec, in its 
 
 # Start a milestone
 
-The argument is the milestone number (for example `3`). One agent works on one milestone: its scope items
-touch the same files, so a milestone is not split across agents (docs/CONVENTIONS.md, section 13).
+The argument is the milestone number (for example `3`), optionally followed by `--offline`. One agent works on one
+milestone: its scope items touch the same files, so a milestone is not split across agents (docs/CONVENTIONS.md,
+section 13).
+
+**Offline Rust** (docs/CONVENTIONS.md, section 3a). With `--offline`, or as soon as a `cargo` command fails
+with a network error (`Could not resolve host`, `failed to download`), run every `cargo` command of this skill
+through `tools/offline-rust.sh` (for example `tools/offline-rust.sh cargo xtask check`), in the main copy and in
+the worktrees alike, and tell the owner you did. If `tools/offline-rust.sh --available` fails, say so and stop:
+another route to crates.io is the owner's to give.
 
 0. From the main copy, run `cargo xtask worktree --prune`: it removes the worktrees and local branches of merged
    pull requests (usually the previous milestone's and its spec's) and lists what it keeps, with the reason.

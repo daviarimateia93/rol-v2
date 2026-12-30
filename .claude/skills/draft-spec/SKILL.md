@@ -5,13 +5,19 @@ description: Draft the spec of a rol-v2 milestone (docs/milestones/NN-*.md) as a
 
 # Draft a milestone spec
 
-The argument is the milestone number (for example `4`). The result is a **Draft** spec in a pull request of
-its own, waiting for the owner's answers. Approving is the owner's: this skill never sets `Approved`
+The argument is the milestone number (for example `4`), optionally followed by `--offline`. The result is a
+**Draft** spec in a pull request of its own, waiting for the owner's answers. Approving is the owner's: this skill never sets `Approved`
 (`start-milestone` records the owner's answers, see its step 2). Specs are drafted one milestone ahead, not
 further: a spec written long before its turn describes code that will have changed.
 
 As a subagent, your shell returns to the project root after every command: prefix every command with
 `cd <worktree> &&` and use absolute paths for files.
+
+**Offline Rust** (docs/CONVENTIONS.md, section 3a). With `--offline`, or as soon as a `cargo` command fails
+with a network error (`Could not resolve host`, `failed to download`), run every `cargo` command of this skill
+through `tools/offline-rust.sh` (for example `tools/offline-rust.sh cargo xtask check`), in the main copy and in
+the worktrees alike, and tell the owner you did. If `tools/offline-rust.sh --available` fails, say so and stop:
+another route to crates.io is the owner's to give.
 
 0. Run `cargo xtask worktree --prune` (from the main copy, or as a subagent with
    `cd <main copy> &&`): it removes the worktrees and local branches of merged pull requests, so finished

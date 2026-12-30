@@ -74,6 +74,10 @@ worktree. If it blocks you, fix the cause; never disable or weaken a test, lint 
   run `cargo xtask check` to know the starting state.
 - If you run in a Linux VM without Rust or a GPU (for example, in the Claude chat), **you cannot build or run
   the game**: write the code carefully and ask the owner for the output of `cargo xtask check`.
+- If `cargo` cannot download crates (`Could not resolve host`, `failed to download`), **do not look for another
+  route**: use the offline toolkit, `tools/offline-rust.sh cargo xtask check` (`docs/CONVENTIONS.md`, section 3a). The
+  skills take `--offline` (for example `/start-milestone 19 --offline`) to use it from the first command; the Stop
+  hook falls back to it by itself.
 - Before writing `wgpu` or `winit` code, read the official example **for the pinned version** (the wgpu API
   changes a lot between versions; old tutorials are wrong for 31):
   - examples: `https://raw.githubusercontent.com/gfx-rs/wgpu/v<version>/examples/features/src/...`
