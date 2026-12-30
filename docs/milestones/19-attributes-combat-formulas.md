@@ -31,8 +31,9 @@ The client resolves health display values and translates strike messages in
    distinct starting player profiles from D2 in the same online encounter. Extend the versioned
    player and monster tables with the inputs selected in D1–D2 and D7–D13. Validate
    bounds and units in `rol-data`, with diagnostics by file, row and field. Keep the tables in the
-   existing handshake hash. The infrastructure adapter
-   passes validated inputs through `PlayerFactory` and `MonsterFactory`. The rule calculations live
+   existing handshake hash. The infrastructure adapter resolves the local test profile by name
+   when that setup is enabled and passes validated inputs through `PlayerFactory` and
+   `MonsterFactory`. The rule calculations live
    in `rol-server`'s combat context and the aggregates own their resulting values and current
    health. Use the existing crates and dependencies. Define any new domain terms in the glossary
    when implementing them.
@@ -89,6 +90,9 @@ The client resolves health display values and translates strike messages in
 - **Persistence and audio.** Milestone 30 persists progression and items, and milestone 27
   connects audio to the presentation timeline. The formula fixture uses in-memory actors and
   existing visual cues.
+- **Live character profile selection.** The name mapping in D2 is a local test setup. Milestone 21
+  defines progression and attribute allocation. Milestone 30 adds accounts and character selection,
+  giving persistent player attributes a character identity independent of the connection name.
 - **New monster kinds, art, rendering and navigation.** The two shipped kinds, clips and terrain
   provide the inputs needed for formula and presentation tests. Milestone 28 revisits obstacles
   and routes for ordinary clicks with authored content. A broader navigation system, new kind,
@@ -141,13 +145,14 @@ rules open.
   - **Owner's choice**: Include all six primary attributes (2026-12-30). The roles active in
     milestone 19 remain pending.
 - **D2. Starting profiles and assignment** [open]. Players can enter the same online encounter
-  with distinct starting profiles. Choose which profiles the milestone ships, their six primary
-  values and bounds, and how each player receives a profile on entry. Today `Space::enter` passes
+  with distinct starting profiles through an explicitly enabled local test setup. Choose which
+  profiles the fixture includes, their six primary values and bounds, and the behavior for a
+  joining name outside the test mapping. Today `Space::enter` passes
   the name to `PlayerFactory`, which uses the same combat profile for everyone. `Hello` carries
-  the name and compatibility values. Server configuration could map test names to authored
-  profiles and specify the behavior for an unlisted name. Player selection at launch could send a
-  preferred profile for the server to validate, with a protocol and admission decision about an
-  unknown profile. Both options leave class selection and spending attribute points to milestone 21.
+  the name and compatibility values. For this milestone, local server configuration maps test
+  names to authored profiles. The selection stays in the infrastructure setup and uses the
+  existing name field. Character selection for an account belongs in milestone 30. Class selection
+  and spending attribute points belong in milestone 21.
   - **Recommendation**. Use fixed profiles defined in `player.ron` and let local server configuration
     assign them to test players. Choose the actual roster and valid ranges after working through
     the selected formulas against the current encounter's 100 player HP, 60 monster HP and basic
@@ -156,7 +161,8 @@ rules open.
     profiles. Its balance advice also applies to distinct shipped profiles. Calibrate encounter
     duration alongside health and damage, since chance and interval change expected damage over time.
   - **Owner's choice**: Use distinct starting player profiles in milestone 19 (2026-12-30).
-    Their assignment, roster, values and bounds remain pending.
+    Assign them by name in the local server test setup only (2026-12-30). The roster, values,
+    bounds and behavior for an unlisted name remain pending.
 - **D3. Hit, dodge and retaliation** [open]. Choose guaranteed contact with dodge as mitigation,
   one bounded chance based on attacker hit and defender dodge, or the reference's level-sensitive
   multi-roll approach. The reference's PvE success rate can still reach an escape roll when the
@@ -347,9 +353,10 @@ rules open.
   no attempt. [check: server melee cadence and reach lifecycle tests]
 - Table loads accept approved player profiles and monster fixtures and diagnose unsupported
   versions, missing or invalid inputs, non-finite distances and arithmetic bounds. Each player
-  profile loads and preserves its six primary values. Two players entering the same online space
-  with distinct approved profiles receive the right values under D2's assignment rules. Verify
-  at least one derived difference through the normal encounter. Changing an authored
+  profile loads and preserves its six primary values. Two named players entering the same local
+  test server receive distinct profiles through D2's mapping. Exercise an unlisted name under the
+  approved policy and verify the mapping applies only with the test setup enabled. Verify at
+  least one derived difference through the encounter. Changing an authored
   gameplay input changes the tables hash and causes the existing handshake rejection for a
   different hash. The server factories build the expected profile from the shipped tables.
   [check: gameplay table, version, startup and online profile assignment tests]
@@ -424,6 +431,8 @@ rules open.
 - Milestones 21–23 should decide recalculation triggers for class changes, attribute allocation,
   passive ranks and timed modifiers, including current health when its maximum changes. Revisit
   movement segment checking before approving faster buffs if the range in D9 did not need it.
+- Milestone 30 should load the chosen character's persistent attributes. Keep the milestone 19
+  name-to-profile mapping confined to its local test setup.
 - For milestone 24, compare ordinary player and monster shots with the reference described under
   "attackSpeed" in `docs/reference/combat-units.md` and in `docs/plans/monster-ranged-attacks.md`.
   The client shows the result on projectile arrival after the server has resolved the strike.
