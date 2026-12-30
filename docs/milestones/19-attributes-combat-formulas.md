@@ -17,9 +17,10 @@ and body radius. The player walks at 5 m/s. Monsters already have separate walk 
 Basic melee always hits when a strike is due and the target is in reach. Skill damage has its own
 event. The client receives current health and reads maximum health from the shared tables.
 
-1. **Authored inputs and derived values.** Extend the versioned player and monster tables with the
-   inputs selected in D1–D2 and D7–D13. Validate bounds and units in `rol-data`, with diagnostics by
-   file, row and field. Keep the tables in the existing handshake hash. The infrastructure adapter
+1. **Authored inputs and derived values.** Model all six player primaries from D1. Extend the
+   versioned player and monster tables with the inputs selected in D1–D2 and D7–D13. Validate
+   bounds and units in `rol-data`, with diagnostics by file, row and field. Keep the tables in the
+   existing handshake hash. The infrastructure adapter
    passes validated inputs through `PlayerFactory` and `MonsterFactory`. The rule calculations live
    in `rol-server`'s combat context and the aggregates own their resulting values and current
    health. Use the existing crates and dependencies. Define any new domain terms in the glossary
@@ -65,31 +66,42 @@ event. The client receives current health and reads maximum health from the shar
 
 ## Decisions needed before starting
 
-The ROSE references below are design sources. See the sibling `roseonline-like` repository's
-`docs/reference/combat-units.md` and `docs/plans/job-system.md` at the path in
-[CLAUDE.md](../../CLAUDE.md). [DESIGN](../DESIGN.md) sections 4–6 leave the new rules open.
+The ROSE references below are design sources. See the sibling `roseonline-like` repository at the
+path in [CLAUDE.md](../../CLAUDE.md). `docs/reference/combat-units.md` covers hit, damage, cadence,
+reach, movement and monster inputs. `docs/plans/job-system.md` covers health and mana by class.
+The suggested initial values, milestone boundaries, tick rounding and message format depend on
+the existing rol-v2 encounter and architecture. [DESIGN](../DESIGN.md) sections 4–6 leave the new
+rules open.
 
-- **D1. Primary attribute set** [open]. Choose all six reference attributes (Strength, Dexterity,
-  Intelligence, Concentration, Charm and Sense), an initial subset with immediate roles, or an
-  original set. For the chosen set, say which derived values each primary can affect and which
-  primaries become active in later milestones. The reference links Concentration to HIT and
-  Dexterity to movement ("HIT e chance de acerto" and "moveSpeed" in `combat-units.md`), while
-  job-dependent resources use Strength and Intelligence ("Formulas HP/MP por job" in `job-system.md`).
-  - **Recommendation**. Start with Strength for attack, Concentration for hit and Dexterity for
-    dodge and movement. Add other primaries when an approved formula uses them. Leave any defence,
-    reach and cadence mapping to the decisions below.
-  - **Expert view**: **Keep**. Start with primaries whose effects are observable now. Dexterity fits dodge if D3
-    uses it and speed if D9 selects derivation. Define units and bounds, and keep the primary inputs
-    separate from the derived results so milestones 20–23 can compose changes.
-  - **Owner's choice**: pending.
+- **D1. Primary attributes and initial roles** [open]. Use the six reference primaries requested
+  for the player model (Strength, Dexterity, Intelligence, Concentration, Charm and Sense).
+  Decide which derived values each primary affects in this milestone and which it affects when
+  later rules arrive. The local reference uses Concentration for hit and Dexterity for dodge and
+  speed. `PlayerAttributeCalculator` also uses Strength for physical defence, health and its
+  recovery, Intelligence for maximum mana, mana recovery and magical defence, and Sense with
+  Concentration for the critical stat. The bow example in `combat-units.md` uses Sense in attack
+  scaling. The Convergence660 and Status610 sections of `docs/plans/skill-system-completion.md`
+  document Charm scaling for a mana-recovery passive and certain timed modifiers respectively.
+  These references describe possible roles, with their actual effects subject to the choices below.
+  - **Recommendation**. Keep all six in the profile. Start by using Strength for attack,
+    Concentration for hit and Dexterity for dodge and movement. Consider Sense for criticals in
+    D5, Intelligence for mana and magical defence in D6 and D10, and Charm for skill effects in
+    milestones 22–23. Activate a relationship when the corresponding rule is approved.
+  - **Expert view**: The initial review supported starting with primaries whose effects are
+    observable now. Dexterity fits dodge if D3 uses it and speed if D9 selects derivation.
+    Define units and bounds, and keep the primary inputs separate from the derived results so
+    milestones 20–23 can compose changes.
+  - **Owner's choice**: Include all six primary attributes (2026-12-30). The roles active in
+    milestone 19 remain pending.
 - **D2. Attribute sources and fixture values** [open]. Choose one authored default for all joining
   players, distinct fixed test profiles, or player-selected presets. An authored default uses the
   current factory and keeps the milestone independent of class and allocation screens. Distinct
   unit and socket fixtures can demonstrate actual scaling even if the live encounter has one player
   profile.
-  - **Recommendation**. Ship one fixed player profile in `player.ron` and use additional test
-    profiles to show differences. Start balance review from the existing encounter's 100 player HP,
-    60 monster HP and damage bands of 8–12 and 3–6, adjusting the authored inputs through approval.
+  - **Recommendation**. Ship one fixed player profile with a value for each of the six attributes
+    in `player.ron` and use additional test profiles to show differences. Start balance review from
+    the existing encounter's 100 player HP, 60 monster HP and damage bands of 8–12 and 3–6,
+    adjusting the authored inputs through approval.
     Decide the actual values and valid ranges together with the selected formulas.
   - **Expert view**: **Keep**. Use the existing factory for one authored player profile and use contrasting test
     profiles. Calibrate encounter duration as well as health and damage, since chance and interval
@@ -284,7 +296,8 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   and outside the horizontal edge limit and prove that an invalid or out-of-range target consumes
   no attempt. [check: server melee cadence and reach lifecycle tests]
 - Table loads accept approved player and monster fixtures and diagnose unsupported versions,
-  missing or invalid inputs, non-finite distances and arithmetic bounds. Changing an authored
+  missing or invalid inputs, non-finite distances and arithmetic bounds. The player fixture
+  loads and preserves each of the six primary values. Changing an authored
   gameplay input changes the tables hash and causes the existing handshake rejection for a
   different hash. The server factories build the expected profile from the shipped tables.
   [check: gameplay table, version and startup tests]
