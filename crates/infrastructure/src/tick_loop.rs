@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 use glam::{Vec2, Vec3};
 use log::{debug, info, warn};
 use rol_protocol::{
-    ActorId, ActorKind, ActorPresent, CommandOutcome, CommandRefusal, Point, Position,
-    RejectReason, ServerMessage, WalkState, encode_to_vec,
+    Action, ActorId, ActorKind, ActorPresent, CastPhase, CastState, CommandOutcome, CommandRefusal,
+    Point, Position, RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
 use rol_server::{
-    AttackDenial, DomainEvent, DropId, EnterDenial, MonsterFactory, PickupDenial, PlayerId, Space,
-    WalkToDenial,
+    AttackDenial, CastDenial, DomainEvent, DropContents, DropId, EnterDenial, EquipmentDenial,
+    ItemInstanceId, MonsterFactory, PickupDenial, PlayerId, Space, WalkToDenial,
 };
 use rol_sim::Walk;
 use rol_world::LoadedCells;
@@ -62,7 +62,10 @@ pub const MAX_TICKS_AHEAD: u64 = 10;
 /// moment: the connection is closed (D3 (2); docs/CONVENTIONS.md, section 10).
 pub const ABSURD_TICKS_AHEAD: u64 = 60 * rol_sim::TICKS_PER_SECOND as u64;
 
-/// A `WalkTo` waiting in the jitter buffer for its tick.
+const ACTIONS_PER_TICK: usize = 8;
+const _: () = assert!(rol_server::BAG_SLOTS == rol_protocol::BAG_SLOTS);
+
+/// A command waiting in the jitter buffer for its application tick.
 #[derive(Debug, Clone, Copy)]
 struct Waiting {
     connection: ConnectionId,
@@ -73,9 +76,16 @@ struct Waiting {
 #[derive(Debug, Clone, Copy)]
 enum Intent {
     Walk(Vec2),
-    Attack(ActorId),
-    CancelApproach,
-    PickUp(u64),
+    Action { request: u64, action: Action },
+}
+
+impl Intent {
+    fn reply(self, tagged: u64, outcome: CommandOutcome) -> ServerMessage {
+        match self {
+            Self::Walk(_) => ServerMessage::Acknowledged { tagged, outcome },
+            Self::Action { request, .. } => ServerMessage::ActionResult { request, outcome },
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +93,7 @@ enum Audience {
     Actor(ActorId),
     Fight(ActorId, ActorId),
     Owner(ActorId),
+    Cast(ActorId, CastPhase),
 }
 
 /// The loop's state: the space and who is connected to it.
@@ -108,7 +119,8 @@ pub struct TickLoop<C> {
     /// The **jitter buffer** (D3 (a), D13 (a)): walks held until the tick they are tagged with,
     /// by tick, each tick's in the order they arrived. The domain never sees a tag: the tick
     /// loop calls the space's operation when the tick comes.
-    waiting: BTreeMap<u64, BTreeMap<ConnectionId, Waiting>>,
+    waiting: BTreeMap<u64, BTreeMap<ConnectionId, Vec<Waiting>>>,
+    pickups: BTreeMap<(PlayerId, DropId), u64>,
 }
 
 fn position(at: Vec3) -> Position {
@@ -152,6 +164,7 @@ fn attack_refusal(denial: AttackDenial) -> Option<CommandRefusal> {
     match denial {
         AttackDenial::UnknownAttacker => None,
         AttackDenial::Dead => Some(CommandRefusal::Dead),
+        AttackDenial::Casting => Some(CommandRefusal::Casting),
         AttackDenial::UnknownTarget => Some(CommandRefusal::UnknownTarget),
         AttackDenial::TargetDead => Some(CommandRefusal::TargetDead),
         AttackDenial::NotHostile => Some(CommandRefusal::NotHostile),
@@ -166,6 +179,60 @@ fn pickup_refusal(denial: PickupDenial) -> Option<CommandRefusal> {
         PickupDenial::UnknownDrop => Some(CommandRefusal::UnknownDrop),
         PickupDenial::NotOwner => Some(CommandRefusal::NotDropOwner),
         PickupDenial::MoneyLimit => Some(CommandRefusal::MoneyLimit),
+        PickupDenial::Casting => Some(CommandRefusal::Casting),
+        PickupDenial::BagFull => Some(CommandRefusal::BagFull),
+        PickupDenial::Interrupted => Some(CommandRefusal::PickupInterrupted),
+    }
+}
+
+fn cast_refusal(denial: CastDenial) -> Option<CommandRefusal> {
+    Some(match denial {
+        CastDenial::UnknownPlayer => return None,
+        CastDenial::Dead => CommandRefusal::Dead,
+        CastDenial::AlreadyCasting => CommandRefusal::Casting,
+        CastDenial::UnknownSkill => CommandRefusal::UnknownSkill,
+        CastDenial::NoCast => CommandRefusal::NoCast,
+        CastDenial::CoolingDown => CommandRefusal::CoolingDown,
+        CastDenial::InvalidGround => CommandRefusal::InvalidGround,
+        CastDenial::OutOfReach => CommandRefusal::CastOutOfReach,
+    })
+}
+
+fn equipment_refusal(denial: EquipmentDenial) -> Option<CommandRefusal> {
+    Some(match denial {
+        EquipmentDenial::UnknownPlayer => return None,
+        EquipmentDenial::Dead => CommandRefusal::Dead,
+        EquipmentDenial::Casting => CommandRefusal::Casting,
+        EquipmentDenial::ItemNotInBag => CommandRefusal::ItemNotInBag,
+        EquipmentDenial::ItemNotInHand => CommandRefusal::ItemNotInHand,
+        EquipmentDenial::BagFull => CommandRefusal::BagFull,
+    })
+}
+
+fn inventory(state: rol_server::InventoryState) -> ServerMessage {
+    let item = |entry: rol_server::ItemInstance| rol_protocol::ItemState {
+        instance: entry.id.number(),
+        definition: entry.equipment.definition,
+    };
+    ServerMessage::Inventory(rol_protocol::InventoryState {
+        revision: state.revision,
+        bag: state.bag.map(|entry| entry.map(item)),
+        main_hand: state.main_hand.map(item),
+    })
+}
+
+fn cast_cue(caster: ActorId, cast: rol_server::Cast, phase: CastPhase, tick: u64) -> ServerMessage {
+    ServerMessage::CastCue {
+        cast: CastState {
+            execution: cast.execution.number(),
+            caster,
+            skill: cast.skill.id,
+            epicenter: position(cast.epicenter),
+            start: cast.start.number(),
+            due: cast.due.number(),
+        },
+        phase,
+        tick,
     }
 }
 
@@ -194,6 +261,7 @@ impl<C: Clock> TickLoop<C> {
             tick_started: Duration::ZERO,
             acknowledgements: Vec::new(),
             waiting: BTreeMap::new(),
+            pickups: BTreeMap::new(),
             area_of_interest,
         }
     }
@@ -425,21 +493,12 @@ impl<C: Clock> TickLoop<C> {
                 x,
                 z,
             } => self.hold(connection, tagged, Intent::Walk(Vec2::new(x, z))),
-            Inbound::Attack {
+            Inbound::Action {
                 connection,
                 tick,
-                target,
-            } => {
-                self.hold(connection, tick, Intent::Attack(target));
-            }
-            Inbound::CancelApproach { connection, tick } => {
-                self.hold(connection, tick, Intent::CancelApproach);
-            }
-            Inbound::PickUp {
-                connection,
-                tick,
-                drop,
-            } => self.hold(connection, tick, Intent::PickUp(drop)),
+                request,
+                action,
+            } => self.hold(connection, tick, Intent::Action { request, action }),
             Inbound::TeleportSelf { connection, x, z } => {
                 if let Some(player) = self.player_of(connection)
                     && let Err(denial) = self.space.teleport(player, Vec2::new(x, z))
@@ -473,58 +532,88 @@ impl<C: Clock> TickLoop<C> {
             self.leave(connection);
         } else if ahead > MAX_TICKS_AHEAD {
             debug!(conn = connection; "command refused: tagged {ahead} ticks ahead");
-            self.acknowledgements.push((
-                connection,
-                ServerMessage::Acknowledged {
-                    tagged,
-                    outcome: CommandOutcome::Refused(CommandRefusal::TickTooFarAhead),
-                },
-            ));
+            let outcome = CommandOutcome::Refused(CommandRefusal::TickTooFarAhead);
+            self.acknowledgements
+                .push((connection, intent.reply(tagged, outcome)));
         } else {
-            self.waiting.entry(tagged.max(next)).or_default().insert(
+            let commands = self
+                .waiting
+                .entry(tagged.max(next))
+                .or_default()
+                .entry(connection)
+                .or_default();
+            match intent {
+                Intent::Walk(_) => {
+                    commands.retain(|command| matches!(command.intent, Intent::Action { .. }))
+                }
+                Intent::Action { .. }
+                    if commands
+                        .iter()
+                        .filter(|command| matches!(command.intent, Intent::Action { .. }))
+                        .count()
+                        >= ACTIONS_PER_TICK =>
+                {
+                    let outcome = CommandOutcome::Refused(CommandRefusal::ActionQueueFull);
+                    self.acknowledgements
+                        .push((connection, intent.reply(tagged, outcome)));
+                    return;
+                }
+                Intent::Action { .. } => {}
+            }
+            commands.push(Waiting {
                 connection,
-                Waiting {
-                    connection,
-                    tagged,
-                    intent,
-                },
-            );
+                tagged,
+                intent,
+            });
         }
     }
 
-    /// The walks due at the tick about to run, in the order they arrived, each acknowledged.
+    /// Apply the surviving walk and ordered actions for each connection at the due tick.
     fn apply_due_commands(&mut self) {
         let next = self.space.tick().next().number();
         while let Some(entry) = self.waiting.first_entry() {
             if *entry.key() > next {
                 break;
             }
-            for (_, waiting) in entry.remove() {
-                self.apply_command(waiting);
+            for commands in entry.remove().into_values() {
+                for command in commands {
+                    self.apply_command(command);
+                }
             }
         }
     }
 
-    fn apply_command(&mut self, waiting: Waiting) {
-        let Waiting {
+    fn apply_command(
+        &mut self,
+        Waiting {
             connection,
             tagged,
             intent,
-        } = waiting;
+        }: Waiting,
+    ) {
         let Some(player) = self.player_of(connection) else {
             return;
         };
         let result = match intent {
             Intent::Walk(goal) => self.space.walk_to(player, goal).map_err(refusal),
-            Intent::Attack(target) => self
-                .space
-                .attack(player, rol_server::ActorId::new(target))
-                .map_err(attack_refusal),
-            Intent::CancelApproach => self.space.cancel_approach(player).map_err(attack_refusal),
-            Intent::PickUp(drop) => self
-                .space
-                .pick_up(player, DropId::new(drop))
-                .map_err(pickup_refusal),
+            Intent::Action {
+                request,
+                action: Action::PickUp { drop },
+            } => {
+                let drop = DropId::new(drop);
+                if self.pickups.contains_key(&(player, drop)) {
+                    Err(Some(CommandRefusal::PickupPending))
+                } else {
+                    match self.space.pick_up(player, drop) {
+                        Ok(()) => {
+                            self.pickups.insert((player, drop), request);
+                            return;
+                        }
+                        Err(denial) => Err(pickup_refusal(denial)),
+                    }
+                }
+            }
+            Intent::Action { action, .. } => self.apply_action(player, action),
         };
         let outcome = match result {
             Ok(()) => CommandOutcome::Applied {
@@ -537,7 +626,36 @@ impl<C: Clock> TickLoop<C> {
             Err(None) => return,
         };
         self.acknowledgements
-            .push((connection, ServerMessage::Acknowledged { tagged, outcome }));
+            .push((connection, intent.reply(tagged, outcome)));
+    }
+
+    fn apply_action(
+        &mut self,
+        player: PlayerId,
+        action: Action,
+    ) -> Result<(), Option<CommandRefusal>> {
+        match action {
+            Action::Attack { target } => self
+                .space
+                .attack(player, rol_server::ActorId::new(target))
+                .map_err(attack_refusal),
+            Action::CancelApproach => self.space.cancel_approach(player).map_err(attack_refusal),
+            Action::Cast { skill, at } => self
+                .space
+                .cast_at(player, skill, Vec2::new(at.x, at.z))
+                .map(|_| ())
+                .map_err(cast_refusal),
+            Action::CancelCast => self.space.cancel_cast(player).map_err(cast_refusal),
+            Action::Equip { item } => self
+                .space
+                .equip(player, ItemInstanceId::new(item))
+                .map_err(equipment_refusal),
+            Action::Unequip { item } => self
+                .space
+                .unequip(player, ItemInstanceId::new(item))
+                .map_err(equipment_refusal),
+            Action::PickUp { .. } => unreachable!("pickup results follow the approach"),
+        }
     }
 
     fn player_of(&self, connection: ConnectionId) -> Option<PlayerId> {
@@ -548,6 +666,8 @@ impl<C: Clock> TickLoop<C> {
     fn leave(&mut self, connection: ConnectionId) {
         if let Some(known) = self.connections.remove(&connection) {
             self.by_player.remove(&known.player);
+            self.pickups
+                .retain(|(player, _), _| *player != known.player);
             let _ = self.space.leave(known.player);
         }
     }
@@ -564,6 +684,10 @@ impl<C: Clock> TickLoop<C> {
                 walk: walk_state(player.walk(tick)),
                 health: player.health(),
                 facing: player.facing().to_array(),
+                equipment: player
+                    .inventory()
+                    .main_hand
+                    .map(|item| item.equipment.visual),
             });
         }
         let monster = self.space.monster(rol_server::MonsterId::new(id))?;
@@ -575,6 +699,7 @@ impl<C: Clock> TickLoop<C> {
             walk: walk_state(monster.walk(tick)),
             health: monster.health(),
             facing: monster.facing().to_array(),
+            equipment: None,
         })
     }
 
@@ -595,7 +720,8 @@ impl<C: Clock> TickLoop<C> {
         let mut broken = Vec::new();
         // each player's description and each walk or teleport, encoded once for everyone
         let mut presents: BTreeMap<ActorId, Bytes> = BTreeMap::new();
-        let told: Vec<(Audience, Bytes)> = events
+        let mut equipment = Vec::new();
+        let mut told: Vec<(Audience, Bytes)> = events
             .iter()
             .filter_map(|event| match event {
                 DomainEvent::WalkChanged { player, walk } => Some((
@@ -651,6 +777,51 @@ impl<C: Clock> TickLoop<C> {
                         tick: tick.number(),
                     }),
                 )),
+                DomainEvent::CastChanged { caster, cast, phase, tick } => {
+                    let phase = match phase {
+                        rol_server::CastPhase::Started => CastPhase::Started,
+                        rol_server::CastPhase::Cancelled => CastPhase::Cancelled,
+                        rol_server::CastPhase::Completed => CastPhase::Completed,
+                    };
+                    let caster = caster.number();
+                    Some((Audience::Cast(caster, phase), bytes(&cast_cue(caster, *cast, phase, tick.number()))))
+                }
+                DomainEvent::SkillHit { execution, caster, defender, damage, health, tick } => {
+                    let (caster, defender) = (caster.number(), defender.number());
+                    Some((Audience::Fight(caster, defender), bytes(&ServerMessage::SkillHit {
+                        execution: execution.number(), caster, defender, damage: *damage,
+                        health: *health, tick: tick.number(),
+                    })))
+                }
+                DomainEvent::InventoryChanged { player, inventory: state, appearance_changed, tick } => {
+                    let actor = player.number();
+                    if *appearance_changed {
+                        let visual = state.main_hand.map(|item| item.equipment.visual);
+                        equipment.push((Audience::Actor(actor), bytes(&ServerMessage::EquipmentChanged {
+                            actor, visual, tick: tick.number(),
+                        })));
+                    }
+                    Some((Audience::Owner(actor), bytes(&inventory(**state))))
+                }
+                DomainEvent::ItemMoved { item, from, to, tick } => {
+                    info!(item = item.id.number(), definition = item.equipment.definition, tick = tick.number();
+                        "item moved {from:?} -> {to:?}");
+                    None
+                }
+                DomainEvent::PickupFinished { player, drop, result, tick } => {
+                    if let Some(request) = self.pickups.remove(&(*player, *drop))
+                        && let Some(&connection) = self.by_player.get(player)
+                    {
+                        let outcome = match result {
+                            Ok(()) => Some(CommandOutcome::Applied { tick: tick.number() }),
+                            Err(denial) => pickup_refusal(*denial).map(CommandOutcome::Refused),
+                        };
+                        if let Some(outcome) = outcome {
+                            self.acknowledgements.push((connection, ServerMessage::ActionResult { request, outcome }));
+                        }
+                    }
+                    None
+                }
                 DomainEvent::ActorTurned { actor, facing, tick } => Some((
                     Audience::Actor(actor.number()),
                     bytes(&ServerMessage::ActorTurned { id: actor.number(), facing: facing.to_array(), tick: tick.number() }),
@@ -689,6 +860,7 @@ impl<C: Clock> TickLoop<C> {
                 _ => None,
             })
             .collect();
+        told.extend(equipment);
         let connections: Vec<ConnectionId> = self.connections.keys().copied().collect();
         for connection in connections {
             let known = &self.connections[&connection];
@@ -729,7 +901,20 @@ impl<C: Clock> TickLoop<C> {
                     area_of_interest: self.area_of_interest.radius,
                     actors,
                 };
-                if outbox.send_event(bytes(&welcome)).is_err()
+                let mut sent = outbox.send_event(bytes(&welcome));
+                if let Some(player) = self.space.player(PlayerId::new(own)) {
+                    sent = sent.and(outbox.send_event(bytes(&inventory(player.inventory()))));
+                }
+                for &actor in &view {
+                    sent = sent.and(self.send_active_cast(&outbox, actor));
+                }
+                for (audience, message) in &told {
+                    if matches!(audience, Audience::Cast(actor, CastPhase::Completed) if view.contains(actor))
+                    {
+                        sent = sent.and(outbox.send_event(Arc::clone(message)));
+                    }
+                }
+                if sent.is_err()
                     || self
                         .send_drop_changes(&outbox, &old_drops, &drops, tick)
                         .is_err()
@@ -752,6 +937,7 @@ impl<C: Clock> TickLoop<C> {
                 }
                 if let Some(present) = presents.get(&player) {
                     sent = sent.and(outbox.send_event(Arc::clone(present)));
+                    sent = sent.and(self.send_active_cast(&outbox, player));
                 }
             }
             for (audience, message) in &told {
@@ -761,6 +947,13 @@ impl<C: Clock> TickLoop<C> {
                         view.contains(attacker) || view.contains(defender)
                     }
                     Audience::Owner(player) => *player == own,
+                    Audience::Cast(actor, CastPhase::Started) => {
+                        view.contains(actor) && !came.contains(actor)
+                    }
+                    Audience::Cast(actor, CastPhase::Completed) => view.contains(actor),
+                    Audience::Cast(actor, CastPhase::Cancelled) => {
+                        view.contains(actor) || old.contains(actor)
+                    }
                 };
                 if visible {
                     sent = sent.and(outbox.send_event(Arc::clone(message)));
@@ -775,6 +968,22 @@ impl<C: Clock> TickLoop<C> {
             }
         }
         self.drop_overflowed(broken);
+    }
+
+    fn send_active_cast(&self, outbox: &Outbox, actor: ActorId) -> Result<(), Overflow> {
+        if let Some(cast) = self
+            .space
+            .player(PlayerId::new(actor))
+            .and_then(rol_server::Player::cast)
+        {
+            outbox.send_event(bytes(&cast_cue(
+                actor,
+                cast,
+                CastPhase::Started,
+                cast.start.number(),
+            )))?;
+        }
+        Ok(())
     }
 
     fn send_drop_changes(
@@ -796,6 +1005,10 @@ impl<C: Clock> TickLoop<C> {
                     id: id.number(),
                     position: position(drop.position),
                     tick,
+                    equipment: match drop.contents {
+                        DropContents::Coins(_) => None,
+                        DropContents::Equipment(item) => Some(item.equipment.visual),
+                    },
                 }))?;
             }
         }

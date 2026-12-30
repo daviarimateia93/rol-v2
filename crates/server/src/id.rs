@@ -46,6 +46,30 @@ pub struct MonsterId(u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DropId(u64);
 
+/// The identity of a single authorized cast, independent of its cast request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CastId(pub(crate) u64);
+
+impl CastId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
+/// The identity of one equipment instance throughout its lifetime in the space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ItemInstanceId(u64);
+
+impl ItemInstanceId {
+    pub fn new(number: u64) -> Self {
+        Self(number)
+    }
+
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 impl DropId {
     pub fn new(number: u64) -> Self {
         Self(number)

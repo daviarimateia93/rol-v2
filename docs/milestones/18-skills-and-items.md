@@ -488,11 +488,3 @@ owner checks remain tracked by its own spec.
   nearby observers receive the presentation data needed to draw the actor.
 - **Weapon role and authored marker**. Client data selects a compatible clip and its cue time.
   The server decides the skill result independently of the animation.
-
-## Notes for the plan
-
-- Milestone 19 can consume the cast phases and authored markers for sound with the same execution identity.
-- Persistence and cross-space transfer in milestones 21 and 22 will need an explicit durable identity policy
-  and persistent audit records.
-- Revisit target filters, weapon restrictions, stats, resources, learning trees and wider equipment rules
-  when their design is approved. The provisional fixture does not define the full game economy.

@@ -38,7 +38,7 @@ pub fn player_panel_contains(cursor: Vec2, image_size: Vec2) -> bool {
     offset.cmpge(Vec2::ZERO).all() && offset.cmplt(PLAYER_SIZE).all()
 }
 
-fn rectangle(out: &mut Vec<GlyphInstance>, position: Vec2, size: Vec2, color: [f32; 3]) {
+pub(super) fn rectangle(out: &mut Vec<GlyphInstance>, position: Vec2, size: Vec2, color: [f32; 3]) {
     out.push(GlyphInstance {
         position: position.to_array(),
         size: size.to_array(),
@@ -93,7 +93,12 @@ fn draw_panel(target: Target<'_>, at: Vec2, size: Vec2, out: &mut Vec<GlyphInsta
     );
 }
 
-fn line(at: Vec2, text: impl Iterator<Item = char>, columns: usize, out: &mut Vec<GlyphInstance>) {
+pub(super) fn line(
+    at: Vec2,
+    text: impl Iterator<Item = char>,
+    columns: usize,
+    out: &mut Vec<GlyphInstance>,
+) {
     let glyph_size = GLYPH_SIZE as f32;
     for (column, character) in text.take(columns).enumerate() {
         let glyph = glyph_index(character);

@@ -1,0 +1,13 @@
+(
+    version: 1,
+    data: [(
+        id: 1,
+        name: "skill-ground-burst",
+        range: 8.0,
+        radius: 2.5,
+        cast_ms: 600,
+        cooldown_ms: 2500,
+        damage: 12,
+        target_cap: 8,
+    )],
+)

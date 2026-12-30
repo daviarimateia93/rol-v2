@@ -14,6 +14,8 @@ const PLAYER_FILE: &str = "player.ron";
 const MONSTERS_FILE: &str = "monsters.ron";
 const SPAWNS_FILE: &str = "spawns.ron";
 const DROPS_FILE: &str = "drops.ron";
+const SKILLS_FILE: &str = "skills.ron";
+const ITEMS_FILE: &str = "items.ron";
 
 const VERSION: u16 = 1;
 
@@ -24,6 +26,8 @@ pub struct TableBytes<'a> {
     pub monsters: &'a [u8],
     pub spawns: &'a [u8],
     pub drops: &'a [u8],
+    pub skills: &'a [u8],
+    pub items: &'a [u8],
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +98,36 @@ pub struct DropTable {
     pub id: u16,
     pub coins_min: u64,
     pub coins_max: u64,
+    #[serde(default)]
+    pub item: Option<u16>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skill {
+    pub id: u16,
+    pub name: String,
+    pub range: f32,
+    pub radius: f32,
+    pub cast_ms: u64,
+    pub cooldown_ms: u64,
+    pub damage: u32,
+    pub target_cap: u8,
+}
+
+#[derive(Debug, Deserialize)]
+pub enum EquipmentSlot {
+    MainHand,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub id: u16,
+    pub name: String,
+    pub slot: EquipmentSlot,
+    pub visual_id: u16,
+    pub icon_id: u16,
 }
 
 #[derive(Debug)]
@@ -132,6 +166,8 @@ pub struct Tables {
     monsters: Vec<MonsterKind>,
     spawns: Vec<SpawnArea>,
     drops: Vec<DropTable>,
+    skills: Vec<Skill>,
+    items: Vec<Item>,
     hash: u64,
 }
 
@@ -148,6 +184,8 @@ impl Tables {
                 monsters: &required(MONSTERS_FILE)?,
                 spawns: &required(SPAWNS_FILE)?,
                 drops: &required(DROPS_FILE)?,
+                skills: &required(SKILLS_FILE)?,
+                items: &required(ITEMS_FILE)?,
             },
             tick,
         )
@@ -157,6 +195,21 @@ impl Tables {
     pub fn parse(bytes: TableBytes<'_>, tick: Duration) -> Result<Self, TableError> {
         let player: Player = parse_file(PLAYER_FILE, bytes.player)?;
         validate_combat(PLAYER_FILE, "player", &player.combat, tick)?;
+        let skills: Vec<Skill> = parse_file(SKILLS_FILE, bytes.skills)?;
+        validate_ids(SKILLS_FILE, skills.iter().map(|skill| skill.id))?;
+        for skill in &skills {
+            validate_skill(skill, tick)?;
+        }
+        let items: Vec<Item> = parse_file(ITEMS_FILE, bytes.items)?;
+        let item_ids = validate_ids(ITEMS_FILE, items.iter().map(|item| item.id))?;
+        for item in &items {
+            require(
+                ITEMS_FILE,
+                &item.id.to_string(),
+                item.id != 0 && item.visual_id != 0 && item.icon_id != 0 && text_key(&item.name),
+                "invalid item id, name key or visual reference",
+            )?;
+        }
         let drops: Vec<DropTable> = parse_file(DROPS_FILE, bytes.drops)?;
         let drop_ids = validate_ids(DROPS_FILE, drops.iter().map(|drop| drop.id))?;
         for drop in &drops {
@@ -165,6 +218,12 @@ impl Tables {
                 &drop.id.to_string(),
                 drop.coins_min > 0 && drop.coins_min <= drop.coins_max,
                 "coin bounds must be positive and ordered",
+            )?;
+            require(
+                DROPS_FILE,
+                &drop.id.to_string(),
+                drop.item.is_none_or(|item| item_ids.contains(&item)),
+                "unknown item definition id",
             )?;
         }
         let monsters: Vec<MonsterKind> = parse_file(MONSTERS_FILE, bytes.monsters)?;
@@ -182,6 +241,8 @@ impl Tables {
             monsters,
             spawns,
             drops,
+            skills,
+            items,
             hash: tables_hash(bytes),
         })
     }
@@ -200,6 +261,14 @@ impl Tables {
 
     pub fn drops(&self) -> &[DropTable] {
         &self.drops
+    }
+
+    pub fn skills(&self) -> &[Skill] {
+        &self.skills
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
     }
 
     pub fn hash(&self) -> u64 {
@@ -318,6 +387,37 @@ fn validate_monster(
     )
 }
 
+fn validate_skill(skill: &Skill, tick: Duration) -> Result<(), TableError> {
+    let key = skill.id.to_string();
+    require(
+        SKILLS_FILE,
+        &key,
+        skill.id != 0 && text_key(&skill.name),
+        "invalid skill id or name key",
+    )?;
+    require(
+        SKILLS_FILE,
+        &key,
+        positive(skill.range)
+            && positive(skill.radius)
+            && (skill.range * skill.range).is_finite()
+            && (skill.radius * skill.radius).is_finite(),
+        "skill range and radius must be positive and finite",
+    )?;
+    require(
+        SKILLS_FILE,
+        &key,
+        tick_interval(skill.cast_ms, tick) && tick_interval(skill.cooldown_ms, tick),
+        "cast and cooldown must be positive numbers of whole ticks",
+    )?;
+    require(
+        SKILLS_FILE,
+        &key,
+        skill.damage > 0 && (1..=8).contains(&skill.target_cap),
+        "casts require positive damage and can hit at most eight targets",
+    )
+}
+
 fn validate_spawn(area: &SpawnArea, monster_ids: &BTreeSet<u16>) -> Result<(), TableError> {
     let key = area.id.to_string();
     require(
@@ -370,7 +470,14 @@ fn text_key(key: &str) -> bool {
 /// FNV-1a, as used for the region source stamp. Length prefixes keep file boundaries unambiguous.
 fn tables_hash(bytes: TableBytes<'_>) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for file in [bytes.player, bytes.monsters, bytes.spawns, bytes.drops] {
+    for file in [
+        bytes.player,
+        bytes.monsters,
+        bytes.spawns,
+        bytes.drops,
+        bytes.skills,
+        bytes.items,
+    ] {
         for byte in (file.len() as u64)
             .to_le_bytes()
             .into_iter()

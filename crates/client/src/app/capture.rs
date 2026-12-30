@@ -352,6 +352,7 @@ pub(crate) fn scripted_welcome(session: &Session, walk: RemoteWalk) -> Welcomed 
                     goal: None,
                     speed: rol_sim::PLAYER_SPEED,
                 },
+                equipment: None,
             },
             ActorPresent {
                 id: SCRIPTED_REMOTE,
@@ -369,6 +370,7 @@ pub(crate) fn scripted_welcome(session: &Session, walk: RemoteWalk) -> Welcomed 
                     }),
                     speed: walk.speed,
                 },
+                equipment: None,
             },
         ],
     }

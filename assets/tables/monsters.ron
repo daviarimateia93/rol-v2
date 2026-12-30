@@ -15,7 +15,7 @@
             chasing_speed: 4.5,
             leash_distance: 30.0,
             respawn_ms: 15000,
-            drop_table: 1,
+            drop_table: 2,
         ),
         (
             id: 2,

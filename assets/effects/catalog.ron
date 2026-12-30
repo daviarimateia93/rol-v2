@@ -2,7 +2,51 @@
     version: 1,
     melee: "combat/melee-impact",
     indicator: "preview/ground-area",
+    skills: [(
+        id: 1,
+        windup: "skill/ground-burst-windup",
+        completion: "skill/ground-burst-impact",
+        warning: "skill/ground-burst-warning",
+        cast: (clip: "Attack", marker: "impact"),
+    )],
+    equipment: [(
+        id: 1,
+        icon_id: 1,
+        icon: '/',
+        asset: "waystaff",
+        attack: (clip: "Attack", marker: "impact"),
+    )],
+    empty_hand: (clip: "Attack", marker: "impact"),
     effects: [
+        (
+            key: "skill/ground-burst-windup",
+            visual: Burst(
+                defender_height: 0.22,
+                emitters: [(
+                    delay: 0.0, lifetime: 0.6, count: 16,
+                    color: (0.12, 0.70, 1.0), intensity: 5.0,
+                    diameter: 0.18, speed: 1.2, gravity: 0.0,
+                )],
+            ),
+        ),
+        (
+            key: "skill/ground-burst-impact",
+            visual: Burst(
+                defender_height: 0.35,
+                emitters: [
+                    (delay: 0.0, lifetime: 0.36, count: 22, color: (0.15, 0.74, 1.0),
+                     intensity: 9.0, diameter: 0.23, speed: 4.5, gravity: 5.0),
+                    (delay: 0.06, lifetime: 0.42, count: 10, color: (0.41, 0.25, 1.0),
+                     intensity: 6.0, diameter: 0.19, speed: 2.4, gravity: 3.0),
+                ],
+            ),
+        ),
+        (
+            key: "skill/ground-burst-warning",
+            visual: Ground(
+                radius: 2.5, half_width: 0.10, color: (0.12, 0.68, 1.0), fill: 0.26,
+            ),
+        ),
         (
             key: "combat/melee-impact",
             visual: Burst(

@@ -55,9 +55,9 @@ use crate::scene::camera::{
     CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, CHASE_START_PITCH,
 };
 use crate::scene::character::SPAWN;
-use crate::scene::effects::{
-    CROWD_EFFECT_COUNT, CROWD_EFFECT_PERIOD, CROWD_EFFECT_SAMPLE, CROWD_EFFECT_STAGGER, EffectStats,
-};
+#[cfg(test)]
+use crate::scene::effects::CROWD_EFFECT_SAMPLE;
+use crate::scene::effects::{CROWD_EFFECT_COUNT, EffectStats, crowd_anchors};
 use crate::scene::{Cameras, ViewMode};
 
 /// The stress scene's image size (D11): a common desktop resolution, larger than the
@@ -358,6 +358,7 @@ pub struct EffectNumbers {
     pub actors: CharacterCounts,
     pub stats: EffectStats,
     pub cpu: Timing,
+    pub animation: Timing,
     pub frame: Option<Timing>,
     pub scene: Option<Timing>,
     pub bloom: Option<Timing>,
@@ -593,10 +594,7 @@ impl StressReport {
             let _ = writeln!(out, "\n## Effects crowd\n");
             let _ = writeln!(
                 out,
-                "The same 200 actors and camera play in all three runs. At {:.0} ms from the first burst start, 50 sites in five rows each request an effect before budgeting. Rows start 17 m ahead and are 2 m apart. Lanes are 1.55 m apart. Seeds are the site index plus 101 per cycle. The period is {:.0} ms and start times stagger in {:.0} ms increments. Caps are 64 emitters, 4,096 particles and 96 px per sprite.\n",
-                CROWD_EFFECT_SAMPLE * 1000.0,
-                CROWD_EFFECT_PERIOD * 1000.0,
-                CROWD_EFFECT_STAGGER * 1000.0
+                "The same 200 actors and camera play in all three scripted runs. The 900 ms sample shows 50 sites requesting a completed cast effect before budgeting. Positions use five rows, starting 17 m ahead and spaced 2 m apart, with lanes 1.55 m apart. The replay uses the authored cast and cooldown durations. Caps are 64 emitters, 4,096 particles and 96 px per sprite.\n",
             );
             let _ = writeln!(
                 out,
@@ -639,9 +637,10 @@ impl StressReport {
                     );
                     let _ = writeln!(
                         out,
-                        "  - CPU median/p95 {} / {} ms. GPU frame {}, scene {}, bloom {}, composition {}.",
+                        "  - CPU median/p95 {} / {} ms. Clip and pose CPU median {} ms. GPU frame {}, scene {}, bloom {}, composition {}.",
                         ms(run.cpu.median),
                         ms(run.cpu.p95),
+                        ms(run.animation.median),
                         timed(run.frame),
                         timed(run.scene),
                         timed(run.bloom),
@@ -758,14 +757,7 @@ pub fn measure(
     })
 }
 
-/// Add the online HUD to its own view so the previous views remain comparable.
-fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
-    use super::capture::{
-        RemoteWalk, SCRIPTED_OWN, SCRIPTED_REMOTE, SCRIPTED_WELCOME_TICK, scripted_welcome,
-    };
-    use crate::net::ScriptedLink;
-    use crate::ui::{Catalogs, Language};
-
+fn stress_presentation() -> Result<(rol_data::Tables, crate::ui::Catalogs), String> {
     let root = super::assets::asset_root();
     let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
         std::fs::read(root.join("tables").join(file))
@@ -774,7 +766,19 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     let catalog = |name| {
         std::fs::read_to_string(root.join("text").join(name)).map_err(|error| error.to_string())
     };
-    let texts = Catalogs::parse(&catalog("en.ftl")?, &catalog("pt-BR.ftl")?)?;
+    let texts = crate::ui::Catalogs::parse(&catalog("en.ftl")?, &catalog("pt-BR.ftl")?)?;
+    Ok((tables, texts))
+}
+
+/// Add the online HUD to its own view so the previous views remain comparable.
+fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
+    use super::capture::{
+        RemoteWalk, SCRIPTED_OWN, SCRIPTED_REMOTE, SCRIPTED_WELCOME_TICK, scripted_welcome,
+    };
+    use crate::net::ScriptedLink;
+    use crate::ui::Language;
+
+    let (tables, texts) = stress_presentation()?;
     let at = SPAWN - Vec2::new(4.0, 3.5);
     let mut welcome = scripted_welcome(
         session,
@@ -803,6 +807,125 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     }
     session.go_online(online);
     Ok(())
+}
+
+fn show_cast_replay(
+    session: &mut Session,
+    crowd: Crowd,
+    frames: u32,
+) -> Result<[Vec3; CROWD_EFFECT_COUNT], String> {
+    use crate::net::{ScriptedLink, Welcomed};
+    use crate::scene::animated_actors::Look;
+    use rol_protocol::{
+        ActorKind, ActorPresent, CastPhase, CastState, Position, ServerMessage, WalkState,
+    };
+
+    const WELCOME: u64 = 100;
+    let (tables, texts) = stress_presentation()?;
+    let skill = tables
+        .skills()
+        .first()
+        .ok_or("the replay needs the authored skill")?;
+    let sites = crowd_anchors(crowd, &session.scene.ground, 0.0)
+        .ok_or("cast crowd cannot be placed on the loaded ground")?;
+    let mut inputs = Vec::with_capacity(Crowd::COUNT);
+    crowd.place(&session.scene.ground, 0.0, &mut inputs);
+    if inputs.len() != Crowd::COUNT {
+        return Err("every crowd actor needs ground under it".to_owned());
+    }
+    let height = session
+        .scene
+        .ground
+        .height(crowd.center.x, crowd.center.y)
+        .ok_or("the scripted viewer needs ground")?;
+    let protocol_position = |at: Vec3| Position {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+    };
+    let standing = |at| WalkState {
+        tick: WELCOME,
+        from: protocol_position(at),
+        goal: None,
+        speed: 0.0,
+    };
+    let viewer = ActorPresent {
+        id: 1,
+        what: ActorKind::Player {
+            name: "Viewer".to_owned(),
+        },
+        walk: standing(Vec3::new(crowd.center.x, height, crowd.center.y)),
+        health: 100,
+        facing: crowd.forward.to_array(),
+        equipment: None,
+    };
+    let mut actors = vec![viewer];
+    actors.extend(inputs.iter().map(|actor| ActorPresent {
+        id: actor.id + 2,
+        what: match actor.look {
+            Look::Mossback => ActorKind::Monster { kind: 1 },
+            Look::Guard => ActorKind::Monster { kind: 2 },
+            Look::Player => ActorKind::Player {
+                name: format!("Player {}", actor.id),
+            },
+        },
+        walk: standing(actor.feet),
+        health: 100,
+        facing: actor.facing.to_array(),
+        equipment: actor.equipment,
+    }));
+    let welcome = Welcomed {
+        player: 1,
+        tick: WELCOME,
+        area_of_interest: 150.0,
+        actors,
+    };
+    let (link, script) = ScriptedLink::new();
+    let mut online = super::online::Online::new(Box::new(link), "cast replay".into(), &welcome);
+    online.set_combat_presentation(&tables, &texts, crate::ui::Language::English)?;
+    online.omit_viewer_model();
+    let period = (skill.cast_ms + skill.cooldown_ms) / rol_sim::TICK.as_millis() as u64 + 2;
+    let windup = skill.cast_ms / rol_sim::TICK.as_millis() as u64;
+    let ticks =
+        u64::from(frames) * FRAME_STEP.as_nanos() as u64 / rol_sim::TICK.as_nanos() as u64 + 20;
+    let mut casters = Vec::with_capacity(CROWD_EFFECT_COUNT);
+    for &at in &sites {
+        let caster = inputs
+            .iter()
+            .filter(|actor| actor.look == Look::Player && !casters.contains(&actor.id))
+            .min_by(|left, right| {
+                left.feet
+                    .distance_squared(at)
+                    .total_cmp(&right.feet.distance_squared(at))
+            })
+            .ok_or("every cast needs a distinct crowd player")?;
+        casters.push(caster.id);
+    }
+    for (cycle, offset) in (0..=ticks).step_by(period as usize).enumerate() {
+        for (index, (&at, &caster)) in sites.iter().zip(&casters).enumerate() {
+            let start = WELCOME + offset + 2;
+            let cast = CastState {
+                execution: (cycle * CROWD_EFFECT_COUNT + index + 1) as u64,
+                caster: caster + 2,
+                skill: skill.id,
+                epicenter: protocol_position(at),
+                start,
+                due: start + windup,
+            };
+            script.push(ServerMessage::CastCue {
+                cast,
+                phase: CastPhase::Started,
+                tick: cast.start,
+            });
+            script.push(ServerMessage::CastCue {
+                cast,
+                phase: CastPhase::Completed,
+                tick: cast.due,
+            });
+        }
+    }
+    session.go_online(online);
+    Ok(sites)
 }
 
 fn measure_view(
@@ -941,28 +1064,29 @@ fn measure_effects(
         if !bloom {
             session.post.bloom_strength = 0.0;
         }
-        session.show_crowd(view.crowd());
-        if particles {
-            session.show_effect_crowd(view.crowd())?;
-        }
+        let sites = show_cast_replay(&mut session, view.crowd(), warmup + measured)?;
+        session.set_cast_particles(particles);
         view.configure(&mut session.cameras);
         session.make_reproducible();
-        render_sample(
-            &mut session,
-            context,
-            target,
-            Duration::from_secs_f64(CROWD_EFFECT_SAMPLE),
-        );
+        render_sample(&mut session, context, target, Duration::from_millis(900));
         let actors = session.character_counts();
+        if actors.posed != Crowd::COUNT {
+            return Err(format!(
+                "{}: {} posed replay actors, expected {}",
+                view.name,
+                actors.posed,
+                Crowd::COUNT
+            ));
+        }
         let stats = session.effect_stats();
         if particles
-            && (session.visible_effect_sites() != CROWD_EFFECT_COUNT
+            && (session.visible_effect_sites(&sites) != CROWD_EFFECT_COUNT
                 || stats.visible_effects != CROWD_EFFECT_COUNT)
         {
             return Err(format!(
                 "{}: {} visible impact centers and {} requested effects, expected {CROWD_EFFECT_COUNT}",
                 view.name,
-                session.visible_effect_sites(),
+                session.visible_effect_sites(&sites),
                 stats.visible_effects
             ));
         }
@@ -971,11 +1095,18 @@ fn measure_effects(
         for _ in 0..warmup {
             render_sample(&mut session, context, target, FRAME_STEP);
         }
-        let (mut cpu, mut frame, mut scene, mut bloom, mut composition) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut cpu, mut animation, mut frame, mut scene, mut bloom, mut composition) = (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
         for _ in 0..measured {
             let (time, gpu) = render_sample(&mut session, context, target, FRAME_STEP);
             cpu.push(time);
+            animation.push(session.animation_time());
             if let Some(gpu) = gpu {
                 frame.extend(gpu.frame);
                 scene.extend(gpu.scene);
@@ -990,6 +1121,7 @@ fn measure_effects(
             draws,
             memory,
             cpu: Timing::of(&cpu).unwrap_or_default(),
+            animation: Timing::of(&animation).unwrap_or_default(),
             frame: Timing::of(&frame),
             scene: Timing::of(&scene),
             bloom: Timing::of(&bloom),
@@ -1120,6 +1252,7 @@ mod tests {
                     },
                     stats: EffectStats::default(),
                     cpu: Timing::default(),
+                    animation: Timing::default(),
                     frame: None,
                     scene: None,
                     bloom: None,

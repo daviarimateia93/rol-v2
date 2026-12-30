@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestone 17 implementation and measurements recorded; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Last updated: 2026-12-30 (milestone 18 implementation and measurements recorded; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -92,6 +92,8 @@ automated checks (`cargo xtask check`, locally and in the agents' hook, linting 
 demand).
 **Milestone 17** is implemented and has passed the local checks. The in-game art and timing review and
 the M1 Pro reference measurement are owner checks before closing it.
+**Milestone 18** is implemented and locally verified on its task branch. The M1 Pro reference
+measurement and the two-window review are owner checks before closing it.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -320,7 +322,7 @@ a loading screen, connected to the world through portals.
 
 | Crate | Role | Status |
 |---|---|---|
-| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 14 (version 3) |
+| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 18 (version 6) |
 | `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`), the mirrors and the predicted character; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 14 (prediction) |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, `cargo-deny` offline, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask deny`, `cook`, `run`, `server` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
@@ -811,21 +813,56 @@ and gets networking in phase 3.
       *Notes from milestone 12*: under HDR and tonemapping the shadowed and sunlit levels are retuned; point and spot
       lights' shadows (if any) are effects' own; alpha-blended effects do not cast; golden images (D6 (b)) once the
       look settles after this milestone
-- [ ] 18. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
-      instanced items (unique id), equipping changes the visuals.
-      *Note from milestone 17*: map skill IDs to logical effect keys and trigger timelines from compact
-      events. An area skill can share one ground cue and present individual results as the rules specify.
-      *Note from milestone 16*: connect equipment appearance to rig sockets and extend the role mapping
-      with weapon types. A compatible weapon selects its clip and authored impact through existing asset
-      data, pose playback and rendering. Skill casts can use the same markers. Add remote nameplates
-      with the game interface.
-      *Note from milestone 15*: drops gain item instances, and the approach state gains casting and cooldowns.
-      Revisit a window toolkit and a TrueType font when the inventory and skill book need them. Evaluate
-      predicting an approach and lag compensation for skills and ranged combat when those rules exist.
-      *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking the slope
-      along the tick's segment (the raycast's DDA, stopping exactly at the border) instead of only at its end
-      point, which lets a move cut across a steep triangle's corner
+- [ ] 18. **Skills and items** ([spec](milestones/18-skills-and-items.md)).
+      *Casting (D1–D2)*. Ground Burst aims at a fixed ground point within 8 m. It resolves after
+      12 ticks, for 12 damage per eligible monster within 2.5 m, including the edge. The server filters
+      living, vulnerable monsters before taking up to eight in distance and ID order. Ground and reach
+      are checked at start and resolution. Starting stops movement and clears the approach in progress.
+      Commands, movement and melee run before due casts. A legal walk, explicit cancellation, death,
+      teleport or departure interrupts the cast. A valid completion, even on empty ground, starts the
+      50-tick cooldown. The cooldown end tick survives respawn.
+      *Protocol 6 (D3)*. The bounded queue orders explicit actions and the surviving coalesced walk
+      by input order. Cumulative walk acknowledgements still drive prediction. Request IDs correlate
+      private results, including admission denials. Execution IDs join public cast phases for the caster
+      and nearby observers, with active wind-up on entry. The client skips elapsed wind-up, shows a
+      still-relevant late completion once and presents individual damage through the combat audience.
+      *Items (D4–D6)*. The retaliating monster drops a guaranteed waystaff and rolls coins separately.
+      Pickup follows the contributor reservation, 60 s expiry and 2 m reach. Eight non-stacking slots
+      and a separate main hand are owned by the player. An equipped item swaps into the vacated bag
+      slot on replacement, and unequipping requires a free slot. The staff has no stat bonus. An
+      instance keeps its monotonic, space-lifetime ID across ground, bag and hand. Possessions are
+      discarded on departure. The server logs changes under that ID, sends revisioned snapshots to
+      the owner and sends the equipped visual ID to nearby observers, including on entry.
+      *Data and presentation (D7–D8, D10–D11)*. The versioned RON skill and item tables contribute to
+      the gameplay hash. The separate client catalog resolves visual references. The bilingual glyph
+      HUD uses `1` and ground click to cast, `Esc` to cancel and `B` for the bag and hand panel, which
+      captures gestures until release. Cast, waystaff attack and empty-hand attack bind independently
+      to the compatible `Attack` clip and `impact` marker. Basic attacks fall back to the attack role and
+      unbound casts keep the normal pose and timed world cue. The single terrain decal prioritizes
+      the local accepted cast, then aim, then developer preview. The selection ring remains visible,
+      and remote cues share the world-space effect budget. No dependencies added.
+      *Measurements (D9)*. At 1920 x 1080 in release on Apple M4 Metal, both zooms posed and drew
+      200 actors. At the crowd sample both requested 50 in-view casts and drew 32 effects (64 of
+      100 emitters and 1,024 of 1,600 particles). With particles and bloom, near/far CPU medians
+      were 0.99/0.92 ms, with 0.11 ms for clips and poses at both zooms. Scene and bloom medians
+      were 3.05/3.06 ms and 1.66/1.99 ms (300 valid samples per pass and zoom), beside milestone
+      17's 3.08/3.12 ms and 1.69/2.03 ms. The scene used 79.1 MiB logical HDR memory, 4.9 MiB
+      of bloom textures and 4 KiB of emitter records. The full frame returned four valid GPU
+      samples near and zero far, so the 16.6 ms reference comparison remains an M1 Pro owner check.
+      The separate 20 s real-socket trace with 100 players and 100 monsters produced matching
+      authoritative results at matching applied ticks, directly and with 150 ms round trip,
+      20 ms jitter and 2% loss. Peak client averages were 3,906 and 3,907 B/s, including length
+      prefixes, below the approximately 10 KB/s target. Single-tick peaks were 10,746 and 10,755 B.
+      The conditioned run had 69,875 late cues across all clients and zero expired cues. Milestone
+      14's 4.4 KB/s click trace gives context for the budget and uses a different workload.
+      *Owner checks*. Measure the release fixture at both zooms on the M1 Pro. Review cast timing,
+      late cues, held-item placement and the bag and cooldown HUD in two windows.
+      *Follow-ups*. Revisit a window toolkit, a scalable font and remote nameplates when the interface
+      needs them. Consider predicting an approach and lag compensation when their combat rules exist.
+      Speed buffs may require testing slope along each walk step to avoid crossing a steep corner.
 - [ ] 19. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
+      *Note from milestone 18*: consume cast phases and authored markers with the same execution
+      identity when scheduling sound.
       *Note from milestone 17*: connect sound dispatch to the presentation timeline alongside the authored markers.
       *Note from milestone 16*: connect the existing named marker dispatch to footsteps and impacts.
 
@@ -868,6 +905,8 @@ and gets networking in phase 3.
       same as the client's offline `SPAWN`)
 - [ ] 21. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
       service and player transfer between spaces.
+      *Note from milestone 18*: agree how item identity stays stable through a space transfer
+      before carrying equipment and inventory across spaces.
       *Note from milestone 7*: the startup path "ask for the ring and wait" (`Streamer::load_ring_now`) becomes
       "wait for the ring behind a loading screen" for portals
       *Note from milestone 13*: `tracing` (spans) when there are several services and tracing across them (D10's
@@ -875,6 +914,8 @@ and gets networking in phase 3.
       around players through `rol_world::Ground`)
 - [ ] 22. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
       transactions and the audit log
+      *Note from milestone 18*: replace space-lifetime instance IDs with a durable identity policy
+      and persist item creation, transfers and removals in the audit log.
       *Note from milestone 15*: persist health and balances, with a pickup credit in the economy's transaction
       and audit trail.
       *Notes from milestone 13*: encryption (D1: TLS over TCP with a pure-Rust provider first; `rustls-graviola`
@@ -891,6 +932,8 @@ and gets networking in phase 3.
       classes (jobs), refining and gems, elements, clan; the social service across spaces
       *Note from milestone 15*: replace the provisional damage rule with attribute-based formulas and decide
       party drop sharing, PvP, regeneration and what health each observer sees.
+      *Note from milestone 18*: decide target filters, weapon requirements, stats, resources,
+      skill learning and wider equipment rules as the corresponding systems are designed.
       *Note from milestone 16*: revisit approach slots if crowded melee needs attackers to stay apart.
 - [ ] 24. **Second region** and the transition between regions.
       *Note from milestone 8*: a region's edge seen from afar is designed (a pass, PLAN 3), not only fogged

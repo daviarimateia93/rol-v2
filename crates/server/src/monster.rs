@@ -14,6 +14,7 @@ use crate::combat::Combat;
 use crate::combat::CombatProfile;
 use crate::facing::Facing;
 use crate::id::{MonsterId, PlayerId};
+use crate::item::Equipment;
 use crate::random::roll;
 
 const SEARCH_ATTEMPTS: u64 = 64;
@@ -35,6 +36,7 @@ pub struct MonsterFactory {
     pub leash: f32,
     pub respawn_ticks: Option<u64>,
     pub coins: [u64; 2],
+    pub equipment: Option<Equipment>,
     pub center: Vec2,
     pub radius: f32,
 }
@@ -482,6 +484,7 @@ fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
         leash: 30.0,
         respawn_ticks: None,
         coins: [1, 5],
+        equipment: None,
         center: home,
         radius: 20.0,
     };

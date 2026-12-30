@@ -14,21 +14,25 @@ mod area;
 mod combat;
 mod facing;
 mod id;
+mod item;
 mod monster;
 mod name;
 mod player;
 mod random;
+mod skill;
 mod space;
 mod spatial;
 
 pub use area::Area;
 pub use combat::CombatProfile;
-pub use id::{ActorId, DropId, MonsterId, PlayerId};
+pub use id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId};
+pub use item::{BAG_SLOTS, Equipment, EquipmentDenial, InventoryState, ItemInstance, ItemLocation};
 pub use monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};
 pub use player::{HealDenial, Player, PlayerFactory, SPAWN_POINT, TeleportDenial};
+pub use skill::{Cast, CastDenial, CastPhase, Skill};
 pub use space::{
-    AttackDenial, DomainEvent, EnterDenial, GroundDrop, LeaveDenial, PickupDenial, Space,
-    SpaceError, WalkToDenial,
+    AttackDenial, DomainEvent, DropContents, EnterDenial, GroundDrop, LeaveDenial, PickupDenial,
+    Space, SpaceError, WalkToDenial,
 };
 pub use spatial::{BUCKET, SpatialIndex};

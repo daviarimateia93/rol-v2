@@ -2,12 +2,15 @@
 
 use std::collections::BTreeSet;
 
+use glam::{Vec2, Vec3};
 use rol_sim::{TICKS_PER_SECOND, Tick};
 use rol_world::Ground;
 
-use super::GroundDrop;
 use super::{AttackDenial, DomainEvent, PickupDenial, Space, horizontal};
-use crate::id::{ActorId, DropId, MonsterId, PlayerId};
+use super::{DropContents, GroundDrop};
+use crate::id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId};
+use crate::item::{EquipmentDenial, ItemInstance, ItemLocation};
+use crate::monster::MonsterFactory;
 use crate::random::inclusive;
 
 const ATTACK_LIMIT: f32 = 170.0;
@@ -15,6 +18,11 @@ const PICKUP_RANGE: f32 = 2.0;
 const DROP_TICKS: u64 = 60 * TICKS_PER_SECOND as u64;
 const CORPSE_TICKS: u64 = 3 * TICKS_PER_SECOND as u64;
 const DROP_ROLL: u64 = 0x4200_0000_0000_0000;
+
+pub(super) enum HitKind {
+    Melee,
+    Skill(CastId),
+}
 
 impl<G: Ground> Space<G> {
     /// Set the player's melee target. Strikes and movement run on the next tick.
@@ -25,6 +33,9 @@ impl<G: Ground> Space<G> {
             .ok_or(AttackDenial::UnknownAttacker)?;
         if player.health() == 0 {
             return Err(AttackDenial::Dead);
+        }
+        if player.cast().is_some() {
+            return Err(AttackDenial::Casting);
         }
         if self.players.contains_key(&PlayerId::new(target.number())) {
             return Err(AttackDenial::NotHostile);
@@ -38,6 +49,9 @@ impl<G: Ground> Space<G> {
             > ATTACK_LIMIT * ATTACK_LIMIT
         {
             return Err(AttackDenial::TargetTooFar);
+        }
+        if player.pickup_target().is_some() {
+            self.end_approach(attacker, self.tick.next());
         }
         if self
             .players
@@ -54,14 +68,14 @@ impl<G: Ground> Space<G> {
         Ok(())
     }
 
-    /// Approach a coin drop reserved for this player, collecting it within 2 m.
+    /// Approach a reserved drop. Its transfer is reported when the approach ends.
     pub fn pick_up(&mut self, id: PlayerId, target: DropId) -> Result<(), PickupDenial> {
-        let actor = self
-            .players
-            .get_mut(&id)
-            .ok_or(PickupDenial::UnknownPlayer)?;
+        let actor = self.players.get(&id).ok_or(PickupDenial::UnknownPlayer)?;
         if actor.health() == 0 {
             return Err(PickupDenial::Dead);
+        }
+        if actor.cast().is_some() {
+            return Err(PickupDenial::Casting);
         }
         let loot = self.drops.get(&target).ok_or(PickupDenial::UnknownDrop)?;
         if loot.expires <= self.tick.next() {
@@ -70,9 +84,21 @@ impl<G: Ground> Space<G> {
         if loot.owner != id {
             return Err(PickupDenial::NotOwner);
         }
-        if actor.money().checked_add(loot.coins).is_none() {
+        if let DropContents::Coins(coins) = loot.contents
+            && actor.money().checked_add(coins).is_none()
+        {
             return Err(PickupDenial::MoneyLimit);
         }
+        if actor
+            .pickup_target()
+            .is_some_and(|previous| previous != target)
+        {
+            self.end_approach(id, self.tick.next());
+        }
+        let actor = self
+            .players
+            .get_mut(&id)
+            .expect("the player was just found");
         if actor.begin_pickup(target) {
             self.events.push(DomainEvent::ApproachChanged {
                 player: id,
@@ -96,16 +122,14 @@ impl<G: Ground> Space<G> {
     }
 
     pub(super) fn end_approach(&mut self, id: PlayerId, tick: Tick) {
-        let Some(player) = self.players.get_mut(&id) else {
-            return;
-        };
-        if player.cancel_approach() {
+        self.finish_approach(id, tick, Err(PickupDenial::Interrupted));
+    }
+
+    fn finish_approach(&mut self, id: PlayerId, tick: Tick, pickup: Result<(), PickupDenial>) {
+        if let Some(player) = self.players.get_mut(&id)
+            && cancel(player, tick, pickup, &mut self.events)
+        {
             self.walked.insert(id);
-            self.events.push(DomainEvent::ApproachChanged {
-                player: id,
-                active: false,
-                tick,
-            });
         }
     }
 
@@ -136,6 +160,14 @@ impl<G: Ground> Space<G> {
                 self.drop_positions.remove(*id);
                 self.events
                     .push(DomainEvent::DropExpired { drop: *id, tick });
+                if let DropContents::Equipment(item) = loot.contents {
+                    self.events.push(DomainEvent::ItemMoved {
+                        item,
+                        from: ItemLocation::Ground(*id),
+                        to: ItemLocation::Expired,
+                        tick,
+                    });
+                }
                 false
             } else {
                 true
@@ -163,13 +195,23 @@ impl<G: Ground> Space<G> {
                 {
                     player.approach(tick, horizontal(defender.position()), defender.radius())
                 } else {
-                    cancel(player, *id, tick, &mut self.events)
+                    cancel(
+                        player,
+                        tick,
+                        Err(PickupDenial::Interrupted),
+                        &mut self.events,
+                    )
                 }
             } else if let Some(target) = player.pickup_target() {
                 if let Some(loot) = self.drops.get(&target) {
                     player.approach_drop(tick, horizontal(loot.position), PICKUP_RANGE)
                 } else {
-                    cancel(player, *id, tick, &mut self.events)
+                    cancel(
+                        player,
+                        tick,
+                        Err(PickupDenial::UnknownDrop),
+                        &mut self.events,
+                    )
                 }
             } else {
                 false
@@ -232,61 +274,143 @@ impl<G: Ground> Space<G> {
         else {
             return;
         };
-        let applied = defender.take_damage(id, damage, tick);
+        self.hit_monster(id, target, damage, HitKind::Melee, tick);
+    }
+
+    pub(super) fn hit_monster(
+        &mut self,
+        caster: PlayerId,
+        target: MonsterId,
+        damage: u32,
+        kind: HitKind,
+        tick: Tick,
+    ) {
+        let Some(defender) = self
+            .monsters
+            .get_mut(&target)
+            .filter(|monster| monster.is_vulnerable())
+        else {
+            return;
+        };
+        let damage = defender.take_damage(caster, damage, tick);
         let health = defender.health();
-        self.events.push(DomainEvent::Strike {
-            attacker: ActorId::new(id.number()),
-            defender: ActorId::new(target.number()),
-            damage: applied,
-            health,
+        self.events.push(match kind {
+            HitKind::Melee => DomainEvent::Strike {
+                attacker: ActorId::new(caster.number()),
+                defender: ActorId::new(target.number()),
+                damage,
+                health,
+                tick,
+            },
+            HitKind::Skill(execution) => DomainEvent::SkillHit {
+                execution,
+                caster,
+                defender: target,
+                damage,
+                health,
+                tick,
+            },
+        });
+        if health != 0 {
+            return;
+        }
+        let position = defender.position();
+        let home = defender.home();
+        let owner = defender.top_contributor();
+        self.events.push(DomainEvent::Death {
+            actor: ActorId::new(target.number()),
+            position,
             tick,
         });
-        if health == 0 {
-            let position = defender.position();
-            let home = defender.home();
-            let owner = defender.top_contributor();
-            self.events.push(DomainEvent::Death {
-                actor: ActorId::new(target.number()),
-                position,
-                tick,
-            });
-            for (player_id, player) in &mut self.players {
-                if player.melee_target() == Some(target)
-                    && cancel(player, *player_id, tick, &mut self.events)
-                {
-                    self.walked.insert(*player_id);
-                }
-            }
-            if let Some(delay) = home.respawn_ticks {
-                self.respawns
-                    .insert((Tick::new(tick.number() + delay), target), home);
-            }
-            if let Some(owner) = owner {
-                let [min, max] = home.coins;
-                let coins = inclusive(
-                    self.seed,
-                    target.number(),
-                    tick.number(),
-                    DROP_ROLL,
-                    min,
-                    max,
-                );
-                let id = DropId::new(self.next_id);
-                self.next_id += 1;
-                self.drop_positions.place(id, horizontal(position));
-                let drop = GroundDrop {
-                    id,
-                    owner,
-                    source: target,
-                    position,
-                    coins,
-                    born: tick,
-                    expires: Tick::new(tick.number() + DROP_TICKS),
-                };
-                self.drops.insert(id, drop);
-                self.events.push(DomainEvent::DropCreated { drop });
+        for (player_id, player) in &mut self.players {
+            if player.melee_target() == Some(target)
+                && cancel(
+                    player,
+                    tick,
+                    Err(PickupDenial::Interrupted),
+                    &mut self.events,
+                )
+            {
+                self.walked.insert(*player_id);
             }
         }
+        if let Some(delay) = home.respawn_ticks {
+            self.respawns
+                .insert((Tick::new(tick.number() + delay), target), home);
+        }
+        if let Some(owner) = owner {
+            self.drop_loot(owner, target, position, home, tick);
+        }
+    }
+
+    fn drop_loot(
+        &mut self,
+        owner: PlayerId,
+        source: MonsterId,
+        position: Vec3,
+        home: MonsterFactory,
+        tick: Tick,
+    ) {
+        let [min, max] = home.coins;
+        let coins = inclusive(
+            self.seed,
+            source.number(),
+            tick.number(),
+            DROP_ROLL,
+            min,
+            max,
+        );
+        self.place_drop(owner, source, position, DropContents::Coins(coins), tick);
+        if let Some(equipment) = home.equipment {
+            let item = ItemInstance {
+                id: ItemInstanceId::new(self.next_id),
+                equipment,
+            };
+            self.next_id += 1;
+            let center = horizontal(position);
+            let at = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                .into_iter()
+                .map(|direction| center + direction * 0.8)
+                .filter(|&point| self.region.contains(point))
+                .find_map(|point| {
+                    self.ground
+                        .height(point.x, point.y)
+                        .map(|height| Vec3::new(point.x, height, point.y))
+                })
+                .unwrap_or(position);
+            let drop = self.place_drop(owner, source, at, DropContents::Equipment(item), tick);
+            self.events.push(DomainEvent::ItemMoved {
+                item,
+                from: ItemLocation::Monster(source),
+                to: ItemLocation::Ground(drop),
+                tick,
+            });
+        }
+    }
+
+    fn place_drop(
+        &mut self,
+        owner: PlayerId,
+        source: MonsterId,
+        position: Vec3,
+        contents: DropContents,
+        tick: Tick,
+    ) -> DropId {
+        let id = DropId::new(self.next_id);
+        self.next_id += 1;
+        self.drop_positions.place(id, horizontal(position));
+        let drop = GroundDrop {
+            id,
+            owner,
+            source,
+            position,
+            contents,
+            born: tick,
+            expires: Tick::new(tick.number() + DROP_TICKS),
+        };
+        self.drops.insert(id, drop);
+        self.events.push(DomainEvent::DropCreated { drop });
+        id
     }
 
     fn monster_strikes(&mut self, id: MonsterId, tick: Tick) {
@@ -331,7 +455,8 @@ impl<G: Ground> Space<G> {
                 position: player.position(),
                 tick,
             });
-            self.end_approach(target, tick);
+            let _ = self.interrupt_cast(target, tick);
+            self.finish_approach(target, tick, Err(PickupDenial::Dead));
             for monster in self.monsters.values_mut() {
                 monster.forget_attacker(target);
             }
@@ -340,48 +465,88 @@ impl<G: Ground> Space<G> {
 
     fn collect(&mut self, id: PlayerId, target: DropId, tick: Tick) {
         let Some(loot) = self.drops.get(&target).copied() else {
+            self.finish_approach(id, tick, Err(PickupDenial::UnknownDrop));
             return;
         };
         let player = self
             .players
             .get_mut(&id)
             .expect("the player is in the action order");
-        if player.health() == 0
-            || loot.owner != id
-            || horizontal(player.position()).distance_squared(horizontal(loot.position))
-                > PICKUP_RANGE * PICKUP_RANGE
+        if horizontal(player.position()).distance_squared(horizontal(loot.position))
+            > PICKUP_RANGE * PICKUP_RANGE
         {
             return;
         }
-        if let Some(money) = player.credit_drop(loot.coins) {
+        let result = if player.health() == 0 {
+            Err(PickupDenial::Dead)
+        } else if loot.owner != id {
+            Err(PickupDenial::NotOwner)
+        } else {
+            match loot.contents {
+                DropContents::Coins(coins) => match player.credit_drop(coins) {
+                    Some(money) => {
+                        self.events.push(DomainEvent::CoinsPickedUp {
+                            drop: target,
+                            player: id,
+                            source: loot.source,
+                            coins,
+                            money,
+                            tick,
+                        });
+                        Ok(())
+                    }
+                    None => Err(PickupDenial::MoneyLimit),
+                },
+                DropContents::Equipment(item) => player
+                    .collect_item(item)
+                    .map_err(|denial| match denial {
+                        EquipmentDenial::BagFull => PickupDenial::BagFull,
+                        EquipmentDenial::Dead => PickupDenial::Dead,
+                        EquipmentDenial::Casting => PickupDenial::Casting,
+                        _ => unreachable!("collection only checks the player and free bag space"),
+                    })
+                    .map(|()| {
+                        self.events.push(DomainEvent::ItemMoved {
+                            item,
+                            from: ItemLocation::Ground(target),
+                            to: ItemLocation::Bag(id),
+                            tick,
+                        });
+                        self.inventory_changed(id, false, tick);
+                    }),
+            }
+        };
+        if result.is_ok() {
             self.drops.remove(&target);
             self.drop_positions.remove(target);
-            self.events.push(DomainEvent::CoinsPickedUp {
-                drop: target,
-                player: id,
-                source: loot.source,
-                coins: loot.coins,
-                money,
-                tick,
-            });
         }
-        self.end_approach(id, tick);
+        self.finish_approach(id, tick, result);
     }
 }
 
 fn cancel(
     player: &mut crate::player::Player,
-    id: PlayerId,
     tick: Tick,
+    pickup: Result<(), PickupDenial>,
     events: &mut Vec<DomainEvent>,
 ) -> bool {
+    let target = player.pickup_target();
     let active = player.cancel_approach();
     if active {
+        let id = player.id();
         events.push(DomainEvent::ApproachChanged {
             player: id,
             active: false,
             tick,
         });
+        if let Some(drop) = target {
+            events.push(DomainEvent::PickupFinished {
+                player: id,
+                drop,
+                result: pickup,
+                tick,
+            });
+        }
     }
     active
 }

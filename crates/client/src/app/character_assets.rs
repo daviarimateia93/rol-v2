@@ -12,11 +12,13 @@ use super::props::{AssetSource, CookedFiles, material_of, mesh_data};
 use crate::render::skin::VertexSkin;
 use crate::render::{GpuContext, MaterialId, Renderer, TextureId};
 use crate::scene::animation::{CharacterAssets, CharacterVisual, MeshParts};
+use crate::scene::effects::EffectCatalog;
 
 pub fn load_characters(
     root: &Path,
     context: &GpuContext,
     renderer: &mut Renderer,
+    catalog: &EffectCatalog,
     show_item: bool,
 ) -> Result<CharacterAssets, String> {
     let mut loader = Loader {
@@ -33,18 +35,30 @@ pub fn load_characters(
         loader.character("mossback")?,
         loader.character("mossback-guard")?,
     ];
-    let held = if show_item {
-        let key = character_item_key("waystaff");
-        let mesh =
-            CookedMesh::decode(&loader.read(&key)?).map_err(|error| format!("{key}: {error}"))?;
-        let data = mesh_data(&mesh);
-        let bounds = data.bounds();
-        let materials = loader.materials(&mesh.submeshes)?;
-        let mesh = loader.renderer.add_mesh(&context.device, &data);
-        Some((MeshParts { mesh, materials }, bounds))
-    } else {
-        None
-    };
+    let bindings = std::iter::once(&catalog.empty_hand)
+        .chain(catalog.skills.values().map(|skill| &skill.cast))
+        .chain(catalog.equipment.values().map(|weapon| &weapon.attack));
+    for binding in bindings {
+        if !own.supports(binding) && !monsters.iter().any(|rig| rig.supports(binding)) {
+            return Err(format!(
+                "effects/catalog.ron: no shipped rig has clip {:?} with marker {:?}",
+                binding.clip, binding.marker
+            ));
+        }
+    }
+    let mut held = BTreeMap::new();
+    if show_item {
+        for (&id, item) in &catalog.equipment {
+            let key = character_item_key(&item.asset);
+            let mesh = CookedMesh::decode(&loader.read(&key)?)
+                .map_err(|error| format!("{key}: {error}"))?;
+            let data = mesh_data(&mesh);
+            let bounds = data.bounds();
+            let materials = loader.materials(&mesh.submeshes)?;
+            let mesh = loader.renderer.add_mesh(&context.device, &data);
+            held.insert(id, (MeshParts { mesh, materials }, bounds));
+        }
+    }
     Ok(CharacterAssets {
         player: own,
         monsters,

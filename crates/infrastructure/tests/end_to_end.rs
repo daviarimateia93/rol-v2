@@ -23,6 +23,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
 
+#[path = "end_to_end/skills_items.rs"]
+mod skills_items;
+
 /// How long any wait may take before the test fails.
 const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -441,6 +444,14 @@ fn monsters_enter_and_leave_the_area_of_interest() {
     });
 }
 
+fn action_at(tick: u64, action: rol_protocol::Action) -> ClientMessage {
+    ClientMessage::Action {
+        tick,
+        request: tick,
+        action,
+    }
+}
+
 #[test]
 fn a_bot_kills_a_monster_and_picks_up_its_drop() {
     let test = TestServer::start_on("bot-attack", TestRegion::wide(), |_, _| 0.0, true, |_| {});
@@ -450,10 +461,7 @@ fn a_bot_kills_a_monster_and_picks_up_its_drop() {
     let tagged = test.server.tick() + 3;
     test.send(
         &player,
-        ClientMessage::Attack {
-            tick: tagged,
-            target,
-        },
+        action_at(tagged, rol_protocol::Action::Attack { target }),
     );
     let all = [&player, &observer];
     test.settle(&all);
@@ -501,19 +509,23 @@ fn a_bot_kills_a_monster_and_picks_up_its_drop() {
     };
     assert_eq!(fight(&player), fight(&observer));
     let tagged = test.server.tick() + 2;
-    let answers = observer.observed().acknowledged.len();
-    test.send(&observer, ClientMessage::PickUp { tick: tagged, drop });
-    test.settle(&all);
-    assert_eq!(
-        answer_after(&test, &observer, tagged, answers),
-        CommandOutcome::Refused(rol_protocol::CommandRefusal::NotDropOwner)
+    test.send(
+        &observer,
+        action_at(tagged, rol_protocol::Action::PickUp { drop }),
     );
+    test.settle(&all);
+    test.step_until_seen(&observer, "the reservation is enforced", |seen| {
+        seen.actions.contains(&(
+            tagged,
+            CommandOutcome::Refused(rol_protocol::CommandRefusal::NotDropOwner),
+        ))
+    });
     test.send(
         &player,
-        ClientMessage::PickUp {
-            tick: test.server.tick() + 2,
-            drop,
-        },
+        action_at(
+            test.server.tick() + 2,
+            rol_protocol::Action::PickUp { drop },
+        ),
     );
     test.settle(&all);
     test.step_until_seen(&player, "the pickup credits the fighter", |seen| {
@@ -1820,10 +1832,7 @@ fn clocked_fight(
     };
     test.send(
         &fighter,
-        ClientMessage::Attack {
-            tick: tagged,
-            target,
-        },
+        action_at(tagged, rol_protocol::Action::Attack { target }),
     );
     pump_fighter(&test, &fighter, 750);
     let drop = fighter
@@ -1835,18 +1844,23 @@ fn clocked_fight(
         .expect("the monster dropped coins");
     let tick = console(&test, "metrics");
     let pickup = test.server.tick() + 9;
-    test.send(&fighter, ClientMessage::PickUp { tick: pickup, drop });
+    test.send(
+        &fighter,
+        action_at(pickup, rol_protocol::Action::PickUp { drop }),
+    );
     pump_fighter(&test, &fighter, 105);
     let seen = fighter.observed();
     assert!(!seen.closed);
-    assert!(seen.acknowledged.iter().any(|&(tag, outcome)| tag == tagged
+    assert!(seen.actions.iter().any(|&(tag, outcome)| tag == tagged
         && matches!(outcome, CommandOutcome::Applied { tick } if !fixed_tag || tick == tag)));
     assert!(
-        seen.acknowledged
-            .contains(&(pickup, CommandOutcome::Applied { tick: pickup }))
+        seen.actions
+            .iter()
+            .any(|&(request, result)| request == pickup
+                && matches!(result, CommandOutcome::Applied { tick } if tick >= pickup))
     );
     assert!((1..=5).contains(&seen.money));
-    assert!(seen.drops.is_empty());
+    assert_eq!(seen.drops.len(), seen.equipment_drops.len());
     assert!(!seen.fight_lateness.is_empty());
     let late = seen
         .fight_lateness
@@ -1945,10 +1959,7 @@ fn a_crowd_fighting_stays_under_the_bandwidth_target() {
         assert_eq!(bot.observed().monsters.len(), 100);
         test.send(
             bot,
-            ClientMessage::Attack {
-                tick: tagged,
-                target: monster,
-            },
+            action_at(tagged, rol_protocol::Action::Attack { target: monster }),
         );
     }
     const TICKS: u32 = 400;
@@ -2001,6 +2012,7 @@ fn a_crowd_fighting_stays_under_the_bandwidth_target() {
 
 #[test]
 fn every_command_is_acknowledged_unambiguously() {
+    use rol_protocol::{Action, CommandRefusal};
     let test = TestServer::start("mixed-actions", |_| {});
     let player = test.join("player");
     let tick = test.server.tick() + 3;
@@ -2010,20 +2022,45 @@ fn every_command_is_acknowledged_unambiguously() {
             x: 19.0,
             z: 13.0,
         },
-        ClientMessage::Attack { tick, target: 999 },
-        ClientMessage::PickUp { tick, drop: 999 },
+        ClientMessage::Action {
+            tick,
+            request: 1,
+            action: Action::Attack { target: 999 },
+        },
+        ClientMessage::WalkTo {
+            tick,
+            x: 20.0,
+            z: 13.0,
+        },
+        ClientMessage::Action {
+            tick,
+            request: 2,
+            action: Action::PickUp { drop: 999 },
+        },
     ] {
         test.send(&player, message);
     }
     test.settle(&[&player]);
     assert_eq!(
         answer(&test, &player, tick),
-        CommandOutcome::Refused(rol_protocol::CommandRefusal::UnknownDrop)
+        CommandOutcome::Applied { tick }
     );
-    test.step();
-    test.settle(&[&player]);
-    assert_eq!(player.observed().acknowledged.len(), 1);
-    assert_eq!(player.observed().own_walk().unwrap().move_goal, None);
+    test.wait(&player, "one result per action", |seen| {
+        seen.actions.len() == 2
+    });
+    let seen = player.observed();
+    assert_eq!(
+        seen.actions,
+        [
+            (1, CommandOutcome::Refused(CommandRefusal::UnknownTarget)),
+            (2, CommandOutcome::Refused(CommandRefusal::UnknownDrop)),
+        ]
+    );
+    assert_eq!(seen.acknowledged.len(), 1);
+    assert_eq!(
+        seen.own_walk().unwrap().move_goal,
+        Some(Vec2::new(20.0, 13.0))
+    );
 }
 
 #[test]
@@ -2054,16 +2091,13 @@ fn a_strike_reaches_whoever_sees_either_actor() {
     let tick = test.server.tick() + 2;
     test.send(
         &fighter,
-        ClientMessage::Attack {
-            tick,
-            target: defender,
-        },
+        action_at(tick, rol_protocol::Action::Attack { target: defender }),
     );
     test.settle(&all);
-    assert_eq!(
-        answer(&test, &fighter, tick),
-        CommandOutcome::Applied { tick }
-    );
+    test.step_until_seen(&fighter, "the private attack result", |seen| {
+        seen.actions
+            .contains(&(tick, CommandOutcome::Applied { tick }))
+    });
     for observer in [&attacker_view, &defender_view] {
         test.wait(observer, "the same strike", |seen| {
             seen.strikes
@@ -2098,7 +2132,10 @@ fn drops_are_told_only_to_those_who_see_them() {
     test.settle(&all);
     let target = player.observed().monsters.keys().next().copied().unwrap();
     let tick = test.server.tick() + 2;
-    test.send(&player, ClientMessage::Attack { tick, target });
+    test.send(
+        &player,
+        action_at(tick, rol_protocol::Action::Attack { target }),
+    );
     test.settle(&all);
     test.step_until_seen(&player, "the drop appears", |seen| !seen.drops.is_empty());
     test.settle(&all);

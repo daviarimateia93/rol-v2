@@ -60,6 +60,7 @@ use rol_assets::textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 
 mod effects;
 mod shadows;
+mod skills;
 mod skinning;
 
 /// One second in, at the fixed step of 1/60 s.

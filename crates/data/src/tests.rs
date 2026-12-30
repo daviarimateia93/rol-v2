@@ -33,6 +33,8 @@ const BYTES: TableBytes<'_> = TableBytes {
     monsters: MONSTERS,
     spawns: SPAWNS,
     drops: DROPS,
+    skills: include_bytes!("../../../assets/tables/skills.ron"),
+    items: include_bytes!("../../../assets/tables/items.ron"),
 };
 
 #[test]
@@ -42,9 +44,13 @@ fn the_initial_combat_tables_load() {
         monsters: include_bytes!("../../../assets/tables/monsters.ron"),
         spawns: include_bytes!("../../../assets/tables/spawns.ron"),
         drops: include_bytes!("../../../assets/tables/drops.ron"),
+        ..BYTES
     };
     let tables = Tables::parse(bytes, TICK).unwrap();
     assert_eq!(tables.monsters().len(), 2);
+    assert_eq!(tables.skills()[0].cast_ms, 600);
+    assert_eq!(tables.items()[0].id, 1);
+    assert_eq!(tables.drops()[1].item, Some(1));
     assert_eq!(
         (tables.drops()[0].coins_min, tables.drops()[0].coins_max),
         (1, 5)
@@ -143,4 +149,70 @@ fn the_tables_hash_follows_their_bytes() {
     )
     .unwrap();
     assert_ne!(hash, changed.hash());
+}
+
+#[test]
+fn casts_items_and_loot_references_are_validated_and_hashed() {
+    let skills = std::str::from_utf8(BYTES.skills).unwrap();
+    let off_tick = skills.replace("600", "601");
+    assert!(matches!(
+        Tables::parse(
+            TableBytes {
+                skills: off_tick.as_bytes(),
+                ..BYTES
+            },
+            TICK
+        ),
+        Err(TableError::Invalid {
+            file: SKILLS_FILE,
+            ..
+        })
+    ));
+    let larger = skills.replace("target_cap: 8", "target_cap: 9");
+    assert!(
+        Tables::parse(
+            TableBytes {
+                skills: larger.as_bytes(),
+                ..BYTES
+            },
+            TICK
+        )
+        .is_err()
+    );
+    let items = std::str::from_utf8(BYTES.items).unwrap();
+    let wrong_slot = items.replace("MainHand", "Head");
+    assert!(matches!(
+        Tables::parse(
+            TableBytes {
+                items: wrong_slot.as_bytes(),
+                ..BYTES
+            },
+            TICK
+        ),
+        Err(TableError::Decode {
+            file: ITEMS_FILE,
+            ..
+        })
+    ));
+    let drops = br#"(version: 1, data: [(id: 11, coins_min: 1, coins_max: 5, item: Some(999))])"#;
+    assert!(matches!(
+        Tables::parse(TableBytes { drops, ..BYTES }, TICK),
+        Err(TableError::Invalid {
+            file: DROPS_FILE,
+            ..
+        })
+    ));
+    let hash = Tables::parse(BYTES, TICK).unwrap().hash();
+    for bytes in [
+        TableBytes {
+            skills: skills.replace("damage: 12", "damage: 13").as_bytes(),
+            ..BYTES
+        },
+        TableBytes {
+            items: items.replace("icon_id: 1", "icon_id: 2").as_bytes(),
+            ..BYTES
+        },
+    ] {
+        assert_ne!(Tables::parse(bytes, TICK).unwrap().hash(), hash);
+    }
 }

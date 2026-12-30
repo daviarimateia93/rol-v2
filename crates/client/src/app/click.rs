@@ -33,6 +33,7 @@ pub struct ClickOrDrag<T = Vec3> {
 pub enum ClickTarget {
     Ground(Vec3),
     Entity(u64),
+    Interface(Option<crate::ui::EquipmentSlot>),
 }
 
 pub(super) fn pick_target(
@@ -62,6 +63,20 @@ fn picking_prefers_the_interface_then_actors_then_the_ground() {
     );
 }
 
+#[test]
+fn a_panel_drag_stays_captured_through_release_outside() {
+    let mut input = ClickOrDrag::default();
+    let item = ClickTarget::Interface(Some(crate::ui::EquipmentSlot::Bag(0)));
+    input.press_captured(Vec2::new(600.0, 140.0), Some(item));
+    assert_eq!(input.moved(Vec2::new(200.0, 145.0), 1.0), None);
+    assert_eq!(input.moved(Vec2::new(80.0, 180.0), 1.0), None);
+    assert_eq!(input.release(), None);
+    assert!(!input.is_pressed());
+
+    input.press_captured(Vec2::new(600.0, 140.0), Some(item));
+    assert_eq!(input.release(), Some(item));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Press<T> {
     /// Where the button went down, in physical pixels.
@@ -72,6 +87,7 @@ struct Press<T> {
     target: Option<T>,
     /// Whether the cursor went beyond the threshold.
     dragging: bool,
+    captured: bool,
 }
 
 impl<T> Default for ClickOrDrag<T> {
@@ -88,7 +104,16 @@ impl<T> ClickOrDrag<T> {
             last: cursor,
             target,
             dragging: false,
+            captured: false,
         });
+    }
+
+    /// A gesture started over UI may click its press target, but cannot turn the camera.
+    pub fn press_captured(&mut self, cursor: Vec2, target: Option<T>) {
+        self.press(cursor, target);
+        if let Some(press) = &mut self.press {
+            press.captured = true;
+        }
     }
 
     /// The cursor moved to `cursor` (physical pixels). Returns how much to turn the camera
@@ -106,7 +131,7 @@ impl<T> ClickOrDrag<T> {
             None
         };
         press.last = cursor;
-        turn
+        turn.filter(|_| !press.captured)
     }
 
     /// The button came up. Returns the ground point to walk to if it was a click on the

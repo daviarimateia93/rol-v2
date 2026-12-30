@@ -194,6 +194,8 @@ mod tests {
                 monsters: include_bytes!("../../../../assets/tables/monsters.ron"),
                 spawns: include_bytes!("../../../../assets/tables/spawns.ron"),
                 drops: include_bytes!("../../../../assets/tables/drops.ron"),
+                skills: include_bytes!("../../../../assets/tables/skills.ron"),
+                items: include_bytes!("../../../../assets/tables/items.ron"),
             },
             rol_sim::TICK,
         )
@@ -203,7 +205,12 @@ mod tests {
         catalogs
             .require_keys(["loot-coins", "hud-health", "hud-respawning", "hud-coins"])
             .unwrap();
-        assert_eq!(catalogs.english.len(), tables.monsters().len() + 5);
+        catalogs
+            .require_keys(tables.skills().iter().map(|skill| skill.name.as_str()))
+            .unwrap();
+        catalogs
+            .require_keys(tables.items().iter().map(|item| item.name.as_str()))
+            .unwrap();
         assert_eq!(
             catalogs.text(
                 Language::BrazilianPortuguese,

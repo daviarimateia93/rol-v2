@@ -102,11 +102,37 @@ impl Server {
             config.limits.capacity,
             PlayerFactory::new(SPAWN_POINT, combat(&tables.player().combat)),
         )
-        .map_err(StartError::Space)?;
+        .map_err(StartError::Space)?
+        .with_skills(tables.skills().iter().map(|skill| rol_server::Skill {
+            id: skill.id,
+            reach: skill.range,
+            radius: skill.radius,
+            cast_ticks: skill.cast_ms / rol_sim::TICK.as_millis() as u64,
+            cooldown_ticks: skill.cooldown_ms / rol_sim::TICK.as_millis() as u64,
+            damage: skill.damage,
+            target_cap: skill.target_cap,
+        }));
         let kinds: BTreeMap<_, _> = tables
             .monsters()
             .iter()
             .map(|kind| {
+                let drop = tables
+                    .drops()
+                    .iter()
+                    .find(|drop| drop.id == kind.drop_table)
+                    .expect("validated kinds reference an existing drop table");
+                let equipment = drop.item.map(|id| {
+                    let item = tables
+                        .items()
+                        .iter()
+                        .find(|item| item.id == id)
+                        .expect("validated loot references an existing item");
+                    let rol_data::EquipmentSlot::MainHand = item.slot;
+                    rol_server::Equipment {
+                        definition: item.id,
+                        visual: item.visual_id,
+                    }
+                });
                 let factory = MonsterFactory {
                     kind: kind.id,
                     combat: combat(&kind.combat),
@@ -118,12 +144,8 @@ impl Server {
                     },
                     leash: kind.leash_distance,
                     respawn_ticks: Some(kind.respawn_ms / rol_sim::TICK.as_millis() as u64),
-                    coins: tables
-                        .drops()
-                        .iter()
-                        .find(|drop| drop.id == kind.drop_table)
-                        .map(|drop| [drop.coins_min, drop.coins_max])
-                        .expect("validated kinds reference an existing drop table"),
+                    coins: [drop.coins_min, drop.coins_max],
+                    equipment,
                     center: glam::Vec2::ZERO,
                     radius: kind.leash_distance,
                 };

@@ -37,6 +37,7 @@ fn present(id: u64, name: &str, walk: WalkState) -> ActorPresent {
         walk,
         health: 100,
         facing: [0.0, 1.0],
+        equipment: None,
     }
 }
 
@@ -666,6 +667,7 @@ fn events_show_at_their_subjects_drawn_time() {
         id: 3,
         position: at(20.0),
         tick: 12,
+        equipment: None,
     });
     online.show_fight_through(11.9, 15.0);
     assert!(online.following);
@@ -686,6 +688,7 @@ fn clicking_a_drop_selects_it_then_requests_pickup() {
         id: 3,
         position: at(14.0),
         tick: 10,
+        equipment: None,
     });
     frame(&mut online, MS * 100);
     let eye = Vec3::new(14.0, 1.0, 13.0);
@@ -701,12 +704,13 @@ fn clicking_a_drop_selects_it_then_requests_pickup() {
     );
     online.click_entity(3);
     frame(&mut online, MS * 50);
-    assert!(
-        script
-            .sent()
-            .iter()
-            .any(|message| matches!(message, ClientMessage::PickUp { drop: 3, .. }))
-    );
+    assert!(script.sent().iter().any(|message| matches!(
+        message,
+        ClientMessage::Action {
+            action: rol_protocol::Action::PickUp { drop: 3 },
+            ..
+        }
+    )));
 
     online.apply(ServerMessage::MoneyChanged { money: 4, tick: 14 });
     online.apply(ServerMessage::DropDisappeared { id: 3, tick: 14 });
@@ -762,6 +766,7 @@ fn changing_targets_cancels_an_attack_still_in_flight() {
         walk: standing(11, 16.0),
         health: 60,
         facing: [0.0, 1.0],
+        equipment: None,
     }));
     online.click_entity(3);
     online.click_entity(3);
@@ -774,13 +779,13 @@ fn changing_targets_cancels_an_attack_still_in_flight() {
         .filter(|message| !matches!(message, ClientMessage::Ping { .. }))
         .collect();
     assert!(matches!(commands.as_slice(), [
-        ClientMessage::Attack { tick: attack, target: 3 },
-        ClientMessage::CancelApproach { tick: cancel },
+        ClientMessage::Action { tick: attack, request: 1, action: rol_protocol::Action::Attack { target: 3 } },
+        ClientMessage::Action { tick: cancel, request: 2, action: rol_protocol::Action::CancelApproach },
     ] if cancel > attack));
 }
 
 #[test]
-fn at_most_one_command_a_tick() {
+fn explicit_actions_keep_their_order_with_the_surviving_walk() {
     let (mut online, script) = joined();
     online.apply(ServerMessage::ActorAppeared(ActorPresent {
         id: 3,
@@ -788,20 +793,24 @@ fn at_most_one_command_a_tick() {
         walk: standing(11, 16.0),
         health: 60,
         facing: [0.0, 1.0],
+        equipment: None,
     }));
     online.walk_to(Vec2::new(30.0, 13.0), &flat());
     online.click_entity(3);
     online.click_entity(3);
+    online.walk_to(Vec2::new(32.0, 13.0), &flat());
+    online.click_entity(2);
     frame(&mut online, MS * 10);
-    assert_eq!(walks_sent(&script), []);
-    assert_eq!(
-        script
-            .sent()
-            .into_iter()
-            .filter(|message| matches!(message, ClientMessage::Attack { .. }))
-            .count(),
-        1
-    );
+    let commands: Vec<_> = script
+        .sent()
+        .into_iter()
+        .filter(|message| !matches!(message, ClientMessage::Ping { .. }))
+        .collect();
+    assert!(matches!(commands.as_slice(), [
+        ClientMessage::Action { tick: attack, request: 1, action: Action::Attack { target: 3 } },
+        ClientMessage::WalkTo { tick: walk, x: 32.0, z: 13.0 },
+        ClientMessage::Action { tick: cancel, request: 2, action: Action::CancelApproach },
+    ] if attack == walk && walk == cancel));
 }
 
 #[test]
@@ -874,6 +883,52 @@ fn the_hud_texts_come_from_the_language() {
             (health, 100, money)
         );
     }
+}
+
+#[test]
+fn a_skill_request_waits_for_authority_and_shows_localized_denials() {
+    let (mut online, script) = joined();
+    let root = crate::app::assets::asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .unwrap();
+    let catalogs = Catalogs::parse(
+        &std::fs::read_to_string(root.join("text/en.ftl")).unwrap(),
+        &std::fs::read_to_string(root.join("text/pt-BR.ftl")).unwrap(),
+    )
+    .unwrap();
+    online
+        .set_combat_presentation(&tables, &catalogs, Language::BrazilianPortuguese)
+        .unwrap();
+    assert_eq!(online.skill_view(true).unwrap().status, "Mire no chão");
+    online.confirm_cast(Vec2::new(9.0, 13.0));
+    assert_eq!(
+        online.skill_view(false).unwrap().status,
+        "Aguardando servidor"
+    );
+    frame(&mut online, MS * 50);
+    let request = script
+        .sent()
+        .iter()
+        .find_map(|message| match message {
+            ClientMessage::Action {
+                request,
+                action: Action::Cast { skill: 1, .. },
+                ..
+            } => Some(*request),
+            _ => None,
+        })
+        .unwrap();
+    assert!(online.own_cast().is_none());
+    script.push(ServerMessage::ActionResult {
+        request,
+        outcome: CommandOutcome::Refused(CommandRefusal::CastOutOfReach),
+    });
+    frame(&mut online, MS * 50);
+    let skill = online.skill_view(false).unwrap();
+    assert_eq!(skill.status, "Pronta");
+    assert_eq!(skill.refusal, Some("Fora de alcance"));
 }
 
 #[test]
@@ -1032,6 +1087,7 @@ fn an_animated_strike_presents_each_authoritative_hit_once() {
                     id: 99,
                     position: at(20.0),
                     tick: 16,
+                    equipment: None,
                 },
             ),
         ] {
@@ -1052,7 +1108,7 @@ fn an_animated_strike_presents_each_authoritative_hit_once() {
             AnimatedActors::new(CharacterAssets {
                 player: body(),
                 monsters: [body(), body()],
-                held: None,
+                held: BTreeMap::new(),
             })
         });
         let step = MS * 5;

@@ -1,0 +1,10 @@
+(
+    version: 1,
+    data: [(
+        id: 1,
+        name: "item-waystaff",
+        slot: MainHand,
+        visual_id: 1,
+        icon_id: 1,
+    )],
+)

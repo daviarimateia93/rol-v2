@@ -1,9 +1,16 @@
-//! A coin drop on the ground, reserved by contribution to the fight (D5).
+//! A drop on the ground, reserved by contribution to the fight.
 
 use glam::Vec3;
 use rol_sim::Tick;
 
 use crate::id::{DropId, MonsterId, PlayerId};
+use crate::item::ItemInstance;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropContents {
+    Coins(u64),
+    Equipment(ItemInstance),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroundDrop {
@@ -11,7 +18,7 @@ pub struct GroundDrop {
     pub owner: PlayerId,
     pub source: MonsterId,
     pub position: Vec3,
-    pub coins: u64,
+    pub contents: DropContents,
     pub born: Tick,
     pub expires: Tick,
 }

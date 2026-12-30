@@ -10,6 +10,9 @@ use super::lod::Frustum;
 use crate::render::particles::{EmitterInstance, MAX_EMITTERS, MAX_PARTICLES, MAX_SPRITE_PIXELS};
 use crate::render::{TerrainDecal, Viewpoint};
 
+mod casting;
+pub use casting::{CastTimeline, CastVisual};
+
 const MAX_TIMELINE_EMITTERS: usize = 8;
 const MAX_DEFINITIONS: usize = 128;
 // Leave headroom in a half-float channel even if every selected spark overlaps.
@@ -22,6 +25,78 @@ struct Source {
     melee: String,
     indicator: String,
     effects: Vec<NamedEffect>,
+    #[serde(default)]
+    skills: Vec<SkillVisualSource>,
+    #[serde(default)]
+    equipment: Vec<EquipmentVisual>,
+    #[serde(default)]
+    empty_hand: ClipBinding,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipBinding {
+    pub clip: String,
+    pub marker: String,
+}
+
+impl Default for ClipBinding {
+    fn default() -> Self {
+        Self {
+            clip: "Attack".to_owned(),
+            marker: "impact".to_owned(),
+        }
+    }
+}
+
+impl ClipBinding {
+    pub fn resolve<'a>(
+        &self,
+        character: &'a rol_cooked::character::CookedCharacter,
+    ) -> Option<(&'a rol_cooked::character::Clip, f64)> {
+        let clip = character
+            .clips
+            .iter()
+            .find(|clip| clip.source_name == self.clip)?;
+        let marker = clip
+            .markers
+            .iter()
+            .find(|marker| marker.name == self.marker)?;
+        Some((clip, f64::from(marker.time)))
+    }
+
+    fn valid(&self) -> bool {
+        [&self.clip, &self.marker]
+            .into_iter()
+            .all(|name| !name.is_empty() && name.len() <= 80 && !name.chars().any(char::is_control))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillVisualSource {
+    id: u16,
+    windup: String,
+    completion: String,
+    warning: String,
+    cast: ClipBinding,
+}
+
+pub struct SkillVisual {
+    pub windup: Burst,
+    pub completion: Burst,
+    pub warning: TerrainDecal,
+    pub cast: ClipBinding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EquipmentVisual {
+    pub id: u16,
+    pub icon_id: u16,
+    pub icon: char,
+    pub asset: String,
+    pub attack: ClipBinding,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +142,9 @@ pub struct Burst {
 pub struct EffectCatalog {
     pub melee: Burst,
     pub indicator: TerrainDecal,
+    pub skills: BTreeMap<u16, SkillVisual>,
+    pub equipment: BTreeMap<u16, EquipmentVisual>,
+    pub empty_hand: ClipBinding,
 }
 
 impl EffectCatalog {
@@ -125,35 +203,97 @@ impl EffectCatalog {
             }
             effects.insert(key, visual);
         }
-        let Some(Visual::Burst {
-            defender_height,
-            emitters,
-        }) = effects.remove(&source.melee)
-        else {
-            return Err(invalid("melee effect reference"));
-        };
-        let Some(Visual::Ground {
-            radius,
-            half_width,
-            color,
-            fill,
-        }) = effects.remove(&source.indicator)
-        else {
-            return Err(invalid("indicator effect reference"));
-        };
-        Ok(Self {
-            melee: Burst {
+        let burst = |key: &str| match effects.get(key) {
+            Some(Visual::Burst {
                 defender_height,
                 emitters,
-            },
-            indicator: TerrainDecal {
-                center: Vec2::ZERO,
+            }) => Ok(Burst {
+                defender_height: *defender_height,
+                emitters: emitters.clone(),
+            }),
+            _ => Err(invalid(&format!("burst reference {key:?}"))),
+        };
+        let ground = |key: &str| match effects.get(key) {
+            Some(Visual::Ground {
                 radius,
                 half_width,
-                color: Vec3::from_array(color),
+                color,
                 fill,
-            },
+            }) => Ok(TerrainDecal {
+                center: Vec2::ZERO,
+                radius: *radius,
+                half_width: *half_width,
+                color: Vec3::from_array(*color),
+                fill: *fill,
+            }),
+            _ => Err(invalid(&format!("ground effect reference {key:?}"))),
+        };
+        let melee = burst(&source.melee).map_err(|_| invalid("melee effect reference"))?;
+        let indicator =
+            ground(&source.indicator).map_err(|_| invalid("indicator effect reference"))?;
+        let mut skills = BTreeMap::new();
+        for skill in source.skills {
+            if skill.id == 0 || !skill.cast.valid() || skills.contains_key(&skill.id) {
+                return Err(invalid(&format!("skill visual {}", skill.id)));
+            }
+            skills.insert(
+                skill.id,
+                SkillVisual {
+                    windup: burst(&skill.windup)?,
+                    completion: burst(&skill.completion)?,
+                    warning: ground(&skill.warning)?,
+                    cast: skill.cast,
+                },
+            );
+        }
+        let mut equipment = BTreeMap::new();
+        for visual in source.equipment {
+            if visual.id == 0
+                || visual.icon_id == 0
+                || !visual.icon.is_ascii_graphic()
+                || !valid_key(&visual.asset)
+                || visual.asset.contains('/')
+                || !visual.attack.valid()
+                || equipment.contains_key(&visual.id)
+            {
+                return Err(invalid(&format!("equipment visual {}", visual.id)));
+            }
+            equipment.insert(visual.id, visual);
+        }
+        if !source.empty_hand.valid() {
+            return Err(invalid("empty hand clip binding"));
+        }
+        Ok(Self {
+            melee,
+            indicator,
+            skills,
+            equipment,
+            empty_hand: source.empty_hand,
         })
+    }
+
+    pub fn validate_tables(&self, tables: &rol_data::Tables, source: &str) -> Result<(), String> {
+        for skill in tables.skills() {
+            if !self.skills.contains_key(&skill.id) {
+                return Err(format!(
+                    "{source}: missing visual binding for skill {}",
+                    skill.id
+                ));
+            }
+        }
+        for item in tables.items() {
+            if !self
+                .equipment
+                .get(&item.visual_id)
+                .is_some_and(|visual| visual.icon_id == item.icon_id)
+            {
+                return Err(format!(
+                    "{source}: missing appearance or icon for item {}",
+                    item.id
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -194,6 +334,7 @@ impl Emitter {
 
 #[derive(Clone, Copy)]
 struct LiveEmitter {
+    cast_windup: Option<u64>,
     effect: u64,
     position: Vec3,
     start: f64,
@@ -280,6 +421,18 @@ impl Effects {
         actors: [Option<u64>; 2],
         seed: u32,
     ) {
+        self.start_burst(burst, position, time, actors, seed, None);
+    }
+
+    fn start_burst(
+        &mut self,
+        burst: &Burst,
+        position: Vec3,
+        time: f64,
+        actors: [Option<u64>; 2],
+        seed: u32,
+        cast_windup: Option<u64>,
+    ) {
         let effect = self.next_effect;
         self.next_effect += 1;
         self.live.extend(
@@ -289,6 +442,7 @@ impl Effects {
                 .enumerate()
                 .map(|(index, &source)| LiveEmitter {
                     effect,
+                    cast_windup,
                     position,
                     start: time + f64::from(source.delay),
                     seed: seed.wrapping_add((index as u32).wrapping_mul(0x9e37_79b9)),
@@ -296,6 +450,47 @@ impl Effects {
                     source,
                 }),
         );
+    }
+
+    pub fn casts(&mut self, catalog: &EffectCatalog, visuals: &[CastVisual], now: f64) {
+        for &visual in visuals {
+            let (cast, age, windup) = match visual {
+                CastVisual::Stop(execution) => {
+                    self.live
+                        .retain(|emitter| emitter.cast_windup != Some(execution));
+                    continue;
+                }
+                CastVisual::Windup { cast, age } => (cast, age, true),
+                CastVisual::Resolve { cast, age } => (cast, age, false),
+            };
+            let Some(look) = catalog.skills.get(&cast.skill) else {
+                continue;
+            };
+            let burst = if windup {
+                &look.windup
+            } else {
+                &look.completion
+            };
+            if burst
+                .emitters
+                .iter()
+                .any(|source| age < f64::from(source.delay + source.lifetime))
+            {
+                let at = Vec3::new(
+                    cast.epicenter.x,
+                    cast.epicenter.y + burst.defender_height,
+                    cast.epicenter.z,
+                );
+                self.start_burst(
+                    burst,
+                    at,
+                    now - age,
+                    [Some(cast.caster), None],
+                    cast.execution as u32,
+                    windup.then_some(cast.execution),
+                );
+            }
+        }
     }
 
     pub fn extract(
@@ -404,6 +599,7 @@ impl LiveEmitter {
 /// Fifty fixed impact sites in five rows inside the animated crowd's lanes.
 pub const CROWD_EFFECT_COUNT: usize = 50;
 pub const CROWD_EFFECT_PERIOD: f64 = 0.48;
+#[cfg(test)]
 pub const CROWD_EFFECT_SAMPLE: f64 = 0.15;
 pub const CROWD_EFFECT_STAGGER: f64 = 0.001;
 

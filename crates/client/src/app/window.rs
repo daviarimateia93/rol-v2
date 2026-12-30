@@ -226,6 +226,9 @@ impl Running {
 
     fn key_pressed(&mut self, key: KeyCode) {
         match key {
+            KeyCode::Digit1 => self.session.aim_skill(),
+            KeyCode::Escape => self.session.cancel_skill(),
+            KeyCode::KeyB => self.session.toggle_bag(),
             KeyCode::KeyF => {
                 self.session.cameras.cycle();
                 log::info!("view: {:?}", self.session.cameras.view);
@@ -276,7 +279,12 @@ impl Running {
         match state {
             ElementState::Pressed => {
                 if let Some(cursor) = self.session.cursor {
-                    self.click.press(cursor, self.session.click_target(cursor));
+                    let target = self.session.click_target(cursor);
+                    if matches!(target, Some(super::click::ClickTarget::Interface(_))) {
+                        self.click.press_captured(cursor, target);
+                    } else {
+                        self.click.press(cursor, target);
+                    }
                 }
             }
             ElementState::Released => {
