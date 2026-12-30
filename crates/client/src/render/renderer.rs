@@ -397,6 +397,9 @@ pub struct DrawCounts {
     pub impostors: KindCounts,
     /// The sky, the debug lines and the text.
     pub other: KindCounts,
+    /// Subset of object draws that deform vertices in the main and shadow passes.
+    pub skinned_main: KindCounts,
+    pub skinned_shadows: [KindCounts; MAX_CASCADES],
     /// The shadow passes' casters, per cascade (milestone 12).
     pub shadows: [ShadowCounts; MAX_CASCADES],
 }
@@ -404,13 +407,11 @@ pub struct DrawCounts {
 impl DrawCounts {
     /// Every pass's: the main pass and the shadow passes.
     pub fn total(&self) -> KindCounts {
-        self.terrain
-            + self.objects
-            + self.props
-            + self.far_props
-            + self.impostors
-            + self.other
-            + self.shadow_casters()
+        self.main() + self.shadow_casters()
+    }
+
+    pub fn main(&self) -> KindCounts {
+        self.terrain + self.objects + self.props + self.far_props + self.impostors + self.other
     }
 
     /// The shadow passes' casters, every cascade's.
@@ -922,6 +923,21 @@ impl Renderer {
             } else {
                 0
             },
+            skin_weights: self
+                .meshes
+                .iter()
+                .flatten()
+                .filter_map(|mesh| mesh.skin.as_ref())
+                .map(|skin| skin.buffer.size())
+                .sum(),
+            joint_palette: self
+                .skin
+                .as_ref()
+                .map_or(0, |skin| skin.palette.uploaded_bytes()),
+            joint_palette_buffer: self
+                .skin
+                .as_ref()
+                .map_or(0, |skin| skin.palette.buffer_bytes()),
             ..self.registry.memory()
         }
     }
@@ -1338,9 +1354,11 @@ impl Renderer {
                     let part = mesh.parts[draw.part as usize].clone();
                     let triangles = (part.end - part.start) / 3;
                     pass.draw_indexed(part, 0, draw.instances.clone());
-                    shadow_counts
-                        .meshes
-                        .add(1, triangles * (draw.instances.end - draw.instances.start));
+                    let triangles = triangles * (draw.instances.end - draw.instances.start);
+                    shadow_counts.meshes.add(1, triangles);
+                    if skin.is_some() {
+                        counts.skinned_shadows[cascade].add(1, triangles);
+                    }
                 }
             }
         }
@@ -1468,7 +1486,11 @@ impl Renderer {
                     DrawKind::Object => &mut counts.objects,
                     DrawKind::Prop => &mut counts.props,
                 };
-                kind.add(1, triangles * (draw.instances.end - draw.instances.start));
+                let triangles = triangles * (draw.instances.end - draw.instances.start);
+                kind.add(1, triangles);
+                if skin.is_some() {
+                    counts.skinned_main.add(1, triangles);
+                }
             }
             self.draw_far_props(&mut pass, globals, pipeline, &mut counts.far_props);
         }

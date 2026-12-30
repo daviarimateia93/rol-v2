@@ -108,6 +108,31 @@ walk cycles are authored in place and the impact marker is at frame 9, with the 
 Use `cargo xtask run -- --character-study` to review the models under the game's chase camera. Walk on the
 terrain to check the gait. Run with `--no-held-item` to compare the scout without its staff.
 
+### Local encounter
+
+From the workspace root, start the server and open two clients in separate terminals.
+
+```sh
+cargo xtask server
+cargo xtask run -- --connect 127.0.0.1:7777 --name Scout
+cargo xtask run -- --connect 127.0.0.1:7777 --name Observer --simulate-latency 150 --simulate-jitter 20 --simulate-loss 2
+```
+
+Enter `spawn 1 12 13` in the server console for a retaliating mossback near the starting point. Use
+`spawn 2 12 16` for an aggressive guard. Click a monster once to select it and again to attack. Click
+its coin drop twice to collect it after a kill. An aggressive monster can also kill the player so both
+clients can see the death animation and the fresh idle after respawn. Scroll to the closest zoom and
+tilt the camera toward a hill to check the near-camera visibility.
+
+To check an annotation-only change with the existing scout GLB, temporarily map its `attack` role to
+`Walk` and add `"Walk": [{"name": "impact", "time": 0.2}]` alongside the existing `Attack` marker entry.
+Close the scout window, then run `cargo xtask run` again with the same connection and repeat the encounter. The exaggerated change
+makes the replacement easy to identify. Restore the original mapping and marker list afterwards.
+
+Use `--capsule-actors` for the legacy geometry verification fixture. The normal window and captures
+use the skinned assets.
+
+
 ## The test region (cooked, not committed)
 
 The terrain is not here: the test region (32 x 32 cells of 256 m, milestones 7 and 8) is **cooked data**, generated

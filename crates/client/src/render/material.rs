@@ -144,6 +144,11 @@ pub struct MemoryUsage {
     /// The shadow maps (milestone 12): 4 bytes per texel, every cascade's layer. Not uploaded:
     /// drawn by the GPU every frame, counted by the renderer.
     pub shadow_maps: u64,
+    /// Vertex influence buffers, also included in meshes.
+    pub skin_weights: u64,
+    /// Joint matrices from the latest frame and capacity of their shared GPU buffer.
+    pub joint_palette: u64,
+    pub joint_palette_buffer: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each

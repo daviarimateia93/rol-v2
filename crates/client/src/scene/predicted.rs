@@ -31,6 +31,7 @@ pub struct PredictedCharacter {
     time: f64,
     drawn: Vec3,
     following: bool,
+    discontinuity: u64,
 }
 
 fn horizontal(at: Vec3) -> Vec2 {
@@ -47,12 +48,15 @@ impl PredictedCharacter {
             prediction,
             offset: Vec2::ZERO,
             following: false,
+            discontinuity: 0,
         }
     }
 
     /// Discard pre-death commands and smoothing when the server starts a new life.
     pub fn reset(&mut self, walk: Walk) {
+        let discontinuity = self.discontinuity + 1;
         *self = Self::new(walk);
+        self.discontinuity = discontinuity;
     }
 
     pub fn prediction(&self) -> &Prediction {
@@ -87,6 +91,7 @@ impl PredictedCharacter {
     /// The server teleported the own character: never predicted, never smoothed.
     pub fn teleported(&mut self, position: Vec3, tick: u64) {
         self.prediction.teleported(position, tick);
+        self.discontinuity += 1;
         self.offset = Vec2::ZERO;
         self.drawn = position;
     }
@@ -111,6 +116,7 @@ impl PredictedCharacter {
         if reconciled.corrected {
             let correction = before - horizontal(self.interpolated(self.time));
             self.offset = if correction.length() > SNAP_DISTANCE {
+                self.discontinuity += 1;
                 Vec2::ZERO
             } else {
                 correction
@@ -155,6 +161,10 @@ impl PredictedCharacter {
         let drawn = horizontal(at) + self.offset;
         let height = ground.height(drawn.x, drawn.y).unwrap_or(at.y);
         self.drawn = Vec3::new(drawn.x, height, drawn.y);
+    }
+
+    pub fn discontinuity(&self) -> u64 {
+        self.discontinuity
     }
 
     /// The predicted position: the streaming's center and where a click is checked from.

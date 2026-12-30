@@ -37,13 +37,13 @@
 //! overlay, and a click sends the character there ([`Session::walk_to`]).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
-use super::character_assets::load_study;
+use super::character_assets::load_characters;
 use super::cli::WorldOptions;
 use super::click::{ClickTarget, pick_target};
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
@@ -66,6 +66,7 @@ use crate::render::{
     DrawCounts, FarPropInstance, GpuContext, GpuTimes, MemoryUsage, MeshId, Registrar, RenderFrame,
     Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TerrainHorizonId, TextureFiltering,
 };
+use crate::scene::animated_actors::{ActorVisualInput, AnimatedActors, Crowd, Look, VisualTime};
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::draw_walk_debug;
 use crate::scene::character_study::CharacterStudy;
@@ -80,7 +81,7 @@ use crate::scene::terrain::{
     MARKER_COLOR, draw_area_of_interest, draw_cell_outlines, draw_ground_marker, horizon_source,
 };
 use crate::scene::{
-    Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription,
+    Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription, ViewMode,
 };
 use crate::ui::{
     draw_damage, draw_player, draw_target, player_panel_contains, target_panel_contains,
@@ -199,6 +200,18 @@ pub struct Session {
     /// reused between frames.
     capsules: Vec<MeshInstance>,
     character_study: Option<CharacterStudy>,
+    animated: Option<AnimatedActors>,
+    actor_inputs: Vec<ActorVisualInput>,
+    crowd: Option<Crowd>,
+    character_counts: CharacterCounts,
+    animation_time: Duration,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterCounts {
+    pub posed: usize,
+    pub visible: usize,
+    pub casters: [usize; MAX_CASCADES],
 }
 
 impl Session {
@@ -339,18 +352,23 @@ impl Session {
             )
         })?;
         let mut cameras = Cameras::default();
-        let character_study = if world.character_study {
-            cameras.character.wanted_distance = 6.5;
-            Some(load_study(
-                &root,
-                context,
-                &mut renderer,
-                start,
-                cameras.character.orbit.yaw,
-                !world.no_held_item,
-            )?)
+        let (character_study, animated) = if world.capsule_actors {
+            (None, None)
         } else {
-            None
+            let assets = load_characters(&root, context, &mut renderer, !world.no_held_item)?;
+            if world.character_study {
+                cameras.character.wanted_distance = 6.5;
+                (
+                    Some(CharacterStudy::new(
+                        assets,
+                        start,
+                        cameras.character.orbit.yaw,
+                    )),
+                    None,
+                )
+            } else {
+                (None, Some(AnimatedActors::new(assets)))
+            }
         };
         let mut session = Self {
             renderer,
@@ -403,6 +421,11 @@ impl Session {
             online: None,
             capsules: Vec::new(),
             character_study,
+            animated,
+            actor_inputs: Vec::new(),
+            crowd: None,
+            character_counts: CharacterCounts::default(),
+            animation_time: Duration::ZERO,
         };
         session.apply_world_options(world);
         Ok(session)
@@ -567,6 +590,13 @@ impl Session {
 
     /// The point the chase camera aims at: the own character's head, as drawn.
     fn own_aim_point(&self) -> Vec3 {
+        if let Some(animated) = &self.animated {
+            let feet = self
+                .online
+                .as_ref()
+                .map_or_else(|| self.scene.character.drawn(), Online::own_drawn);
+            return animated.aim_point(feet);
+        }
         match &self.online {
             Some(online) => online.own_aim_point(),
             None => self.character_study.as_ref().map_or_else(
@@ -664,6 +694,59 @@ impl Session {
                 &self.scene.ground,
             );
         }
+        if let Some(animated) = &mut self.animated {
+            let start = Instant::now();
+            self.actor_inputs.clear();
+            let distance = if self.cameras.view == ViewMode::Character {
+                self.cameras.character.orbit.distance
+            } else {
+                f32::INFINITY
+            };
+            match &self.online {
+                Some(online) => {
+                    online.visual_inputs(&mut self.actor_inputs);
+                    animated.update(
+                        &self.actor_inputs,
+                        online.motion_events(),
+                        online.visual_time(frame_time),
+                        distance,
+                    );
+                }
+                None => {
+                    let own = if let Some(crowd) = &self.crowd {
+                        crowd.place(
+                            &self.scene.ground,
+                            self.elapsed.as_secs_f32(),
+                            &mut self.actor_inputs,
+                        );
+                        u64::MAX
+                    } else {
+                        self.actor_inputs.push(ActorVisualInput {
+                            id: 0,
+                            look: Look::Player,
+                            feet: self.scene.character.drawn(),
+                            facing: Vec2::Y,
+                            alive: true,
+                            predicted: true,
+                            discontinuity: 0,
+                        });
+                        0
+                    };
+                    let time = VisualTime {
+                        own,
+                        remote_tick: 0.0,
+                        own_vitality_tick: 0.0,
+                        elapsed: self.elapsed.as_secs_f64(),
+                        delta: dt,
+                    };
+                    animated.update(&self.actor_inputs, &[], time, distance);
+                }
+            }
+            self.animation_time = start.elapsed();
+        }
+        if let Some(online) = &mut self.online {
+            online.clear_motion_events();
+        }
         self.pointed = self.cursor.and_then(|cursor| {
             let viewpoint = self.cameras.active().viewpoint();
             let direction = viewpoint.ray_through_pixel(cursor, self.image_size);
@@ -699,8 +782,9 @@ impl Session {
         // the characters' capsules: the offline character, or every mirror
         self.capsules.clear();
         match &self.online {
+            Some(online) if self.animated.is_some() => online.drop_instances(&mut self.capsules),
             Some(online) => online.instances(&mut self.capsules),
-            None if self.character_study.is_some() => {}
+            None if self.character_study.is_some() || self.animated.is_some() => {}
             None => self.capsules.push(self.scene.character.instance()),
         }
 
@@ -742,6 +826,11 @@ impl Session {
                     self.character_study
                         .as_ref()
                         .map_or(f32::NEG_INFINITY, CharacterStudy::highest_caster),
+                )
+                .max(
+                    self.animated
+                        .as_ref()
+                        .map_or(f32::NEG_INFINITY, AnimatedActors::highest_caster),
                 );
             let view = ShadowView {
                 viewpoint,
@@ -955,6 +1044,21 @@ impl Session {
                 study.extract(batch, frustum, false);
             }
         }
+        if let Some(animated) = &self.animated {
+            self.character_counts = CharacterCounts {
+                posed: self.actor_inputs.len(),
+                visible: animated.extract(&mut self.meshes, &frustum, true),
+                ..CharacterCounts::default()
+            };
+            for (cascade, (frustum, batch)) in self
+                .cascade_frusta
+                .iter()
+                .zip(casting.iter_mut())
+                .enumerate()
+            {
+                self.character_counts.casters[cascade] = animated.extract(batch, frustum, false);
+            }
+        }
         for fixed in &self.fixed_props {
             let fade = fixed.impostor.unwrap_or(fixed.fade);
             if fade > 0.0 {
@@ -1064,10 +1168,11 @@ impl Session {
                     ring: self.online.as_ref().and_then(Online::selected_ring),
                 },
                 meshes: self.meshes.batch(),
-                joint_palettes: self
-                    .character_study
-                    .as_ref()
-                    .map_or(&[], CharacterStudy::palettes),
+                joint_palettes: match (&self.animated, &self.character_study) {
+                    (Some(animated), _) => animated.palettes(),
+                    (_, Some(study)) => study.palettes(),
+                    _ => &[],
+                },
                 far: self.props.far_frame(),
                 shadows,
                 lines: self.lines.vertices(),
@@ -1084,6 +1189,23 @@ impl Session {
         self.report.draw_calls = counts.total().draw_calls;
         self.report.triangles = counts.total().triangles;
         encoder.finish()
+    }
+
+    pub fn show_crowd(&mut self, crowd: Crowd) {
+        self.crowd = Some(crowd);
+    }
+
+    #[cfg(test)]
+    pub fn animation_playback(&self, id: u64) -> Option<(rol_cooked::character::Role, f64)> {
+        self.animated.as_ref()?.playback(id)
+    }
+
+    pub fn character_counts(&self) -> CharacterCounts {
+        self.character_counts
+    }
+
+    pub fn animation_time(&self) -> Duration {
+        self.animation_time
     }
 
     /// What the last frame's shadow lookup read (milestone 12): its cascades, from the render

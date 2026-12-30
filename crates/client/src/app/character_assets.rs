@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use glam::Vec2;
 use rol_cooked::character::CookedCharacter;
 use rol_cooked::keys::{character_item_key, character_key};
 use rol_cooked::{CookedMaterial, CookedMesh};
@@ -12,16 +11,14 @@ use super::assets::load_texture;
 use super::props::{AssetSource, CookedFiles, material_of, mesh_data};
 use crate::render::skin::VertexSkin;
 use crate::render::{GpuContext, MaterialId, Renderer, TextureId};
-use crate::scene::character_study::{CharacterStudy, CharacterVisual, MeshParts};
+use crate::scene::animation::{CharacterAssets, CharacterVisual, MeshParts};
 
-pub fn load_study(
+pub fn load_characters(
     root: &Path,
     context: &GpuContext,
     renderer: &mut Renderer,
-    start: Vec2,
-    yaw: f32,
     show_item: bool,
-) -> Result<CharacterStudy, String> {
+) -> Result<CharacterAssets, String> {
     let mut loader = Loader {
         root,
         files: CookedFiles {
@@ -48,7 +45,11 @@ pub fn load_study(
     } else {
         None
     };
-    Ok(CharacterStudy::new(own, monsters, held, start, yaw))
+    Ok(CharacterAssets {
+        player: own,
+        monsters,
+        held,
+    })
 }
 
 struct Loader<'a> {

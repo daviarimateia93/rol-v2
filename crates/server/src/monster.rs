@@ -12,6 +12,7 @@ use rol_world::Ground;
 use crate::area::Area;
 use crate::combat::Combat;
 use crate::combat::CombatProfile;
+use crate::facing::Facing;
 use crate::id::{MonsterId, PlayerId};
 use crate::random::roll;
 
@@ -55,6 +56,7 @@ pub struct Monster {
     home: MonsterFactory,
     home_point: Vec2,
     movement: Movement,
+    facing: Facing,
     seed: u64,
     wander_at: Tick,
     died_at: Option<Tick>,
@@ -115,6 +117,7 @@ impl MonsterFactory {
             home: self,
             home_point: point,
             movement,
+            facing: Facing::default(),
             seed,
             wander_at: next_wander(seed, id, tick),
             died_at: None,
@@ -317,6 +320,15 @@ impl Monster {
         self.movement.position()
     }
 
+    pub fn facing(&self) -> Vec2 {
+        self.facing.direction()
+    }
+
+    pub(crate) fn face_melee_target(&mut self, target: Vec3, radius: f32) -> Option<Vec2> {
+        self.facing
+            .at_melee_range(self.movement, target, self.combat.reach(radius))
+    }
+
     pub fn walk(&self, start: Tick) -> Walk {
         Walk {
             start,
@@ -420,6 +432,7 @@ impl Monster {
         let walk = self.walk(tick);
         self.movement = self.movement.step(ground);
         let at = self.position();
+        self.facing.observe_walk(walk, at);
         if self.returning.is_some() && Vec2::new(at.x, at.z) == self.home_point {
             self.returning = None;
             self.damage_by.clear();

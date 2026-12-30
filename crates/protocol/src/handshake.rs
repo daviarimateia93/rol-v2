@@ -163,6 +163,7 @@ mod tests {
                     name: "Owner".into(),
                 },
                 health: 100,
+                facing: [0.0, 1.0],
                 walk: WalkState {
                     tick: 114,
                     from: Position {

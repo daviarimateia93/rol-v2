@@ -221,6 +221,13 @@ impl<G: Ground> Space<G> {
             .expect("the player is in the action order");
         let distance =
             horizontal(player.position()).distance_squared(horizontal(defender.position()));
+        if let Some(facing) = player.face_melee_target(defender.position(), defender.radius()) {
+            self.events.push(DomainEvent::ActorTurned {
+                actor: ActorId::new(id.number()),
+                facing,
+                tick,
+            });
+        }
         let Some(damage) = player.strike(self.seed, tick, target, distance, defender.radius())
         else {
             return;
@@ -299,6 +306,13 @@ impl<G: Ground> Space<G> {
         };
         let distance =
             horizontal(monster.position()).distance_squared(horizontal(player.position()));
+        if let Some(facing) = monster.face_melee_target(player.position(), player.radius()) {
+            self.events.push(DomainEvent::ActorTurned {
+                actor: ActorId::new(id.number()),
+                facing,
+                tick,
+            });
+        }
         let Some(damage) = monster.strike(target, tick, distance, player.radius()) else {
             return;
         };

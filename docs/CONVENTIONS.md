@@ -81,7 +81,7 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
    (`crates/xtask/src/module_layers.rs`, the reference's `ServerArchitectureTest`): a module uses only modules of
    lower layers, and modules of one layer are independent. The layers by role, lowest first (milestone 13,
    D11 (c)):
-   1. **ids and value types** (`id`, `name`, `area`, `random`): what aggregates refer to each other by,
+   1. **ids and value types** (`id`, `name`, `area`, `facing`, `random`): what aggregates refer to each other by,
       values with rules of their own and the seeded arithmetic that produces rolls (milestone 15);
    2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
       interest and the rules; `combat`, strike timing for milestone 15): rules over values, shared
@@ -416,6 +416,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | splash epicenter | `splash_epicenter` | the center of an area effect |
 | move goal | `move_goal` | the point the character is walking to |
 | movement | `Movement` | where a character stands on the ground, its move goal and its speed: the state `rol-sim`'s walking rule advances one tick at a time |
+| facing | `Facing` | the last horizontal direction an actor traveled or turned towards for stationary melee |
 | tick | `tick` | one fixed step of the simulation (20 per second on the server) |
 | command | `Command` | an order (such as walking to a move goal) and the tick it applies to: what input becomes, what a replay runs again |
 | item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |

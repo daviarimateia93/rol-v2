@@ -318,6 +318,7 @@ fn acceptance_objects_cast_shadows_on_the_ground() {
     let moved = capture_setup(Setup {
         world: WorldOptions {
             impostor_distance: Some(150.0),
+            capsule_actors: true,
             ..WorldOptions::default()
         },
         ..over_the_cubes_shadow()
@@ -515,6 +516,7 @@ fn acceptance_terrain_shadows_itself() {
         camera: Some(camera_from_the_sun(target, sun, 22.0, 0.55)),
         world: WorldOptions {
             sun_elevation: Some(ELEVATION),
+            capsule_actors: true,
             ..WorldOptions::default()
         },
         ..main_view()
@@ -858,6 +860,7 @@ fn acceptance_cascades_meet_without_seams() {
     let (shaded, bare) = with_and_without(Setup {
         world: WorldOptions {
             shadow_reach: Some(reach),
+            capsule_actors: true,
             ..WorldOptions::default()
         },
         ..setup
@@ -1009,6 +1012,7 @@ fn acceptance_shadows_fade_at_their_reach() {
     let (shaded, bare) = with_and_without(Setup {
         world: WorldOptions {
             shadow_reach: Some(reach),
+            capsule_actors: true,
             ..WorldOptions::default()
         },
         shadow_settings: Some(settings),
@@ -1196,6 +1200,7 @@ fn acceptance_sunlit_surfaces_show_no_acne() {
         camera: Some(camera_from_the_sun(target, low_sun, 18.0, 0.5)),
         world: WorldOptions {
             sun_elevation: Some(30.0),
+            capsule_actors: true,
             ..WorldOptions::default()
         },
         ..main_view()

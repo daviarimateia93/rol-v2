@@ -563,6 +563,7 @@ impl<C: Clock> TickLoop<C> {
                 },
                 walk: walk_state(player.walk(tick)),
                 health: player.health(),
+                facing: player.facing().to_array(),
             });
         }
         let monster = self.space.monster(rol_server::MonsterId::new(id))?;
@@ -573,6 +574,7 @@ impl<C: Clock> TickLoop<C> {
             },
             walk: walk_state(monster.walk(tick)),
             health: monster.health(),
+            facing: monster.facing().to_array(),
         })
     }
 
@@ -648,6 +650,10 @@ impl<C: Clock> TickLoop<C> {
                         health: *health,
                         tick: tick.number(),
                     }),
+                )),
+                DomainEvent::ActorTurned { actor, facing, tick } => Some((
+                    Audience::Actor(actor.number()),
+                    bytes(&ServerMessage::ActorTurned { id: actor.number(), facing: facing.to_array(), tick: tick.number() }),
                 )),
                 DomainEvent::Death {
                     actor,

@@ -65,6 +65,10 @@ pub struct Mirror {
     /// The correction still to fade (x, z).
     offset: Vec2,
     drawn: Vec3,
+    facing: Vec2,
+    turns: VecDeque<(u64, Vec2)>,
+    discontinuity: u64,
+    last_jump: Option<Tick>,
 }
 
 /// Fades `offset` over `elapsed`: what is left after it.
@@ -86,6 +90,10 @@ impl Mirror {
             placed: walk.from,
             offset: Vec2::ZERO,
             drawn: walk.from,
+            facing: Vec2::Y,
+            turns: VecDeque::new(),
+            discontinuity: 0,
+            last_jump: None,
         }
     }
 
@@ -180,6 +188,32 @@ impl Mirror {
         self.drawn
     }
 
+    pub fn discontinuity(&self) -> u64 {
+        self.discontinuity
+    }
+
+    pub fn facing(&self) -> Vec2 {
+        self.facing
+    }
+
+    fn turn(&mut self, tick: u64, facing: Vec2) {
+        let Some(facing) = facing.try_normalize() else {
+            return;
+        };
+        let at = self.turns.partition_point(|&(other, _)| other < tick);
+        if self.turns.get(at).is_some_and(|&(other, _)| other == tick) {
+            self.turns[at] = (tick, facing);
+        } else {
+            self.turns.insert(at, (tick, facing));
+        }
+    }
+
+    fn face_through(&mut self, tick: u64) {
+        while self.turns.front().is_some_and(|&(turn, _)| turn <= tick) {
+            self.facing = self.turns.pop_front().expect("a due facing change").1;
+        }
+    }
+
     /// Its newest walk.
     pub fn walk(&self) -> Walk {
         self.segments
@@ -263,7 +297,6 @@ impl Mirrors {
     }
 
     /// The time last drawn, in ticks.
-    #[cfg(test)]
     pub fn time(&self) -> f64 {
         self.time
     }
@@ -276,6 +309,27 @@ impl Mirrors {
         self.mirrors.insert(id, mirror);
     }
 
+    pub fn initial_facing(&mut self, id: u64, facing: Vec2) {
+        if let Some(mirror) = self.mirrors.get_mut(&id)
+            && let Some(facing) = facing.try_normalize()
+        {
+            mirror.facing = facing;
+        }
+    }
+
+    pub fn turned(&mut self, id: u64, tick: u64, facing: Vec2) {
+        if let Some(mirror) = self.mirrors.get_mut(&id) {
+            mirror.turn(tick, facing);
+        }
+    }
+
+    /// A hit on the predicted player can be drawn before the attacker's mirrored walk.
+    pub fn face_through(&mut self, id: u64, tick: u64) {
+        if let Some(mirror) = self.mirrors.get_mut(&id) {
+            mirror.face_through(tick);
+        }
+    }
+
     /// A player went out of view: its mirror goes.
     pub fn disappeared(&mut self, id: u64) {
         self.mirrors.remove(&id);
@@ -286,11 +340,17 @@ impl Mirrors {
     pub fn walked(&mut self, id: u64, walk: Walk) {
         let time = self.time;
         if let Some(mirror) = self.mirrors.get_mut(&id) {
+            if let Some(goal) = walk.move_goal {
+                mirror.turn(walk.start.number(), goal - horizontal(walk.from));
+            }
             let before = horizontal(mirror.at(time)) + mirror.offset;
             let jump = mirror.told(walk, false);
             let after = horizontal(mirror.at(time));
             let correction = before - after;
             // a teleport's walk is never smoothed, as the teleport itself
+            if !jump && correction.length() > SNAP_DISTANCE {
+                mirror.discontinuity += 1;
+            }
             mirror.offset = if jump || correction.length() > SNAP_DISTANCE {
                 Vec2::ZERO
             } else {
@@ -316,6 +376,12 @@ impl Mirrors {
         self.time = time;
         let tick = time.max(0.0).floor() as u64;
         for mirror in self.mirrors.values_mut() {
+            mirror.face_through(tick);
+            let segment = &mirror.segments[mirror.segment_at(tick)];
+            if segment.jump && mirror.last_jump != Some(segment.walk.start) {
+                mirror.last_jump = Some(segment.walk.start);
+                mirror.discontinuity += 1;
+            }
             let at = mirror.at(time);
             let height = |x: f32, z: f32| ground.height(x, z).unwrap_or(at.y);
             mirror.placed = Vec3::new(at.x, height(at.x, at.z), at.z);

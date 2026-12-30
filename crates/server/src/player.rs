@@ -10,6 +10,7 @@ use rol_sim::{
 use rol_world::Ground;
 
 use crate::combat::{Combat, CombatProfile};
+use crate::facing::Facing;
 use crate::id::{DropId, MonsterId, PlayerId};
 use crate::name::PlayerName;
 
@@ -24,6 +25,7 @@ pub struct Player {
     id: PlayerId,
     name: PlayerName,
     movement: Movement,
+    facing: Facing,
     combat: Combat,
     attack: Option<(MonsterId, Chase)>,
     pickup: Option<(DropId, Chase)>,
@@ -127,6 +129,15 @@ impl Player {
 
     pub fn radius(&self) -> f32 {
         self.combat.radius()
+    }
+
+    pub fn facing(&self) -> Vec2 {
+        self.facing.direction()
+    }
+
+    pub(crate) fn face_melee_target(&mut self, target: Vec3, radius: f32) -> Option<Vec2> {
+        self.facing
+            .at_melee_range(self.movement, target, self.combat.reach(radius))
     }
 
     pub(crate) fn melee_target(&self) -> Option<MonsterId> {
@@ -245,6 +256,7 @@ impl Player {
         let before = self.walk(tick);
         self.movement = self.movement.step(ground);
         let at = self.movement.position();
+        self.facing.observe_walk(before, at);
         let stopped_short = before.move_goal.is_some_and(|goal| {
             self.movement.move_goal().is_none() && Vec2::new(at.x, at.z) != goal
         });
@@ -309,6 +321,7 @@ impl PlayerFactory {
             name,
             movement: Movement::standing(ground, self.spawn, PLAYER_SPEED).ok()?,
             combat: Combat::new(self.combat),
+            facing: Facing::default(),
             attack: None,
             pickup: None,
             respawn_at: None,

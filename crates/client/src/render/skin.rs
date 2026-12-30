@@ -115,6 +115,14 @@ impl PaletteBuffer {
         self.len = matrices.len();
     }
 
+    pub fn uploaded_bytes(&self) -> u64 {
+        (self.len * size_of::<JointMatrix>()) as u64
+    }
+
+    pub fn buffer_bytes(&self) -> u64 {
+        self.stream.buffer().size()
+    }
+
     pub fn contains(&self, first: u32, count: usize) -> bool {
         let first = first as usize;
         first <= self.len && count <= self.len - first

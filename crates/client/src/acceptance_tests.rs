@@ -97,7 +97,10 @@ fn plain(view: ViewMode) -> Setup {
         leaf_card: None,
         shadows: true,
         cascade_tint: false,
-        world: WorldOptions::default(),
+        world: WorldOptions {
+            capsule_actors: true,
+            ..WorldOptions::default()
+        },
         shadow_settings: None,
         online: None,
     }
@@ -1214,7 +1217,10 @@ fn capture_walk(frames: u32, goal: Vec2, pitch: Option<f32>) -> Capture {
         leaf_card: None,
         shadows: true,
         cascade_tint: false,
-        world: WorldOptions::default(),
+        world: WorldOptions {
+            capsule_actors: true,
+            ..WorldOptions::default()
+        },
         shadow_settings: None,
         online: None,
     };
@@ -2695,8 +2701,8 @@ fn acceptance_stress_scene_reports_its_numbers() {
     cooked_test_region();
     crate::app::props::tests::cooked_props();
     let views = stress_views(&cooked_root()).expect("the views are found");
-    // Milestone 15 keeps the five world views and adds a combat view with the HUD.
-    assert_eq!(views.len(), 6);
+    // Milestone 16 adds both character zooms to the six existing views.
+    assert_eq!(views.len(), 8);
     assert_eq!(views[5].name, "combat with HUD");
     let report = measure(&views, STRESS_WIDTH, STRESS_HEIGHT, 5, 10, "test")
         .expect("the acceptance tests need a GPU");
@@ -2779,7 +2785,11 @@ fn acceptance_stress_scene_reports_its_numbers() {
         assert!(text.contains(heading), "missing {heading:?} in\n{text}");
     }
     for numbers in &report.views {
-        assert_eq!(text.matches(numbers.view.name).count(), 7, "{text}");
+        assert_eq!(
+            text.matches(numbers.view.name).count(),
+            7 + usize::from(numbers.view.crowd),
+            "{text}"
+        );
     }
 }
 

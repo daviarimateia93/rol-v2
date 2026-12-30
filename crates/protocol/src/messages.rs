@@ -110,6 +110,8 @@ pub struct ActorPresent {
     pub what: ActorKind,
     pub walk: WalkState,
     pub health: u32,
+    /// Horizontal direction in x, z order.
+    pub facing: [f32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +212,12 @@ pub enum ServerMessage {
     },
     MoneyChanged {
         money: u64,
+        tick: u64,
+    },
+    /// Stationary facing, applied on the attacker's visual timeline before a strike at this tick.
+    ActorTurned {
+        id: ActorId,
+        facing: [f32; 2],
         tick: u64,
     },
 }

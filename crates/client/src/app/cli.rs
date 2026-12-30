@@ -48,7 +48,8 @@ usage: rol-client [world options]                  open the window, offline
                       --impostor-distance <meters> where trees become impostors (at most
                                                    their draw distance)
                       --character-study           preview the character rigs offline
-                      --no-held-item              hide the study's held item
+                      --no-held-item              hide the player's held item
+                      --capsule-actors            draw the legacy actor fixtures
        network options (online only): a simulated bad connection, both ways
                       --simulate-latency <ms>      a round trip added, half each way
                       --simulate-jitter <ms>       at most this much more each way
@@ -113,6 +114,7 @@ pub struct WorldOptions {
     pub impostor_distance: Option<f32>,
     pub character_study: bool,
     pub no_held_item: bool,
+    pub capsule_actors: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -363,6 +365,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                     return Err(CliError::Repeated("--character-study"));
                 }
             }
+            "--capsule-actors" => {
+                if std::mem::replace(&mut world.capsule_actors, true) {
+                    return Err(CliError::Repeated("--capsule-actors"));
+                }
+            }
             "--no-held-item" => {
                 if std::mem::replace(&mut world.no_held_item, true) {
                     return Err(CliError::Repeated("--no-held-item"));
@@ -437,6 +444,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
         return Err(CliError::LanguageNeedsWindow);
     }
     let world_options = world != WorldOptions::default();
+    if world.character_study && world.capsule_actors {
+        return Err(CliError::Conflicting(
+            "--character-study",
+            "--capsule-actors",
+        ));
+    }
     if world.character_study && connect.is_some() {
         return Err(CliError::Conflicting("--character-study", "--connect"));
     }

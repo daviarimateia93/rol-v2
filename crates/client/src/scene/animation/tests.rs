@@ -3,7 +3,7 @@ use rol_cooked::{CookedMesh, MeshLevel, MeshVertex};
 
 use super::*;
 
-fn test_character() -> CookedCharacter {
+pub(crate) fn test_character() -> CookedCharacter {
     let transform = |x, y| Transform {
         translation: [x, y, 0.0],
         ..Transform::IDENTITY

@@ -133,6 +133,31 @@ fn an_attacker_closes_to_range_then_strikes() {
     assert_eq!(space.player(attacker).unwrap().melee_target(), None);
 }
 
+#[test]
+fn stationary_melee_faces_the_target_before_the_strike() {
+    let mut space = space(4);
+    let monster = space
+        .spawn_monster(test_monster(), SPAWN + Vec2::X * 1.5)
+        .unwrap();
+    let id = space.enter("fighter").unwrap();
+    let (attacker, defender) = (ActorId::new(id.number()), ActorId::new(monster.number()));
+    space.attack(id, defender).unwrap();
+    space.step();
+    let events = space.take_events();
+    let strike = events.iter().position(|event| matches!(event,
+        DomainEvent::Strike { attacker: who, defender: target, .. } if *who == attacker && *target == defender
+    )).unwrap();
+    assert_eq!(
+        events[strike - 1],
+        DomainEvent::ActorTurned {
+            actor: attacker,
+            facing: Vec2::X,
+            tick: space.tick(),
+        }
+    );
+    assert_eq!(space.player(id).unwrap().facing(), Vec2::X);
+}
+
 mod fight;
 
 /// `side` x `side` samples 1 m apart from the origin, heights `f(x, z)`.

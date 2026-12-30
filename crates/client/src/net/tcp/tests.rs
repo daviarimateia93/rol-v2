@@ -23,6 +23,7 @@ fn welcome() -> ServerMessage {
             id: 3,
             what: rol_protocol::ActorKind::Player { name: "me".into() },
             health: 100,
+            facing: [0.0, 1.0],
             walk: WalkState {
                 tick: 41,
                 from: at(9.0),

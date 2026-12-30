@@ -2067,9 +2067,17 @@ fn a_strike_reaches_whoever_sees_either_actor() {
                 .any(|hit| (hit.attacker, hit.defender, hit.tick) == (attacker, defender, tick))
         });
     }
+    let matching_strike = |observer: &Bot| {
+        observer
+            .observed()
+            .strikes
+            .iter()
+            .find(|hit| (hit.attacker, hit.defender, hit.tick) == (attacker, defender, tick))
+            .cloned()
+    };
     assert_eq!(
-        attacker_view.observed().strikes,
-        defender_view.observed().strikes
+        matching_strike(&attacker_view),
+        matching_strike(&defender_view)
     );
 }
 

@@ -27,6 +27,7 @@ use crate::net::{
     Traffic, WalkState, Welcomed,
 };
 use crate::render::{MeshInstance, TerrainRing};
+use crate::scene::animated_actors::{ActorVisualInput, Look, MotionEvent, VisualTime};
 use crate::scene::predicted::PredictedCharacter;
 use crate::scene::{
     COIN_PICK_HEIGHT, COIN_PICK_RADIUS, actor_hit,
@@ -85,9 +86,11 @@ enum Intent {
 enum FightEvent {
     Approach(bool),
     Strike {
+        attacker: u64,
         defender: u64,
         damage: u32,
         health: u32,
+        anchor: Option<Vec3>,
     },
     Death {
         actor: u64,
@@ -114,6 +117,7 @@ struct DamageNumber {
     actor: u64,
     damage: u32,
     shown_at: Duration,
+    anchor: Vec3,
 }
 
 /// The client online.
@@ -158,6 +162,8 @@ pub struct Online {
     pending_approach: Option<u64>,
     fight_events: VecDeque<(u64, FightEvent)>,
     damage_numbers: Vec<DamageNumber>,
+    motion_events: Vec<MotionEvent>,
+    own_vitality_tick: f64,
     /// The last click sent: its tag and its goal, marked on the ground until the own player
     /// stops or the server refuses it.
     requested: Option<(u64, Vec2)>,
@@ -187,7 +193,7 @@ impl Online {
                 },
                 |present| walk_of(present.walk),
             );
-        let mirrors = Mirrors::welcome(
+        let mut mirrors = Mirrors::welcome(
             welcomed.player,
             welcomed.tick as f64 - clock.mirror_delay(),
             welcomed
@@ -195,6 +201,9 @@ impl Online {
                 .iter()
                 .map(|present| (present.id, walk_of(present.walk))),
         );
+        for actor in &welcomed.actors {
+            mirrors.initial_facing(actor.id, Vec2::from_array(actor.facing));
+        }
         log::info!(
             "online at {server} as player {}, tick {}, {} actor(s) in view",
             welcomed.player,
@@ -239,6 +248,8 @@ impl Online {
             pending_approach: None,
             fight_events: VecDeque::new(),
             damage_numbers: Vec::new(),
+            motion_events: Vec::new(),
+            own_vitality_tick: welcomed.tick as f64,
             requested: None,
             area_of_interest: welcomed.area_of_interest,
             rates: (0.0, 0.0),
@@ -440,9 +451,24 @@ impl Online {
                 self.actors
                     .insert(present.id, (present.what, present.health));
                 self.mirrors.appeared(present.id, walk_of(present.walk));
+                self.mirrors
+                    .initial_facing(present.id, Vec2::from_array(present.facing));
+                self.motion_events.push(MotionEvent::Reset(present.id));
+            }
+            ServerMessage::ActorTurned { id, facing, tick } => {
+                self.mirrors.turned(id, tick, Vec2::from_array(facing));
             }
             ServerMessage::ActorDisappeared { id } => {
                 log::info!("actor {id} went out of view");
+                if let Some(anchor) = self.damage_anchor(id) {
+                    for number in self
+                        .damage_numbers
+                        .iter_mut()
+                        .filter(|number| number.actor == id)
+                    {
+                        number.anchor = anchor;
+                    }
+                }
                 self.mirrors.disappeared(id);
                 self.actors.remove(&id);
                 if self.selected == Some(id) {
@@ -455,6 +481,7 @@ impl Online {
                     // never predicted: the prediction restarts where the server put it, and the
                     // commands tagged after it are replayed on it at the next update
                     self.own.teleported(vec3(position), tick);
+                    self.motion_events.push(MotionEvent::Reset(id));
                     self.heard = true;
                     self.requested = None;
                 }
@@ -477,18 +504,27 @@ impl Online {
                 self.queue_fight(tick, FightEvent::Approach(active));
             }
             ServerMessage::Strike {
+                attacker,
                 defender,
                 damage,
                 health,
                 tick,
-                ..
             } => {
+                self.motion_events.push(MotionEvent::Swing {
+                    attacker,
+                    defender,
+                    tick,
+                });
                 self.queue_fight(
                     tick,
                     FightEvent::Strike {
+                        attacker,
                         defender,
                         damage,
                         health,
+                        anchor: self
+                            .damage_anchor(defender)
+                            .or_else(|| self.damage_anchor(attacker)),
                     },
                 );
             }
@@ -576,6 +612,7 @@ impl Online {
     fn show_fight_through(&mut self, drawn: f64, predicted: f64) {
         let own = self.own_id();
         let mut index = 0;
+        let mut waiting_for_vitality = false;
         while let Some((tick, event)) = self.fight_events.get(index) {
             let own_vitality = match event {
                 FightEvent::Strike { defender, .. } => *defender == own,
@@ -593,7 +630,9 @@ impl Online {
             } else {
                 drawn
             };
-            if *tick as f64 > subject_time {
+            // The predicted clock must not let a hit overtake a respawn on the mirror clock.
+            if *tick as f64 > subject_time || (own_vitality && waiting_for_vitality) {
+                waiting_for_vitality |= own_vitality;
                 index += 1;
                 continue;
             }
@@ -601,16 +640,28 @@ impl Online {
             match event {
                 FightEvent::Approach(active) => self.following = active,
                 FightEvent::Strike {
+                    attacker,
                     defender,
                     damage,
                     health,
+                    anchor,
                 } => {
+                    self.mirrors.face_through(attacker, tick);
+                    self.motion_events
+                        .push(MotionEvent::Contact { attacker, tick });
                     if let Some((_, current)) = self.actors.get_mut(&defender) {
                         *current = health;
+                    }
+                    if let Some(anchor) = self
+                        .damage_anchor(defender)
+                        .or_else(|| self.damage_anchor(attacker))
+                        .or(anchor)
+                    {
                         self.damage_numbers.push(DamageNumber {
                             actor: defender,
                             damage,
                             shown_at: self.local,
+                            anchor,
                         });
                     }
                 }
@@ -636,6 +687,7 @@ impl Online {
                     position,
                     health,
                 } => {
+                    self.motion_events.push(MotionEvent::Reset(player));
                     if let Some((_, current)) = self.actors.get_mut(&player) {
                         *current = health;
                     }
@@ -669,22 +721,26 @@ impl Online {
             .retain(|number| self.local - number.shown_at < Duration::from_secs(1));
     }
 
-    /// Damage numbers at the drawn positions of the actors they follow.
+    fn damage_anchor(&self, id: u64) -> Option<Vec3> {
+        let mirror = self.mirrors.get(id)?;
+        let height = self
+            .actor_shape(id)
+            .map_or(CHARACTER_HEIGHT, |(_, height)| height);
+        let feet = if id == self.own_id() {
+            self.own_drawn()
+        } else {
+            mirror.drawn()
+        };
+        Some(feet + Vec3::Y * (height + 0.25))
+    }
+
+    /// Numbers follow the defender while it is visible. An observer who only sees the
+    /// attacker sees the number at the attacker's last known position from that hit.
     pub fn damage_numbers(&self) -> impl Iterator<Item = (Vec3, u32, f32)> + '_ {
-        self.damage_numbers.iter().filter_map(|number| {
-            let mirror = self.mirrors.get(number.actor)?;
-            let (_, height) = self.actor_shape(number.actor)?;
+        self.damage_numbers.iter().map(|number| {
             let age = (self.local - number.shown_at).as_secs_f32().min(1.0);
-            let feet = if number.actor == self.own_id() {
-                self.own_drawn()
-            } else {
-                mirror.drawn()
-            };
-            Some((
-                feet + Vec3::Y * (height + 0.25 + age * 0.5),
-                number.damage,
-                age,
-            ))
+            let anchor = self.damage_anchor(number.actor).unwrap_or(number.anchor);
+            (anchor + Vec3::Y * (age * 0.5), number.damage, age)
         })
     }
 
@@ -742,6 +798,11 @@ impl Online {
             let own_time = now + self.clock.lead();
             let drawn = now - self.clock.mirror_delay();
             self.show_fight_through(drawn, own_time - 1.0);
+            self.own_vitality_tick = if self.following {
+                drawn
+            } else {
+                own_time - 1.0
+            };
             if std::mem::take(&mut self.heard) && self.own.reconcile(ground, loaded) {
                 log::debug!(
                     "the own prediction was corrected ({} so far)",
@@ -876,6 +937,58 @@ impl Online {
         self.clock.now(self.local).max(0.0).floor() as u64
     }
 
+    pub fn visual_inputs(&self, out: &mut Vec<ActorVisualInput>) {
+        let own = self.own_id();
+        out.extend(self.mirrors.iter().filter_map(|(id, mirror)| {
+            let (kind, health) = self.actors.get(&id)?;
+            let look = match kind {
+                ActorKind::Player { .. } => Look::Player,
+                ActorKind::Monster { kind } => self.monster_visuals.get(kind)?.look.animated(),
+            };
+            let predicted = id == own && !self.following && !self.own.prediction().held();
+            let discontinuity = if predicted {
+                self.own.discontinuity()
+            } else {
+                mirror.discontinuity()
+            };
+            Some(ActorVisualInput {
+                id,
+                look,
+                feet: if id == own {
+                    self.own_drawn()
+                } else {
+                    mirror.drawn()
+                },
+                facing: mirror.facing(),
+                alive: *health > 0,
+                predicted,
+                discontinuity,
+            })
+        }));
+    }
+
+    pub fn visual_time(&self, frame_time: Duration) -> VisualTime {
+        VisualTime {
+            own: self.own_id(),
+            remote_tick: self.mirrors.time(),
+            own_vitality_tick: self.own_vitality_tick,
+            elapsed: self.local.as_secs_f64(),
+            delta: frame_time.as_secs_f32(),
+        }
+    }
+
+    pub fn motion_events(&self) -> &[MotionEvent] {
+        &self.motion_events
+    }
+
+    pub fn clear_motion_events(&mut self) {
+        self.motion_events.clear();
+    }
+
+    pub fn drop_instances(&self, out: &mut Vec<MeshInstance>) {
+        out.extend(self.drops.values().copied().map(coin_instance));
+    }
+
     /// Every player's capsule, appended to `out`: the others' mirrors and the own prediction.
     pub fn instances(&self, out: &mut Vec<MeshInstance>) {
         let own = self.own_id();
@@ -897,7 +1010,7 @@ impl Online {
                 }),
         );
         out.push(corpse_instance(self.own.instance(), self.own_health() == 0));
-        out.extend(self.drops.values().copied().map(coin_instance));
+        self.drop_instances(out);
     }
 
     /// The overlay's lines.
