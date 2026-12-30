@@ -37,6 +37,11 @@ struct Globals {
     fog: vec4<f32>,
     // ring center relative to the render origin in x/z, radius, and half width
     terrain_ring: vec4<f32>,
+    terrain_decal: vec4<f32>,
+    terrain_decal_color: vec4<f32>,
+    // viewport width, viewport height, visible emitter count, projection scale
+    particle_view: vec4<f32>,
+    particle_limits: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;

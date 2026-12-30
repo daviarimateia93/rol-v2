@@ -195,6 +195,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let albedo = terrain_albedo(splat_uv, input.node_local);
     let tinted = mix(albedo, lod_tint(input.lod), TINT_AMOUNT);
     var color = lit(select(albedo, tinted, draw.lod_center.w > 0.5), normal, input.relative_position);
+    let decal = globals.terrain_decal;
+    if decal.z > 0.0 {
+        let offset = length(input.relative_position.xz - decal.xy) - decal.z;
+        let aa = max(0.0001, fwidth(offset) * 0.5);
+        let outline = 1.0 - smoothstep(decal.w - aa, decal.w + aa, abs(offset));
+        let fill = globals.terrain_decal_color.a * (1.0 - smoothstep(-aa, aa, offset));
+        color = mix(color, globals.terrain_decal_color.rgb, max(outline, fill));
+    }
     let ring = globals.terrain_ring;
     if ring.z > 0.0 {
         let offset = length(input.relative_position.xz - ring.xy) - ring.z;

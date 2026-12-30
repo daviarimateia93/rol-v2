@@ -44,7 +44,7 @@ use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
 use super::character_assets::load_characters;
-use super::cli::WorldOptions;
+use super::cli::{EffectPreview, WorldOptions};
 use super::click::{ClickTarget, pick_target};
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
 use super::fixed_step::FixedStep;
@@ -70,6 +70,10 @@ use crate::scene::animated_actors::{ActorVisualInput, AnimatedActors, Crowd, Loo
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::draw_walk_debug;
 use crate::scene::character_study::CharacterStudy;
+use crate::scene::effects::{
+    CROWD_EFFECT_AUDIENCE, CROWD_EFFECT_COUNT, CROWD_EFFECT_PERIOD, EffectCatalog, EffectStats,
+    Effects, crowd_anchors, seed_crowd_effects,
+};
 use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{
@@ -112,6 +116,14 @@ struct FixedShown {
 }
 
 pub struct Session {
+    pub post: crate::render::PostSettings,
+    effects: Effects,
+    catalog: EffectCatalog,
+    preview: Option<EffectPreview>,
+    preview_center: Option<Vec2>,
+    preview_cycle: Option<u64>,
+    effect_crowd: Option<[Vec3; CROWD_EFFECT_COUNT]>,
+    effect_crowd_cycle: Option<u64>,
     renderer: Renderer,
     pub scene: Scene,
     pub cameras: Cameras,
@@ -231,6 +243,12 @@ impl Session {
         world: &WorldOptions,
     ) -> Result<Self, String> {
         let (device, queue) = (&context.device, &context.queue);
+        let catalog_path = super::assets::asset_root()
+            .join("effects")
+            .join("catalog.ron");
+        let source = std::fs::read(&catalog_path)
+            .map_err(|error| format!("{}: {error}", catalog_path.display()))?;
+        let catalog = EffectCatalog::decode(&catalog_path.to_string_lossy(), &source)?;
         let mut renderer = Renderer::new(
             device,
             queue,
@@ -371,6 +389,20 @@ impl Session {
             }
         };
         let mut session = Self {
+            post: crate::render::PostSettings {
+                exposure: world.exposure.unwrap_or(1.0),
+                bloom_strength: world
+                    .bloom
+                    .unwrap_or(crate::render::PostSettings::default().bloom_strength),
+                ..crate::render::PostSettings::default()
+            },
+            effects: Effects::default(),
+            catalog,
+            preview: world.effect_preview,
+            preview_center: None,
+            preview_cycle: None,
+            effect_crowd: None,
+            effect_crowd_cycle: None,
             renderer,
             scene,
             cameras,
@@ -428,6 +460,15 @@ impl Session {
             animation_time: Duration::ZERO,
         };
         session.apply_world_options(world);
+        if world.effect_preview == Some(EffectPreview::Crowd) {
+            let yaw = session.cameras.character.orbit.yaw;
+            let crowd = Crowd {
+                center: start,
+                forward: -Vec2::new(yaw.sin(), yaw.cos()),
+            };
+            session.show_crowd(crowd);
+            session.show_effect_crowd(crowd)?;
+        }
         Ok(session)
     }
 
@@ -557,6 +598,12 @@ impl Session {
     /// the server says so online.
     pub fn walk_to(&mut self, goal: Vec3) {
         let goal = Vec2::new(goal.x, goal.z);
+        if matches!(
+            self.preview,
+            Some(EffectPreview::Area | EffectPreview::Outline)
+        ) {
+            self.preview_center = Some(goal);
+        }
         match &mut self.online {
             Some(online) => online.walk_to(goal, &self.scene.ground),
             None => self.scene.character.walk_to(goal),
@@ -744,6 +791,7 @@ impl Session {
             }
             self.animation_time = start.elapsed();
         }
+        self.present_effects();
         if let Some(online) = &mut self.online {
             online.clear_motion_events();
         }
@@ -755,6 +803,86 @@ impl Session {
                 .raycast(viewpoint.eye, direction, 0.0, f32::INFINITY)
                 .map(|hit| hit.position)
         });
+    }
+
+    fn present_effects(&mut self) {
+        let now = self.elapsed.as_secs_f64();
+        if let Some(online) = &self.online
+            && !online.motion_events().is_empty()
+        {
+            let animated = self.animated.as_ref();
+            let viewpoint = self.cameras.active().viewpoint();
+            let frustum = Frustum::of_view(&viewpoint, self.image_size.x / self.image_size.y);
+            self.effects.contacts(
+                &self.catalog.melee,
+                online.motion_events(),
+                now,
+                |defender| match animated {
+                    Some(actors) => actors.effect_feet(defender, &frustum),
+                    None => online.effect_feet(defender, &frustum),
+                },
+                |attacker| animated.and_then(|actors| actors.effect_hand(attacker, &frustum)),
+            );
+        }
+        if let Some(ref sites) = self.effect_crowd {
+            let cycle = (now / CROWD_EFFECT_PERIOD).floor() as u64;
+            if self.effect_crowd_cycle != Some(cycle) {
+                self.effect_crowd_cycle = Some(cycle);
+                seed_crowd_effects(
+                    &mut self.effects,
+                    &self.catalog.melee,
+                    sites,
+                    cycle as f64 * CROWD_EFFECT_PERIOD,
+                    cycle,
+                );
+            }
+        }
+        if let Some(preview) = self.preview {
+            let own = self.own_position();
+            let forward = self.cameras.active().viewpoint().forward;
+            let center = *self.preview_center.get_or_insert_with(|| {
+                Vec2::new(own.x, own.z) + Vec2::new(forward.x, forward.z).normalize_or_zero() * 3.5
+            });
+            if preview == EffectPreview::Impact {
+                let cycle = (now / 1.25).floor() as u64;
+                if self.preview_cycle != Some(cycle)
+                    && let Some(height) = self.scene.ground.height(center.x, center.y)
+                {
+                    self.preview_cycle = Some(cycle);
+                    let position = Vec3::new(
+                        center.x,
+                        height + self.catalog.melee.defender_height,
+                        center.y,
+                    );
+                    self.effects.burst(
+                        &self.catalog.melee,
+                        position,
+                        cycle as f64 * 1.25,
+                        [None; 2],
+                        cycle as u32,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn visible_effect_sites(&self) -> usize {
+        let viewpoint = self.cameras.active().viewpoint();
+        self.effect_crowd
+            .iter()
+            .flatten()
+            .filter(|&&site| {
+                viewpoint
+                    .project(site, self.image_size)
+                    .is_some_and(|pixel| {
+                        pixel.cmpge(Vec2::ZERO).all() && pixel.cmplt(self.image_size).all()
+                    })
+            })
+            .count()
+    }
+
+    pub fn effect_stats(&self) -> EffectStats {
+        self.effects.stats()
     }
 
     /// Time from the start of the previous frame to the start of this one.
@@ -802,6 +930,19 @@ impl Session {
             cell: |cell| streamer.cell(cell),
         };
         self.lod.select(&sources, &frustum, position);
+        self.effects.extract(
+            self.elapsed.as_secs_f64(),
+            &viewpoint,
+            self.image_size,
+            &frustum,
+            if self.effect_crowd.is_some() {
+                CROWD_EFFECT_AUDIENCE
+            } else {
+                self.online
+                    .as_ref()
+                    .map_or_else(Default::default, Online::effect_audience)
+            },
+        );
 
         // extract (the shadows' part, milestone 12): the cascades fitted to the view, stretched
         // toward the sun up to the highest ground or caster (D4 (i)), and each one's terrain
@@ -1166,6 +1307,22 @@ impl Session {
                     lod_center: position,
                     tint_lod: self.show_lod,
                     ring: self.online.as_ref().and_then(Online::selected_ring),
+                    decal: match (self.preview, self.preview_center) {
+                        (
+                            Some(preview @ (EffectPreview::Area | EffectPreview::Outline)),
+                            Some(center),
+                        ) => {
+                            let mut decal = crate::render::TerrainDecal {
+                                center,
+                                ..self.catalog.indicator
+                            };
+                            if preview == EffectPreview::Outline {
+                                decal.fill = 0.0;
+                            }
+                            Some(decal)
+                        }
+                        _ => None,
+                    },
                 },
                 meshes: self.meshes.batch(),
                 joint_palettes: match (&self.animated, &self.character_study) {
@@ -1177,6 +1334,8 @@ impl Session {
                 shadows,
                 lines: self.lines.vertices(),
                 glyphs,
+                post: self.post,
+                emitters: self.effects.emitters(),
                 mipmaps: self.mipmaps,
             },
         );
@@ -1189,6 +1348,23 @@ impl Session {
         self.report.draw_calls = counts.total().draw_calls;
         self.report.triangles = counts.total().triangles;
         encoder.finish()
+    }
+
+    pub fn show_effect_crowd(&mut self, crowd: Crowd) -> Result<(), String> {
+        let sites = crowd_anchors(
+            crowd,
+            &self.scene.ground,
+            self.catalog.melee.defender_height,
+        )
+        .ok_or("effect crowd cannot be placed in the loaded terrain")?;
+        self.effect_crowd = Some(sites);
+        self.effect_crowd_cycle = None;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn set_preview_center(&mut self, center: Vec2) {
+        self.preview_center = Some(center);
     }
 
     pub fn show_crowd(&mut self, crowd: Crowd) {

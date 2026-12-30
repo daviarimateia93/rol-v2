@@ -47,6 +47,10 @@ usage: rol-client [world options]                  open the window, offline
                                                    smallest impostor distance)
                       --impostor-distance <meters> where trees become impostors (at most
                                                    their draw distance)
+                      --effect-preview <impact|area|outline|crowd>
+                                                  preview authored effects in the world
+                      --exposure <multiplier>     adjust the fixed HDR exposure
+                      --bloom <strength>          adjust bloom (0 disables it)
                       --character-study           preview the character rigs offline
                       --no-held-item              hide the player's held item
                       --capsule-actors            draw the legacy actor fixtures
@@ -112,9 +116,20 @@ pub struct WorldOptions {
     /// `--impostor-distance <meters>` (the owner's addition to D1): the impostor distance of
     /// every prop kind that has one, instead of the region's manifest's.
     pub impostor_distance: Option<f32>,
+    pub effect_preview: Option<EffectPreview>,
+    pub exposure: Option<f32>,
+    pub bloom: Option<f32>,
     pub character_study: bool,
     pub no_held_item: bool,
     pub capsule_actors: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectPreview {
+    Impact,
+    Area,
+    Outline,
+    Crowd,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +159,7 @@ pub enum CliError {
     BadFrameCount(String),
     /// `--walk-to` needs two finite numbers separated by a comma.
     BadWalkTo(String),
+    BadEffectPreview(String),
     NotBmp(PathBuf),
     Repeated(&'static str),
     /// Two options that cannot go together.
@@ -178,6 +194,10 @@ impl fmt::Display for CliError {
                 "--walk-to needs a point on the ground as <x>,<z> (two numbers in meters), \
                  got {value:?}"
             ),
+            Self::BadEffectPreview(value) => write!(
+                f,
+                "--effect-preview needs impact, area, outline or crowd, got {value:?}"
+            ),
             Self::NotBmp(path) => write!(f, "--capture writes a .bmp file, got {path:?}"),
             Self::Repeated(option) => write!(f, "{option} was given twice"),
             Self::Conflicting(first, second) => {
@@ -194,6 +214,8 @@ impl fmt::Display for CliError {
                 "{option} needs {}, got {value:?}",
                 match *option {
                     "--sun-elevation" => "degrees above 0 and at most 90",
+                    "--exposure" => "an exposure multiplier above 0 and at most 8",
+                    "--bloom" => "a bloom strength from 0 to 2",
                     _ => "a positive number of meters",
                 }
             ),
@@ -358,6 +380,45 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                 let meters = parse_number("--impostor-distance", args.next(), 0.0, f32::MAX)?;
                 if world.impostor_distance.replace(meters).is_some() {
                     return Err(CliError::Repeated("--impostor-distance"));
+                }
+            }
+            "--effect-preview" => {
+                let option = "--effect-preview";
+                let value = args.next().ok_or(CliError::MissingValue(option))?;
+                let preview = match value.to_str() {
+                    Some("impact") => EffectPreview::Impact,
+                    Some("area") => EffectPreview::Area,
+                    Some("outline") => EffectPreview::Outline,
+                    Some("crowd") => EffectPreview::Crowd,
+                    _ => {
+                        return Err(CliError::BadEffectPreview(
+                            value.to_string_lossy().into_owned(),
+                        ));
+                    }
+                };
+                if world.effect_preview.replace(preview).is_some() {
+                    return Err(CliError::Repeated(option));
+                }
+            }
+            option @ ("--exposure" | "--bloom") => {
+                let (name, value, max) = if option == "--bloom" {
+                    ("--bloom", &mut world.bloom, 2.0)
+                } else {
+                    ("--exposure", &mut world.exposure, 8.0)
+                };
+                let value_given = if name == "--bloom" {
+                    let raw = args.next().ok_or(CliError::MissingValue(name))?;
+                    raw.to_str()
+                        .and_then(|text| text.parse::<f32>().ok())
+                        .filter(|strength| (0.0..=max).contains(strength))
+                        .ok_or_else(|| {
+                            CliError::OutOfRange(name, raw.to_string_lossy().into_owned())
+                        })?
+                } else {
+                    parse_number(name, args.next(), 0.0, max)?
+                };
+                if value.replace(value_given).is_some() {
+                    return Err(CliError::Repeated(name));
                 }
             }
             "--character-study" => {

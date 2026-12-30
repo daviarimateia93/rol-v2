@@ -191,6 +191,7 @@ impl Fixture {
                 lod_center: Vec3::ZERO,
                 tint_lod: false,
                 ring: None,
+                decal: None,
             },
             meshes: main.batch(),
             joint_palettes,
@@ -198,6 +199,8 @@ impl Fixture {
             shadows,
             lines: &[],
             glyphs: &[],
+            post: Default::default(),
+            emitters: &[],
             mipmaps: true,
         };
         self.renderer.prepare(device, queue, &frame);
@@ -413,6 +416,7 @@ fn acceptance_animated_bounds_cover_pose_and_socket() {
         &[input],
         &[MotionEvent::Contact {
             attacker: 1,
+            defender: 2,
             tick: 40,
         }],
         time,

@@ -41,6 +41,7 @@ pub enum MotionEvent {
     },
     Contact {
         attacker: u64,
+        defender: u64,
         tick: u64,
     },
 }
@@ -113,7 +114,7 @@ impl Actor {
             MotionEvent::Swing { tick, defender, .. } => {
                 self.swings.push_back(Swing { tick, defender })
             }
-            MotionEvent::Contact { attacker, tick } => {
+            MotionEvent::Contact { attacker, tick, .. } => {
                 self.swings.retain(|swing| swing.tick > tick);
                 self.contact = Some((tick, elapsed));
                 self.advance_markers(
@@ -374,6 +375,27 @@ impl AnimatedActors {
         Some((actor.marker_clip?.0, actor.markers.elapsed?))
     }
 
+    fn visible_body(&self, id: u64, frustum: &Frustum) -> Option<(Look, PlacedMesh)> {
+        if id == self.own && self.hidden {
+            return None;
+        }
+        let &(_, look, body, _) = self.frame.iter().find(|placed| placed.0 == id)?;
+        frustum
+            .intersects(body.bounds.0, body.bounds.1)
+            .then_some((look, body))
+    }
+
+    pub fn effect_feet(&self, id: u64, frustum: &Frustum) -> Option<Vec3> {
+        self.visible_body(id, frustum)?;
+        self.actors.get(&id).map(|actor| actor.feet)
+    }
+
+    pub fn effect_hand(&self, id: u64, frustum: &Frustum) -> Option<Vec3> {
+        let (look, body) = self.visible_body(id, frustum)?;
+        let actor = self.actors.get(&id)?;
+        Some(body.anchor_position(&actor.pose, visual_for(&self.assets, look).asset.hand))
+    }
+
     pub fn palettes(&self) -> &[JointMatrix] {
         &self.palettes
     }
@@ -474,6 +496,56 @@ mod tests {
                 materials: Vec::new(),
             },
         )
+    }
+
+    #[test]
+    fn an_off_camera_defender_uses_the_visible_attackers_posed_hand() {
+        use crate::scene::effects::{EffectCatalog, Effects};
+
+        let body = || visual(test_character());
+        let mut actors = AnimatedActors::new(CharacterAssets {
+            player: body(),
+            monsters: [body(), body()],
+            held: None,
+        });
+        let attacker = input();
+        let defender = ActorVisualInput {
+            id: 2,
+            feet: Vec3::X * 25.0,
+            ..attacker
+        };
+        let view = crate::render::Viewpoint {
+            eye: Vec3::new(0.0, 1.0, 8.0),
+            forward: Vec3::NEG_Z,
+            vertical_fov: 0.8,
+        };
+        let size = Vec2::new(800.0, 480.0);
+        let frustum = Frustum::of_view(&view, size.x / size.y);
+        let hit = MotionEvent::Contact {
+            attacker: 1,
+            defender: 2,
+            tick: 40,
+        };
+        actors.update(&[attacker, defender], &[hit], time(40.0), 8.0);
+        assert!(actors.actors.contains_key(&2));
+        assert_eq!(actors.effect_feet(2, &frustum), None);
+        let hand = actors.effect_hand(1, &frustum).expect("visible posed hand");
+        assert_ne!(hand, attacker.feet);
+        let catalog = EffectCatalog::decode(
+            "catalog.ron",
+            include_bytes!("../../../../assets/effects/catalog.ron"),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let mut effects = Effects::default();
+        effects.contacts(
+            &catalog.melee,
+            &[hit],
+            0.0,
+            |id| actors.effect_feet(id, &frustum),
+            |id| actors.effect_hand(id, &frustum),
+        );
+        effects.extract(0.0, &view, size, &frustum, Default::default());
+        assert_eq!(effects.emitters()[0].position, hand);
     }
 
     fn time(tick: f64) -> VisualTime {
@@ -579,6 +651,7 @@ mod tests {
         actor.event(
             MotionEvent::Contact {
                 attacker: 1,
+                defender: 3,
                 tick: 40,
             },
             2.0,

@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use glam::{Mat4, Vec2};
+use glam::{Mat4, Vec2, Vec3};
 
 use super::cli::{CaptureOptions, WorldOptions};
 use super::online::Online;
@@ -229,7 +229,7 @@ pub(crate) fn render_with(
     session.show_cascades = setup.cascade_tint;
     session.make_reproducible();
     if let (Some(goal), None) = (setup.walk_to, setup.online) {
-        session.scene.character.walk_to(goal);
+        session.walk_to(Vec3::new(goal.x, 0.0, goal.y));
     }
     if let Some(pitch) = setup.pitch {
         let cameras = &mut session.cameras;
@@ -280,7 +280,7 @@ pub(crate) fn render_with(
         go_online_scripted(&mut session, walk);
         // online, the walk is a click: predicted at once, the scripted server never answering
         if let Some(goal) = setup.walk_to {
-            session.walk_to(glam::Vec3::new(goal.x, 0.0, goal.y));
+            session.walk_to(Vec3::new(goal.x, 0.0, goal.y));
         }
     }
     script(&mut session)?;

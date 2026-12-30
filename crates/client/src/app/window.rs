@@ -207,9 +207,7 @@ impl Running {
             return;
         };
         let cpu_start = Instant::now();
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = self.surface.output_view(&frame);
         let commands = self.session.render(&self.context, &view);
         {
             profiling::scope!("submit");
@@ -334,16 +332,18 @@ impl ApplicationHandler for App {
                 .expect("failed to create the window"),
         );
 
-        let (surface, context) = WindowSurface::new(event_loop, window);
-        surface.request_redraw();
-        match Running::new(
-            surface,
-            context,
-            &self.world,
-            self.online.as_ref(),
-            &self.texts,
-            self.language,
-        ) {
+        let running = WindowSurface::new(event_loop, window).and_then(|(surface, context)| {
+            surface.request_redraw();
+            Running::new(
+                surface,
+                context,
+                &self.world,
+                self.online.as_ref(),
+                &self.texts,
+                self.language,
+            )
+        });
+        match running {
             Ok(running) => self.state = Some(running),
             Err(error) => {
                 log::error!("{error}");

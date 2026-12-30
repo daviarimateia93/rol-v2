@@ -28,6 +28,7 @@ use crate::net::{
 };
 use crate::render::{MeshInstance, TerrainRing};
 use crate::scene::animated_actors::{ActorVisualInput, Look, MotionEvent, VisualTime};
+use crate::scene::lod::Frustum;
 use crate::scene::predicted::PredictedCharacter;
 use crate::scene::{
     COIN_PICK_HEIGHT, COIN_PICK_RADIUS, actor_hit,
@@ -647,8 +648,11 @@ impl Online {
                     anchor,
                 } => {
                     self.mirrors.face_through(attacker, tick);
-                    self.motion_events
-                        .push(MotionEvent::Contact { attacker, tick });
+                    self.motion_events.push(MotionEvent::Contact {
+                        attacker,
+                        defender,
+                        tick,
+                    });
                     if let Some((_, current)) = self.actors.get_mut(&defender) {
                         *current = health;
                     }
@@ -742,6 +746,25 @@ impl Online {
             let anchor = self.damage_anchor(number.actor).unwrap_or(number.anchor);
             (anchor + Vec3::Y * (age * 0.5), number.damage, age)
         })
+    }
+
+    pub fn effect_audience(&self) -> crate::scene::effects::EffectAudience {
+        crate::scene::effects::EffectAudience {
+            own: Some(self.own_id()),
+            target: self.selected,
+        }
+    }
+
+    pub(super) fn effect_feet(&self, id: u64, frustum: &Frustum) -> Option<Vec3> {
+        let (radius, height) = self.actor_shape(id)?;
+        let feet = if id == self.own_id() {
+            self.own_drawn()
+        } else {
+            self.mirrors.get(id)?.drawn()
+        };
+        let below = feet - Vec3::new(radius, 0.0, radius);
+        let above = feet + Vec3::new(radius, height, radius);
+        frustum.intersects(below, above).then_some(feet)
     }
 
     fn own_id(&self) -> u64 {

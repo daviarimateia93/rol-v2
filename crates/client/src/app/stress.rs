@@ -55,6 +55,9 @@ use crate::scene::camera::{
     CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, CHASE_START_PITCH,
 };
 use crate::scene::character::SPAWN;
+use crate::scene::effects::{
+    CROWD_EFFECT_COUNT, CROWD_EFFECT_PERIOD, CROWD_EFFECT_SAMPLE, CROWD_EFFECT_STAGGER, EffectStats,
+};
 use crate::scene::{Cameras, ViewMode};
 
 /// The stress scene's image size (D11): a common desktop resolution, larger than the
@@ -317,6 +320,7 @@ impl Timing {
 /// What one view measured.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewNumbers {
+    pub effects: Vec<EffectNumbers>,
     pub view: StressView,
     /// Where the camera was at the last frame: its eye and the direction it looked.
     pub eye: Vec3,
@@ -343,6 +347,21 @@ pub struct ViewNumbers {
 pub struct CrowdNumbers {
     pub animation: Timing,
     pub actors: CharacterCounts,
+    pub draws: DrawCounts,
+    pub memory: MemoryUsage,
+}
+
+/// One replay of an identical crowd sequence with a different effect setting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectNumbers {
+    pub label: &'static str,
+    pub actors: CharacterCounts,
+    pub stats: EffectStats,
+    pub cpu: Timing,
+    pub frame: Option<Timing>,
+    pub scene: Option<Timing>,
+    pub bloom: Option<Timing>,
+    pub composition: Option<Timing>,
     pub draws: DrawCounts,
     pub memory: MemoryUsage,
 }
@@ -396,8 +415,8 @@ impl StressReport {
         let _ = writeln!(out, "\n## Frame times (ms)\n");
         let _ = writeln!(
             out,
-            "With shadows: the GPU's time runs from the first shadow pass to the end of the main \
-             pass; the shadow passes' own time is apart (passes may overlap on a tile-based GPU, \
+            "With shadows: the GPU's time runs from the first shadow pass to the end of the \
+             composition pass; the shadow passes' own time is apart (passes may overlap on a tile-based GPU, \
              so the parts need not add up to the whole).\n"
         );
         let _ = writeln!(
@@ -473,14 +492,14 @@ impl StressReport {
         let _ = writeln!(out, "\n## Draws / triangles\n");
         let _ = writeln!(
             out,
-            "| view | terrain | props | far props | impostors | objects | other | total |"
+            "| view | terrain | props | far props | impostors | objects | other | post | total |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|");
         for numbers in &self.views {
             let counts = numbers.counts;
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 numbers.view.name,
                 draws(counts.terrain),
                 draws(counts.props),
@@ -488,6 +507,7 @@ impl StressReport {
                 draws(counts.impostors),
                 draws(counts.objects),
                 draws(counts.other),
+                draws(counts.post),
                 draws(counts.total())
             );
         }
@@ -567,6 +587,81 @@ impl StressReport {
                     );
                 }
                 let _ = writeln!(out);
+            }
+        }
+        if self.views.iter().any(|view| !view.effects.is_empty()) {
+            let _ = writeln!(out, "\n## Effects crowd\n");
+            let _ = writeln!(
+                out,
+                "The same 200 actors and camera play in all three runs. At {:.0} ms from the first burst start, 50 sites in five rows each request an effect before budgeting. Rows start 17 m ahead and are 2 m apart. Lanes are 1.55 m apart. Seeds are the site index plus 101 per cycle. The period is {:.0} ms and start times stagger in {:.0} ms increments. Caps are 64 emitters, 4,096 particles and 96 px per sprite.\n",
+                CROWD_EFFECT_SAMPLE * 1000.0,
+                CROWD_EFFECT_PERIOD * 1000.0,
+                CROWD_EFFECT_STAGGER * 1000.0
+            );
+            let _ = writeln!(
+                out,
+                "GPU medians in ms include valid sample counts. A paired scene median gives an estimate of the particles' cost. Composition includes the overlay.\n"
+            );
+            let timed = |timing: Option<Timing>| {
+                timing.map_or_else(
+                    || "n/a (0)".into(),
+                    |value| format!("{} ({})", ms(value.median), value.samples),
+                )
+            };
+            for numbers in self.views.iter().filter(|view| !view.effects.is_empty()) {
+                let _ = writeln!(out, "### {}\n", numbers.view.name);
+                for run in &numbers.effects {
+                    let stats = run.stats;
+                    let memory = run.memory;
+                    let _ = writeln!(
+                        out,
+                        "- **{}**. {} posed, {} visible characters. Effects requested/drawn {}/{}. Emitters requested/selected {}/{}. Expired {}, culled {}, reduced {}, dropped {}.",
+                        run.label,
+                        run.actors.posed,
+                        run.actors.visible,
+                        stats.visible_effects,
+                        stats.drawn_effects,
+                        stats.requested_emitters,
+                        stats.selected_emitters,
+                        stats.expired,
+                        stats.culled,
+                        stats.reduced,
+                        stats.dropped,
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  - Particles requested/selected {}/{}. Estimated projected sprite area {:.0} px². Particle draws / triangles {}. Post draws / triangles {}.",
+                        stats.requested_particles,
+                        stats.selected_particles,
+                        stats.projected_pixels,
+                        draws(run.draws.particles),
+                        draws(run.draws.post),
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  - CPU median/p95 {} / {} ms. GPU frame {}, scene {}, bloom {}, composition {}.",
+                        ms(run.cpu.median),
+                        ms(run.cpu.p95),
+                        timed(run.frame),
+                        timed(run.scene),
+                        timed(run.bloom),
+                        timed(run.composition)
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  - HDR scene {} bytes (logical, includes transient samples). Bloom textures {} bytes. Particle buffer {} bytes.",
+                        memory.hdr_color, memory.bloom_targets, memory.particle_buffer,
+                    );
+                }
+                let all = &numbers.effects;
+                if let (Some(base), Some(sparks)) = (all[0].scene, all[1].scene) {
+                    let delta = sparks.median.as_secs_f64() - base.median.as_secs_f64();
+                    let _ = writeln!(
+                        out,
+                        "\nPaired median scene difference for particles: {:.2} ms.\n",
+                        delta * 1000.0
+                    );
+                }
             }
         }
         let _ = writeln!(out, "\n## GPU memory (MiB)\n");
@@ -740,16 +835,7 @@ fn measure_view(
     }
     // every frame waits for the cells in flight, so a view is measured with its ring loaded
     session.make_reproducible();
-    let frame = |session: &mut Session, step: Duration| {
-        let start = Instant::now();
-        session.record_frame_time(FRAME_STEP);
-        session.update(step);
-        let commands = session.render(context, target.view());
-        context.queue.submit(Some(commands));
-        let cpu = start.elapsed();
-        session.submitted(cpu);
-        (cpu, session.wait_for_last_frame(context))
-    };
+    let frame = |session: &mut Session, step| render_sample(session, context, target, step);
     for index in 0..warmup {
         frame(
             &mut session,
@@ -788,7 +874,13 @@ fn measure_view(
     let (cpu_bare, gpu_bare, _, crowd_bare) = series(&mut session, false);
     let (cpu, gpu, gpu_shadows, crowd_shadowed) = series(&mut session, true);
     let viewpoint = session.cameras.active().viewpoint();
+    let effects = if view.crowd {
+        measure_effects(context, target, view, width, height, warmup, measured)?
+    } else {
+        Vec::new()
+    };
     Ok(ViewNumbers {
+        effects,
         view: *view,
         eye: viewpoint.eye,
         forward: viewpoint.forward,
@@ -804,6 +896,107 @@ fn measure_view(
             .zip(crowd_shadowed)
             .map(|(bare, shadowed)| [bare, shadowed]),
     })
+}
+
+fn render_sample(
+    session: &mut Session,
+    context: &GpuContext,
+    target: &OffscreenTarget,
+    step: Duration,
+) -> (Duration, Option<crate::render::GpuTimes>) {
+    let start = Instant::now();
+    session.record_frame_time(FRAME_STEP);
+    session.update(step);
+    let commands = session.render(context, target.view());
+    context.queue.submit(Some(commands));
+    let cpu = start.elapsed();
+    session.submitted(cpu);
+    (cpu, session.wait_for_last_frame(context))
+}
+
+fn measure_effects(
+    context: &GpuContext,
+    target: &OffscreenTarget,
+    view: &StressView,
+    width: u32,
+    height: u32,
+    warmup: u32,
+    measured: u32,
+) -> Result<Vec<EffectNumbers>, String> {
+    let mut numbers = Vec::with_capacity(3);
+    for (label, particles, bloom) in [
+        ("HDR", false, false),
+        ("HDR and particles", true, false),
+        ("HDR, particles and bloom", true, true),
+    ] {
+        let mut session = Session::new_at(
+            context,
+            OffscreenTarget::FORMAT,
+            width,
+            height,
+            TEXT_SCALE,
+            view.start,
+            &WorldOptions::default(),
+        )?;
+        if !bloom {
+            session.post.bloom_strength = 0.0;
+        }
+        session.show_crowd(view.crowd());
+        if particles {
+            session.show_effect_crowd(view.crowd())?;
+        }
+        view.configure(&mut session.cameras);
+        session.make_reproducible();
+        render_sample(
+            &mut session,
+            context,
+            target,
+            Duration::from_secs_f64(CROWD_EFFECT_SAMPLE),
+        );
+        let actors = session.character_counts();
+        let stats = session.effect_stats();
+        if particles
+            && (session.visible_effect_sites() != CROWD_EFFECT_COUNT
+                || stats.visible_effects != CROWD_EFFECT_COUNT)
+        {
+            return Err(format!(
+                "{}: {} visible impact centers and {} requested effects, expected {CROWD_EFFECT_COUNT}",
+                view.name,
+                session.visible_effect_sites(),
+                stats.visible_effects
+            ));
+        }
+        let draws = session.draw_counts();
+        let memory = session.memory();
+        for _ in 0..warmup {
+            render_sample(&mut session, context, target, FRAME_STEP);
+        }
+        let (mut cpu, mut frame, mut scene, mut bloom, mut composition) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..measured {
+            let (time, gpu) = render_sample(&mut session, context, target, FRAME_STEP);
+            cpu.push(time);
+            if let Some(gpu) = gpu {
+                frame.extend(gpu.frame);
+                scene.extend(gpu.scene);
+                bloom.extend(gpu.bloom);
+                composition.extend(gpu.composition);
+            }
+        }
+        numbers.push(EffectNumbers {
+            label,
+            actors,
+            stats,
+            draws,
+            memory,
+            cpu: Timing::of(&cpu).unwrap_or_default(),
+            frame: Timing::of(&frame),
+            scene: Timing::of(&scene),
+            bloom: Timing::of(&bloom),
+            composition: Timing::of(&composition),
+        });
+    }
+    Ok(numbers)
 }
 
 /// The stress mode: finds the views, measures them, writes the report and prints it.
@@ -848,6 +1041,107 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn the_effect_stress_scene_records_combined_work() {
+        use crate::scene::effects::{
+            CROWD_EFFECT_AUDIENCE, EffectCatalog, Effects, crowd_anchors, seed_crowd_effects,
+        };
+        use crate::scene::lod::Frustum;
+
+        let catalog = EffectCatalog::decode(
+            "catalog.ron",
+            include_bytes!("../../../../assets/effects/catalog.ron"),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let ground = rol_world::Heightmap::flat(129, 1.0, Vec2::splat(-64.0), 0.0)
+            .expect("valid flat heightmap");
+        let mut snapshots = Vec::new();
+        for (name, distance, pitch) in [
+            ("near", CHASE_MIN_DISTANCE, 0.035),
+            ("far", CHASE_MAX_DISTANCE, 0.22),
+        ] {
+            let view = StressView {
+                name,
+                start: Vec2::ZERO,
+                mode: ViewMode::Character,
+                yaw: DENSE_YAW,
+                pitch,
+                distance,
+                crowd: true,
+            };
+            let mut cameras = Cameras::default();
+            view.configure(&mut cameras);
+            cameras.character.follow(Vec3::Y * 1.6, &ground, 1.0);
+            let viewpoint = cameras.active().viewpoint();
+            let size = Vec2::new(STRESS_WIDTH as f32, STRESS_HEIGHT as f32);
+            let sites = crowd_anchors(view.crowd(), &ground, catalog.melee.defender_height)
+                .expect("all effect sites have ground");
+            for site in sites {
+                let pixel = viewpoint
+                    .project(site, size)
+                    .expect("site in front of camera");
+                assert!(
+                    pixel.cmpge(Vec2::ZERO).all() && pixel.cmplt(size).all(),
+                    "{name}: {pixel}"
+                );
+            }
+            let frustum = Frustum::of_view(&viewpoint, size.x / size.y);
+            let mut actors = Vec::new();
+            view.crowd()
+                .place(&ground, CROWD_EFFECT_SAMPLE as f32, &mut actors);
+            assert_eq!(actors.len(), 200);
+            let fixture = || {
+                let mut effects = Effects::default();
+                seed_crowd_effects(&mut effects, &catalog.melee, &sites, 0.0, 0);
+                effects.extract(
+                    CROWD_EFFECT_SAMPLE,
+                    &viewpoint,
+                    size,
+                    &frustum,
+                    CROWD_EFFECT_AUDIENCE,
+                );
+                (effects.stats(), effects.emitters().to_vec())
+            };
+            let (stats, records) = fixture();
+            assert_eq!((stats, records), fixture());
+            assert_eq!(stats.visible_effects, 50);
+            assert_eq!(stats.requested_emitters, 100);
+            assert_eq!(stats.selected_emitters, 64);
+            assert_eq!(stats.dropped, 36);
+            let blank = report_view_without_gpu(view);
+            let mut numbers = blank;
+            numbers.effects = vec![
+                EffectNumbers {
+                    label: "HDR",
+                    actors: CharacterCounts {
+                        posed: actors.len(),
+                        ..CharacterCounts::default()
+                    },
+                    stats: EffectStats::default(),
+                    cpu: Timing::default(),
+                    frame: None,
+                    scene: None,
+                    bloom: None,
+                    composition: None,
+                    draws: DrawCounts::default(),
+                    memory: MemoryUsage::default(),
+                };
+                3
+            ];
+            numbers.effects[1].stats = stats;
+            snapshots.push(numbers);
+        }
+        let markdown = StressReport {
+            views: snapshots,
+            ..report()
+        }
+        .to_markdown();
+        assert!(markdown.contains("## Effects crowd"));
+        assert!(markdown.contains("Emitters requested/selected 100/64"));
+        assert!(markdown.contains("composition n/a (0)"));
+        assert!(markdown.contains("Particle buffer"));
+    }
 
     /// `[check: stress scene tests]`: the densest spot is the cell center with the most props
     /// within the radius, counting the neighbors' props too, and ties go to the first cell.
@@ -1050,6 +1344,10 @@ mod tests {
             crowd: false,
         };
         let counts = DrawCounts {
+            post: KindCounts {
+                draw_calls: 3,
+                triangles: 3,
+            },
             terrain: KindCounts {
                 draw_calls: 12,
                 triangles: 40_000,
@@ -1103,6 +1401,7 @@ mod tests {
             measured_frames: 300,
             views: vec![
                 ViewNumbers {
+                    effects: Vec::new(),
                     view,
                     eye: Vec3::new(1.0, 2.0, 3.0),
                     forward: Vec3::NEG_Z,
@@ -1154,6 +1453,7 @@ mod tests {
 
     fn report_view_without_gpu(view: StressView) -> ViewNumbers {
         ViewNumbers {
+            effects: Vec::new(),
             view: StressView {
                 name: "overview",
                 ..view
@@ -1240,7 +1540,7 @@ mod tests {
             "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a | n/a | n/a |",
             "| densest spot, nearest zoom | 0.50 | 1.00 | 2.00 | 3.00 | 4.00 | 5.00 |",
             "| overview | 0.00 | 0.00 | 0.00 | n/a | n/a | n/a |",
-            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 3 / 900 | 1 / 400 | 0 / 0 | 0 / 0 | 50 / 316172 |",
+            "| densest spot, nearest zoom | 12 / 40000 | 7 / 6000 | 3 / 900 | 1 / 400 | 0 / 0 | 0 / 0 | 3 / 3 | 53 / 316175 |",
             "| densest spot, nearest zoom | 2 / 14336 + 3 / 952 | 0 / 0 + 0 / 0 | 12 / 196096 + 10 / 57488 | 0 / 0 + 0 / 0 | 27 / 268872 |",
             "| densest spot, nearest zoom | 2.0 | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 | 0.5 | 48.0 |",
             "| densest spot, nearest zoom | -640.0, 384.0 | 1.0, 2.0, 3.0 | 0.000, 0.000, -1.000 |",

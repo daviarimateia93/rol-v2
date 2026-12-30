@@ -23,7 +23,6 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use super::renderer::{DEPTH_FORMAT, SAMPLE_COUNT};
 use super::stream_buffer::StreamBuffer;
 
 pub const TEXT_SHADER: &str = include_str!("../../shaders/text.wgsl");
@@ -234,19 +233,8 @@ impl TextRenderer {
             }),
             // the default: triangle list, no culling needed for flat quads
             primitive: wgpu::PrimitiveState::default(),
-            // the pass has a depth buffer, so the pipeline must name its format;
-            // `Always` and no writes = not depth-tested, always on top
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLE_COUNT,
-                ..Default::default()
-            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
