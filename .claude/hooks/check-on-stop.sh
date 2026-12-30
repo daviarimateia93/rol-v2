@@ -34,8 +34,13 @@ if [ "$event" = SubagentStop ]; then
 fi
 cd "$root" || exit 0
 
-# rustup from Homebrew is keg-only: cargo is only on PATH through ~/.zprofile
-command -v cargo >/dev/null 2>&1 || PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+# rustup from Homebrew is keg-only: cargo is only on PATH through ~/.zprofile. And a `cargo` found on PATH is not
+# necessarily rustup's: the Homebrew `rust` formula (or a security shim in front of it) has its own rustc and
+# ignores rust-toolchain.toml, so `cargo xtask` fails with "rustc 1.xx is not supported". So when rustup is
+# installed its directory goes first, whatever else is on PATH.
+for dir in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin; do
+  [ -x "$dir/cargo" ] && PATH="$dir:$PATH"
+done
 command -v cargo >/dev/null 2>&1 || exit 0
 
 watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml .claude docs/milestones docs/PLAN.md)
