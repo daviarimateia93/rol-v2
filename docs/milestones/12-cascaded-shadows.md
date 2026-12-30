@@ -255,7 +255,7 @@ D1's guard on the reach and D4's culling of closed casters, and the items marked
     km away shading the valleys behind them; a feature of its own, and an empty image with today's sun (D8): only a
     sun below about 45° gives it anything to show (expert review).
   - **How the rule "reach not beyond the smallest impostor distance" holds** (sub-choice for (b), raised by the planner
-    review: impostor distances are manifest data that content will change, milestone 20): **(x)** a test on today's
+    review: impostor distances are manifest data that content will change, milestone 28): **(x)** a test on today's
     content only, which catches a conflict only when run on that content; **(y)** checked when the manifest is loaded:
     a reach beyond the smallest impostor distance of a kind with an impostor is logged as a warning naming the kind
     and clamped to that distance; **(z)** the reach derived from the manifest (the smallest impostor distance), not a
@@ -290,7 +290,7 @@ D1's guard on the reach and D4's culling of closed casters, and the items marked
     guard. (b) is where milestone 11 left the owner: its expert note asked for exactly this alignment, and the switch to
     impostors becomes the one place where trees change, instead of two. On the guard, (y) over (z): the reach is a look
     and the seed of a quality setting, as R0 and the fog are, so it stays scene data; (z) would let a content change
-    (bushes with impostors at 80 m, milestone 20) shrink every shadow without a word, where (y) names the kind in the log
+    (bushes with impostors at 80 m, milestone 28) shrink every shadow without a word, where (y) names the kind in the log
     and the test of (x) checks the clamp. The trees lightening between 180 and 200 m is the owner's to judge in the walk
     (already a criterion); (γ) waits until it is seen.
   - **Owner's choice** (2026-12-28): the synthesis: (b) with (α), (i) and (y), **and both distances adjustable when
@@ -324,7 +324,7 @@ D1's guard on the reach and D4's culling of closed casters, and the items marked
     toward the sun by about 100 to 120 m (the region's relief of about 77 m plus a tree, over sin 58.6°), not kilometers,
     so each cascade's depth range is about 130 m (the first) to 460 m (the last); `Depth16Unorm` would then step by
     about 2 to 7 mm, acceptable with a normal offset, for half the memory and bandwidth. `Depth32Float` keeps under a
-    millimeter even for kilometers of depth (2^-24 x 8 000 m), so mountains of milestone 20 and a low sun need no new
+    millimeter even for kilometers of depth (2^-24 x 8 000 m), so mountains of milestone 28 and a low sun need no new
     bias; changing the format later is a constant and the bias.
   - With the sphere fit, the texel per pixel ratio is worst **at the start** of each cascade, in proportion to the
     ratio of its far split to the previous one: with (a) about 4.8 pixels per texel just beyond 45 m and 2.8 just
@@ -339,7 +339,7 @@ D1's guard on the reach and D4's culling of closed casters, and the items marked
   - **Expert view** (`game-architect`, 2026-12-28): **keep (a) with (i) and `Depth32Float` as starting values**, with
     the facts corrected (applied above: the stretch toward the sun is about 100 to 120 m, not kilometers, so
     `Depth16Unorm` would step by 2 to 7 mm, not 12 cm; `Depth32Float` is still the choice, for kilometer mountains in
-    milestone 20 and a low sun without rethinking the bias, but for that reason). Every split, sphere and texel size of
+    milestone 28 and a low sun without rethinking the bias, but for that reason). Every split, sphere and texel size of
     the options was recomputed and is correct. The weakness the draft did not state: with the sphere fit the texel per
     pixel ratio is worst at the start of each cascade (4.8 pixels per texel just beyond 45 m with (a), 3.6 at most with
     (b)), so the band from 45 to 70 m, mid-screen for the chase camera, is where (a) is blurriest; not a reason for a
@@ -512,7 +512,7 @@ D1's guard on the reach and D4's culling of closed casters, and the items marked
   Every GPU test so far probes pixels at projected world points; a golden image compares a whole capture with a
   reference image within a tolerance.
   - **(a) Golden images now, on a synthetic scene**: the main scene's cubes, the leaf card and the character on the
-    flat area at the origin (no region content, which milestone 20 will change), one or two small captures (for
+    flat area at the origin (no region content, which milestone 28 will change), one or two small captures (for
     example 512 x 288) stored compressed (as PNG through `rol-assets`, which the client's tests already use as a
     dev-dependency, or as BMP, about 0.4 MiB each), compared per pixel with a tolerance and a share of pixels allowed
     to differ, rewritten by an ignored test as `regenerate_textures` is; valid only on the GPU that made them, so run
@@ -786,7 +786,7 @@ themselves. Measuring several passes with pass-level timestamps, which may overl
   (expert review); D1 (ii)'s far terrain shadow has something to show only with a sun below about 45°.
 - **Graphics quality levels** ("Research and polish"): `--shadow-reach`, `--impostor-distance` and `--sun-elevation`
   (the owner's addition to D1, and D8) are the seeds of saved settings; `--impostor-distance` sets every kind with an
-  impostor alike, so a per-kind value (or a scale) comes when content has several such kinds (milestone 20).
+  impostor alike, so a per-kind value (or a scale) comes when content has several such kinds (milestone 28).
 - **Note for milestone 16 (character and art style)**: the shadows' darkness and softness (D7, D3) and the sun's
   elevation (D8) are art choices to revisit with the style; the skinned character casts through the same depth
   pipelines; with three cascades, skinning in their vertex stage runs four times a frame (the stress scene asks for 200

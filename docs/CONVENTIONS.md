@@ -43,13 +43,46 @@ A milestone, or any task that touches code, is only done when:
 | `cargo xtask arch` | only the architecture rules: between crates (section 4), and between the layers of the client's modules (section 7.1) and of the domain's (section 5.1) |
 | `cargo xtask accept` (from milestone 3) | the GPU acceptance tests (`acceptance_...`, `#[ignore]`d in the normal check): render offscreen and check pixels. Needs a GPU, so it runs on the owner's Mac and agents running on it, not in the Stop hook |
 | workspace lints (`Cargo.toml`) | `unsafe` forbidden; `dbg!`, `todo!`, `unimplemented!`, `println!` and `eprintln!` fail the check (use the `log` crate) |
-| Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files, the milestone specs or `docs/PLAN.md` changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. The script needs `bash`: macOS, Linux or Git Bash on Windows |
+| Claude Code hooks `Stop` and `SubagentStop` (`.claude/settings.json`, `check-on-stop.sh`) | when an agent finishes, runs `cargo xtask check` on the working copy it was in, if Rust, Cargo or `.claude/` files, the milestone specs or `docs/PLAN.md` changed since the last passing run; on failure the agent is sent back to fix it. A subagent is checked only when it ends inside its own worktree, so read-only subagents (the reviewer) are never blocked for work that is not theirs. When the run fails with a network error and the offline toolkit is complete, it runs the same check again through `tools/offline-rust.sh` (section 3a). The script needs `bash`: macOS, Linux or Git Bash on Windows |
 | CI (`.github/workflows/check.yml`) | **manual only** ("Run workflow" in the GitHub Actions tab): `cargo xtask check` natively on Linux, macOS and Windows, when the owner wants the tests run on the other platforms too (for example before a release) |
 | GitHub ruleset "protect main" | on the server, for everyone (no bypass, since agents push with the owner's credentials): `main` cannot be deleted or force-pushed and changes only through a pull request, merged by squash (section 13) |
 | permissions (`.claude/settings.json`) | `rm -rf`, `git reset --hard`, `git clean -f` and force push are denied to agents; `git switch` and `gh pr merge` always ask |
 
 Every new crate declares `[lints] workspace = true` in its `Cargo.toml`. An exception to a lint is local
 (`#[allow(...)]` on the item) and comes with a comment explaining why.
+
+## 3a. Building offline
+
+Some machines cannot download crates (a corporate network without access to crates.io, an agent's sandbox), and
+`cargo xtask check` then fails at its first build with `Could not resolve host: index.crates.io` or `failed to
+download`. That is not a defect of the tree. The way through is the **offline toolkit**: everything the check needs,
+already on disk, with Cargo told never to use the network.
+
+- **What it is.** A directory, by default `~/.cache/rol-v2/offline-rust` (`ROL_OFFLINE_RUST` overrides it):
+  `rustup-home/` (the channel and the three targets of `rust-toolchain.toml`), `cargo-home/` (rustup's proxies in
+  `bin/` and `registry/` with every crate of `Cargo.lock`) and `cargo-deny-<version>-<target>/` (the prebuilt
+  `cargo-deny` of the version `docs/PLAN.md`, section 7 names).
+- **How to use it.** `tools/offline-rust.sh cargo xtask check`; any command works the same way (for example
+  `tools/offline-rust.sh cargo xtask worktree m19-<slug>`). `tools/offline-rust.sh --available` exits 0 when the
+  toolkit is complete, and `--env` prints the exports. The script sets `RUSTUP_HOME`, `CARGO_HOME`,
+  `CARGO_NET_OFFLINE=true` and `PATH`, and changes nothing else. It is the same check with the same rules: never a
+  weaker one.
+- **When.** The owner can ask for it up front: the skills `start-milestone`, `finish-milestone` and `draft-spec`
+  take `--offline` after the milestone number and then run every `cargo` command through the script. Without the
+  flag, an agent switches as soon as a `cargo` command fails with a network error, without asking. The Stop hook
+  does the same by itself: when its run fails with a network error and the toolkit is complete, it runs the check
+  again through it. If the toolkit is missing, say so and stop: another route to crates.io is the owner's to give.
+- **Loopback.** The end-to-end tests open sockets on `127.0.0.1`: an agent whose sandbox forbids even that must
+  allow loopback connections for `cargo xtask check`.
+- **Building it,** once, on a network that reaches rustup's servers, `cargo-deny`'s release on GitHub and
+  crates.io. With `RUSTUP_HOME=<dir>/rustup-home` and `CARGO_HOME=<dir>/cargo-home` set: (1) install rustup there and
+  run `rustup show` inside the repository, which installs the channel and the targets of `rust-toolchain.toml`;
+  (2) unpack the `cargo-deny` release for the machine's target into `<dir>/cargo-deny-<version>-<target>/` (or
+  `cargo install cargo-deny --version <version> --locked` with the same `CARGO_HOME`); (3) `cargo fetch --locked`
+  in the repository, which fetches the crates for every target. Then `tools/offline-rust.sh --available`.
+- **Keeping it current.** The cache holds exactly the crates of the `Cargo.lock` it was filled with. A pull request
+  that adds or bumps a dependency needs the toolkit refreshed (step 3 again, online) before anyone can check it
+  offline, and says so in its description.
 
 ## 4. Architecture between crates
 

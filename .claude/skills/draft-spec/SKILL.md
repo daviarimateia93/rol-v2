@@ -5,13 +5,19 @@ description: Draft the spec of a rol-v2 milestone (docs/milestones/NN-*.md) as a
 
 # Draft a milestone spec
 
-The argument is the milestone number (for example `4`). The result is a **Draft** spec in a pull request of
-its own, waiting for the owner's answers. Approving is the owner's: this skill never sets `Approved`
+The argument is the milestone number (for example `4`), optionally followed by `--offline`. The result is a
+**Draft** spec in a pull request of its own, waiting for the owner's answers. Approving is the owner's: this skill never sets `Approved`
 (`start-milestone` records the owner's answers, see its step 2). Specs are drafted one milestone ahead, not
 further: a spec written long before its turn describes code that will have changed.
 
 As a subagent, your shell returns to the project root after every command: prefix every command with
 `cd <worktree> &&` and use absolute paths for files.
+
+**Offline Rust** (docs/CONVENTIONS.md, section 3a). With `--offline`, or as soon as a `cargo` command fails
+with a network error (`Could not resolve host`, `failed to download`), run every `cargo` command of this skill
+through `tools/offline-rust.sh` (for example `tools/offline-rust.sh cargo xtask check`), in the main copy and in
+the worktrees alike, and tell the owner you did. If `tools/offline-rust.sh --available` fails, say so and stop:
+another route to crates.io is the owner's to give.
 
 0. Run `cargo xtask worktree --prune` (from the main copy, or as a subagent with
    `cd <main copy> &&`): it removes the worktrees and local branches of merged pull requests, so finished
@@ -24,7 +30,11 @@ As a subagent, your shell returns to the project root after every command: prefi
 2. **Read** `CLAUDE.md`, `docs/PLAN.md` (the roadmap entry of milestone N, the decisions, the open questions of
    section 5 due at N, the notes that earlier specs left for milestone N in its roadmap entry, the lessons),
    `docs/CONVENTIONS.md`, `docs/DESIGN.md`, `docs/milestones/README.md` (the
-   template and the rules) and the latest specs (format and lessons). Read the code the milestone builds on. If
+   template and the rules) and the latest specs (format and lessons). Read the code the milestone builds on.
+   When the roadmap entry has a *Reference* line, or DESIGN names a ROSE reference for what the milestone
+   decides, read those files in the reference project (`CLAUDE.md` gives its path) before writing: a fact about
+   ROSE in the spec cites its file and section, and what the reference does not settle is an `[open]` decision,
+   never a fact. If
    milestone N-1 is still in a pull request, read its diff and its "Out of scope / follow-ups" too
    (`gh pr list`, `gh pr view`, `gh pr diff`): the spec builds on what N-1 really did.
 3. **Create the working copy**: `cargo xtask worktree docs-mNN-spec` (NN with two digits), and work only there.

@@ -210,27 +210,27 @@ D22 and D25; `CLAUDE.md` if it summarizes a changed rule.
 - **Skills**, casting, cooldowns, the global cooldown, effects as events, items, an **inventory**, equipping: milestone
   18 (a drop here is D5's, not an item instance).
 - **Classes, attributes, levels, experience**, the ROSE formulas that need them (hit, dodge, critical hits, defense):
-  milestone 23 and DESIGN; this milestone's damage rule is D2's provisional one.
-- **Party**, sharing drops or experience, **PvP** (players attacking players), **chat**: milestone 23.
-- **Persistence** of health, money or anything: milestone 22 (a server restart forgets everything, as today).
+  milestone 31 and DESIGN; this milestone's damage rule is D2's provisional one.
+- **Party**, sharing drops or experience, **PvP** (players attacking players), **chat**: milestone 31.
+- **Persistence** of health, money or anything: milestone 30 (a server restart forgets everything, as today).
 - **Animation**, attack swings, facing, skinned characters, the real monster art: milestone 16 (monsters are provisional
   shapes; a strike is shown by its damage number).
 - **Effects**, particles, AoE decals beyond the selection circle, HDR: milestone 17.
-- **Audio** (hits, deaths): milestone 19.
+- **Audio** (hits, deaths): milestone 27.
 - **Ranged attacks**, projectiles and **line of sight** as a combat rule (milestone 5's note: the raycast is ready).
-- **Props as obstacles** (milestone 9's note): revisit with the editor in milestone 20. **Pathfinding for ordinary
+- **Props as obstacles** (milestone 9's note): revisit with the editor in milestone 28. **Pathfinding for ordinary
   player ground clicks** is also out of scope (D7).
-- **Text input** in the game interface (chat, typed game master commands): milestone 23 (chat) or a later polish; `T`
+- **Text input** in the game interface (chat, typed game master commands): milestone 31 (chat) or a later polish; `T`
   and the console stay.
 - **Draggable windows** (inventory, skill book, character): milestone 18 and later, with D9's technology.
 - **An unreliable channel**: D6 of milestone 14 stays TCP unless this milestone's measure asks (a note).
-- **Load tests** with hundreds of monsters and players: milestone 25.
-- **Monster families, bosses, spawns as region data** placed by the editor: milestone 20 and DESIGN 8; the spawn here
+- **Load tests** with hundreds of monsters and players: milestone 33.
+- **Monster families, bosses, spawns as region data** placed by the editor: milestone 28 and DESIGN 8; the spawn here
   is D3's, in the data tables. DESIGN 8's other temperaments (pack, fearful, aggressive at high health): with the ROSE
-  systems (milestone 23) or when DESIGN 8 asks.
+  systems (milestone 31) or when DESIGN 8 asks.
 - **Names over remote characters' heads**: milestone 13's note puts them with the game interface, in milestone 16's
   entry (with the character); this milestone shows the target's name in the HUD only.
-- **Data tables reloadable during development** (PLAN 3): later (the editor, milestone 20, or operations, milestone 25);
+- **Data tables reloadable during development** (PLAN 3): later (the editor, milestone 28, or operations, milestone 33);
   the tables are read at startup.
 
 ## Decisions
@@ -294,7 +294,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
   as 2.2 m; an unarmed attack speed of 300 on a base duration of 1 s, so three punches a second (0.333 s, "intentional";
   corrected by the expert review: the draft said every 1 s at speed 100), a monster's interval from its animation; damage
   `ATK x (SR x 0.03 + 26) x ((ATK - DEF + 250) / (145 x (DEF + DODGE x 0.4 + 5)))` with a minimum of 5, plus a hit roll
-  from levels, HIT and DODGE). Without attributes, levels or equipment (milestones 18 and 23), ROSE's formulas have no
+  from levels, HIT and DODGE). Without attributes, levels or equipment (milestones 18 and 31), ROSE's formulas have no
   inputs yet. Provisional values, as data (D8):
   - **The damage rule** (sub-choice): **(a)** a fixed amount per strike (no randomness: every fight the same); **(b)** a
     uniform roll between a minimum and a maximum per attacker, from the domain's seeded generator (CONVENTIONS 6: passed
@@ -312,7 +312,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     its strikes, so a fight against one monster is safe and against three is not.
   - **Expert view**: **keep (b), (i) and (x), with four additions** (`game-architect`, 2026-12-29). (b) exercises the
     determinism ROSE's formulas will need. Additions: (1) health, damage and money as **integers** (`u32`, `u64`), never
-    `f32`: exact, comparable, ready to persist at milestone 22, the roll in [min, max] unbiased (raised as D16); (2)
+    `f32`: exact, comparable, ready to persist at milestone 30, the roll in [min, max] unbiased (raised as D16); (2)
     range measured **edge to edge** (the distance between centers minus both radii, a radius per kind in the tables, a
     player's 0.35 m): with 2 m center to center a boss of 3 m radius (DESIGN 8 foresees bosses) can never be hit, and it
     costs a subtraction; (3) the strike timer **never restarts**: the next strike at the first tick in range but never
@@ -365,7 +365,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     the lifecycle stays uniform (disappears when the corpse vanishes, appears with a new id: no new message, no
     discontinuity rule in the mirror, nothing to clear in damage counts, drop owners or attackers' targets, all keyed by
     the old id); a lasting identity (a named boss, a quest's "kill that monster") belongs to the spawner or the kind, not
-    the actor's session id (milestone 13's note for milestone 22: "the entity's id apart from the character's id"); a
+    the actor's session id (milestone 13's note for milestone 30: "the entity's id apart from the character's id"); a
     `u64` counter never runs out.
   - **Expert view**: **keep (c) with (ii), with a correction of terms and three additions** (`game-architect`,
     2026-12-29). Calling the monster that fights back "passive" changes the meaning of DESIGN 8's list: name them
@@ -376,7 +376,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     **evade**: while returning home the monster takes no damage and notices nobody until it arrives, or the leash becomes
     an exploit (pull and hit for free while it walks back); (2) a **damage count per monster** (`BTreeMap<PlayerId,
     u32>`, a few bytes): the fallback of (ii) when the first attacker dies or leaves the leash, the drop's owner (D5) and
-    experience at milestone 23; the reference has exactly that (`MonsterThreatTable`); (3) a respawned monster gets a
+    experience at milestone 31; the reference has exactly that (`MonsterThreatTable`); (3) a respawned monster gets a
     **new id** (ids never reused): the corpse stays a few seconds and vanishes, so a monster's respawn is just a new
     appearance, no message of its own. Two speeds cost nothing on the wire (`WalkState` carries `speed`).
   - **Synthesis**: Use retaliating and aggressive kinds, with the first attacker as the initial target,
@@ -411,10 +411,10 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
 
 - **D5. The drop** (answered 2026-12-29) (DESIGN 7: rarities, "money sources and sinks" open; CONVENTIONS 8: "no code creates items or
   money outside a source foreseen in the design (drop, shop, reward)"; the inventory and item instances are milestone
-  18's, persistence milestone 22's).
+  18's, persistence milestone 30's).
   - **What drops** (sub-choice): **(a)** money: a pile of coins on the ground, its amount rolled from the kind's drop
     table; picking it up adds to the player's money, shown in the HUD, kept in memory only (lost on leaving: no
-    persistence) and never spent yet (no shop before milestone 23); **(b)** an item key from a drop table, shown on
+    persistence) and never spent yet (no shop before milestone 31); **(b)** an item key from a drop table, shown on
     pickup and counted in the HUD per key, without an inventory or item instances (milestone 18 makes them real); **(c)**
     a visual drop only: it vanishes on pickup, nothing is counted.
   - **Who may pick it up** (sub-choice): **(i)** the one who dealt the killing strike only; **(ii)** the killer for a
@@ -429,8 +429,8 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     reference gives ownership by damage contribution in time bands (`DroppedItem`: the top damage dealer first, then the
     contributors; despawn after 75 s; a pickup range of 5 m). "The killer" rewards kill stealing (a last strike of 1
     damage takes the drop); with D3's damage count, "the top damage dealer, exclusive until it vanishes" costs the same
-    and needs no timer; the bands wait for parties (milestone 23). CONVENTIONS 8 asks an audit trail for money: until
-    milestone 22, one log line per money created (who, how much, from which monster), as game master commands are
+    and needs no timer; the bands wait for parties (milestone 31). CONVENTIONS 8 asks an audit trail for money: until
+    milestone 30, one log line per money created (who, how much, from which monster), as game master commands are
     logged. An option missing (for the record): **auto-loot**, the money credited at the kill, which removes the drop
     entity, its area of interest, the pickup command and the expiry; the expert still recommends the drop on the ground
     (it prepares milestone 18's items), but it is the valve if the scope tightens.
@@ -531,7 +531,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     walks through: inconsistent); **(γ)** for both, the walking rule reading props too (the server loading the `PROP`
     sections, `RULES_VERSION` changing, props needing a stable identity: milestone 9's note).
   - **Where it is seen** (sub-choice, raised by the planner review; D1's fact: no cliff near the spawn): **(p)** defer
-    A\* with D1 (b) until a real terrain asks (milestone 20's content); **(q)** carve a test cliff near the monsters'
+    A\* with D1 (b) until a real terrain asks (milestone 28's content); **(q)** carve a test cliff near the monsters'
     spawn area in the generator (a `GENERATOR_VERSION` bump and a re-cook, a check that the acceptance captures near the
     spawn are unchanged); **(r)** the owner check a capture over a synthetic ground fed through the scripted link, the
     server's chase shown by scripted walks; **(s)** a spawn area placed by the tables near the region's steepest
@@ -545,13 +545,13 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     prediction's reach). For where it is seen (raised after the reviews): **(q)** if pathfinding stays in this milestone
     (the owner's check needs a real cliff in the window), **(p)** if D1 moves it out.
   - **Expert view** (on where it is seen, asked after the planner raised it): **(p)**, deferring A\* until a real
-    terrain asks, with D1 (b), the pathfinding's milestone placed with milestone 20 or right after it rather than right
+    terrain asks, with D1 (b), the pathfinding's milestone placed with milestone 28 or right after it rather than right
     after 15 (`game-architect`, 2026-12-29). Verified in `crates/assets/src/terrain.rs`: the whole 32 x 32 region's
     slope is at most 1.099 (`SLOPE_FACTOR` = 0.7, its comment with the measure; the test's ceiling `MAX_SLOPE` = 1.1106,
     48 degrees), so there is no cliff anywhere in the test region (the planner's count of 62 squares consistent, not
     reproduced). Without cliffs and without props as obstacles (α), A\* has nothing to walk around anywhere in today's
     world: premature machinery; the straight chase with D19's "a chase stopped by the ground ends" covers what exists;
-    A\*'s real trigger is milestone 20's terrain with cliffs and props as obstacles with stable identities. Against (q):
+    A\*'s real trigger is milestone 28's terrain with cliffs and props as obstacles with stable identities. Against (q):
     a `GENERATOR_VERSION` bump and re-cook, a threat to the captures near the spawn, content invented for a test, and a
     real cliff would show stretched textures (the terrain's planar texturing, milestone 5's D8; `MAX_SLOPE` exists for
     that: "planar texturing stretches textures on slopes ... keeps them under about 50 degrees"). Against (r): scripted
@@ -574,7 +574,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     dependencies and does not control the tie-breaking; writing our own A\* is right.
   - **Synthesis**: Keep a local monster search over the terrain in this milestone, with a fixed work budget and
     the existing walk messages. Use a synthetic cliff to exercise a real server chase. The current spawn can
-    showcase combat, and milestone 20 can supply authored obstacles.
+    showcase combat, and milestone 28 can supply authored obstacles.
   - **Owner's choice**: (a), (ii), legs as walks, (x), (α) and (1). Use both a local search area and a limit on
     expanded squares. A monster abandons the chase and returns home when it cannot find a path within those
     bounds. An automated test on a synthetic cliff validates the server chase. Keep the current region generator
@@ -617,7 +617,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     (fixing a translation must not refuse connections). (1) rewrites the glossary's line (fact above); still (1), for the
     precise refusal. `rol-server` does not depend on `rol-data`: the infrastructure converts rows into domain values
     through the factories, and the domain stays free of `serde` and `ron`. The `Movement::standing` assert (fact above).
-    (y), cooked tables, only with milestone 25's packages; text read at startup also suits PLAN 3's "data tables
+    (y), cooked tables, only with milestone 33's packages; text read at startup also suits PLAN 3's "data tables
     reloadable during development".
   - **Synthesis**: Use versioned RON with one small `rol-data` crate and a separate `tables_hash` in the
     handshake. Use explicit stable ids, exclude translations from the hash and give the domain validated
@@ -729,7 +729,7 @@ D25 and the two new sub-choices were given to the expert afterwards, and its vie
     future ground area effects.
 
 - **D12. Monsters and drops on the wire: ids and messages** (answered 2026-12-29) (glossary: an **actor** is what players and monsters
-  have in common; PLAN 2: ids never reused; milestone 13's note for milestone 22: "the entity's id apart from the
+  have in common; PLAN 2: ids never reused; milestone 13's note for milestone 30: "the entity's id apart from the
   character's id"). Today every message names a `PlayerId` (`u64`) and the area of interest and the spatial index hold
   players only.
   - **(a) One id space for actors on the wire**: an `ActorId` from one counter for players and monsters; messages
@@ -818,7 +818,7 @@ make that the draft left implicit. Each carries the expert's view and, where thi
 
 - **D16. Health, damage and money as integers** (answered 2026-12-29) (raised by the expert review in D2). **(a)** integers (`u32` for
   health and damage, `u64` for money), the roll in [min, max] unbiased; **(b)** `f32` like positions.
-  - **Recommendation: (a)**: exact, comparable, and the form persistence (milestone 22) and the economy's audit want.
+  - **Recommendation: (a)**: exact, comparable, and the form persistence (milestone 30) and the economy's audit want.
   - **Expert view**: **(a)**, never `f32`.
   - **Synthesis**: Use `u32` for health and damage and `u64` for money, with an unbiased integer damage
     roll. The counts stay exact in tests and fit the eventual persistence model.
@@ -1176,13 +1176,13 @@ To explain to the owner in Portuguese in the pull request:
 - *For milestone 17 (effects)*: the selection circle's technique (D11) serves ground AoE; hits as effects.
 - *For milestone 18 (skills and items)*: the drop becomes items (D5); the attack's state machine gains casting and
   cooldowns; the interface's windows decide D9's technology if this milestone deferred it.
-- *For milestone 20 (editor)*: spawn areas as region data; props as obstacles with stable identities (D7).
-- *For milestone 22 (persistence)*: health and money persisted; the drop's money becomes an economic transaction with an
+- *For milestone 28 (editor)*: spawn areas as region data; props as obstacles with stable identities (D7).
+- *For milestone 30 (persistence)*: health and money persisted; the drop's money becomes an economic transaction with an
   audit entry.
-- *For milestone 23 (ROSE systems)*: attributes, levels, experience and ROSE's formulas replace D2's provisional rule;
+- *For milestone 31 (ROSE systems)*: attributes, levels, experience and ROSE's formulas replace D2's provisional rule;
   party sharing of drops (D5's pickup rule); PvP if DESIGN says.
-- *For milestone 25 (operations)*: monsters in the load test; the AI's cost per tick with hundreds of monsters.
-- *From the expert review*: milestone 25: monsters "asleep" outside every player's area of interest, and the AI's cadence
+- *For milestone 33 (operations)*: monsters in the load test; the AI's cost per tick with hundreds of monsters.
+- *From the expert review*: milestone 33: monsters "asleep" outside every player's area of interest, and the AI's cadence
   staggered by id (every 4 or 5 ticks); splitting the tables shared with the client from the server's own (a secret drop
   table; the handshake's hash over the shared ones only), and tables cooked into packages. Milestone 18: predicting the
   chase (D6 (i)) together with closing to a skill's range; lag compensation for ranged attacks. Milestone 16 or 23:

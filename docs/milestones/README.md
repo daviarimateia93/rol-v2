@@ -62,6 +62,21 @@ Open questions for later milestones and notes for later specs go to the spec's o
 section; the milestone's pull request moves them into `docs/PLAN.md` (open questions into section 5, notes into
 the later milestone's roadmap entry, where its drafter reads them).
 
+## Milestone numbers in the specs
+
+A milestone number in a spec's text points to the roadmap of `docs/PLAN.md` **as it stands now**: the specs were
+rewritten to the numbers of 2026-12-30, when eight milestones (19 to 26: combat attributes and formulas, equipment,
+progression, passive skills, active skills and statuses, ranged combat, consumables, equipment degree) were
+inserted before Audio, which became 27 (the editor 28, standalone maps 29, accounts 30, ROSE systems 31, the second
+region 32, operations 33). The rewrite followed each spec's own era (a spec written before 2026-12-25 used a
+roadmap of 24 milestones, whose 11 to 24 are today's 12 to 18 and 27 to 33).
+
+Three kinds of text keep the numbers they had, on purpose: sentences that **describe** a renumbering, which are
+history and not pointers (specs 08, 09, 10 and 11: "renumbers milestones 11 to 24 as 12 to 25", "milestones 12 to 25
+become 13 to 26 if the cards move"); a **quotation** of an older plan; and a few notes that name milestone 10 for
+GPU culling, materials as indices into texture arrays and the props' memory budget: milestone 10's spec moved
+those to "Research and polish" in `docs/PLAN.md`, so they now point to no milestone.
+
 ## Checked by a machine
 
 `cargo xtask check` (and `cargo xtask specs` alone) checks every spec here:

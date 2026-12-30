@@ -19,7 +19,7 @@ use crate::name::PlayerName;
 use crate::skill::{Cast, CastDenial};
 
 /// Where players enter the space (milestone 13, D8 (α)): every player at the same point, on the
-/// flat area of the test region, until regions describe their spawn points (milestone 20).
+/// flat area of the test region, until regions describe their spawn points (milestone 28).
 pub const SPAWN_POINT: Vec2 = Vec2::new(9.0, 13.0);
 const RESPAWN_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
 

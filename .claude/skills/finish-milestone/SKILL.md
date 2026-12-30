@@ -7,7 +7,13 @@ description: Finish a rol-v2 milestone or task branch: verify, update the plan, 
 
 Run inside the task's worktree, on its branch (`mNN-<slug>` or another task branch), never on `main`.
 **Before every push** (steps 4, 6 and 7): `git fetch origin`, `git merge origin/main`, then `cargo xtask check`
-must pass. Fix failures; never weaken a test, lint or rule.
+must pass. Fix failures; never weaken a test, lint or rule. The argument may be `--offline`.
+
+**Offline Rust** (docs/CONVENTIONS.md, section 3a). With `--offline`, or as soon as a `cargo` command fails
+with a network error (`Could not resolve host`, `failed to download`), run every `cargo` command of this skill
+through `tools/offline-rust.sh` (for example `tools/offline-rust.sh cargo xtask check`), in the main copy and in
+the worktrees alike, and tell the owner you did. If `tools/offline-rust.sh --available` fails, say so and stop:
+another route to crates.io is the owner's to give. Pass `--offline` on to the agent of step 8.
 
 1. **See it working**, criterion by criterion of the spec:
    - `[check: ...]` criteria: covered by `cargo xtask check` above; confirm the named tests and steps exist;

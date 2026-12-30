@@ -34,8 +34,13 @@ if [ "$event" = SubagentStop ]; then
 fi
 cd "$root" || exit 0
 
-# rustup from Homebrew is keg-only: cargo is only on PATH through ~/.zprofile
-command -v cargo >/dev/null 2>&1 || PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+# rustup from Homebrew is keg-only: cargo is only on PATH through ~/.zprofile. And a `cargo` found on PATH is not
+# necessarily rustup's: the Homebrew `rust` formula (or a security shim in front of it) has its own rustc and
+# ignores rust-toolchain.toml, so `cargo xtask` fails with "rustc 1.xx is not supported". So when rustup is
+# installed its directory goes first, whatever else is on PATH.
+for dir in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin; do
+  [ -x "$dir/cargo" ] && PATH="$dir:$PATH"
+done
 command -v cargo >/dev/null 2>&1 || exit 0
 
 watched=(crates Cargo.toml Cargo.lock .cargo rust-toolchain.toml .claude docs/milestones docs/PLAN.md)
@@ -61,9 +66,17 @@ fingerprint=$(printf '%s' "$changes" | hash_changes | cut -d' ' -f1)
 stamp="$(git rev-parse --git-dir)/xtask-check-passed"
 [ -n "$fingerprint" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ] && exit 0
 
+# The same check, never a weaker one: when the online run fails because crates.io cannot be reached (a network
+# without it, docs/CONVENTIONS.md, section 3a), it runs again through the offline toolkit, if there is one.
+network_failure='Could not resolve host|Couldn.t resolve host|failed to download|download of config.json failed|Network is unreachable|failed to get `'
 if output=$(cargo xtask check 2>&1); then
   printf '%s' "$fingerprint" > "$stamp"
   exit 0
+elif printf '%s' "$output" | grep -qE "$network_failure" && tools/offline-rust.sh --available 2>/dev/null; then
+  if output=$(tools/offline-rust.sh cargo xtask check 2>&1); then
+    printf '%s' "$fingerprint" > "$stamp"
+    exit 0
+  fi
 fi
 
 summary=$(printf '%s\n' "$output" | tail -n 60)

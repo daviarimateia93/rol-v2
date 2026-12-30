@@ -23,7 +23,7 @@
 //!   does.
 //! - **Freed in the prepare phase**: a count of zero frees the GPU data there, never in the
 //!   middle of an update. The table is shaped so "zero = evictable" can become an LRU under a
-//!   budget (milestone 20, D13 (a)), keeping a kind a little longer against thrashing at the
+//!   budget (milestone 28, D13 (a)), keeping a kind a little longer against thrashing at the
 //!   ring's edge.
 //! - **A kind's impostor** (milestone 11) is part of the kind: read with its files, registered
 //!   with its mesh, freed with it.

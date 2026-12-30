@@ -218,8 +218,8 @@ stamp, D8) and **preamble** (the fixed bytes before the first message, D15).
    (D9 (iii)): on the **server's console** (its standard input): `teleport <name> <x> <z>`, `kick <name>` (told
    `Disconnected` with the reason) and `list` (who is online with their positions), plus `metrics` (the window's line
    now); in the game, the `GameMaster` message, teleporting oneself, accepted only from a name in the configuration's
-   list (empty by default; a development convenience until accounts and roles, milestone 22). Each GM command logged
-   naming who, what and the target (the audit log is milestone 22's); the console's answers go through the log (the
+   list (empty by default; a development convenience until accounts and roles, milestone 30). Each GM command logged
+   naming who, what and the target (the audit log is milestone 30's); the console's answers go through the log (the
    `print_stdout` lint). A teleport needs no waiting on the server (D4) and is sent as `PlayerTeleported` (D17).
 8. **Seeing it**: `cargo xtask server` (cooks what is stale, starts the server on `127.0.0.1` and a default port it
    prints); `cargo xtask run -- --connect 127.0.0.1:<port> --name <name>` in two terminals; `cargo run -p rol-bot --
@@ -265,14 +265,14 @@ stamp, D8) and **preamble** (the fixed bytes before the first message, D15).
   region is accepted, and the walking rule stops the character at steep ground or where there is none, as it does
   today.
 - **Accounts**, passwords, sessions with tokens, persistence, checkpoints, the database, the economy's audit log, GM
-  roles: milestone 22. **Encryption** of the traffic (D1: with accounts, milestone 22, TLS over TCP first).
-- Several spaces, the directory, transfers between spaces, services in separate processes: milestones 21 and 25.
+  roles: milestone 30. **Encryption** of the traffic (D1: with accounts, milestone 30, TLS over TCP first).
+- Several spaces, the directory, transfers between spaces, services in separate processes: milestones 29 and 33.
 - Monsters, combat, health: milestone 15, with the GM commands that act on them (spawn, heal) and the game interface
   (chat, name tags over heads).
 - Facing and turning (`yaw`): milestone 16, with the skinned character.
-- Reconnecting after a lost connection (milestone 22, with sessions and their tokens), a graceful shutdown of the server
+- Reconnecting after a lost connection (milestone 30, with sessions and their tokens), a graceful shutdown of the server
   telling its clients, the metrics of entities and memory and crash reports of PLAN 3's operations, load tests with 300
-  to 500 bots (the bot program is their seed), deploying the server: milestone 25 (planner review).
+  to 500 bots (the bot program is their seed), deploying the server: milestone 33 (planner review).
 - Milestones 7 to 12's pull request follow-ups stay follow-ups.
 
 ## Decisions needed before starting
@@ -299,7 +299,7 @@ rewritten after it.
     weakness is **head-of-line blocking**: one lost segment holds every later message until it is retransmitted (about
     a round trip or more), so under loss positions stall and then arrive in a burst. No encryption. All pure Rust: the
     probe of `tokio` 1.55.1 and `postcard` 1.2.0 **passes the three-platform clippy**. Encryption later (accounts,
-    milestone 22) would be TLS over the same stream: `rustls` 0.23.49 with a pure-Rust provider (`rustls-graviola`
+    milestone 30) would be TLS over the same stream: `rustls` 0.23.49 with a pure-Rust provider (`rustls-graviola`
     0.4.6 on `graviola` 0.4.6: Rust and inline assembly for x86_64 and aarch64, no build script; **passes the
     three-platform clippy**, probed by the expert review; its README requires the CPU extensions `aes`, `ssse3`, `avx`,
     `avx2`, `adx`, `bmi2`, `pclmulqdq` on x86_64 (CPUs from about 2014) and `aes`, `sha2`, `pmull`, `neon` on
@@ -331,11 +331,11 @@ rewritten after it.
     `tracing-subscriber` pass the three-platform clippy (55 crates, no `ring` or `aws-lc` in the tree); `renet` works by
     polling (`update`, `send_packets`), without `tokio`; built with Bevy in mind but usable alone; its connect tokens
     assume a service
-    issuing them (milestone 22's login fits).
+    issuing them (milestone 30's login fits).
   - **Recommendation: (a) for this milestone**, behind the seam: the smallest chain, the three-platform lint kept, and
     on a local network (this milestone's only use) head-of-line blocking does not show. Milestone 14 measures it under
     loss and adds an unreliable channel ((c) or (d)) if the numbers ask; encryption is decided with the accounts
-    (milestone 22), where TLS over TCP with a pure-Rust provider is the first thing to try.
+    (milestone 30), where TLS over TCP with a pure-Rust provider is the first thing to try.
   - **Expert view**: **keep (a) TCP, reframing the seam** (`game-architect`, 2026-12-28). For this milestone (a local
     network, up to about 20 players)
     TCP with `set_nodelay` is right: the smallest chain, the three-platform lint kept, easy to debug, what ROSE and
@@ -433,7 +433,7 @@ rewritten after it.
   - **(d) `mio` 1.2.6 directly** (the layer under `tokio`): one readiness loop and our own buffers; fewer crates, more
     code of the kind `tokio` already gets right.
   - **Recommendation: (a)**: the plan's leaning where many connections live (the server, 500 bots in one process for the
-    load tests of milestone 25), the simplest thing where there is one (the client).
+    load tests of milestone 33), the simplest thing where there is one (the client).
   - **Expert view**: **keep (a), with adjustments** (`game-architect`, 2026-12-28). Facts confirmed (`tokio` 1.55.1,
     published 2026-12-27; `io-util`
     pulls `bytes`, already in the lock; the lock's `tokio` only for WebAssembly). Adjustments: **drop `macros`** and
@@ -475,7 +475,7 @@ rewritten after it.
   - **(c) The whole region keeping the 16-bit samples** (half the memory): the ground queries convert on every read;
     `Heightmap`'s exact `f32` heights (milestone 5, D2) would need a second representation.
   - **Recommendation: (a)**, behind `rol_world::Ground`, so (b) can come when regions grow or one process holds several
-    spaces (milestone 21's instances are small maps, loaded whole anyway).
+    spaces (milestone 29's instances are small maps, loaded whole anyway).
   - **Expert view**: **keep (a), correcting the memory** (`game-architect`, 2026-12-28): about 520 MiB as the client
     builds a cell (two copies), about
     258 MiB keeping the core alone, with identical walks (applied above; the draft's own arithmetic also gave 262 MiB,
@@ -517,14 +517,14 @@ rewritten after it.
     all anyway.
   - **Recommendation: (b) with a cap of 5 ticks**, as the client: bounded catch-up for short stalls, and the cost of a
     long one paid as a visible jump, logged, rather than a server that never recovers; (c) is the remedy for sustained
-    overload if the load tests of milestone 25 show it.
+    overload if the load tests of milestone 33 show it.
   - **Expert view**: **keep (b) with a cap of 5** (`game-architect`, 2026-12-28): right and cheap; tick numbers stay
     contiguous, so clients following
-    the server's tick do not notice the drops; (c) is for sustained load, from milestone 25's tests. Suggested
+    the server's tick do not notice the drops; (c) is for sustained load, from milestone 33's tests. Suggested
     implementation: the scheduler as a **pure function**, in `FixedStep`'s spirit (given the current instant, how many
     ticks to run and how many to drop), tested without threads, the thread a thin wrapper over an injected monotonic
     clock. To decide: in a catch-up, whether the state goes out every tick or only after the last; it suggests every
-    tick (simpler, and TCP delivers everything anyway). Note for milestone 22: game durations (buffs, cooldowns) count
+    tick (simpler, and TCP delivers everything anyway). Note for milestone 30: game durations (buffs, cooldowns) count
     ticks; checkpoints count real time, since simulated time lags when ticks are dropped.
   - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both: (b) with a cap of 5 and the state sent
     after every tick run (1)**, the scheduler a pure function over an injected monotonic clock (the expert's shape; the
@@ -613,7 +613,7 @@ rewritten after it.
   - **Owner's choice** (2026-12-28): the synthesis: (a) with (i), the snap window (1) as a constant the tests pin,
     unknown ids ignored. The owner followed the synthesis on every decision.
 
-- **D8. Players without accounts: the handshake, names, the spawn and the limits** (answered 2026-12-28). Accounts are milestone 22's;
+- **D8. Players without accounts: the handshake, names, the spawn and the limits** (answered 2026-12-28). Accounts are milestone 30's;
   until then a client says who it is with a name. PLAN 3: "the handshake checks the protocol version **and** the hash of
   the data tables"; there are no data tables before milestone 15.
   - **The data hash**: **(a)** the region manifest's `source` stamp (a `u64`: terrain generator, scatter rules, seed),
@@ -626,7 +626,7 @@ rewritten after it.
   - **The spawn** (design: DESIGN.md has no rule): **(α)** every player at the same point (today's (9, 13) on the flat
     area), capsules overlapping until they walk away (there is no collision between characters in the plan); **(β)**
     spread around it (for example on a circle of a few meters, by order of arrival), so two windows started together are
-    told apart. The spawn point is a constant of the domain until regions describe it (milestone 20).
+    told apart. The spawn point is a constant of the domain until regions describe it (milestone 28).
   - **The limits** (technical values, configuration with defaults): **the space's capacity** (the plan's 500,
     `ServerFull`
     beyond); **a frame's maximum size** (for example 1 KiB from a client: its messages are a few bytes); **a rate**
@@ -643,14 +643,14 @@ rewritten after it.
     obstacles in milestone 15. Names: "printable UTF-8" through `char::is_control` lets format characters through
     (category Cf, such as U+202E, which reverses text), enough to forge log lines and confuse names in GM commands; for
     provisional names without accounts it recommends **ASCII letters and digits with `_` and `-`, unique regardless of
-    case**, the real rules in milestone 22. Missing limits: **a bounded outgoing queue per connection, disconnecting a
+    case**, the real rules in milestone 30. Missing limits: **a bounded outgoing queue per connection, disconnecting a
     client that does not drain it** (with the whole state every tick over TCP, a stalled client grows the server's
     memory without end), and **a cap on open connections that counts those still in the handshake**, not only the
     space's capacity (raised as D18). Inconsistency: D8's keep-alive had no message in scope item 1 (applied: a
     `KeepAlive` message, which the bot sends too).
   - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a); names of ASCII letters,
     digits, `_` and `-`, 1 to 24 bytes, unique regardless of case; (α); the limits as written plus D18's.** The stricter
-    names cost nothing while they are provisional (accounts replace them in milestone 22) and close the log-forging hole
+    names cost nothing while they are provisional (accounts replace them in milestone 30) and close the log-forging hole
     of format characters; (α) is ROSE's way and the bots walk apart within seconds. The owner's two windows overlap
     until the first click; if that bothers the owner in the walk, (β) is a few lines.
   - **Owner's choice** (2026-12-28): the synthesis: (a) the manifest's `source` stamp; names of ASCII letters, digits,
@@ -659,7 +659,7 @@ rewritten after it.
 
 - **D9. The GM commands** (answered 2026-12-28) (PLAN 3: "GM commands from milestone 13 (teleport, spawn, heal, kick); ban and inspect
   later"; "GM permissions by role; every GM command goes to the audit log"; roles and the audit log need accounts,
-  milestone 22; spawn and heal need monsters and health, milestone 15).
+  milestone 30; spawn and heal need monsters and health, milestone 15).
   - **Which**: teleport (a player, oneself included, to a point: refused without ground there, and in this draft without
     walkable ground too; DESIGN 3 expects a character on steep ground after "a spawn, a teleport, a knockback" and lets
     it walk off but never up, so refusing steep ground is a choice for a GM tool, not a rule of the design: planner
@@ -668,7 +668,7 @@ rewritten after it.
     monsters (milestone 15).
   - **Who and through what**: **(i)** the server's console (its standard input) only: whoever runs the server is the GM;
     no protocol message, nothing a client can abuse; **(ii)** in the game: a `GameMaster` message accepted only from a
-    connection whose name the server's configuration lists as a game master (no password before milestone 22: a
+    connection whose name the server's configuration lists as a game master (no password before milestone 30: a
     development convenience only), sent by a debug key in the client (for example `T`: teleport to the ground under the
     mouse; the client has no text input before the game interface, milestone 15); **(iii)** both: the console for
     everything, the client's key for teleporting oneself.
@@ -706,26 +706,26 @@ rewritten after it.
   - **Metrics**: **(i)** computed in the server and logged as one line per window (for example every 10 s: the tick's
     average and worst, overruns and dropped ticks, players, connections, bytes in and out), also answered by a console
     command; no dependency; **(ii)** the `metrics` crate (0.25.1) with an exporter (Prometheus over HTTP: an HTTP stack
-    of many crates), for dashboards when the servers are deployed (milestone 25).
+    of many crates), for dashboards when the servers are deployed (milestone 33).
   - **Configuration**: **(α)** command-line options (the address, the cooked root, the capacity, the GM names, the
     limits), parsed by hand as the client's are; **(β)** a file read at startup, TOML (`toml` 1.2.3) or RON (`ron`
     0.12.3) through `serde`; **(γ)** a file of `key = value` lines parsed by hand.
   - **Recommendation: (b), (i), (α)**: `tracing` is the plan's leaning and pays from the first connection (every line
     of a connection names it); metrics as a log line are enough until there is somewhere to send them; the options are
-    few, and a file comes when they grow (the database, milestone 22; deployment, milestone 25), which the plan's "in a
+    few, and a file comes when they grow (the database, milestone 30; deployment, milestone 33), which the plan's "in a
     file" then follows.
   - **Expert view**: **change the logs to (a); keep (i) and (α)** (`game-architect`, 2026-12-28). A close call. Facts:
     `log` 0.4.35's `kv` has no
     extra dependency and `env_logger` 0.11.13's `kv` only enables `log/kv`: **no new crate**; (b) brings about 6 to 8
     crates and a second logging stack into the project; the server's log points are few (the connection's task and the
     tick's thread), so writing `conn=` and `player=` by hand is trivial; moving from `log::info!` to `tracing::info!`
-    later is mechanical. `tracing` pays when there are several services and tracing across them (milestones 21 and 25),
+    later is mechanical. `tracing` pays when there are several services and tracing across them (milestones 29 and 33),
     which is where it would put it. If the owner prefers (b) to learn spans now: no `env-filter` (its `Targets` filter
     reads `RUST_LOG`'s syntax, and `env-filter` would bring `matchers` and `regex-automata`), and **CONVENTIONS 10
     changes** ("Logs through the `log` crate"), which the draft's list of changes made together missed.
   - **Synthesis** (the agent working with the owner, 2026-12-28): **follow the expert: (a) `log` with its `kv` fields,
     (i) and (α).** The deciding facts: no new crate against six to eight and a second logging stack, few log points on
-    the server, and the largest milestone since 10; spans pay when there are several services (milestones 21 and 25),
+    the server, and the largest milestone since 10; spans pay when there are several services (milestones 29 and 33),
     and the move then is mechanical. CONVENTIONS 10 stays as it is. If the owner wants to learn spans now, (b) without
     `env-filter` is the honest alternative.
   - **Owner's choice** (2026-12-28): the synthesis: (a) `log` and `env_logger` with their `kv` features (no new crate,
@@ -759,7 +759,7 @@ rewritten after it.
     check holding this milestone's modules. The owner followed the synthesis on every decision.
 
 - **D12. Where the bot lives** (answered 2026-12-28). PLAN 3's tests: "bots (windowless clients) that connect, walk and attack";
-  the load tests of milestone 25 need 300 to 500 of them.
+  the load tests of milestone 33 need 300 to 500 of them.
   - **(a) A crate of its own** (for example `rol-bot`, a library and a program), depending on `rol-protocol` (and the
     runtime of D3; `rol-sim` when milestone 14's bots predict), and **never** on `rol-server`, `rol-infrastructure` or
     the renderer: a client like any other, which the server never trusts. A new row in CONVENTIONS 4 and a rule in
@@ -1085,17 +1085,17 @@ To explain to the owner in Portuguese in the pull request:
 - *For milestone 15*: the GM commands spawn and heal; text input in the game interface could replace D9's debug key.
 - *For milestone 16*: facing (`yaw`) returns to the protocol with the skinned character; remote characters' names over
   their heads with the game interface.
-- *For milestone 20*: the spawn point becomes region data (D8).
-- *For milestone 22*: encryption (D1: TLS over TCP with a pure-Rust provider first; `rustls-graviola` passes the lint
+- *For milestone 28*: the spawn point becomes region data (D8).
+- *For milestone 30*: encryption (D1: TLS over TCP with a pure-Rust provider first; `rustls-graviola` passes the lint
   but needs x86_64 CPUs from about 2014, `adx`, `bmi2`, `avx2`, so a RustCrypto provider is the alternative to weigh,
   not verified); game durations count ticks while checkpoints count real time (simulated time lags when D5 drops
   ticks); the entity's id apart from the character's id; accounts replacing names, GM roles
   replacing D9's list of names, the audit log of GM commands, the configuration file (D10) if not already.
-- *For milestone 22*: reconnecting after a lost connection, with sessions and their tokens (planner review).
-- *For milestone 25*: a graceful shutdown telling the clients, the metrics of entities and memory, crash reports
+- *For milestone 30*: reconnecting after a lost connection, with sessions and their tokens (planner review).
+- *For milestone 33*: a graceful shutdown telling the clients, the metrics of entities and memory, crash reports
   (PLAN 3's operations; planner review).
-- *For milestones 21 and 25*: `tracing` when there are several services and tracing across them (D10's expert view);
+- *For milestones 29 and 33*: `tracing` when there are several services and tracing across them (D10's expert view);
   `cargo-deny`'s advisories in a scheduled job.
 - *`postcard` 2.0*: migrate when it is stable; the fixed-bytes test shows whether the format changed.
-- *For milestone 25*: the bot program is the seed of the load tests; metrics exported (D10 (ii)); time dilation (D5 (c))
+- *For milestone 33*: the bot program is the seed of the load tests; metrics exported (D10 (ii)); time dilation (D5 (c))
   if sustained overload shows; the server's region (D4) streamed if regions grow.

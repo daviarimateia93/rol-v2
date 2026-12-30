@@ -10,7 +10,7 @@ rock on steep slopes) according to a splat map. The test objects of milestones 2
 at the origin. The owner can look over the whole cell, and wherever the mouse points, a marker sits exactly on
 the ground and the overlay shows the point's coordinates and height: the `height(x, z)` query and a ray from the
 mouse to the ground, which live in the new `rol-world` crate and which the character (milestone 6), the server
-(milestone 12) and the chase camera will all use.
+(milestone 13) and the chase camera will all use.
 
 ## Scope
 
@@ -27,7 +27,7 @@ and the per-frame mouse ray and marker in `app` (CONVENTIONS 7.1).
    its corner (D1, D2), built from samples handed to it (it reads no files, D4), with a descriptive error when the
    sample count does not match the size (CONVENTIONS 10). It also turns 16-bit samples into meters,
    `base + sample × step` (D2), in a pure constructor: knowledge of the world's format, so the client, the cooker
-   and the server (milestone 12) share one formula ("`rol-world` interprets bytes, it never opens files", D4). Plain data and pure functions, no IO, no global state,
+   and the server (milestone 13) share one formula ("`rol-world` interprets bytes, it never opens files", D4). Plain data and pure functions, no IO, no global state,
    deterministic (CONVENTIONS 6). Later milestones grow it into the `Cell` of the glossary (props, navmesh,
    zones); this milestone only has heights. The samples are in rows: the first sample is the cell's corner, a row
    runs along +x and the rows follow each other along +z; an image (heightmap or splat map) maps the same way,
@@ -62,7 +62,7 @@ and the per-frame mouse ray and marker in `app` (CONVENTIONS 7.1).
    minus the triangle's plane" between where the ray enters and leaves the triangle; since `height(x, z)` is
    continuous, no ray can pass through. A ray starting outside the cell enters it first; vertical and grazing
    rays work. The ray is first clipped to the cell's range of heights, so a ray passing above the terrain ends at
-   once. The server will use the same query for line of sight (milestone 14).
+   once. The server will use the same query for line of sight (milestone 15).
 5. **The terrain mesh** (D5): `scene::terrain` turns a `Heightmap` into plain render data: one vertex per sample
    (position relative to the cell's corner, and the normal of item 3) and two triangles per grid square,
    counter-clockwise seen from above, with **32-bit indices** (a 257 × 257 grid has 66 049 vertices, more than the
@@ -174,15 +174,15 @@ and the per-frame mouse ray and marker in `app` (CONVENTIONS 7.1).
   from D1 and D6.
 - Terrain LOD (CDLOD or clipmaps), skirts, culling, sky and fog, distant terrain color: milestone 8.
 - Walking, collision against the terrain and the `rol-sim` crate: milestone 6. `rol-world` only answers queries.
-- Shadows (milestone 11); water and dense grass ("Research and polish"); decals (milestones 14 and 16); normal
+- Shadows (milestone 12); water and dense grass ("Research and polish"); decals (milestones 15 and 17); normal
   maps and detail textures (PLAN 5's question, before milestone 9); height-based layer blending (polish, once the
-  art style is chosen, before milestone 15).
-- Procedural generation of real terrain and biomes, painting the splat map, an editor: milestone 19. The
+  art style is chosen, before milestone 16).
+- Procedural generation of real terrain and biomes, painting the splat map, an editor: milestone 28. The
   generated cell here is a test cell, like milestone 4's textures are test patterns.
 - GPU-compressed formats for the layers and the splat map: the cooker, milestone 9.
 - A golden image of the terrain: the plan reserves golden images for stable renderer milestones; the terrain's
   look is not stable until milestone 8 (LOD, fog) and the art style.
-- Clicking on the ground to act: milestone 6 (walking) and milestone 14 (targeting).
+- Clicking on the ground to act: milestone 6 (walking) and milestone 15 (targeting).
 - Moving the camera over the ground with keys (`W`, `A`, `S`, `D`, cut by D12): milestone 6's click to walk and
   chase camera.
 
@@ -229,7 +229,7 @@ crates.io index).
     which threatens the ~10 KB/s per player target. The server's AoI should have its own granularity (a 32 to 64 m
     grid, or a distance filter after finding the cell), which frees D1 from any pressure from the network (an open
     question in "Notes for the plan"; the sentence was removed from the options).
-  - **Synthesis** (the agent working with the owner, 2026-12-18): follow the drafter and the expert, who agree: 256 m, 1 m spacing, edges duplicated (257 × 257). The grid that halves exactly is what milestone 8 needs, and the edge question is truly milestone 7's and 8's, with real neighbors to test against. Agreed also on keeping the area of interest out of this decision (the note for milestone 13).
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow the drafter and the expert, who agree: 256 m, 1 m spacing, edges duplicated (257 × 257). The grid that halves exactly is what milestone 8 needs, and the edge question is truly milestone 7's and 8's, with real neighbors to test against. Agreed also on keeping the area of interest out of this decision (the note for milestone 14).
   - **Owner's choice** (2026-12-18): the synthesis (256 m, 1 m spacing, 257 × 257 with duplicated edges).
 - **D2. How heights are stored in `rol-world`** (answered 2026-12-18). The heightmap file holds 16-bit samples (scope item 9);
   the question is what `rol-world` keeps in memory, which shapes `height(x, z)` and, later, the cell format.
@@ -280,7 +280,7 @@ crates.io index).
   - **(d) Painted by the owner** in an image editor with 16-bit support: original, slow to make look natural.
   - **Recommendation: (a).** It continues milestone 4's generated assets, needs nothing new, and the file path
     it exercises (a 16-bit PNG) is the one a tool export would use, so (c) stays possible at any time. The real
-    world's terrain comes from milestone 19's rules.
+    world's terrain comes from milestone 28's rules.
   - **Expert view**: **keep (a).** No dependency, milestone 4's pattern, and the same file path a tool export
     would use; milestone 4 already has `hash` and `value_noise` in `app/generated_textures.rs` to reuse. Correction
     to the first draft: basic IEEE 754 operations are not "exact" but *correctly rounded*, hence identical
@@ -289,7 +289,7 @@ crates.io index).
     generation, 16-bit output, the test compares committed files). (Both corrected in the option above.) Optional:
     gradient (Perlin) noise gives less "blocky" hills than value noise at the same cost and with only basic
     operations, since its smoothing curve is a polynomial; for a test cell value noise is enough.
-  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), our own generator, reusing milestone 4's `hash` and `value_noise`. The owner is learning by building, and a few dozen lines of fBm teach how procedural terrain works with no new dependency. Gradient noise (the expert's optional note) is not needed for a test cell; it can come with milestone 19's real generation.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), our own generator, reusing milestone 4's `hash` and `value_noise`. The owner is learning by building, and a few dozen lines of fBm teach how procedural terrain works with no new dependency. Gradient noise (the expert's optional note) is not needed for a test cell; it can come with milestone 28's real generation.
   - **Owner's choice** (2026-12-18): the synthesis ((a), our own seeded generator, reusing milestone 4's noise).
 - **D4. What `rol-world` holds and depends on at this milestone** (answered 2026-12-18). CONVENTIONS 4: `rol-world` depends on no
   project crate and is used by the client, the cooker, the simulation and the server.
@@ -311,7 +311,7 @@ crates.io index).
     optional dependencies (its `Cargo.toml` checked); should query results ever need to match across platforms,
     it has `libm` and `scalar-math` features, not needed today (CONVENTIONS 6). **Reframing**: turning "16-bit
     samples plus base and step" into heights is knowledge of the world's format and belongs **in `rol-world`**
-    (a pure constructor, no IO), not in `app`, so the client, the cooker and the server (milestone 12) use the
+    (a pure constructor, no IO), not in `app`, so the client, the cooker and the server (milestone 13) use the
     same formula without duplicating it. A principle worth recording for milestone 7: "`rol-world` interprets
     bytes, it never opens files". Detail: the criterion "`rol-world` depends on no project crate" is only partly
     guaranteed by `cargo xtask arch`: its rule does not list `rol-assets` (although Cargo already prevents the
@@ -359,7 +359,7 @@ crates.io index).
   - **(c) Three layers in RGB**, the fourth implied by what is left: one channel less, a less obvious format.
   - And the layer textures' size: **256 × 256** (like milestone 4's; about 1.3 MiB for four layers with mipmaps
     as RGBA8) or 512 × 512 (four times as much, sharper close up).
-  - **Recommendation: (a) with 256 × 256 layers.** Four layers are enough for a test cell; milestone 19, which
+  - **Recommendation: (a) with 256 × 256 layers.** Four layers are enough for a test cell; milestone 28, which
     paints real biomes, can move to (b) with a measured need. Every layer multiplies the texture samples per
     pixel (16× anisotropic filtering included, milestone 4, D6), which matters on the weakest machine: four
     layers keep that small.
@@ -384,16 +384,16 @@ crates.io index).
     with soft transitions; the flat area at the origin is all layer 0. The weights are data the renderer only
     reads, the same path a painted map would take.
   - **(b) The same rules computed in the client at load**, with no splat file: one asset less, but the rendering
-    path for a painted map (milestone 19) is not exercised, and the rules live in the client instead of with the
+    path for a painted map (milestone 28) is not exercised, and the rules live in the client instead of with the
     generator.
   - **(c) Painted by the owner** in an image editor.
   - **(d) No splat map: the shader blends by slope and height**: no texture at all, but no way to paint later and
     not what the plan describes (PLAN 3: "texturing by blending layers painted in a splat map").
   - **Recommendation: (a).** The plan's world is born from rules (PLAN 3, "Map"), and this keeps the rules
     offline and the client a reader of data.
-  - **Expert view**: **keep (a).** It is the "data read by the client" path milestone 19 will use. The rules
+  - **Expert view**: **keep (a).** It is the "data read by the client" path milestone 28 will use. The rules
     should be evaluated at each sample (see D6).
-  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), rules in the generator written as a PNG, evaluated at each sample (D6). The client stays a reader of data, the path a painted map will take in milestone 19.
+  - **Synthesis** (the agent working with the owner, 2026-12-18): follow both: (a), rules in the generator written as a PNG, evaluated at each sample (D6). The client stays a reader of data, the path a painted map will take in milestone 28.
   - **Owner's choice** (2026-12-18): the synthesis ((a), rules in the generator, evaluated at each sample).
 - **D8. Triplanar texturing on slopes** (answered 2026-12-18) (milestone 4's note: "perhaps triplanar on slopes"). Projecting
   textures only from above stretches them on slopes: by 1.4 times at 45°, 2 times at 60°, and into streaks on
@@ -462,7 +462,7 @@ crates.io index).
 - **D11. How exact the ground raycast must be now** (answered 2026-12-18) (raised by the planner review: the first draft settled
   it in the scope). The roadmap asks for "a ray from the mouse to the ground"; the same query will serve milestone
   6's chase camera if it needs it, milestone 7's region-level raycast and the server's line of sight (milestone
-  14).
+  15).
   - **(a) Exact and watertight** (scope item 4): a 2D DDA over the grid squares and a sign test per triangle,
     cross-checked by a seeded brute-force test. About a hundred pure, testable lines; one answer per ray, so tests
     check exact points and distances.
@@ -678,7 +678,7 @@ apart from the renderer (shared later with the simulation and the server).
 Questions for later milestones and notes for later specs, moved into `docs/PLAN.md` by this milestone's pull
 request.
 
-- **Open question for milestone 13 (raised by the expert review): the granularity of the area of interest.** With
+- **Open question for milestone 14 (raised by the expert review): the granularity of the area of interest.** With
   256 m cells, an AoI made of the 3 × 3 cells around a player covers 768 × 768 m, about 8 times the area of the
   ~150 m circle, so about 8 times more replicated entities, which threatens the ~10 KB/s per player target. It
   reopens recorded text: PLAN 2 ("Authoritative server, AoI by cells"), PLAN 3 ("the same cell serves the server
@@ -707,6 +707,6 @@ request.
   `textureSampleLevel`, since `textureSample` in non-uniform control flow is a naga error.
 - **Note for milestone 6 (walking)**: ask the owner the maximum walkable slope (design, absent from `DESIGN.md`)
   and choose between the triangle's flat normal and the smoothed normal for gameplay.
-- **Note for milestone 14 (combat)**: line of sight can use `rol-world`'s raycast.
-- **Note for milestone 19 (editor and generation)**: the test generator of this milestone (noise and splat rules)
+- **Note for milestone 15 (combat)**: line of sight can use `rol-world`'s raycast.
+- **Note for milestone 28 (editor and generation)**: the test generator of this milestone (noise and splat rules)
   is the seed of the rule-based generation; a layer index map (D6, (b)) if four layers per cell are not enough.

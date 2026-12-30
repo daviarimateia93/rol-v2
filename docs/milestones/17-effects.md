@@ -73,7 +73,7 @@ GPU sample counts.
 - Cast commands, gameplay area-of-effect shapes and radii, hit rules, weapon effects from equipment,
   inventory and skill tables (milestone 18). M17 previews use the existing melee result and visual
   fixtures. Compact network effects with skill ID, origin and target belong with the real casting path.
-- Audio and sound asset dispatch (milestone 19), gameplay party state, particle collisions, GPU simulation
+- Audio and sound asset dispatch (milestone 27), gameplay party state, particle collisions, GPU simulation
   of gameplay, a persistent compute particle pool, and a visual effect editor. The build uses only
   packages already in the workspace lockfile.
 - Real HDR display output or platform-specific color management. HDR here is the scene working range.

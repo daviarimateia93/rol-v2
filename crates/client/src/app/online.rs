@@ -11,7 +11,7 @@
 //! the clock plus the lead, and the mirrors are placed at the clock minus their delay (D1 (ii)):
 //! the own character in the future, the others in the past. A lost connection is logged and
 //! shown; the world stays drawn and the characters stand still (no reconnection before
-//! milestone 22).
+//! milestone 30).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;

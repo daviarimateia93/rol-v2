@@ -79,7 +79,7 @@ owner checks remain tracked by its own spec.
   persistence, account login, cross-space inventory and economy services. Use a single equipment
   slot and space-lifetime item identity for the first playable slice. A future compatible item uses the
   same authored and runtime contracts after the corresponding rules are decided.
-- Audio dispatch (milestone 19), editor integration (milestone 20), full inventory or skill-book
+- Audio dispatch (milestone 27), editor integration (milestone 28), full inventory or skill-book
   tooling, a new UI toolkit or scalable font stack, and remote nameplates.
 - A new art pipeline, general renderer work, a new clip format and multiple simultaneous terrain
   decals.

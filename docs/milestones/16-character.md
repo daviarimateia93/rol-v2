@@ -20,10 +20,10 @@ The starting point is the merged milestone 15 (PR #32, commit `9109399`). Moving
 
 ## Out of scope
 
-- Local converted samples, collection-wide conversion and catalog import, source-format readers and source-specific runtime paths. World authoring for the original terrain, regions, points of interest and spawn placements follows the cell pipeline in milestone 20.
+- Local converted samples, collection-wide conversion and catalog import, source-format readers and source-specific runtime paths. World authoring for the original terrain, regions, points of interest and spawn placements follows the cell pipeline in milestone 28.
 - Character creation, full body-part customization across races or genders, cross-rig retargeting and a production animation library. Later content can share a rig and compatible clips through the asset boundary established here.
 - Weapon-type clip selection, gameplay equip, item tables and inventory, skills, cooldown changes and item drops (milestone 18). The attachment here is a visual fixture.
-- Effects, particles, HDR and whole-image goldens (milestone 17 or later), and audio playback from animation events (milestone 19). The event path can carry a silent test marker without adding sound.
+- Effects, particles, HDR and whole-image goldens (milestone 17 or later), and audio playback from animation events (milestone 27). The event path can carry a silent test marker without adding sound.
 - Root-motion locomotion, hit timing as a rule of the authored clip, a new melee rule, player collision changes, and reserving shared approach slots. The visible facing and the hit marker are presentation for the existing encounter.
 - Remote characters' nameplates belong to the game interface. Revisit them alongside the interface expansion for milestone 18.
 - Mesh and animation LOD policy, equipment atlasing and wide-area crowd optimization beyond what the measured scene requires. Keep the 200-character result and record the measured bottleneck before scheduling follow-up work.
