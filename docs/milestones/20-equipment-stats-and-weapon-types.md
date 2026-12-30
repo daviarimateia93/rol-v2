@@ -17,7 +17,8 @@ answers to D1–D11, including the fixture data. See the
 
 Today `rol-data` reads `items.ron` with one main-hand item and no stats. The waystaff follows
 the drop reservation, and the bag has eight slots. The infrastructure derives a `CombatProfile`
-from primaries and the player table and passes it to `PlayerFactory`. `Combat` owns current health and the next strike tick.
+from primaries and the player table and passes it to `PlayerFactory`. `Combat` owns current
+health and the next strike tick.
 `Player::equip` and `unequip` change inventory, and `Space` publishes the revision and public
 appearance. In the client catalog the empty hand and the waystaff both bind the existing
 `Attack` clip and `impact` marker. The current strike message carries identities, tick and
@@ -26,8 +27,8 @@ the cue.
 
 1. **Equipment data and initial roster.** Extend the versioned item data with the approved
    weapon families, intrinsic attack, base period, speed index, edge reach and item bonuses
-   (D1–D5, D8–D9). Validate references, supported numeric ranges and composition bounds in
-   `rol-data`, with diagnostics identifying the offending file, row and field. Version each table whose
+   (D1–D5, D8–D9). Validate references and authored field bounds in `rol-data`, with
+   diagnostics identifying the offending file, row and field. Version each table whose
    schema changes and keep authored values and references in the gameplay hash. The existing
    drop schema already supports a guaranteed item reference. Exercise the empty hand,
    the existing waystaff and a contrasting weapon. Give each equipped item a distinct
@@ -35,6 +36,9 @@ the cue.
    Record source and license for any new asset. Reuse the existing crates and dependencies.
 2. **Authoritative composition.** The combat context in `rol-server` composes the approved
    effective values from primaries, the empty-hand or weapon inputs and equipped bonuses.
+   Validate effective results and representation bounds in the domain. At startup, the
+   infrastructure checks the supported combinations and reports the source file, profile
+   and item when an effective result is outside the approved bounds.
    The `Player` applies the resulting profile as part of a successful equip, replacement or
    unequip. The inventory transition and effective stats take effect together before the
    command completes. The previous item keeps its own identity in the vacated slot. Errors
@@ -158,11 +162,15 @@ The fixture values and the assets for this milestone are rol-v2's own.
   base milliseconds and the speed index, modifies the empty-hand duration, or combines either
   with a primary. The existing tick conversion uses the index floor of 30 and upward rounding.
   The approved index range, base period range and rounding order are part of this decision.
+  Choose whether to accept only a narrow authored range around the opening encounter or
+  specify a wider supported range and exercise the resulting clip timings at both ends.
   - **Recommendation**. Author the base duration and index in the empty-hand or equipped weapon
     data. Reuse the milestone 19 conversion after composing the inputs. Leave the index at 100
     for the first content examples and give the weapons distinct base periods. Test non-100
     rounding at the existing index 84 example, and keep primary contributions optional for a
-    later progression rule. The fixture choices in D9 still need approval.
+    later progression rule. For the narrow range, consider base periods of 800–1,200 ms
+    and speed indices of 84–100, inclusive. These inputs give effective intervals of
+    16–29 ticks. The fixture choices and bounds need approval.
   - **Expert view**: Keep. The reference authors base durations and scales both interval and
     playback by the speed index. Rol-v2 already rounds the result up to 50 ms ticks. Keep authored
     values for both inputs and exercise rounding away from 100. Choose authored index, base period
@@ -191,6 +199,11 @@ The fixture values and the assets for this milestone are rol-v2's own.
   clip from the effective interval and pinning a small attack presentation snapshot, or
   authoring separate fixed cadence clips and associating each result with a ticked equipment
   history. Both must land a hit at the authored impact and recover cleanly after a miss.
+  Decide which motion takes priority if a new wind-up overlaps the previous recovery.
+  With the candidate timings, a blade strike at 0.00 s can recover through 0.44 s, while
+  a following waystaff strike at 0.80 s would start its wind-up around 0.27 s. Options
+  include ending the old recovery at the new wind-up or choosing clip timing that avoids
+  the overlap. In either case, preserve the authoritative impact ticks.
   - **Recommendation**. Start from the current compatible clip and marker for each style.
     Scale playback to the effective, tick-rounded duration. Pin the visual binding and duration
     to the server's resolved strike so later appearance changes apply to later strokes. Retain
@@ -220,7 +233,9 @@ The fixture values and the assets for this milestone are rol-v2's own.
   - **Owner's choice**: pending.
 - **D9. First encounter numbers** [open]. Approve the authored values and arithmetic bounds for
   each supported row and the empty hand. Comparisons need cases in which the effective power,
-  interval and reach actually differ. The following numbers are a candidate only.
+  interval and reach actually differ. Choose an authoring envelope around the candidate
+  rows or approve a wider one with examples at its extremes. The following values and
+  bounds are candidates for the owner's approval.
   - **Recommendation**. Retain the empty hand at base attack 10, base 1,000 ms, index 100 and
     edge reach 2.0 m. Try the waystaff at base attack 13, flat attack bonus +1, base 1,200 ms,
     index 100 and edge reach 2.4 m. Try the light blade at base attack 9, flat attack bonus +2,
@@ -228,7 +243,11 @@ The fixture values and the assets for this milestone are rol-v2's own.
     effective attacks of 16/14 empty-handed, 20/18 with a waystaff, and 15/16 with the blade.
     The candidate deadlines are spaced 20/24/16 ticks. Against either existing monster the
     center thresholds are 2.6/3.0/2.2 m. These values create visible differences without
-    changing the monsters or the Ground Burst numbers. Confirm their bounds and feel in review.
+    changing the monsters or the Ground Burst numbers. For the narrow envelope, consider
+    base attack 9–13, flat attack bonus 0–2 and finite edge reach 1.6–2.4 m, all inclusive.
+    With the two current profiles and D3's formulas, accept effective attack 13–21. D5
+    supplies candidate timing limits. Review the approved bounds, roundings and feel in
+    the two-profile comparison.
   - **Expert view**: Keep for the owner's play review. The stated values are arithmetically
     consistent. At continuous reach before clipping damage to remaining health, the candidate
     damage per second is 8.71/10.15/9.80 for Strength and 7.17/8.96/11.20 for Mobility, in the
@@ -279,8 +298,10 @@ The fixture values and the assets for this milestone are rol-v2's own.
   monster fixtures retain their behavior. [check: combat composition and skill regression tests]
 - Pickup, replacement, unequip, refusal and departure preserve the agreed item identities,
   ownership, audit events and inventory revisions. A successful change exposes its effective
-  values at the applied tick. A failed change leaves all those values intact. Two successful changes at
-  the same tick carry each snapshot's own effective values and revision.
+  values at the applied tick. A failed change leaves all those values intact. Two successful
+  changes at the same tick carry each snapshot's own effective values and revision. An accepted
+  swap while wounded preserves current health, and death and respawn preserve the equipped
+  instance and its effective profile under the existing recovery rules.
   [check: player inventory transactions and real-socket owner snapshot tests]
 - A clocked fixture verifies reach just inside, at and outside the limits. Change the weapon
   while approaching and between two eligible strikes. Validate same-tick ordering, exact
@@ -288,8 +309,8 @@ The fixture values and the assets for this milestone are rol-v2's own.
   ordered outcomes for matching seeds and applied command ticks.
   [check: server pursuit, cadence and deterministic combat replay tests]
 - Two real-socket clients see the same outcomes and appearance through a weapon change, late
-  delivery and entry into view. A new connection receives the current appearance at welcome. An existing
-  connection that first sees the actor on a strike tick receives its appearance and that
+  delivery and entry into view. A new connection receives the current appearance at welcome.
+  An existing connection that first sees the actor on a strike tick receives its appearance and that
   tick's eligible result. Private inventory and comparison fields reach the owner only.
   Round-trip changed messages, pin their bytes and run decoder fuzzing if the layout changes.
   Repeat the established conditioned encounter for traffic and outcome comparison.
@@ -297,11 +318,17 @@ The fixture values and the assets for this milestone are rol-v2's own.
 - The scripted client timeline plays the right binding and effective cadence across a change.
   Same-tick and late outcomes retain their approved animation association, exercised with
   distinct bindings in the test rig. Each authored player binding resolves on the player rig.
-  Miss recovery and contact are distinguishable. English and Brazilian Portuguese labels render approved numbers.
+  Exercise two timed strikes with a fast-to-slow swap where the new wind-up overlaps the
+  preceding recovery. Verify the exact marker ticks, one contact per landed result and
+  the approved attachment during a late result under D7 and D11. Miss recovery and contact are distinguishable. English and Brazilian Portuguese labels
+  render the approved numbers.
   [check: client animation timing, local HUD and combat timeline tests]
-- Probe a held weapon's socket, combat feedback at the authoritative impact, and the owner
-  comparison display using scripted offscreen frames. Preserve the existing skinning, Ground
-  Burst and melee outcome captures. [accept: acceptance_equipped_weapons_present_authoritative_melee]
+- Script equip, replacement and unequip. Probe the two distinct attachments at the projected
+  hand socket as each weapon is equipped, and the empty hand after unequip. Probe feedback at the
+  projected defender when the impact tick is shown and read the owner comparison in the
+  panel after its revision changes. Include a late strike after a swap under D11. Preserve
+  the existing skinning, Ground Burst and melee outcome captures.
+  [accept: acceptance_equipped_weapons_present_authoritative_melee]
 - In two windows, acquire each approved weapon, compare it with the empty hand, replace it
   during pursuit and fight with both profiles. Judge the feel of timing, reach and the readability
   of the panel. Cast Ground Burst and observe the remote appearance. Run the release scene at
@@ -313,8 +340,14 @@ The fixture values and the assets for this milestone are rol-v2's own.
 - `cargo xtask check` covers the exact approved fixture calculations, inventory and denial
   transitions, deadline and reach boundaries, table references, wire and audience rules,
   conditioned sockets, playback and localized glyphs. Add a regression for a late strike
-  whose attacker already appears with a different weapon.
-- `cargo xtask accept` covers the attached weapon and the output of the existing client stack.
+  whose attacker already appears with a different weapon. Extend
+  `switching_targets_and_walking_preserve_the_next_strike_tick` with the approved swap rule.
+  If the wire layout changes in D7 or D10, update the recorded assertions in
+  `melee_outcomes_encode_to_their_recorded_bytes` and extend
+  `cast_phases_owner_inventory_and_appearance_round_trip_within_bounds` for the revised
+  owner snapshot and public appearance. Record the reason for changed expectations.
+- `cargo xtask accept` probes the hand, the defender and the owner's comparison in
+  `acceptance_equipped_weapons_present_authoritative_melee`.
 - `cargo xtask stress` retains the current release workload and records the adapter and valid
   timestamps. Compare CPU, scene, bloom and whole-frame times at the two crowd zooms and capture
   any cost of the approved equipment presentation in the combat view.
