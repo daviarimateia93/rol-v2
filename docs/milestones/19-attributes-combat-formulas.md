@@ -290,14 +290,13 @@ rules open.
     84 becomes 24 ticks. Approve authored fixture indices and their bounds. Defer primary or
     weapon scaling of the index to milestone 20 if the owner accepts this scope split. Keep the
     scheduled strike deadline through movement and retargeting.
-  - **Owner's choice**: pending.
-- **D8. Attack reach** [open]. Use a profile-supplied base reach, add a bounded primary-attribute
-  contribution to that reach, or keep an invariant reach until weapon types. Any choice keeps the
-  existing edge-to-edge measurement. The reference adds a body allowance for player weapons
-  ("attackRange" in `combat-units.md`). Here,
-  the strike comparison already accounts for each body radius, so an extra allowance would extend
-  actual reach independently of either body. Approve the base, any attribute and coefficient, and
-  the interval of allowed reaches.
+  - **Owner's choice**: Use 1 s (20 ticks) between attacks for both player profiles and 1.5 s
+    (30 ticks) for both monster kinds in the first test (2026-12-30). The approved fixture keeps
+    the existing swing cadence. Conversion and bounds for other authored indices remain open.
+- **D8. Attack reach** (answered 2026-12-30). The encounter uses the existing 2 m edge-to-edge
+  reach. The reference adds a body allowance for player weapons ("attackRange" in
+  `combat-units.md`). This game's strike comparison already accounts for each body radius. The
+  formula for this encounter uses those radii and the authored edge reach.
   - **Recommendation**. Make reach a bounded derived profile value with an authored base and a
     small Strength contribution if primary scaling is desired. Anchor the fixture near the
     current 2 m edge reach and reserve weapon contributions for 20.
@@ -310,7 +309,9 @@ rules open.
     0.35 m and 0.25 m radii produce a 2.6 m center limit. A Strength bonus would make the same
     primary govern both damage and contact distance. Reschedule the reach contribution question
     with weapon types in milestone 20 if approved.
-  - **Owner's choice**: pending.
+  - **Owner's choice**: Keep 2 m between actor edges for the first encounter (2026-12-30).
+    With current radii of 0.35 m and 0.25 m, each player–monster pair has a 2.6 m center limit.
+    Weapon and primary-attribute contributions to reach belong to milestone 20.
 - **D9. Movement speed and modes** [open]. Choose one effective player speed from a base plus
   Dexterity, authored speeds without primary scaling, or separate player walking and running speeds
   with a new mode intent. The "moveSpeed" section of `combat-units.md` uses a Dexterity term. Today
@@ -335,7 +336,10 @@ rules open.
     chase speeds. The server transmits the resulting speed through the existing walk contract.
     Test the approved stride range in both directions at steep corners and add the shared segment
     check if the endpoint behavior fails the agreed terrain rule. Keep a separate run mode open.
-  - **Owner's choice**: pending.
+  - **Owner's choice**: Use 5 m/s at Dexterity 10, changing speed by 0.2 m/s per point for the
+    first test (2026-12-30). That gives 4.8 m/s for Strength and 5.2 m/s for Mobility. Keep the
+    existing 45-degree terrain rule and use the steep-corner fixture to verify both strides and
+    settle the supported speed range and terrain check. A separate run mode remains open.
 - **D10. Maximum health and mana** [open]. Set maximum health from authored values or derive it
   from an approved primary, with level and class coefficients added in 21. For mana, choose
   whether to introduce a maximum now or wait until a resource has a use. The reference's job
@@ -460,25 +464,25 @@ Worked cases with prescribed draws and the defender at full health:
   Hit draw 83 with zero variance gives 6 damage, while 84 misses.
 - **Damage bands after defence and before criticals.** The Strength and mobility profiles deal
   8–12 and 6–10 respectively to the monsters. The monsters deal 3–6 and 5–8 respectively to the
-  profiles. Dexterity gives the mobility profile a two-point dodge advantage here. The fixture
-  still needs the D7–D9 decisions and two-window play to judge the trade-off.
+  profiles. Dexterity gives the mobility profile a two-point dodge advantage here. Use the
+  approved fixture cadence, reach and speeds below in two windows to judge that trade-off.
 
-## Proposed cadence, reach and movement for the first test
+## Cadence, reach and movement for the first test
 
-- **D7. Cadence.** Use `ceil(base_ms × 100 / (max(speed_index, 30) × 50))` ticks and keep the
-  index at 100 in this encounter. The shared player base of 1,000 ms yields 20 ticks for both
-  profiles, and the current monster base of 1,500 ms yields 30 ticks. The index and floor follow
-  the shape documented under "attackSpeed" in `combat-units.md`. The tick rounding follows our
-  50 ms simulation. Equal cadence makes it easier to compare the profiles' movement and damage.
-  Hold weapon contributions to the index for milestone 20.
+- **D7. Cadence.** The owner approved 20 ticks between player attacks and 30 ticks between
+  monster attacks. For the proposed index calculation, `ceil(base_ms × 100 / (max(speed_index,
+  30) × 50))`, using index 100 and bases of 1,000 ms and 1,500 ms yields those intervals.
+  The index and floor follow the shape documented under "attackSpeed" in `combat-units.md`.
+  The tick rounding follows our 50 ms simulation. General index bounds remain open. Hold weapon
+  contributions to the index for milestone 20.
 - **D8. Reach.** Keep the existing authored 2 m between the actors' edges in this encounter.
   Adding the 0.35 m player radius and 0.25 m monster radius gives 2.6 m between centers in
   either direction. Use that same limit for approach and attack. Decide weapon and primary
   reach contributions in milestone 20, as proposed in D8.
-- **D9. Movement.** Try `5 + 0.2 × (Dexterity − 10)` m/s horizontally with the fixture values
+- **D9. Movement.** Use `5 + 0.2 × (Dexterity − 10)` m/s horizontally with the fixture values
   above. The Strength profile's Dexterity 9 gives 4.8 m/s (0.24 m per tick). The Mobility
-  profile's Dexterity 11 gives 5.2 m/s (0.26 m per tick). The 0.2 m/s term is a proposed tuning
-  value for rol-v2. The reference's Dexterity term is documented in different units. Keep the
+  profile's Dexterity 11 gives 5.2 m/s (0.26 m per tick). The owner approved this slope for the
+  test. The reference's Dexterity term is documented in different units. Keep the
   monster speeds at the current 2 m/s for walking and 4.5 m/s for chasing. Test the approved speed
   range against the terrain rule before deciding the final bounds and whether the shared segment
   check is needed.
@@ -505,7 +509,7 @@ Worked cases with prescribed draws and the defender at full health:
   gameplay input changes the tables hash and causes the existing handshake rejection for a
   different hash. The server factories build the expected profile from the shipped tables.
   [check: gameplay table, version, startup and online profile assignment tests]
-- A real-socket trace exercises walking at an approved non-default speed and the existing
+- A real-socket trace exercises walking at both opening player speeds and the existing
   walk, approach, teleport and death/respawn transitions. The owner and a remote mirror receive
   the authoritative speed and predicting bots converge under the existing latency and loss
   fixture. A stationary prediction also adopts a different authoritative speed before its next
