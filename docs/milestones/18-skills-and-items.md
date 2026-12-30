@@ -66,6 +66,9 @@ owner checks remain tracked by its own spec.
 
 - Player classes and skill learning, levels and rank trees, status effects, PvP, full combat formulas
   and monster skill AI. This milestone uses one approved provisional skill profile.
+- Client prediction of a cast approach and latency compensation for skill or ranged hits. Revisit
+  them with approach or ranged rules that exercise them. Checking slope along the full walking
+  step stays with future movement speed buffs.
 - General equipment slots and armor, refining, gems, item stacks, durability wear, trading, shops,
   persistence, account login, cross-space inventory and economy services. Use a single equipment
   slot and process-lifetime state for the first playable slice. A future compatible item uses the
@@ -97,16 +100,18 @@ owner checks remain tracked by its own spec.
   whether an out-of-range attempt starts an approach, which actions interrupt a wind-up, and whether
   a cooldown starts at authorization or resolution. Choose what happens on an empty ground cast,
   a late target disappearance, leaving the space, a command arriving on the completion tick, and
-  lethal damage on that same tick. Decide how the new lifecycle orders with movement and combat. The player currently
-  has a server-managed attack or pickup approach and a separate melee strike interval.
+  lethal damage on that same tick. Decide how the new lifecycle orders with movement and combat and
+  whether an existing cooldown survives respawn. Dead players cannot act under DESIGN. The player
+  currently has a server-managed attack or pickup approach and a separate melee strike interval.
   - **Recommendation**: Start only from a valid ground point in range and with terrain line of sight,
     without a new approach or rewind. Check ground, reach and visibility at start and resolution
     using current authoritative positions and heights. A valid start stops the walk and clears the
-    old approach. Cancel on a legal new walk, explicit cancel, death or teleport. Refuse equip,
+    old approach. Cancel on a legal new walk, explicit cancel, death, teleport or leaving. Refuse equip,
     pickup and new attack/cast intents during the wind-up. Apply due commands in stable order
     before resolving the cast at that tick. Start cooldown once at valid resolution, even if
-    the area is empty, and leave it unchanged on cancellation or denial. Leave melee cadence
-    separate and make the exact terrain visibility probe part of the approved rule.
+    the area is empty, and leave it unchanged on cancellation or denial. Preserve the cooldown's
+    end tick across respawn. Leave melee cadence separate and make the exact terrain visibility
+    probe part of the approved rule.
   - **Expert view**: Define the order of commands, movement and combat within the same tick, including
     whether lethal damage cancels a due cast or actor ordering resolves it first. Leaving also
     cancels. Keep the proposed interruption rules and cooldown at resolution. Prefer a first skill
@@ -140,12 +145,12 @@ owner checks remain tracked by its own spec.
     subscription, cancellation and deduplication work. Expire cues by server time and keep late
     results inside their display window unique.
   - **Owner's choice**: pending.
-- **D4. Source and reservation for the first item** [open]. Choose a reserved item drop from an
-  existing test encounter, an inventory grant at spawn, or developer-seeded ground loot. Decide
-  the eligible source, whether it also drops coins, and whether the milestone 15 reservation,
-  60 s lifetime and 2 m pickup rule carry over. DESIGN requires a declared source and atomic,
-  audited transfers. Current ground drops carry coins only. Both existing monster kinds reference
-  the same coin table, and the client selects the nearest drop along the cursor ray.
+- **D4. Source and reservation for the first item** [open]. Choose which existing test encounter
+  drops the item, whether the drop is guaranteed or rolled, and whether the milestone 15 reservation,
+  60 s lifetime and 2 m pickup rule carry over. Preserve the existing coin drop as a separate
+  result. A developer-seeded drop can supplement the encounter in tests. DESIGN requires a declared
+  source and atomic, audited transfers. Both existing monster kinds reference the same coin table,
+  and the client selects the nearest drop along the cursor ray.
   - **Recommendation**: Add one guaranteed waystaff result to an explicitly chosen existing test
     monster's provisional table. Keep its current coin drop as a separate result and reuse the
     reservation, pickup range and expiry for the item. If inventory is full, refuse the pickup
@@ -160,7 +165,8 @@ owner checks remain tracked by its own spec.
 - **D5. Capacity and equip semantics** [open]. Choose a small fixed bag, a larger slot inventory
   or weight-based storage for this fixture. Decide the first slot, whether equipped items occupy
   bag space, and replacement and unequip behavior when the bag is full. A definition can describe
-  many instances but cannot stand in for an instance in an equip request.
+  many instances but cannot stand in for an instance in an equip request. The existing rule
+  against acting while dead also applies to pickup, equip and unequip.
   - **Recommendation**: Use an eight-slot non-stacking bag and a separate main-hand slot. Equip
     and unequip by instance ID and check ownership and slot compatibility. Replace the existing
     hand item atomically into the bag slot vacated by the new one, even with a full bag. A plain
@@ -208,9 +214,11 @@ owner checks remain tracked by its own spec.
 - **D8. Skill input, inventory UI and typography** [open]. Decide what the first hotbar and bag
   need to display and whether to use the existing localized glyph HUD or adopt a toolkit/font
   stack now. The official crates.io index mirror lists `egui-wgpu` 0.38.1 with egui/epaint 0.38.1,
-  wgpu ^30.0, winit ^0.30.13 and Rust 1.95. The project uses wgpu 31.0.1, winit 0.30.13 and
+  wgpu ^30.0, optional winit ^0.30.13 and Rust 1.95. The project uses wgpu 31.0.1, winit 0.30.13 and
   Rust 1.100.1. The wgpu major remains the mismatch. The inventory can be demonstrated using
   the existing UI path. A scalable font would add font loading, coverage, licensing and atlas work.
+  A toolkit or font stack would require a compatible version chain and owner approval before
+  adding dependencies.
   - **Recommendation**: Keep the current HUD and bilingual glyph path. Start with one provisional
     shortcut and obvious aim confirmation/cancellation, a cast and cooldown indicator, and a
     small bag/hand panel with clickable equip and unequip and localized denial feedback. Reuse
@@ -240,15 +248,15 @@ owner checks remain tracked by its own spec.
     gameplay outcomes.
   - **Owner's choice**: pending.
 
-
-- **D10. Minimum cast clip and fallback** [open]. Choose a newly authored named cast clip, or
-  explicitly map the first fixture to an existing compatible clip and marker. Choose the behavior
-  for a rig without that binding and how far weapon-style bindings go in this milestone. The cooker
-  already imports named clips and their markers alongside the four required roles. The existing
-  `ROLCHAR` v1 preserves those names, so a catalog binding can use either choice with the same layout.
+- **D10. Cast and basic attack clips and fallback** [open]. Choose a newly authored named cast clip,
+  or map the first skill to an existing compatible clip and marker. Choose the fallback for a rig
+  without the binding and the minimum basic attack clip and impact marker mappings for the waystaff
+  and an empty hand. The cooker already imports named clips and their markers alongside the four
+  required roles. The existing `ROLCHAR` v1 preserves those names.
   - **Recommendation**: Allow one authored cast binding in the client catalog with a named
-    resolution marker and a validated fallback to a compatible existing clip. Keep only the
-    minimum weapon-style distinction needed for the waystaff and the unequipped case.
+    resolution marker and a validated fallback to a compatible existing clip. Bind the basic attack
+    to a named clip and impact marker by weapon style, with entries for the waystaff and empty hand.
+    Reuse compatible assets where possible and preserve the current attack role as the rig fallback.
   - **Expert view**: Map the first skill and weapon style to one named clip in the client catalog
     and validate its marker. The cooker already supports this without changing the four role slots.
     Reusing a shipped clip and marker with an explicit visual fallback is the smallest art option.
@@ -275,22 +283,34 @@ owner checks remain tracked by its own spec.
   startup with their source. A visual-only catalog edit stays outside the gameplay hash.
   [check: versioned gameplay tables and visual registry tests]
 - A valid cast resolves on its exact tick, applies each eligible result once in stable order and
-  enforces cooldown. Invalid targets or intents, movement, death, teleport and same-tick
+  enforces cooldown. Invalid targets or intents, movement, death, respawn, teleport and same-tick
   interruption follow the approved policy. Gameplay replay is deterministic.
   [check: rol-server casting_resolves_once_on_its_due_tick]
-- One reserved item retains its identity through pickup, equip, replacement and unequip.
-  Simultaneous pickup, full bag, stale ID, wrong ownership and expiry preserve the state prescribed
-  by the approved rules. An item is in one place after any successful or denied operation and
-  coins keep their previous behavior. [check: rol-server item_transfers_preserve_unique_ownership]
+- The declared encounter drops an item that retains its identity through pickup, equip, replacement
+  and unequip. Reservation, simultaneous pickup, full bag, stale ID, wrong ownership, death and
+  expiry preserve the state prescribed by the approved rules. An item is in one place after any
+  successful or denied operation and coins keep their previous behavior.
+  [check: rol-server item_transfers_preserve_unique_ownership]
 - Real sockets reproduce the accepted cast lifecycle and item appearance on two clients, including
   visibility entry with an equipped actor, owner-only state, named denials, and cancellation and late
   delivery. Test the wire representation and message-size bounds for the selected form.
   [check: rol-infrastructure skill_and_equipment_follow_authoritative_state]
-- The scripted client shows one shared cast cue per execution and individual damage feedback at
-  the authoritative result time, without also playing a melee contact. Cover late and cancelled
-  phases, an observer entering scope at resolution, the approved ground cue policy, and the HUD
-  cast and cooldown presentation.
-  [accept: acceptance_skill_cues_follow_authoritative_timing]
+- Explicit actions tagged for the same tick are processed in the approved order or receive an explicit
+  refusal. Each valid request receives a correlated result, including admission refusals that keep
+  the connection open. Walk acknowledgement keeps its existing behavior.
+  [check: tick loop admission and action ordering tests]
+- Scripted client tests advance the presentation clock to verify one shared cue per execution,
+  individual damage feedback at the authoritative result time, and only the appropriate contact cue.
+  Cover late, expired and cancelled phases, entry into scope at resolution, and cooldown display state.
+  [check: client cast timeline and deduplication tests]
+- Changing a cast or basic attack binding selects its configured clip and marker for a compatible rig,
+  including the approved fallback, while the same server input trace resolves on the same ticks.
+  [check: client binding and authoritative tick tests]
+- A mouse gesture that begins in the inventory panel stays captured through release, including
+  release outside the panel. The gesture produces no walk, target or camera action.
+  [check: client inventory input routing tests]
+- The scripted cast capture shows the approved ground cue, damage feedback and HUD cast and cooldown
+  presentation at the expected frames. [accept: acceptance_skill_cues_follow_authoritative_timing]
 - A scripted owner capture shows the inventory update, and a scripted observer capture shows the
   held mesh attached to the authored hand socket when equipped and absent after unequip.
   The real-socket test separately verifies item identity and which client receives each update. [accept: acceptance_equipment_updates_inventory_and_socket]
@@ -298,17 +318,25 @@ owner checks remain tracked by its own spec.
   with 200 posed actors at both zooms. Reports include requested and drawn effects, valid GPU pass
   samples, clip work, payload bytes per client and message kind with length prefixes, peak tick
   traffic, and late or expired cues in the conditioned case. [check: combined cast stress fixture and report tests]
-- Compare the release crowd and network runs with the earlier baselines. Review a cast from both
-  windows, the display of late cues, the item's placement and the clarity of the inventory and
-  cooldown UI. [owner]
+- Compare the release crowd and network runs with the earlier baselines. Compare frame CPU and
+  valid GPU timings at both zooms with the 16.6 ms frame target on the M1 Pro. Record which timings
+  the adapter can provide. Compare the approved network scenario with the approximately 10 KB/s per-client
+  target, including length prefixes. Record any differences against the baselines and targets.
+  [owner]
+- Review a cast from both windows, the display of late cues, the item's placement and the clarity of
+  the inventory and cooldown UI. [owner]
 
 ## Tests
 
-- `cargo xtask check`: schema and codec contracts, exact outcomes and timed denials, ownership and
-  audit events, deterministic simultaneous targets and pickups, UI input routing and localized
-  states, and real-socket acceptance/denial and visibility replication on the manual clock.
+- `cargo xtask check`: schema contracts, protocol round-trips and decoder fuzzing, exact outcomes
+  and timed denials, ownership and audit events, deterministic simultaneous targets and pickups,
+  cast timeline and clip selection, UI input routing and localized states, and real-socket
+  acceptance/denial and visibility replication on the manual clock.
 - `cargo xtask accept`: compare pixel probes for cast and cooldown presentation, damage and the
-  item socket across the approved transitions. Keep the previous melee effects and skinning tests.
+  item socket across the approved transitions. Supply explicit equipment appearance in the online
+  fixture for `acceptance_skinned_combat_presents_authoritative_impact`. If shared fixture
+  construction changes, also supply it in `acceptance_skinned_pose_and_socket_follow_animation`
+  and `acceptance_animated_bounds_cover_pose_and_socket`. Preserve their socket and impact assertions.
 - `cargo xtask stress`: retain the comparison views while adding the repeatable cast sequence in
   release. Record and label valid samples per pass and run the separate network trace.
 
