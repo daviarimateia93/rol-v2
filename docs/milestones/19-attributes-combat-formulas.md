@@ -14,8 +14,8 @@ Burst and collect and equip the waystaff.
 This builds on milestones 15 and 18 and the roadmap entry in [PLAN](../PLAN.md#phase-4-looking-like-a-game).
 Today `player.ron` and `monsters.ron` supply maximum health, a damage range, attack interval, reach
 and body radius. The player walks at 5 m/s. Monsters already have separate walk and chase speeds.
-Basic melee always hits when a strike is due and the target is in reach. Skill damage has its own
-event. The client receives current health and reads maximum health from the shared tables.
+Against an eligible target, basic melee has no accuracy roll. Skill damage has its own event.
+The client receives current health and reads maximum health from the shared tables.
 
 The current data is in [`player.ron`](../../assets/tables/player.ron) and
 [`monsters.ron`](../../assets/tables/monsters.ron). Verify range and cadence through `Combat::reach`
@@ -86,8 +86,9 @@ The client resolves health display values and translates strike messages in
   connects audio to the presentation timeline. The formula fixture uses in-memory actors and
   existing visual cues.
 - **New monster kinds, art, rendering and navigation.** The two shipped kinds, clips and terrain
-  provide the inputs needed for formula and presentation tests. A new kind, clip, pipeline or
-  navigation system has no agreed destination as a dependency of this encounter.
+  provide the inputs needed for formula and presentation tests. Milestone 28 revisits obstacles
+  and routes for ordinary clicks with authored content. A broader navigation system, new kind,
+  clip or pipeline for this encounter has no agreed destination.
 - **Broader character UI and observer health policy.** D14 concerns visible outcomes in the
   current encounter and D10 covers the values needed by its HUD. The wider interface has an
   open destination. The roadmap places observer health policy and regeneration in milestone 31.
@@ -414,6 +415,9 @@ rules open.
   passive ranks and timed modifiers, including current health when its maximum changes. Revisit
   movement segment checking before approving faster buffs if the range in D9 did not need it.
 - Milestone 31 should settle regeneration, health visibility and PvP and elemental formulas.
-- Personal shops and additional monster temperaments such as pack and fearful behavior are listed
-  as reference mechanics in [DESIGN](../DESIGN.md), sections 7 and 8. Their scope and milestone
-  destinations are open and belong in the roadmap discussion before drafting those systems.
+- Personal shops are listed as a reference mechanic in [DESIGN](../DESIGN.md), section 7. Their
+  scope and milestone destination are open.
+- Additional monster temperaments are reference mechanics in DESIGN section 8. The
+  [milestone 15 exclusions](15-combat-against-monster.md#out-of-scope) place pack, fearful and
+  aggressive-at-high-health behavior with milestone 31 or when the design calls for it. The
+  exact selection and timing remain open.
