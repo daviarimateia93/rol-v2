@@ -120,18 +120,20 @@ pub struct MeshInstanceGpu {
     /// A color mixed into the surface's (linear RGB), by `w` (0: none): the level-of-detail
     /// tint (`L`).
     pub tint: [f32; 4],
-    /// How much of each pixel the copy covers (`x`, 1 when not fading; milestone 10); the
-    /// rest unused.
-    pub fade: [f32; 4],
+    /// How much of each pixel the copy covers (1 when not fading).
+    pub fade: f32,
+    /// The first matrix of this copy's pose in the frame's joint buffer.
+    pub palette: u32,
+    padding: [u32; 2],
 }
 
 impl MeshInstanceGpu {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-        3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
+    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+        3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32, 8 => Uint32
     ];
 
     /// The instance buffer's layout: a new instance every 80 bytes, for each copy drawn
-    /// (`Instance`), not for each vertex. Locations 3 to 7, after the vertex's 0 to 2.
+    /// (`Instance`), not for each vertex. Locations 3 to 8, after the vertex's 0 to 2.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: size_of::<MeshInstanceGpu>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -163,8 +165,15 @@ impl MeshInstanceGpu {
             model_y: row(1),
             model_z: row(2),
             tint: tint.to_array(),
-            fade: [fade, 0.0, 0.0, 0.0],
+            fade,
+            palette: 0,
+            padding: [0; 2],
         }
+    }
+
+    pub fn with_palette(mut self, palette: u32) -> Self {
+        self.palette = palette;
+        self
     }
 }
 
@@ -380,6 +389,7 @@ pub struct GpuMesh {
     pub index_buffer: wgpu::Buffer,
     pub index_format: wgpu::IndexFormat,
     pub parts: Vec<Range<u32>>,
+    pub skin: Option<super::skin::SkinVertices>,
 }
 
 impl GpuMesh {
@@ -414,6 +424,7 @@ impl GpuMesh {
             index_buffer,
             index_format,
             parts: data.parts.clone(),
+            skin: None,
         }
     }
 }
@@ -422,16 +433,17 @@ impl GpuMesh {
 mod tests {
     use super::*;
 
-    /// Changed by design (milestone 10): a fifth vec4, the fade.
     #[test]
-    fn instance_is_five_vec4s_after_the_vertex() {
+    fn instance_keeps_its_stride_with_fade_and_palette() {
         assert_eq!(size_of::<MeshInstanceGpu>(), 80);
         assert_eq!(MeshInstanceGpu::LAYOUT.array_stride, 80);
         let locations: Vec<u32> = MeshInstanceGpu::ATTRIBUTES
             .iter()
             .map(|attribute| attribute.shader_location)
             .collect();
-        assert_eq!(locations, [3, 4, 5, 6, 7]);
+        assert_eq!(locations, [3, 4, 5, 6, 7, 8]);
+        assert_eq!(std::mem::offset_of!(MeshInstanceGpu, fade), 64);
+        assert_eq!(std::mem::offset_of!(MeshInstanceGpu, palette), 68);
         // the rows of the matrix: a point moved by the rows is the point moved by the matrix
         let model = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0))
             * Mat4::from_rotation_y(0.5)

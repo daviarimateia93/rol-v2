@@ -1,7 +1,7 @@
 """Build the milestone 16 rest-pose study in Blender 4.5.2.
 
 Run with: blender --background --python-exit-code 1 --python character_rest_study.py -- OUTPUT
-The study contains editable, weighted meshes and armatures before clip authoring.
+The study saves the weighted rigs in rest pose, then saves and exports the authored clips.
 """
 
 import json
@@ -197,14 +197,76 @@ def light(name, position, energy, size, color):
     aim(obj, (0, 0, 0.6))
 
 
-def export_rest_probe(actor, key, output):
-    """Exercise the GLB cooker with a stationary two-key clip in the scratch output."""
+def walk_pose(amount, humanoid):
+    if humanoid:
+        return {
+            "Torso": ((0.04, amount * 0.04, 0.0), (0, 0.025 * abs(amount), 0)),
+            "UpperArm.L": (-amount * 0.38, 0, 0), "UpperArm.R": (amount * 0.38, 0, 0),
+            "Thigh.L": (amount * 0.55, 0, 0), "Thigh.R": (-amount * 0.55, 0, 0),
+            "Shin.L": (max(0, -amount) * 0.35, 0, 0), "Shin.R": (max(0, amount) * 0.35, 0, 0),
+        }
+    return {
+        "Trunk": ((0, amount * 0.07, 0), (0, 0, 0.025 * abs(amount))),
+        "Head": (-amount * 0.07, 0, 0), "Tail": (0, 0, amount * 0.15),
+        "FrontLeg.L": (amount * 0.36, 0, 0), "FrontLeg.R": (-amount * 0.36, 0, 0),
+        "HindLeg.L": (-amount * 0.36, 0, 0), "HindLeg.R": (amount * 0.36, 0, 0),
+    }
+
+
+def clips(humanoid):
+    neutral = {}
+    rest = {"Torso": (0.025, -0.022, 0.012)} if humanoid else {"Head": (0.085, 0, 0), "Tail": (0, 0, 0.13)}
+    if humanoid:
+        windup = {"Torso": (-0.1, 0.26, 0.12), "UpperArm.R": (-0.62, 0.08, -0.28),
+                  "Forearm.R": (-0.44, 0.0, 0.0), "Hand.R": (0.16, 0.0, 0.0)}
+        contact = {"Torso": (0.12, -0.26, -0.09), "UpperArm.R": (0.96, -0.2, -0.35),
+                   "Forearm.R": (0.32, 0, 0), "Hand.R": (-0.15, 0, 0)}
+        fall = {"Root": ((-1.49, 0.0, 0.0), (0, 0.18, 0)), "UpperArm.R": (-0.5, 0, 0),
+                "UpperArm.L": (0.32, 0, 0), "Thigh.R": (0.21, 0, 0)}
+    else:
+        windup = {"Head": (-0.25, 0, 0), "Trunk": (-0.11, 0, 0), "Tail": (0, 0, 0.27)}
+        contact = {"Head": ((0.32, 0, 0), (0, 0.16, 0)), "Trunk": (0.13, 0, 0),
+                   "FrontLeg.L": (0.25, 0, 0), "FrontLeg.R": (0.25, 0, 0)}
+        fall = {"Root": ((0, -1.35, 0), (0, 0.42, 0)), "FrontLeg.L": (0.45, 0, 0), "Head": (0.19, 0, 0)}
+    return {
+        "Idle": [(1, neutral), (17, rest), (33, neutral)],
+        "Walk": [(1, walk_pose(1, humanoid)), (7, walk_pose(0, humanoid)),
+                 (13, walk_pose(-1, humanoid)), (19, walk_pose(0, humanoid)), (25, walk_pose(1, humanoid))],
+        "Attack": [(1, neutral), (5, windup), (9, contact), (19, neutral)],
+        "Death": [(1, neutral), (7, windup), (21, fall), (25, fall)],
+    }
+
+
+def author_clips(actor, humanoid):
+    animation = actor.animation_data_create()
+    animation.use_nla = False
+    for role, keys in clips(humanoid).items():
+        action = bpy.data.actions.new(f"{actor.name} {role}")
+        animation.action = action
+        for frame, pose in keys:
+            for bone in actor.pose.bones:
+                bone.rotation_mode = "XYZ"
+                value = pose.get(bone.name, (0.0, 0.0, 0.0))
+                if len(value) == 2:
+                    rotation, location = value
+                else:
+                    rotation, location = value, (0.0, 0.0, 0.0)
+                bone.rotation_euler = rotation
+                bone.location = location
+                bone.keyframe_insert(data_path="rotation_euler", frame=frame, group=bone.name)
+                bone.keyframe_insert(data_path="location", frame=frame, group=bone.name)
+        action_slot = animation.action_slot
+        animation.action = None
+        track = animation.nla_tracks.new()
+        track.name = role
+        strip = track.strips.new(role, keys[0][0], action)
+        strip.action_slot = action_slot
+    animation.use_nla = True
+
+
+def export_character(actor, key, output, humanoid):
     actor.location = (0, 0, 0)
-    bone = actor.pose.bones["Root"]
-    for frame in (1, 25):
-        bone.keyframe_insert(data_path="location", frame=frame, group="Root")
-    action = actor.animation_data.action
-    action.name = f"{key} rest probe"
+    author_clips(actor, humanoid)
     bpy.ops.object.select_all(action="DESELECT")
     actor.select_set(True)
     for child in actor.children:
@@ -213,18 +275,21 @@ def export_rest_probe(actor, key, output):
     bpy.context.scene.frame_set(1)
     path = output / f"{key}.glb"
     bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB",
-                             use_selection=True, export_animation_mode="ACTIVE_ACTIONS")
+                             use_selection=True, export_animation_mode="NLA_TRACKS",
+                             export_anim_slide_to_zero=True)
     encoded = path.read_bytes()
     (json_size,) = struct.unpack_from("<I", encoded, 12)
-    (clip,) = json.loads(encoded[20:20 + json_size])["animations"]
-    name = clip["name"]
+    names = {clip["name"] for clip in json.loads(encoded[20:20 + json_size])["animations"]}
+    desired = {"Idle", "Walk", "Attack", "Death"}
+    if names != desired:
+        raise RuntimeError(f"{path.name}: expected clips {desired}, exported {names}")
     annotations = {
         "version": 1,
         "camera": "HeadAim",
         "hand": "HandSocket",
-        "walk_stride": 1.0,
-        "roles": dict.fromkeys(("idle", "walk", "attack", "death"), name),
-        "markers": {name: [{"name": "impact", "time": 0.5}]},
+        "walk_stride": 2.0 if humanoid else 1.15,
+        "roles": {name.lower(): name for name in sorted(names)},
+        "markers": {"Attack": [{"name": "impact", "time": (9 - 1) / bpy.context.scene.render.fps}]},
     }
     (output / f"{key}.character.json").write_text(json.dumps(annotations, indent=2) + "\n", encoding="utf-8")
 
@@ -275,9 +340,9 @@ def main(output):
     bpy.ops.render.render(write_still=True)
     sources = output / "source" / "characters"
     sources.mkdir(parents=True, exist_ok=True)
-    export_rest_probe(player, "trail-scout", sources)
-    export_rest_probe(monster, "mossback", sources)
-    export_rest_probe(guard, "mossback-guard", sources)
+    export_character(player, "trail-scout", sources, True)
+    export_character(monster, "mossback", sources, False)
+    export_character(guard, "mossback-guard", sources, False)
     item.location = (0, 0, 0)
     item.rotation_euler.y = 0
     bpy.ops.object.select_all(action="DESELECT")
@@ -287,6 +352,14 @@ def main(output):
     items.mkdir(exist_ok=True)
     bpy.ops.export_scene.gltf(filepath=str(items / "waystaff.glb"), export_format="GLB",
                              use_selection=True, export_animations=False)
+    player.location.x, monster.location.x, guard.location.x = -1.48, 0.12, 1.65
+    item.location = (player.location.x + 0.415, -0.108, 0.977)
+    item.rotation_euler.y = -0.18
+    for actor in (player, monster, guard):
+        for track in actor.animation_data.nla_tracks:
+            track.mute = track.name != "Idle"
+    scene.frame_set(1)
+    bpy.ops.wm.save_as_mainfile(filepath=str(output / "character-animations.blend"))
 
 
 if __name__ == "__main__":

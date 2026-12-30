@@ -25,6 +25,7 @@ mod mesh;
 mod readback;
 mod renderer;
 pub mod shadow;
+pub mod skin;
 pub mod sky;
 mod stream_buffer;
 pub mod terrain;

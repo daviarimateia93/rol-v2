@@ -11,6 +11,7 @@
 
 pub mod assets;
 pub mod capture;
+mod character_assets;
 #[cfg(test)]
 mod chase_tests;
 pub mod cli;

@@ -43,6 +43,7 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use rol_world::{CellLookup, LoadedCells, RangePyramid};
 
 use super::assets::{cooked_root, load_layers, load_texture, or_fallback, register_materials};
+use super::character_assets::load_study;
 use super::cli::WorldOptions;
 use super::click::{ClickTarget, pick_target};
 use super::cooked::{COOK_COMMAND, REGION, read_horizon_map, read_manifest};
@@ -67,6 +68,7 @@ use crate::render::{
 };
 use crate::scene::batch::MeshBatchBuilder;
 use crate::scene::character::draw_walk_debug;
+use crate::scene::character_study::CharacterStudy;
 use crate::scene::far_props::{FarKind, FarStats, FixedImpostor};
 use crate::scene::lod::{Frustum, LEVELS, LodSettings, LodSources, TerrainLod};
 use crate::scene::props::{
@@ -196,6 +198,7 @@ pub struct Session {
     /// The frame's character capsules (the offline character's, or every mirror's), in memory
     /// reused between frames.
     capsules: Vec<MeshInstance>,
+    character_study: Option<CharacterStudy>,
 }
 
 impl Session {
@@ -222,9 +225,7 @@ impl Session {
             width,
             height,
             TEXTURE_FILTERING,
-            context
-                .downlevel
-                .contains(wgpu::DownlevelFlags::DEPTH_BIAS_CLAMP),
+            context.downlevel,
         );
         let mut scene = Scene::default();
         // the textures are read cooked (milestone 10)
@@ -337,10 +338,24 @@ impl Session {
                 grid.cell_of(start.x, start.y)
             )
         })?;
+        let mut cameras = Cameras::default();
+        let character_study = if world.character_study {
+            cameras.character.wanted_distance = 6.5;
+            Some(load_study(
+                &root,
+                context,
+                &mut renderer,
+                start,
+                cameras.character.orbit.yaw,
+                !world.no_held_item,
+            )?)
+        } else {
+            None
+        };
         let mut session = Self {
             renderer,
             scene,
-            cameras: Cameras::default(),
+            cameras,
             mipmaps: true,
             show_unwalkable: false,
             show_cells: false,
@@ -387,6 +402,7 @@ impl Session {
             overlay: String::with_capacity(512),
             online: None,
             capsules: Vec::new(),
+            character_study,
         };
         session.apply_world_options(world);
         Ok(session)
@@ -553,7 +569,10 @@ impl Session {
     fn own_aim_point(&self) -> Vec3 {
         match &self.online {
             Some(online) => online.own_aim_point(),
-            None => self.scene.character.aim_point(),
+            None => self.character_study.as_ref().map_or_else(
+                || self.scene.character.aim_point(),
+                |study| study.aim_point(self.scene.character.drawn()),
+            ),
         }
     }
 
@@ -637,6 +656,14 @@ impl Session {
         self.cameras
             .character
             .follow(self.own_aim_point(), &self.scene.ground, dt);
+        if let Some(study) = &mut self.character_study {
+            study.update(
+                self.elapsed.as_secs_f32(),
+                self.scene.character.drawn(),
+                self.cameras.character.orbit.distance,
+                &self.scene.ground,
+            );
+        }
         self.pointed = self.cursor.and_then(|cursor| {
             let viewpoint = self.cameras.active().viewpoint();
             let direction = viewpoint.ray_through_pixel(cursor, self.image_size);
@@ -673,6 +700,7 @@ impl Session {
         self.capsules.clear();
         match &self.online {
             Some(online) => online.instances(&mut self.capsules),
+            None if self.character_study.is_some() => {}
             None => self.capsules.push(self.scene.character.instance()),
         }
 
@@ -709,7 +737,12 @@ impl Session {
                 .highest_loaded()
                 .unwrap_or(f32::NEG_INFINITY)
                 .max(self.highest_ground)
-                .max(objects);
+                .max(objects)
+                .max(
+                    self.character_study
+                        .as_ref()
+                        .map_or(f32::NEG_INFINITY, CharacterStudy::highest_caster),
+                );
             let view = ShadowView {
                 viewpoint,
                 aspect_ratio: self.image_size.x / self.image_size.y,
@@ -916,6 +949,12 @@ impl Session {
                 }
             }
         }
+        if let Some(study) = &self.character_study {
+            study.extract(&mut self.meshes, &frustum, true);
+            for (frustum, batch) in self.cascade_frusta.iter().zip(casting.iter_mut()) {
+                study.extract(batch, frustum, false);
+            }
+        }
         for fixed in &self.fixed_props {
             let fade = fixed.impostor.unwrap_or(fixed.fade);
             if fade > 0.0 {
@@ -1025,6 +1064,10 @@ impl Session {
                     ring: self.online.as_ref().and_then(Online::selected_ring),
                 },
                 meshes: self.meshes.batch(),
+                joint_palettes: self
+                    .character_study
+                    .as_ref()
+                    .map_or(&[], CharacterStudy::palettes),
                 far: self.props.far_frame(),
                 shadows,
                 lines: self.lines.vertices(),

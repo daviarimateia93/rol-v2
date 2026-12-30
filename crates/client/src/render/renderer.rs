@@ -76,6 +76,7 @@ use super::material::{
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, MeshInstanceGpu, Vertex};
 use super::shadow::{Cascade, MAX_CASCADES, ShadowSettings, ShadowUniform};
+use super::skin::{JointMatrix, PaletteBuffer, SkinVertices, VertexSkin};
 use super::sky::{Fog, Sky};
 use super::stream_buffer::StreamBuffer;
 use super::terrain::{
@@ -172,6 +173,7 @@ pub struct MeshPlacement {
     pub model: Mat4,
     pub tint: Vec4,
     pub fade: f32,
+    pub palette: u32,
 }
 
 /// What a mesh draw shows, for the frame's statistics only (milestone 10, the stress scene
@@ -320,6 +322,7 @@ pub struct RenderFrame<'a> {
     pub fog: &'a Fog,
     pub terrain: TerrainFrame<'a>,
     pub meshes: MeshBatch<'a>,
+    pub joint_palettes: &'a [JointMatrix],
     /// The region's far props (milestone 10).
     pub far: FarFrame<'a>,
     /// The sun's shadows (milestone 12).
@@ -475,6 +478,13 @@ impl RenderTargets {
 /// The pipelines of mesh shadow casters (milestone 12), by [`shadow_caster_pipeline`].
 type ShadowCasterPipelines = [wgpu::RenderPipeline; 4];
 
+struct SkinPipelines {
+    palette: PaletteBuffer,
+    main: [wgpu::RenderPipeline; 3],
+    shadow_layout: wgpu::PipelineLayout,
+    shadows: Option<ShadowCasterPipelines>,
+}
+
 pub struct Renderer {
     color_format: wgpu::TextureFormat,
     targets: RenderTargets,
@@ -485,6 +495,7 @@ pub struct Renderer {
     /// The same, for masked materials (milestone 11): writes only the samples their alpha
     /// covers.
     mesh_masked_pipeline: wgpu::RenderPipeline,
+    skin: Option<SkinPipelines>,
     /// The region's far props (milestone 10).
     far: FarPropsGpu,
     /// The impostors (milestone 11): their pipeline, bind group layout and sampler, and each
@@ -542,8 +553,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// `bias_clamp_supported`: whether the adapter reports `DownlevelFlags::DEPTH_BIAS_CLAMP`
-    /// (milestone 12: the shadow casters' bias is clamped only then).
+    /// The adapter's downlevel capabilities control depth-bias clamping and vertex skinning.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -551,7 +561,7 @@ impl Renderer {
         width: u32,
         height: u32,
         filtering: TextureFiltering,
-        bias_clamp_supported: bool,
+        downlevel: wgpu::DownlevelFlags,
     ) -> Self {
         let globals_layout = globals_layout(device);
         let material_layout = material_layout(device);
@@ -660,6 +670,37 @@ impl Renderer {
             immediate_size: 0,
         });
 
+        let skin = PaletteBuffer::new(device, downlevel).map(|palette| {
+            let layout = |label, globals| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[
+                        Some(globals),
+                        Some(&material_layout),
+                        Some(&palette.layout),
+                    ],
+                    immediate_size: 0,
+                })
+            };
+            let main_layout = layout("skinned mesh pipeline layout", &globals_layout);
+            let shadow_layout = layout("skinned mesh shadow pipeline layout", &shadow_pass_layout);
+            let main = ["fs_main", "fs_faded", "fs_masked"].map(|fragment| {
+                pipeline(
+                    &main_layout,
+                    "skinned mesh pipeline",
+                    "vs_skin",
+                    MeshInstanceGpu::LAYOUT,
+                    fragment,
+                )
+            });
+            SkinPipelines {
+                palette,
+                main,
+                shadow_layout,
+                shadows: None,
+            }
+        });
+
         let impostor_layout = impostor_layout(device);
         let impostor_pipeline = impostor_pipeline(
             device,
@@ -684,6 +725,7 @@ impl Renderer {
             mesh_pipeline,
             mesh_faded_pipeline,
             mesh_masked_pipeline,
+            skin,
             far,
             impostor_pipeline,
             impostor_layout,
@@ -702,7 +744,7 @@ impl Renderer {
             cascade_globals,
             shadow_caster_layout,
             shadow_caster_pipelines: None,
-            bias_clamp_supported,
+            bias_clamp_supported: downlevel.contains(wgpu::DownlevelFlags::DEPTH_BIAS_CLAMP),
             shadow_instances: Vec::new(),
             shadow_instance_buffer: StreamBuffer::new(
                 device,
@@ -902,6 +944,42 @@ impl Renderer {
         id
     }
 
+    pub fn add_skinned_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        mesh: &MeshData,
+        weights: &[VertexSkin],
+        joints: usize,
+    ) -> Result<MeshId, String> {
+        if self.skin.is_none() {
+            return Err(
+                "the adapter does not support the vertex storage and inputs required for skinning"
+                    .to_owned(),
+            );
+        }
+        mesh.check()?;
+        if joints == 0
+            || weights.len() != mesh.vertices.len()
+            || weights
+                .iter()
+                .any(|vertex| vertex.joints.iter().any(|&index| index as usize >= joints))
+        {
+            return Err("skin weights do not match the mesh or its joint count".to_owned());
+        }
+        if size_of_val(weights) as u64 > device.limits().max_buffer_size {
+            return Err("the skin's vertex weights exceed the adapter's buffer limit".to_owned());
+        }
+        let id = self
+            .registry
+            .push_mesh_with_skin(mesh, size_of_val(weights) as u64);
+        let label = format!("skinned mesh {}", id.index());
+        let mut gpu = GpuMesh::upload(device, &label, mesh);
+        gpu.skin = Some(SkinVertices::upload(device, weights, joints));
+        self.meshes.push(Some(gpu));
+        debug_assert_eq!(self.meshes.len() - 1, id.index());
+        Ok(id)
+    }
+
     /// Frees a mesh's GPU buffers (wgpu keeps them until the GPU is done with them); `false`
     /// if the id names no registered mesh.
     pub fn remove_mesh(&mut self, id: MeshId) -> bool {
@@ -978,6 +1056,9 @@ impl Renderer {
             }),
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        if let Some(skin) = &mut self.skin {
+            skin.palette.upload(device, queue, frame.joint_palettes);
+        }
         self.prepare_shadows(device, queue, &frame.shadows, &globals, origin);
 
         // the copies of meshes: the camera moves every frame, so every origin-relative matrix
@@ -990,6 +1071,7 @@ impl Renderer {
                     placement.tint,
                     placement.fade,
                 )
+                .with_palette(placement.palette)
             }));
         self.instance_buffer
             .write(device, queue, bytemuck::cast_slice(&self.instances));
@@ -1070,25 +1152,26 @@ impl Renderer {
             .as_ref()
             .is_none_or(|(built, _)| *built != state)
         {
-            let pipeline = |masked, culled| {
-                shadow_caster_pipeline(
-                    device,
-                    &self.shadow_caster_layout,
-                    &self.mesh_shader,
-                    state,
-                    masked,
-                    culled,
+            let pipelines = |layout, skinned| {
+                [(false, true), (false, false), (true, true), (true, false)].map(
+                    |(masked, culled)| {
+                        shadow_caster_pipeline(
+                            device,
+                            layout,
+                            &self.mesh_shader,
+                            state,
+                            masked,
+                            culled,
+                            skinned,
+                        )
+                    },
                 )
             };
-            self.shadow_caster_pipelines = Some((
-                state,
-                [
-                    pipeline(false, true),
-                    pipeline(false, false),
-                    pipeline(true, true),
-                    pipeline(true, false),
-                ],
-            ));
+            self.shadow_caster_pipelines =
+                Some((state, pipelines(&self.shadow_caster_layout, false)));
+            if let Some(skin) = &mut self.skin {
+                skin.shadows = Some(pipelines(&skin.shadow_layout, true));
+            }
         }
         self.terrain
             .ensure_shadow_pipeline(device, &self.shadow_pass_layout, state);
@@ -1097,6 +1180,7 @@ impl Renderer {
             self.shadow_instances
                 .extend(casters.meshes.placements.iter().map(|placement| {
                     MeshInstanceGpu::new(relative_to(placement.model, origin), Vec4::ZERO, 1.0)
+                        .with_palette(placement.palette)
                 }));
             for draw in casters.meshes.draws {
                 self.check_draw(draw, casters.meshes.placements.len());
@@ -1159,6 +1243,19 @@ impl Renderer {
         );
     }
 
+    fn skin_for_draw(
+        &self,
+        vertices: &SkinVertices,
+        instances: &[MeshInstanceGpu],
+        draw: &MeshDraw,
+    ) -> Option<&SkinPipelines> {
+        self.skin.as_ref().filter(|skin| {
+            instances[draw.instances.start as usize..draw.instances.end as usize]
+                .iter()
+                .all(|instance| skin.palette.contains(instance.palette, vertices.joints))
+        })
+    }
+
     /// Records the shadow passes (milestone 12), one per cascade of the frame: the terrain,
     /// then the opaque mesh casters, then the masked ones (a `discard` hinders a tile-based
     /// GPU's hidden surface removal, as in the main pass).
@@ -1183,7 +1280,7 @@ impl Renderer {
             pass.set_bind_group(0, globals, &[]);
             pass.set_vertex_buffer(1, self.shadow_instance_buffer.buffer().slice(..));
             for (index, pipeline) in pipelines.iter().enumerate() {
-                let mut bound = (None, None, false);
+                let mut bound = (None, None, None);
                 for (_, draw) in self
                     .shadow_draws
                     .iter()
@@ -1196,16 +1293,39 @@ impl Renderer {
                     if shadow_caster_pipeline_index(material) != index {
                         continue;
                     }
-                    if !bound.2 {
-                        pass.set_pipeline(pipeline);
-                        bound.2 = true;
-                    }
                     let mesh = self.meshes[draw.mesh.index()]
                         .as_ref()
                         .expect("checked in prepare");
+                    let skin = match &mesh.skin {
+                        Some(vertices) => {
+                            let Some(skin) =
+                                self.skin_for_draw(vertices, &self.shadow_instances, draw)
+                            else {
+                                continue;
+                            };
+                            Some(skin)
+                        }
+                        None => None,
+                    };
+                    if bound.2 != Some(skin.is_some()) {
+                        if let Some(skin) = skin {
+                            let pipelines = skin.shadows.as_ref().expect(
+                                "skin shadow pipelines are prepared with the regular pipelines",
+                            );
+                            pass.set_pipeline(&pipelines[index]);
+                            pass.set_bind_group(2, &skin.palette.group, &[]);
+                        } else {
+                            pass.set_pipeline(pipeline);
+                        }
+                        bound.2 = Some(skin.is_some());
+                        bound.1 = None;
+                    }
                     if bound.0 != Some(draw.mesh) {
                         pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                         pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
+                        if let Some(vertices) = &mesh.skin {
+                            pass.set_vertex_buffer(2, vertices.buffer.slice(..));
+                        }
                         bound.0 = Some(draw.mesh);
                     }
                     if bound.1 != Some(draw.material) {
@@ -1284,14 +1404,15 @@ impl Renderer {
         // the opaque copies first, then the fading ones, then the masked ones (after every
         // opaque surface)
         for pipeline in DrawPipeline::ORDER {
-            pass.set_pipeline(match pipeline {
+            let regular = match pipeline {
                 DrawPipeline::Opaque => &self.mesh_pipeline,
                 DrawPipeline::Faded => &self.mesh_faded_pipeline,
                 DrawPipeline::Masked => &self.mesh_masked_pipeline,
-            });
+            };
             pass.set_bind_group(0, globals, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.buffer().slice(..));
             let (mut bound_mesh, mut bound_material) = (None, None);
+            let mut bound_skin = None;
             for draw in self
                 .draws
                 .iter()
@@ -1303,10 +1424,32 @@ impl Renderer {
                 let mesh = self.meshes[draw.mesh.index()]
                     .as_ref()
                     .expect("checked in prepare");
+                let skin = match &mesh.skin {
+                    Some(vertices) => {
+                        let Some(skin) = self.skin_for_draw(vertices, &self.instances, draw) else {
+                            continue;
+                        };
+                        Some(skin)
+                    }
+                    None => None,
+                };
+                if bound_skin != Some(skin.is_some()) {
+                    if let Some(skin) = skin {
+                        pass.set_pipeline(&skin.main[pipeline as usize]);
+                        pass.set_bind_group(2, &skin.palette.group, &[]);
+                    } else {
+                        pass.set_pipeline(regular);
+                    }
+                    bound_skin = Some(skin.is_some());
+                    bound_material = None;
+                }
                 // switching buffers and bind groups has a cost: only when they change
                 if bound_mesh != Some(draw.mesh) {
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                     pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
+                    if let Some(vertices) = &mesh.skin {
+                        pass.set_vertex_buffer(2, vertices.buffer.slice(..));
+                    }
                     bound_mesh = Some(draw.mesh);
                 }
                 if bound_material != Some(draw.material) {
@@ -1489,7 +1632,12 @@ fn shadow_caster_pipeline(
     state: ShadowCasterState,
     masked: bool,
     culled: bool,
+    skinned: bool,
 ) -> wgpu::RenderPipeline {
+    let (entry, buffers) = mesh_vertex_layout(
+        if skinned { "vs_skin" } else { "vs_main" },
+        MeshInstanceGpu::LAYOUT,
+    );
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(match (masked, culled) {
             (false, true) => "mesh shadow pipeline",
@@ -1500,8 +1648,8 @@ fn shadow_caster_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
-            buffers: &[Some(Vertex::LAYOUT), Some(MeshInstanceGpu::LAYOUT)],
+            entry_point: Some(entry),
+            buffers: &buffers,
             compilation_options: Default::default(),
         },
         // depth only: an opaque caster needs no fragment stage at all
@@ -1584,14 +1732,15 @@ struct MeshPipeline<'a> {
 /// A pipeline drawing lit meshes, instanced: the mesh's vertices in slot 0, `instances` in
 /// slot 1 (milestone 9's copies, milestone 10's far props).
 fn mesh_like_pipeline(device: &wgpu::Device, pipeline: MeshPipeline) -> wgpu::RenderPipeline {
+    let (entry, buffers) = mesh_vertex_layout(pipeline.vertex, pipeline.instances);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(pipeline.label),
         layout: Some(pipeline.layout),
         vertex: wgpu::VertexState {
             module: pipeline.shader,
-            entry_point: Some(pipeline.vertex),
+            entry_point: Some(entry),
             // slot 0 steps per vertex (the mesh), slot 1 per instance (each copy)
-            buffers: &[Some(Vertex::LAYOUT), Some(pipeline.instances)],
+            buffers: &buffers,
             compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -1627,6 +1776,20 @@ fn mesh_like_pipeline(device: &wgpu::Device, pipeline: MeshPipeline) -> wgpu::Re
         multiview_mask: None,
         cache: None,
     })
+}
+
+fn mesh_vertex_layout<'a>(
+    entry: &'a str,
+    instances: wgpu::VertexBufferLayout<'static>,
+) -> (&'a str, [Option<wgpu::VertexBufferLayout<'static>>; 3]) {
+    (
+        entry,
+        [
+            Some(Vertex::LAYOUT),
+            Some(instances),
+            (entry == "vs_skin").then_some(VertexSkin::LAYOUT),
+        ],
+    )
 }
 
 /// A uniform buffer holding one `T`, seen by both shader stages.
@@ -1981,6 +2144,10 @@ fn wgsl_vertex_format(inner: &naga::TypeInner) -> Option<wgpu::VertexFormat> {
             size: VectorSize::Bi,
             scalar: Scalar::U32,
         } => Some(wgpu::VertexFormat::Uint32x2),
+        TypeInner::Vector {
+            size: VectorSize::Quad,
+            scalar: Scalar::U32,
+        } => Some(wgpu::VertexFormat::Uint32x4),
         TypeInner::Vector {
             size,
             scalar: Scalar::F32,

@@ -14,7 +14,8 @@
 // sorted by material:
 //   group 0 = per frame    (camera, light and the texture sampler, shared by every draw)
 //   group 1 = per material (the base color texture, tint and UV scale)
-// Where each copy is comes from the instance buffer (locations 3 to 6), not a bind group.
+// The instance buffer carries placement and, for skinned meshes, a joint palette offset.
+// The skinning entry point reads all the frame's joint matrices from group 2.
 // Every struct here has a Rust twin in src/render/ (mesh.rs, material.rs); a test checks
 // their byte layouts match.
 //
@@ -51,14 +52,22 @@ struct VertexInput {
 // One copy of the mesh (Rust twin: `MeshInstanceGpu`): the rows of its model matrix, object
 // space to space relative to the render origin (scale, rotate, then move; `w` is the
 // translation), a debug tint mixed in by its `w`, and how much of each pixel it covers
-// (`fade.x`, 1 when not fading; milestone 10).
+// (`fade`, 1 when not fading; milestone 10).
 struct InstanceInput {
     @location(3) model_x: vec4<f32>,
     @location(4) model_y: vec4<f32>,
     @location(5) model_z: vec4<f32>,
     @location(6) tint: vec4<f32>,
-    @location(7) fade: vec4<f32>,
+    @location(7) fade: f32,
+    @location(8) palette: u32,
 };
+
+struct SkinInput {
+    @location(9) joints: vec4<u32>,
+    @location(10) weights: vec4<f32>,
+};
+
+@group(2) @binding(1) var<storage, read> joint_palette: array<mat4x4<f32>>;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -75,7 +84,26 @@ struct VertexOutput {
 
 @vertex
 fn vs_main(input: VertexInput, instance: InstanceInput) -> VertexOutput {
-    let position = vec4<f32>(input.position, 1.0);
+    return mesh_vertex(input.position, input.normal, input.uv, input.normal, instance);
+}
+
+@vertex
+fn vs_skin(input: VertexInput, instance: InstanceInput, skin: SkinInput) -> VertexOutput {
+    let indices = vec4<u32>(instance.palette) + skin.joints;
+    let posed = joint_palette[indices.x] * skin.weights.x
+        + joint_palette[indices.y] * skin.weights.y
+        + joint_palette[indices.z] * skin.weights.z
+        + joint_palette[indices.w] * skin.weights.w;
+    let position = (posed * vec4<f32>(input.position, 1.0)).xyz;
+    let normal = (posed * vec4<f32>(input.normal, 0.0)).xyz;
+    return mesh_vertex(position, normal, input.uv, input.normal, instance);
+}
+
+fn mesh_vertex(
+    local_position: vec3<f32>, local_normal: vec3<f32>, uv: vec2<f32>,
+    rest_normal: vec3<f32>, instance: InstanceInput,
+) -> VertexOutput {
+    let position = vec4<f32>(local_position, 1.0);
     let world_position = vec3<f32>(
         dot(instance.model_x, position),
         dot(instance.model_y, position),
@@ -97,12 +125,12 @@ fn vs_main(input: VertexInput, instance: InstanceInput) -> VertexOutput {
     var output: VertexOutput;
     output.clip_position = globals.view_proj * vec4<f32>(world_position, 1.0);
     output.relative_position = world_position;
-    output.world_normal = (input.normal * cofactor) * mirrored;
+    output.world_normal = (local_normal * cofactor) * mirrored;
     // scaling is linear, so it can be done per vertex and interpolated
-    output.uv = input.uv * material.uv_scale;
+    output.uv = uv * material.uv_scale;
     output.tint = instance.tint;
-    output.fade = instance.fade.x;
-    output.seed = surface_seed(input.normal);
+    output.fade = instance.fade;
+    output.seed = surface_seed(rest_normal);
     return output;
 }
 

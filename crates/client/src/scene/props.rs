@@ -190,7 +190,12 @@ impl PropKindDrawn {
                 self.mesh,
                 self.part(level, submesh as u32),
                 material,
-                MeshPlacement { model, tint, fade },
+                MeshPlacement {
+                    model,
+                    tint,
+                    fade,
+                    palette: 0,
+                },
             );
         }
     }

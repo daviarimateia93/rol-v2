@@ -271,8 +271,12 @@ impl Registry {
 
     /// Registers a mesh by its bounding box and size, and gives its id.
     pub fn push_mesh(&mut self, mesh: &MeshData) -> MeshId {
+        self.push_mesh_with_skin(mesh, 0)
+    }
+
+    pub(super) fn push_mesh_with_skin(&mut self, mesh: &MeshData, skin_bytes: u64) -> MeshId {
         let id = MeshId::from_index(self.meshes.len() as u32);
-        let bytes = mesh.gpu_bytes();
+        let bytes = mesh.gpu_bytes() + skin_bytes;
         self.meshes.push(Some((mesh.bounds(), bytes)));
         self.memory.meshes += bytes;
         id

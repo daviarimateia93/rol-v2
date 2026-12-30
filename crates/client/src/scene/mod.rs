@@ -25,9 +25,11 @@
 //! time) and the verification mode (fixed time step) show exactly the same scene
 //! for the same time.
 
+pub mod animation;
 pub mod batch;
 pub mod camera;
 pub mod character;
+pub mod character_study;
 pub mod far_props;
 pub mod lod;
 pub mod mirror;

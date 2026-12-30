@@ -69,6 +69,7 @@ impl MeshBatchBuilder {
                 model: instance.model,
                 tint: Vec4::ZERO,
                 fade: 1.0,
+                palette: 0,
             },
         );
     }
@@ -128,6 +129,7 @@ mod tests {
             model,
             tint,
             fade: 1.0,
+            palette: 0,
         }
     }
 
