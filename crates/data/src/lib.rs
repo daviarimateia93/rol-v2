@@ -8,7 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 
 const PLAYER_FILE: &str = "player.ron";
 const MONSTERS_FILE: &str = "monsters.ron";
@@ -17,7 +17,12 @@ const DROPS_FILE: &str = "drops.ron";
 const SKILLS_FILE: &str = "skills.ron";
 const ITEMS_FILE: &str = "items.ron";
 
-const VERSION: u16 = 1;
+fn schema_version(file: &str) -> u16 {
+    match file {
+        PLAYER_FILE | MONSTERS_FILE => 2,
+        _ => 1,
+    }
+}
 
 /// Original bytes of each file, in the order used for the tables hash.
 #[derive(Clone, Copy)]
@@ -41,9 +46,8 @@ struct Versioned<T> {
 #[serde(deny_unknown_fields)]
 pub struct Combat {
     pub health: u32,
-    pub damage_min: u32,
-    pub damage_max: u32,
-    pub attack_interval_ms: u64,
+    pub base_period_ms: u64,
+    pub attack_speed_index: u16,
     pub attack_range: f32,
     pub radius: f32,
 }
@@ -52,6 +56,43 @@ pub struct Combat {
 #[serde(deny_unknown_fields)]
 pub struct Player {
     pub combat: Combat,
+    pub strength: PrimaryAttributes,
+    pub mobility: PrimaryAttributes,
+}
+
+impl Player {
+    pub fn profile(&self, name: &str) -> Option<PrimaryAttributes> {
+        if name.eq_ignore_ascii_case("strength") {
+            Some(self.strength)
+        } else if name.eq_ignore_ascii_case("mobility") {
+            Some(self.mobility)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PrimaryAttributes {
+    pub strength: u16,
+    pub dexterity: u16,
+    pub intelligence: u16,
+    pub concentration: u16,
+    pub charm: u16,
+    pub sense: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonsterMelee {
+    pub attack: u32,
+    pub defence: u32,
+    pub hit: u16,
+    pub dodge: u16,
+    pub critical_chance: u8,
+    pub variance_min: i16,
+    pub variance_max: i16,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -67,6 +108,7 @@ pub struct MonsterKind {
     pub name: String,
     pub visual_id: u16,
     pub combat: Combat,
+    pub melee: MonsterMelee,
     pub temperament: Temperament,
     pub notice_distance: f32,
     pub walking_speed: f32,
@@ -191,10 +233,21 @@ impl Tables {
         )
     }
 
-    /// Loads version 1 tables. Intervals must be exact multiples of the simulation's tick.
+    /// Loads each table at its schema version and validates references across the set.
     pub fn parse(bytes: TableBytes<'_>, tick: Duration) -> Result<Self, TableError> {
         let player: Player = parse_file(PLAYER_FILE, bytes.player)?;
-        validate_combat(PLAYER_FILE, "player", &player.combat, tick)?;
+        validate_combat(PLAYER_FILE, "combat", &player.combat)?;
+        for (name, profile, dexterity) in [
+            ("strength", player.strength, 9),
+            ("mobility", player.mobility, 11),
+        ] {
+            require(
+                PLAYER_FILE,
+                &format!("{name}.dexterity"),
+                profile.dexterity == dexterity,
+                "unsupported dexterity for the fixture speed",
+            )?;
+        }
         let skills: Vec<Skill> = parse_file(SKILLS_FILE, bytes.skills)?;
         validate_ids(SKILLS_FILE, skills.iter().map(|skill| skill.id))?;
         for skill in &skills {
@@ -277,14 +330,15 @@ impl Tables {
 }
 
 fn parse_file<T: DeserializeOwned>(file: &'static str, bytes: &[u8]) -> Result<T, TableError> {
-    let table: Versioned<T> =
-        ron::de::from_bytes(bytes).map_err(|source| TableError::Decode { file, source })?;
+    let decode = |source| TableError::Decode { file, source };
+    let header: Versioned<IgnoredAny> = ron::de::from_bytes(bytes).map_err(decode)?;
     require(
         file,
         "version",
-        table.version == VERSION,
+        header.version == schema_version(file),
         "unsupported table version",
     )?;
+    let table: Versioned<T> = ron::de::from_bytes(bytes).map_err(decode)?;
     Ok(table.data)
 }
 
@@ -316,31 +370,31 @@ fn validate_ids(
     Ok(unique)
 }
 
-fn validate_combat(
-    file: &'static str,
-    key: &str,
-    combat: &Combat,
-    tick: Duration,
-) -> Result<(), TableError> {
-    require(file, key, combat.health > 0, "health must be positive")?;
+fn validate_combat(file: &'static str, row: &str, combat: &Combat) -> Result<(), TableError> {
     require(
         file,
-        key,
-        combat.damage_min > 0 && combat.damage_min <= combat.damage_max,
-        "damage bounds must be positive and ordered",
+        &format!("{row}.health"),
+        combat.health > 0,
+        "health must be positive",
     )?;
     require(
         file,
-        key,
-        tick_interval(combat.attack_interval_ms, tick),
-        "attack interval must be a positive number of whole ticks",
+        &format!("{row}.base_period_ms"),
+        combat.base_period_ms > 0 && combat.base_period_ms.checked_mul(100).is_some(),
+        "base attack period must be positive and fit the cadence calculation",
     )?;
-    require(
-        file,
-        key,
-        positive(combat.attack_range) && positive(combat.radius),
-        "attack range and radius must be positive and finite",
-    )
+    for (field, value) in [
+        ("attack_range", combat.attack_range),
+        ("radius", combat.radius),
+    ] {
+        require(
+            file,
+            &format!("{row}.{field}"),
+            positive(value) && (3.0 * value).powi(2).is_finite(),
+            "distance must be positive, finite and fit the squared reach calculation",
+        )?;
+    }
+    Ok(())
 }
 
 fn validate_monster(
@@ -349,19 +403,37 @@ fn validate_monster(
     tick: Duration,
 ) -> Result<(), TableError> {
     let key = kind.id.to_string();
-    validate_combat(MONSTERS_FILE, &key, &kind.combat, tick)?;
+    validate_combat(MONSTERS_FILE, &format!("{key}.combat"), &kind.combat)?;
+    let melee = &kind.melee;
+    require(
+        MONSTERS_FILE,
+        &format!("{key}.melee.variance_max"),
+        melee.variance_min <= melee.variance_max,
+        "variance bounds must be ordered",
+    )?;
+    require(
+        MONSTERS_FILE,
+        &format!("{key}.melee.critical_chance"),
+        melee.critical_chance <= 25,
+        "critical chance exceeds 25 percent",
+    )?;
     require(
         MONSTERS_FILE,
         &key,
         text_key(&kind.name),
         "invalid name text key",
     )?;
-    require(
-        MONSTERS_FILE,
-        &key,
-        positive(kind.walking_speed) && positive(kind.chasing_speed),
-        "walking and chasing speeds must be positive and finite",
-    )?;
+    for (field, speed) in [
+        ("walking_speed", kind.walking_speed),
+        ("chasing_speed", kind.chasing_speed),
+    ] {
+        require(
+            MONSTERS_FILE,
+            &format!("{key}.{field}"),
+            positive(speed) && (speed * speed).is_finite(),
+            "speed must be positive, finite and fit the movement calculation",
+        )?;
+    }
     let valid_notice = kind.notice_distance.is_finite()
         && match kind.temperament {
             Temperament::Retaliating => kind.notice_distance >= 0.0,

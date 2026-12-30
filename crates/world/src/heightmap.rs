@@ -364,17 +364,18 @@ impl Heightmap {
     /// uses the smoothed [`Self::normal`].
     pub fn gradient(&self, x: f32, z: f32) -> Option<Vec2> {
         let (i, j, fx, fz) = self.locate(x, z)?;
-        let [plus_x, plus_z] = square_gradients(
+        Some(self.triangle_gradient(i, j, fx >= fz))
+    }
+
+    pub(crate) fn triangle_gradient(&self, i: u32, j: u32, plus_x: bool) -> Vec2 {
+        let [gradient_x, gradient_z] = square_gradients(
             self.sample(i, j),
             self.sample(i + 1, j),
             self.sample(i, j + 1),
             self.sample(i + 1, j + 1),
             self.spacing,
         );
-        Some(match Half::of(fx, fz) {
-            Half::PlusX => plus_x,
-            Half::PlusZ => plus_z,
-        })
+        if plus_x { gradient_x } else { gradient_z }
     }
 
     /// The flat normal of the drawn triangle at world `(x, z)`, or `None` outside: the

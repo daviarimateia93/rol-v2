@@ -11,10 +11,8 @@ use rol_world::Ground;
 
 use crate::tick::TICKS_PER_SECOND;
 
-/// A player's walking speed, horizontal, in meters per second (docs/DESIGN.md, section 4;
-/// provisional, revisited with the real character in milestone 16). The default a player's
-/// [`Movement`] carries: monsters (milestone 15) and speed attributes (milestone 18) give
-/// their own.
+/// The offline character's horizontal speed in meters per second. Online actors use the
+/// speed of their authoritative walk.
 pub const PLAYER_SPEED: f32 = 5.0;
 
 /// The steepest ground a character walks on, as rise over run: tan 45° (docs/DESIGN.md,
@@ -49,23 +47,6 @@ pub enum StandRefusal {
     NoGround,
 }
 
-/// The ground at a point, as the walking rule sees it.
-#[derive(Debug, Clone, Copy)]
-struct GroundPoint {
-    height: f32,
-    gradient: Vec2,
-}
-
-/// The ground at `(x, z)`, or `None` where there is none (outside the ground, or in a cell
-/// of a region that is not loaded, milestone 7). Every query the walking rule makes goes
-/// through here; `ground` is one heightmap or the loaded cells of a region.
-fn ground_at(ground: &(impl Ground + ?Sized), point: Vec2) -> Option<GroundPoint> {
-    Some(GroundPoint {
-        height: ground.height(point.x, point.y)?,
-        gradient: ground.gradient(point.x, point.y)?,
-    })
-}
-
 /// One tick's move seen from above, the walking rule's arithmetic without the ground: from
 /// `here` towards `goal` at `speed` meters per second, a straight line of speed times the tick,
 /// landing exactly on the goal when it is no further than that. Returns where the tick ends and
@@ -84,19 +65,28 @@ pub fn stride_toward(here: Vec2, goal: Vec2, speed: f32) -> (Vec2, bool) {
     }
 }
 
-/// Whether a tick may end at `to`, starting at `from`. Walkable ground may always be
-/// entered. Steep ground may not be entered from walkable ground: a cliff is a wall both
-/// ways. A character already on steep ground (a spawn, a teleport, a knockback, an edited
-/// terrain) may move only where it does not climb, so it can always get off but never
-/// further up (milestone 6, D8 (c)).
-fn may_enter(from: GroundPoint, to: GroundPoint) -> bool {
-    if is_walkable(to.gradient) {
-        true
-    } else if is_walkable(from.gradient) {
-        false
-    } else {
-        to.height <= from.height
-    }
+/// Steep ground can only be traversed downhill or along its contour, and only until
+/// the character first reaches walkable ground.
+fn may_cross(ground: &(impl Ground + ?Sized), from: Vec2, to: Vec2) -> bool {
+    let Some(start) = ground.gradient(from.x, from.y) else {
+        return false;
+    };
+    let Some(end) = ground.gradient(to.x, to.y) else {
+        return false;
+    };
+    let delta = (to - from).as_dvec2();
+    let mut on_walkable = is_walkable(start);
+    let mut accepts = |gradient: Vec2| {
+        if is_walkable(gradient) {
+            on_walkable = true;
+            true
+        } else {
+            !on_walkable && gradient.as_dvec2().dot(delta) <= 0.0
+        }
+    };
+    // The directional test applies to triangles traveled through. At an edge the
+    // endpoint can belong to the next triangle, which the step has only touched.
+    ground.all_segment_gradients(from, to, &mut accepts) && (is_walkable(end) || !on_walkable)
 }
 
 impl Movement {
@@ -109,9 +99,9 @@ impl Movement {
         if !speed.is_finite() || speed <= 0.0 {
             return Err(StandRefusal::InvalidSpeed);
         }
-        let here = ground_at(ground, at).ok_or(StandRefusal::NoGround)?;
+        let height = ground.height(at.x, at.y).ok_or(StandRefusal::NoGround)?;
         Ok(Self {
-            position: Vec3::new(at.x, here.height, at.y),
+            position: Vec3::new(at.x, height, at.y),
             move_goal: None,
             speed,
         })
@@ -172,17 +162,13 @@ impl Movement {
         };
         let here = self.here();
         let (next, arrives) = stride_toward(here, goal, self.speed);
-        let enters = match (ground_at(ground, here), ground_at(ground, next)) {
-            (Some(from), Some(to)) => may_enter(from, to).then_some(to),
-            _ => None,
-        };
-        match enters {
-            Some(to) => Self {
-                position: Vec3::new(next.x, to.height, next.y),
+        match ground.height(next.x, next.y) {
+            Some(height) if may_cross(ground, here, next) => Self {
+                position: Vec3::new(next.x, height, next.y),
                 move_goal: (!arrives).then_some(goal),
                 ..self
             },
-            None => self.stopped(),
+            _ => self.stopped(),
         }
     }
 
@@ -200,7 +186,9 @@ mod tests {
     use rol_world::{CellCoord, Heightmap};
 
     use super::*;
-    use crate::test_ground::{Hash, cut_into_cells, from_function, ramp, random_ground};
+    use crate::test_ground::{
+        Hash, cut_into_cells, from_function, ramp, random_ground, steep_corner,
+    };
 
     /// One tick's move at the player's speed: 5 m/s / 20 = 0.25 m, exact in binary.
     const STRIDE: f32 = 0.25;
@@ -308,6 +296,35 @@ mod tests {
         assert_eq!(stopped.move_goal(), None);
         // x = 30 is the plateau's first sample, which the flat square (30, j) holds
         assert_eq!(stopped.position(), Vec3::new(30.0, 15.0, 5.5));
+    }
+
+    #[test]
+    fn a_downhill_step_can_end_at_the_foot_of_an_uphill_triangle() {
+        let valley = from_function(3, Vec2::ZERO, |x, _| 2.0 * (x - 1.0).abs());
+        let feet = Vec2::new(0.8, 0.5);
+        let foot = Vec2::new(1.0, 0.5);
+        let standing = Movement::standing(&valley, feet, 4.8).unwrap();
+        let at_foot = standing.walk_to(foot).step(&valley);
+        assert_eq!(at_foot.position(), Vec3::new(1.0, 0.0, 0.5));
+        assert_eq!(at_foot.walk_to(Vec2::new(1.2, 0.5)).step(&valley), at_foot);
+    }
+
+    #[test]
+    fn a_step_cannot_cross_a_steep_corner_between_flat_endpoints() {
+        let ground = steep_corner();
+        let midpoint = Vec2::splat(1.95);
+        let direction = Vec2::new(1.0, -1.0).normalize();
+        for speed in [4.8, 5.2] {
+            for direction in [direction, -direction] {
+                let start = midpoint - direction * (speed / 40.0);
+                let goal = midpoint + direction * (speed / 40.0);
+                let (next, _) = stride_toward(start, goal, speed);
+                assert_eq!(ground.gradient(start.x, start.y), Some(Vec2::ZERO));
+                assert_eq!(ground.gradient(next.x, next.y), Some(Vec2::ZERO));
+                let standing = Movement::standing(&ground, start, speed).unwrap();
+                assert_eq!(standing.walk_to(goal).step(&ground), standing);
+            }
+        }
     }
 
     /// A ramp of exactly the limit (45°) and one just under it are climbed to the goal.
@@ -420,6 +437,34 @@ mod tests {
         }
         assert!(crossings >= 10, "only {crossings} border crossings");
         assert!(region.is_walking() || ticks > 1000);
+    }
+
+    #[test]
+    fn a_flat_border_at_zero_is_walkable_at_both_profile_speeds() {
+        use rol_world::{CellRect, LoadedCells, RegionGrid};
+
+        let grid = RegionGrid {
+            extent: CellRect::new(CellCoord::new(-1, 0), 2, 1),
+            cell_size: 8.0,
+        };
+        let mut cells = LoadedCells::new(grid);
+        for cell in grid.extent.cells() {
+            cells
+                .insert(cell, from_function(9, grid.corner(cell), |_, _| 0.0))
+                .unwrap();
+        }
+        for (x, speed) in [(-0.124482796, 4.8), (-0.10943885, 5.2)] {
+            let start = Vec2::new(x, 1.0);
+            let goal = Vec2::new(2.0, 1.0);
+            let (next, _) = stride_toward(start, goal, speed);
+            let walking = Movement::standing(&cells, start, speed)
+                .unwrap()
+                .walk_to(goal);
+            assert_eq!(
+                walking.step(&cells).position(),
+                Vec3::new(next.x, 0.0, next.y)
+            );
+        }
     }
 
     /// A tick that would end in a cell that is not loaded does not move the character and

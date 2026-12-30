@@ -1,13 +1,17 @@
 (
-    version: 1,
+    version: 2,
     data: [
         (
             id: 1,
             name: "monster-retaliating-name",
             visual_id: 1,
             combat: (
-                health: 60, damage_min: 3, damage_max: 6, attack_interval_ms: 1500,
+                health: 60, base_period_ms: 1500, attack_speed_index: 100,
                 attack_range: 2.0, radius: 0.25,
+            ),
+            melee: (
+                attack: 10, defence: 6, hit: 10, dodge: 10, critical_chance: 0,
+                variance_min: -1, variance_max: 2,
             ),
             temperament: Retaliating,
             notice_distance: 0.0,
@@ -22,8 +26,12 @@
             name: "monster-aggressive-name",
             visual_id: 2,
             combat: (
-                health: 60, damage_min: 3, damage_max: 6, attack_interval_ms: 1500,
+                health: 60, base_period_ms: 1500, attack_speed_index: 100,
                 attack_range: 2.0, radius: 0.25,
+            ),
+            melee: (
+                attack: 10, defence: 6, hit: 10, dodge: 10, critical_chance: 0,
+                variance_min: -1, variance_max: 2,
             ),
             temperament: Aggressive,
             notice_distance: 8.0,

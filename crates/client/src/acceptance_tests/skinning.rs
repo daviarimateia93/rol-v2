@@ -497,6 +497,7 @@ fn acceptance_skinned_combat_presents_authoritative_impact() {
     welcome.actors[0].equipment = Some(1);
     welcome.actors[1].what = rol_protocol::ActorKind::Monster { kind: kind.id };
     welcome.actors[1].health = kind.combat.health;
+    welcome.actors[1].maximum_health = kind.combat.health;
     let english = std::fs::read_to_string(root.join("text/en.ftl")).unwrap();
     let portuguese = std::fs::read_to_string(root.join("text/pt-BR.ftl")).unwrap();
     let texts = Catalogs::parse(&english, &portuguese).unwrap();
@@ -526,8 +527,10 @@ fn acceptance_skinned_combat_presents_authoritative_impact() {
     script.push(rol_protocol::ServerMessage::Strike {
         attacker: SCRIPTED_OWN,
         defender: SCRIPTED_REMOTE,
-        damage: 10,
-        health: kind.combat.health - 10,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 10,
+            health: kind.combat.health - 10,
+        },
         tick: welcome.tick + 3,
     });
     session.update(Duration::ZERO);

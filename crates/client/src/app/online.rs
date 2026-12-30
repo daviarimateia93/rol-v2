@@ -74,7 +74,6 @@ const MAX_PINGS_WAITING: usize = 32;
 struct MonsterVisual {
     look: MonsterLook,
     name: String,
-    health: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -88,8 +87,7 @@ enum FightEvent {
     Strike {
         attacker: u64,
         defender: u64,
-        damage: u32,
-        health: u32,
+        outcome: rol_protocol::MeleeOutcome,
         anchor: Option<Vec3>,
         melee: bool,
     },
@@ -125,9 +123,9 @@ struct SkillDisplay {
     cooldown_ticks: u64,
 }
 
-struct DamageNumber {
+struct Feedback {
     actor: u64,
-    damage: u32,
+    outcome: crate::ui::CombatFeedback,
     shown_at: Duration,
     anchor: Vec3,
 }
@@ -138,9 +136,8 @@ pub struct Online {
     /// The server's address, as the overlay shows it.
     server: Arc<str>,
     pub mirrors: Mirrors,
-    actors: BTreeMap<u64, (ActorKind, u32)>,
+    actors: BTreeMap<u64, (ActorKind, u32, u32)>,
     monster_visuals: BTreeMap<u16, MonsterVisual>,
-    player_health: u32,
     drops: BTreeMap<u64, Vec3>,
     equipment_drops: BTreeMap<u64, u16>,
     equipment: BTreeMap<u64, u16>,
@@ -156,6 +153,8 @@ pub struct Online {
     skill_labels: Option<crate::ui::SkillLabels>,
     loot_label: String,
     health_label: String,
+    miss_label: String,
+    critical_label: String,
     respawn_label: String,
     coins_label: String,
     money: String,
@@ -186,7 +185,7 @@ pub struct Online {
     /// An attack or pickup the server has yet to acknowledge.
     pending_approach: Option<u64>,
     fight_events: VecDeque<(u64, FightEvent)>,
-    damage_numbers: Vec<DamageNumber>,
+    feedback: Vec<Feedback>,
     motion_events: Vec<MotionEvent>,
     own_vitality_tick: f64,
     /// The last click sent: its tag and its goal, marked on the ground until the own player
@@ -204,20 +203,14 @@ impl Online {
     /// welcome's tick.
     pub fn new(link: Box<dyn Link>, server: String, welcomed: &Welcomed) -> Self {
         let clock = ServerClock::new(Duration::ZERO, welcomed.tick);
-        let own_walk = welcomed
-            .actors
-            .iter()
-            .find(|present| present.id == welcomed.player)
-            .map_or_else(
-                || {
-                    Walk::standing(
-                        Tick::new(welcomed.tick + 1),
-                        Vec3::ZERO,
-                        rol_sim::PLAYER_SPEED,
-                    )
-                },
-                |present| walk_of(present.walk),
-            );
+        let own_walk = walk_of(
+            welcomed
+                .actors
+                .iter()
+                .find(|present| present.id == welcomed.player)
+                .expect("the welcome includes the own player")
+                .walk,
+        );
         let mut mirrors = Mirrors::welcome(
             welcomed.player,
             welcomed.tick as f64 - clock.mirror_delay(),
@@ -242,14 +235,14 @@ impl Online {
             actors: welcomed
                 .actors
                 .iter()
-                .map(|actor| (actor.id, (actor.what.clone(), actor.health)))
+                .map(|actor| {
+                    (
+                        actor.id,
+                        (actor.what.clone(), actor.health, actor.maximum_health),
+                    )
+                })
                 .collect(),
             monster_visuals: BTreeMap::new(),
-            player_health: welcomed
-                .actors
-                .iter()
-                .find(|actor| actor.id == welcomed.player)
-                .map_or(1, |actor| actor.health),
             drops: BTreeMap::new(),
             equipment_drops: BTreeMap::new(),
             equipment: welcomed
@@ -269,6 +262,8 @@ impl Online {
             skill_labels: None,
             loot_label: String::new(),
             health_label: String::new(),
+            miss_label: String::new(),
+            critical_label: String::new(),
             respawn_label: String::new(),
             coins_label: String::new(),
             money: String::from("0"),
@@ -289,7 +284,7 @@ impl Online {
             server_approach: false,
             pending_approach: None,
             fight_events: VecDeque::new(),
-            damage_numbers: Vec::new(),
+            feedback: Vec::new(),
             motion_events: Vec::new(),
             own_vitality_tick: welcomed.tick as f64,
             requested: None,
@@ -305,9 +300,10 @@ impl Online {
         catalogs: &Catalogs,
         language: Language,
     ) -> Result<(), String> {
-        self.player_health = tables.player().combat.health;
         self.loot_label = catalogs.text(language, "loot-coins", &[])?;
         self.health_label = catalogs.text(language, "hud-health", &[])?;
+        self.miss_label = catalogs.text(language, "hud-miss", &[])?;
+        self.critical_label = catalogs.text(language, "hud-critical", &[])?;
         self.respawn_label = catalogs.text(language, "hud-respawning", &[])?;
         self.coins_label = catalogs.text(language, "hud-coins", &[])?;
         self.skill_labels = Some(crate::ui::SkillLabels::read(catalogs, language)?);
@@ -335,14 +331,8 @@ impl Online {
                     kind.visual_id, kind.id
                 )
             })?;
-            self.monster_visuals.insert(
-                kind.id,
-                MonsterVisual {
-                    look,
-                    name,
-                    health: kind.combat.health,
-                },
-            );
+            self.monster_visuals
+                .insert(kind.id, MonsterVisual { look, name });
         }
         Ok(())
     }
@@ -372,7 +362,7 @@ impl Online {
     }
 
     fn actor_shape(&self, id: u64) -> Option<(f32, f32)> {
-        let (kind, health) = self.actors.get(&id)?;
+        let (kind, health, _) = self.actors.get(&id)?;
         let (radius, height) = match kind {
             ActorKind::Player { .. } => (CHARACTER_RADIUS, CHARACTER_HEIGHT),
             ActorKind::Monster { kind } => self.monster_visuals.get(kind)?.look.shape(),
@@ -390,7 +380,10 @@ impl Online {
             return;
         }
         if self.selected == Some(id) {
-            if matches!(self.actors.get(&id), Some((ActorKind::Monster { .. }, _))) {
+            if matches!(
+                self.actors.get(&id),
+                Some((ActorKind::Monster { .. }, _, _))
+            ) {
                 self.queue_action(Action::Attack { target: id });
             } else if self.drops.contains_key(&id) {
                 self.queue_action(Action::PickUp { drop: id });
@@ -441,25 +434,22 @@ impl Online {
                 maximum: 0,
             });
         }
-        let (what, health) = self.actors.get(&id)?;
-        let (name, maximum) = match what {
-            ActorKind::Player { name } => (name.as_str(), self.player_health),
-            ActorKind::Monster { kind } => {
-                let visual = self.monster_visuals.get(kind)?;
-                (visual.name.as_str(), visual.health)
-            }
+        let (what, health, maximum) = self.actors.get(&id)?;
+        let name = match what {
+            ActorKind::Player { name } => name.as_str(),
+            ActorKind::Monster { kind } => self.monster_visuals.get(kind)?.name.as_str(),
         };
         Some(Target {
             name,
             health: *health,
-            maximum,
+            maximum: *maximum,
         })
     }
 
     fn own_health(&self) -> u32 {
         self.actors
             .get(&self.own_id())
-            .map_or(self.player_health, |(_, health)| *health)
+            .map_or(0, |(_, health, _)| *health)
     }
 
     pub fn player_status(&self) -> PlayerStatus<'_> {
@@ -472,7 +462,10 @@ impl Online {
                     &self.health_label
                 },
                 health,
-                maximum: self.player_health,
+                maximum: self
+                    .actors
+                    .get(&self.own_id())
+                    .map_or(0, |(_, _, maximum)| *maximum),
             },
             coins_label: &self.coins_label,
             coins: &self.money,
@@ -523,8 +516,10 @@ impl Online {
             }
             ServerMessage::ActorAppeared(present) => {
                 log::info!("actor {} came into view: {:?}", present.id, present.what);
-                self.actors
-                    .insert(present.id, (present.what, present.health));
+                self.actors.insert(
+                    present.id,
+                    (present.what, present.health, present.maximum_health),
+                );
                 self.set_equipment(present.id, present.equipment);
                 self.mirrors.appeared(present.id, walk_of(present.walk));
                 self.mirrors
@@ -537,11 +532,7 @@ impl Online {
             ServerMessage::ActorDisappeared { id } => {
                 log::info!("actor {id} went out of view");
                 if let Some(anchor) = self.damage_anchor(id) {
-                    for number in self
-                        .damage_numbers
-                        .iter_mut()
-                        .filter(|number| number.actor == id)
-                    {
+                    for number in self.feedback.iter_mut().filter(|number| number.actor == id) {
                         number.anchor = anchor;
                     }
                 }
@@ -606,8 +597,7 @@ impl Online {
                     FightEvent::Strike {
                         attacker: caster,
                         defender,
-                        damage,
-                        health,
+                        outcome: rol_protocol::MeleeOutcome::Hit { damage, health },
                         melee: false,
                         anchor: self
                             .damage_anchor(defender)
@@ -634,8 +624,7 @@ impl Online {
             ServerMessage::Strike {
                 attacker,
                 defender,
-                damage,
-                health,
+                outcome,
                 tick,
             } => {
                 self.motion_events.push(MotionEvent::Swing {
@@ -648,8 +637,7 @@ impl Online {
                     FightEvent::Strike {
                         attacker,
                         defender,
-                        damage,
-                        health,
+                        outcome,
                         melee: true,
                         anchor: self
                             .damage_anchor(defender)
@@ -777,30 +765,46 @@ impl Online {
                 FightEvent::Strike {
                     attacker,
                     defender,
-                    damage,
-                    health,
+                    outcome,
                     anchor,
                     melee,
                 } => {
+                    use crate::ui::CombatFeedback;
+                    use rol_protocol::MeleeOutcome;
                     if melee {
                         self.mirrors.face_through(attacker, tick);
-                        self.motion_events.push(MotionEvent::Contact {
-                            attacker,
-                            defender,
-                            tick,
+                        self.motion_events.push(if outcome == MeleeOutcome::Miss {
+                            MotionEvent::Miss { attacker, tick }
+                        } else {
+                            MotionEvent::Contact {
+                                attacker,
+                                defender,
+                                tick,
+                            }
                         });
                     }
-                    if let Some((_, current)) = self.actors.get_mut(&defender) {
-                        *current = health;
-                    }
+                    let feedback = match outcome {
+                        MeleeOutcome::Miss => CombatFeedback::Miss,
+                        MeleeOutcome::Hit { damage, health }
+                        | MeleeOutcome::Critical { damage, health } => {
+                            if let Some((_, current, _)) = self.actors.get_mut(&defender) {
+                                *current = health;
+                            }
+                            if matches!(outcome, MeleeOutcome::Critical { .. }) {
+                                CombatFeedback::Critical(damage)
+                            } else {
+                                CombatFeedback::Hit(damage)
+                            }
+                        }
+                    };
                     if let Some(anchor) = self
                         .damage_anchor(defender)
                         .or_else(|| self.damage_anchor(attacker))
                         .or(anchor)
                     {
-                        self.damage_numbers.push(DamageNumber {
+                        self.feedback.push(Feedback {
                             actor: defender,
-                            damage,
+                            outcome: feedback,
                             shown_at: self.local,
                             anchor,
                         });
@@ -812,14 +816,14 @@ impl Online {
                         self.own.reset(Walk::standing(
                             Tick::new(tick + 1),
                             position,
-                            rol_sim::PLAYER_SPEED,
+                            self.own.prediction().server_speed(),
                         ));
                         self.intents.clear();
                         self.requested = None;
                     }
                 }
                 FightEvent::RestoreHealth { actor, health } => {
-                    if let Some((_, current)) = self.actors.get_mut(&actor) {
+                    if let Some((_, current, _)) = self.actors.get_mut(&actor) {
                         *current = health;
                     }
                 }
@@ -829,12 +833,15 @@ impl Online {
                     health,
                 } => {
                     self.motion_events.push(MotionEvent::Reset(player));
-                    if let Some((_, current)) = self.actors.get_mut(&player) {
+                    if let Some((_, current, _)) = self.actors.get_mut(&player) {
                         *current = health;
                     }
                     if player == own {
-                        let spawn =
-                            Walk::standing(Tick::new(tick + 1), position, rol_sim::PLAYER_SPEED);
+                        let spawn = Walk::standing(
+                            Tick::new(tick + 1),
+                            position,
+                            self.own.prediction().server_speed(),
+                        );
                         let walk = self
                             .mirrors
                             .own()
@@ -867,7 +874,7 @@ impl Online {
                 FightEvent::MoneyChanged(money) => self.money = money.to_string(),
             }
         }
-        self.damage_numbers
+        self.feedback
             .retain(|number| self.local - number.shown_at < Duration::from_secs(1));
     }
 
@@ -884,14 +891,29 @@ impl Online {
         Some(feet + Vec3::Y * (height + 0.25))
     }
 
-    /// Numbers follow the defender while it is visible. An observer who only sees the
-    /// attacker sees the number at the attacker's last known position from that hit.
-    pub fn damage_numbers(&self) -> impl Iterator<Item = (Vec3, u32, f32)> + '_ {
-        self.damage_numbers.iter().map(|number| {
+    /// Feedback follows the defender while visible, with the attacker's last anchor as fallback.
+    pub fn combat_feedback(
+        &self,
+    ) -> impl Iterator<Item = (Vec3, crate::ui::CombatFeedback, f32)> + '_ {
+        self.feedback.iter().map(|number| {
             let age = (self.local - number.shown_at).as_secs_f32().min(1.0);
             let anchor = self.damage_anchor(number.actor).unwrap_or(number.anchor);
-            (anchor + Vec3::Y * (age * 0.5), number.damage, age)
+            (anchor + Vec3::Y * (age * 0.5), number.outcome, age)
         })
+    }
+
+    pub fn combat_labels(&self) -> (&str, &str) {
+        (&self.miss_label, &self.critical_label)
+    }
+
+    #[cfg(test)]
+    pub fn damage_numbers(&self) -> impl Iterator<Item = (Vec3, u32, f32)> + '_ {
+        self.combat_feedback()
+            .filter_map(|(anchor, feedback, age)| match feedback {
+                crate::ui::CombatFeedback::Hit(damage)
+                | crate::ui::CombatFeedback::Critical(damage) => Some((anchor, damage, age)),
+                crate::ui::CombatFeedback::Miss => None,
+            })
     }
 
     pub fn effect_audience(&self) -> crate::scene::effects::EffectAudience {
@@ -1112,7 +1134,7 @@ impl Online {
     pub fn visual_inputs(&self, out: &mut Vec<ActorVisualInput>) {
         let own = self.own_id();
         out.extend(self.mirrors.iter().filter_map(|(id, mirror)| {
-            let (kind, health) = self.actors.get(&id)?;
+            let (kind, health, _) = self.actors.get(&id)?;
             let look = match kind {
                 ActorKind::Player { .. } => Look::Player,
                 ActorKind::Monster { kind } => self.monster_visuals.get(kind)?.look.animated(),
@@ -1316,7 +1338,7 @@ impl Online {
                 .iter()
                 .filter(|&(id, _)| id != own)
                 .filter_map(|(id, mirror)| {
-                    let (kind, health) = self.actors.get(&id)?;
+                    let (kind, health, _) = self.actors.get(&id)?;
                     let instance = match kind {
                         ActorKind::Monster { kind } => self
                             .monster_visuals

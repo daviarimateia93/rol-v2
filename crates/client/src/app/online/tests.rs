@@ -36,6 +36,7 @@ fn present(id: u64, name: &str, walk: WalkState) -> ActorPresent {
         what: rol_protocol::ActorKind::Player { name: name.into() },
         walk,
         health: 100,
+        maximum_health: 100,
         facing: [0.0, 1.0],
         equipment: None,
     }
@@ -654,8 +655,10 @@ fn events_show_at_their_subjects_drawn_time() {
     online.apply(ServerMessage::Strike {
         attacker: 1,
         defender: 2,
-        damage: 100,
-        health: 0,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 100,
+            health: 0,
+        },
         tick: 12,
     });
     online.apply(ServerMessage::Death {
@@ -728,8 +731,10 @@ fn a_respawn_resets_the_prediction() {
     script.push(ServerMessage::Strike {
         attacker: 2,
         defender: 1,
-        damage: 100,
-        health: 0,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 100,
+            health: 0,
+        },
         tick: 14,
     });
     script.push(ServerMessage::Death {
@@ -765,6 +770,7 @@ fn changing_targets_cancels_an_attack_still_in_flight() {
         what: ActorKind::Monster { kind: 1 },
         walk: standing(11, 16.0),
         health: 60,
+        maximum_health: 60,
         facing: [0.0, 1.0],
         equipment: None,
     }));
@@ -792,6 +798,7 @@ fn explicit_actions_keep_their_order_with_the_surviving_walk() {
         what: ActorKind::Monster { kind: 1 },
         walk: standing(11, 16.0),
         health: 60,
+        maximum_health: 60,
         facing: [0.0, 1.0],
         equipment: None,
     }));
@@ -956,8 +963,10 @@ fn facing_survives_walking_idle_and_late_entry() {
         attacker: 2,
         defender: 99,
         tick: 17,
-        damage: 5,
-        health: 90,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 5,
+            health: 90,
+        },
     });
     frame(&mut online, Duration::ZERO);
     assert_eq!(online.mirrors.get(2).unwrap().facing(), Vec2::X);
@@ -1006,8 +1015,10 @@ fn a_predicted_defenders_hit_applies_the_turn_without_advancing_the_attacker() {
         attacker: 2,
         defender: 1,
         tick: 11,
-        damage: 5,
-        health: 95,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 5,
+            health: 95,
+        },
     });
 
     frame(&mut online, MS * 100);
@@ -1033,8 +1044,10 @@ fn a_predicted_hit_waits_for_the_defenders_pending_respawn() {
         attacker: 2,
         defender: 1,
         tick: 11,
-        damage: 5,
-        health: 95,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 5,
+            health: 95,
+        },
     });
 
     frame(&mut online, MS * 100);
@@ -1064,8 +1077,7 @@ fn an_animated_strike_presents_each_authoritative_hit_once() {
             attacker: 1,
             defender: 2,
             tick,
-            damage: 50,
-            health,
+            outcome: rol_protocol::MeleeOutcome::Hit { damage: 50, health },
         };
         // One contact arrives before its mirror's tick. Loss delays the lethal strike and
         // the following death and drop behind it on the same ordered stream.
@@ -1203,8 +1215,10 @@ fn a_melee_contact_presents_one_effect_per_hit() {
         attacker,
         defender,
         tick,
-        damage: 10,
-        health: 90,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 10,
+            health: 90,
+        },
     };
 
     // One strike reaches the client before its presentation tick.
@@ -1255,4 +1269,130 @@ fn a_melee_contact_presents_one_effect_per_hit() {
             .iter()
             .any(|burst| burst.position.x == 20.0)
     );
+}
+
+#[test]
+fn misses_release_each_swing_once_and_critical_damage_waits_for_the_drawn_tick() {
+    use crate::ui::CombatFeedback;
+    use rol_protocol::MeleeOutcome;
+
+    let (mut online, script) = joined();
+    online.select(Some(2));
+    for (tick, outcome) in [
+        (11, MeleeOutcome::Miss),
+        (31, MeleeOutcome::Miss),
+        (
+            51,
+            MeleeOutcome::Critical {
+                damage: 17,
+                health: 83,
+            },
+        ),
+    ] {
+        script.push(ServerMessage::Strike {
+            attacker: 1,
+            defender: 2,
+            outcome,
+            tick,
+        });
+    }
+    frame(&mut online, Duration::ZERO);
+    assert_eq!(online.combat_feedback().count(), 0);
+    for (tick, feedback, health) in [
+        (11, CombatFeedback::Miss, 100),
+        (31, CombatFeedback::Miss, 100),
+        (51, CombatFeedback::Critical(17), 83),
+    ] {
+        online.motion_events.clear();
+        online.show_fight_through(tick as f64 - 0.1, tick as f64);
+        assert!(online.motion_events.is_empty());
+        online.show_fight_through(tick as f64, tick as f64);
+        assert_eq!(online.selected_target().unwrap().health, health);
+        assert_eq!(online.combat_feedback().last().unwrap().1, feedback);
+        match feedback {
+            CombatFeedback::Miss => assert!(matches!(&online.motion_events[..],
+                [MotionEvent::Miss { attacker: 1, tick: released }] if *released == tick
+            )),
+            _ => assert!(matches!(&online.motion_events[..],
+                [MotionEvent::Contact { attacker: 1, defender: 2, tick: contact }] if *contact == tick
+            )),
+        }
+        online.show_fight_through(tick as f64, tick as f64);
+        assert_eq!(online.motion_events.len(), 1);
+    }
+
+    frame(&mut online, MS * 400);
+    online.motion_events.clear();
+    script.push(ServerMessage::Strike {
+        attacker: 2,
+        defender: 99,
+        tick: 11,
+        outcome: MeleeOutcome::Miss,
+    });
+    frame(&mut online, Duration::ZERO);
+    let (anchor, outcome, _) = online.combat_feedback().last().unwrap();
+    assert_eq!(outcome, CombatFeedback::Miss);
+    assert_eq!(anchor.x, online.mirrors.get(2).unwrap().drawn().x);
+    assert!(online.motion_events().iter().any(|event| matches!(
+        event,
+        MotionEvent::Miss {
+            attacker: 2,
+            tick: 11
+        }
+    )));
+    assert!(
+        !online
+            .motion_events()
+            .iter()
+            .any(|event| matches!(event, MotionEvent::Contact { .. }))
+    );
+}
+
+#[test]
+fn the_hud_uses_authoritative_maximums_and_localized_feedback() {
+    use crate::ui::{Catalogs, CombatFeedback, Language, draw_combat_feedback};
+
+    let (mut online, _) = joined();
+    let root = crate::app::assets::asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .unwrap();
+    let catalogs = Catalogs::parse(
+        &std::fs::read_to_string(root.join("text/en.ftl")).unwrap(),
+        &std::fs::read_to_string(root.join("text/pt-BR.ftl")).unwrap(),
+    )
+    .unwrap();
+    online.apply(ServerMessage::ActorAppeared(ActorPresent {
+        health: 75,
+        maximum_health: 150,
+        ..present(2, "other", standing(11, 20.0))
+    }));
+    online.select(Some(2));
+    for (language, miss, critical) in [
+        (Language::English, "Miss", "Critical"),
+        (Language::BrazilianPortuguese, "Errou", "Crítico"),
+    ] {
+        online
+            .set_combat_presentation(&tables, &catalogs, language)
+            .unwrap();
+        assert_eq!(online.combat_labels(), (miss, critical));
+        let target = online.selected_target().unwrap();
+        assert_eq!((target.health, target.maximum), (75, 150));
+        for (outcome, expected) in [
+            (CombatFeedback::Miss, miss.to_owned()),
+            (CombatFeedback::Critical(17), format!("17{critical}")),
+        ] {
+            let mut glyphs = Vec::new();
+            draw_combat_feedback(Vec2::ZERO, outcome, miss, critical, 0.0, &mut glyphs);
+            let expected: Vec<_> = expected
+                .chars()
+                .map(crate::render::text::glyph_index)
+                .collect();
+            assert_eq!(
+                glyphs.iter().map(|glyph| glyph.glyph).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
 }

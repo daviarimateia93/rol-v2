@@ -28,3 +28,6 @@ denial-interrupted = Pickup interrupted
 denial-unavailable = Action unavailable
 denial-queue = Action could not be queued
 denial-no-cast = No cast to cancel
+
+hud-miss = Miss
+hud-critical = Critical

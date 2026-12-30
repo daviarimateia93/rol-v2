@@ -91,3 +91,12 @@ pub fn cut_into_cells(uncut: &Heightmap, squares: u32) -> LoadedCells {
     }
     cells
 }
+
+/// One raised sample gives the diagonal of the lower-right square a steep corner.
+pub(crate) fn steep_corner() -> Heightmap {
+    from_function(
+        4,
+        Vec2::ZERO,
+        |x, z| if (x, z) == (1.0, 1.0) { 2.0 } else { 0.0 },
+    )
+}

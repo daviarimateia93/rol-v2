@@ -136,6 +136,14 @@ pub struct Hit {
     pub tick: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeleeAttempt {
+    pub attacker: u64,
+    pub defender: u64,
+    pub outcome: rol_protocol::MeleeOutcome,
+    pub tick: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Observed {
     /// Its own player's id.
@@ -150,6 +158,8 @@ pub struct Observed {
     pub monsters: BTreeMap<u64, u16>,
     pub health: BTreeMap<u64, u32>,
     pub strikes: Vec<Hit>,
+    pub melee_attempts: Vec<MeleeAttempt>,
+    pub maximum_health: BTreeMap<u64, u32>,
     /// Arrival relative to each fight event's drawn time, in ticks (negative is early).
     pub fight_lateness: Vec<f64>,
     /// When each confirmed approach would first be drawn by the online client.
@@ -245,6 +255,8 @@ impl Observed {
             self.equipment.remove(&present.id);
         }
         self.health.insert(present.id, present.health);
+        self.maximum_health
+            .insert(present.id, present.maximum_health);
         self.walks.remove(&present.id);
         self.walked(present.id, walk_of(present.walk));
     }
@@ -258,6 +270,7 @@ impl Observed {
                 rol_protocol::CastPhase::Completed => "cast completion",
             },
             ServerMessage::SkillHit { .. } => "skill damage",
+            ServerMessage::Strike { .. } => "melee result",
             ServerMessage::Inventory(_) => "inventory",
             ServerMessage::EquipmentChanged { .. } => "appearance",
             ServerMessage::DropAppeared {
@@ -278,6 +291,7 @@ impl Observed {
                 self.names.remove(&id);
                 self.monsters.remove(&id);
                 self.health.remove(&id);
+                self.maximum_health.remove(&id);
                 self.equipment.remove(&id);
                 self.walks.remove(&id);
             }
@@ -289,12 +303,9 @@ impl Observed {
             }
             ServerMessage::PlayerTeleported { id, position, tick } => {
                 self.teleported.push((id, position, tick));
-                if self.names.contains_key(&id) {
+                if let Some(walk) = self.walk(id) {
                     let at = glam::Vec3::new(position.x, position.y, position.z);
-                    let speed = self
-                        .walk(id)
-                        .map_or(rol_sim::PLAYER_SPEED, |walk| walk.speed);
-                    self.walked(id, Walk::standing(Tick::new(tick + 1), at, speed));
+                    self.walked(id, Walk::standing(Tick::new(tick + 1), at, walk.speed));
                 }
             }
             ServerMessage::Acknowledged { tagged, outcome } => {
@@ -308,21 +319,32 @@ impl Observed {
             ServerMessage::Strike {
                 attacker,
                 defender,
-                damage,
-                health,
+                outcome,
                 tick,
             } => {
                 self.heard(tick);
-                if let Some(known) = self.health.get_mut(&defender) {
-                    *known = health;
-                }
-                self.strikes.push(Hit {
+                self.melee_attempts.push(MeleeAttempt {
                     attacker,
                     defender,
-                    damage,
-                    health,
+                    outcome,
                     tick,
                 });
+                match outcome {
+                    rol_protocol::MeleeOutcome::Miss => {}
+                    rol_protocol::MeleeOutcome::Hit { damage, health }
+                    | rol_protocol::MeleeOutcome::Critical { damage, health } => {
+                        if let Some(known) = self.health.get_mut(&defender) {
+                            *known = health;
+                        }
+                        self.strikes.push(Hit {
+                            attacker,
+                            defender,
+                            damage,
+                            health,
+                            tick,
+                        });
+                    }
+                }
             }
             ServerMessage::Death {
                 actor,
@@ -363,11 +385,10 @@ impl Observed {
                 if let Some(current) = self.health.get_mut(&player) {
                     *current = health;
                 }
-                let at = glam::Vec3::new(position.x, position.y, position.z);
-                self.walked(
-                    player,
-                    Walk::standing(Tick::new(tick + 1), at, rol_sim::PLAYER_SPEED),
-                );
+                if let Some(walk) = self.walk(player) {
+                    let at = glam::Vec3::new(position.x, position.y, position.z);
+                    self.walked(player, Walk::standing(Tick::new(tick + 1), at, walk.speed));
+                }
             }
             ServerMessage::DropAppeared {
                 id,

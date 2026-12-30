@@ -8,6 +8,7 @@ use rol_world::Ground;
 
 use super::{AttackDenial, DomainEvent, PickupDenial, Space, horizontal};
 use super::{DropContents, GroundDrop};
+use crate::combat::{MeleeOutcome, Strike};
 use crate::id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId};
 use crate::item::{EquipmentDenial, ItemInstance, ItemLocation};
 use crate::monster::MonsterFactory;
@@ -20,7 +21,7 @@ const CORPSE_TICKS: u64 = 3 * TICKS_PER_SECOND as u64;
 const DROP_ROLL: u64 = 0x4200_0000_0000_0000;
 
 pub(super) enum HitKind {
-    Melee,
+    Melee { critical: bool },
     Skill(CastId),
 }
 
@@ -270,18 +271,25 @@ impl<G: Ground> Space<G> {
                 tick,
             });
         }
-        let Some(damage) = player.strike(self.seed, tick, target, distance, defender.radius())
-        else {
-            return;
-        };
-        self.hit_monster(id, target, damage, HitKind::Melee, tick);
+        match player.strike(self.seed, tick, target, distance, defender.melee_defence()) {
+            Some(Strike::Landed { damage, critical }) => {
+                self.hit_monster(id, target, damage, HitKind::Melee { critical }, tick);
+            }
+            Some(Strike::Miss) => self.events.push(DomainEvent::Strike {
+                attacker: ActorId::new(id.number()),
+                defender: ActorId::new(target.number()),
+                outcome: MeleeOutcome::Miss,
+                tick,
+            }),
+            None => {}
+        }
     }
 
     pub(super) fn hit_monster(
         &mut self,
         caster: PlayerId,
         target: MonsterId,
-        damage: u32,
+        damage: u64,
         kind: HitKind,
         tick: Tick,
     ) {
@@ -295,11 +303,10 @@ impl<G: Ground> Space<G> {
         let damage = defender.take_damage(caster, damage, tick);
         let health = defender.health();
         self.events.push(match kind {
-            HitKind::Melee => DomainEvent::Strike {
+            HitKind::Melee { critical } => DomainEvent::Strike {
                 attacker: ActorId::new(caster.number()),
                 defender: ActorId::new(target.number()),
-                damage,
-                health,
+                outcome: MeleeOutcome::landed(damage, health, critical),
                 tick,
             },
             HitKind::Skill(execution) => DomainEvent::SkillHit {
@@ -437,16 +444,21 @@ impl<G: Ground> Space<G> {
                 tick,
             });
         }
-        let Some(damage) = monster.strike(target, tick, distance, player.radius()) else {
+        let Some(strike) = monster.strike(target, tick, distance, player.melee_defence()) else {
             return;
         };
-        let applied = player.take_damage(damage, tick);
+        let outcome = match strike {
+            Strike::Miss => MeleeOutcome::Miss,
+            Strike::Landed { damage, critical } => {
+                let applied = player.take_damage(damage, tick);
+                MeleeOutcome::landed(applied, player.health(), critical)
+            }
+        };
         let health = player.health();
         self.events.push(DomainEvent::Strike {
             attacker: ActorId::new(id.number()),
             defender: ActorId::new(target.number()),
-            damage: applied,
-            health,
+            outcome,
             tick,
         });
         if health == 0 {

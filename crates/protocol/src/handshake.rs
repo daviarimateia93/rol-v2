@@ -41,6 +41,8 @@ pub enum HandshakeError {
     Malformed(ReadError),
     /// A message that is not an answer to `Hello`.
     Unexpected(String),
+    /// The welcome lacked the own player's authoritative walk.
+    InvalidWelcome,
 }
 
 impl std::fmt::Display for HandshakeError {
@@ -73,6 +75,7 @@ impl std::fmt::Display for HandshakeError {
             Self::Disconnected(reason) => write!(f, "disconnected: {reason:?}"),
             Self::Malformed(error) => write!(f, "the server's answer does not decode: {error}"),
             Self::Unexpected(message) => write!(f, "{message} before the welcome"),
+            Self::InvalidWelcome => f.write_str("welcome without a valid own walk"),
         }
     }
 }
@@ -126,12 +129,22 @@ pub fn read_answer(
             tick,
             area_of_interest,
             actors,
-        }) => Ok(Some(Welcome {
-            player,
-            tick,
-            area_of_interest,
-            actors,
-        })),
+        }) => {
+            if !actors.iter().any(|actor| {
+                actor.id == player
+                    && matches!(actor.what, crate::ActorKind::Player { .. })
+                    && actor.walk.speed.is_finite()
+                    && actor.walk.speed > 0.0
+            }) {
+                return Err(HandshakeError::InvalidWelcome);
+            }
+            Ok(Some(Welcome {
+                player,
+                tick,
+                area_of_interest,
+                actors,
+            }))
+        }
         Some(ServerMessage::Rejected {
             reason:
                 RejectReason::RulesMismatch {
@@ -163,6 +176,7 @@ mod tests {
                     name: "Owner".into(),
                 },
                 health: 100,
+                maximum_health: 100,
                 facing: [0.0, 1.0],
                 walk: WalkState {
                     tick: 114,
@@ -239,6 +253,8 @@ mod tests {
             answer_of(&other_version),
             Err(HandshakeError::OtherVersion(crate::PROTOCOL_VERSION + 1))
         );
+        let old = server(Preamble { version: 6 }, &welcome());
+        assert_eq!(answer_of(&old), Err(HandshakeError::OtherVersion(6)));
         for reason in [
             RejectReason::DataMismatch {
                 server_data_hash: 7,

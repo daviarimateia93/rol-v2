@@ -14,7 +14,10 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use log::{info, warn};
-use rol_server::{CombatProfile, MonsterFactory, PlayerFactory, SPAWN_POINT, Space, SpaceError};
+use rol_server::{
+    CombatProfile, MeleeStats, MonsterFactory, PlayerFactory, PlayerName, PlayerProfile,
+    PrimaryAttributes, SPAWN_POINT, Space, SpaceError, melee_interval,
+};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 
@@ -27,14 +30,63 @@ use crate::outbox::Outbox;
 use crate::region::LoadedRegion;
 use crate::tick_loop::TickLoop;
 
-fn combat(data: &rol_data::Combat) -> CombatProfile {
+fn combat(data: &rol_data::Combat, melee: MeleeStats) -> CombatProfile {
     CombatProfile {
         health: data.health,
-        damage: [data.damage_min, data.damage_max],
-        interval_ticks: data.attack_interval_ms / rol_sim::TICK.as_millis() as u64,
+        melee,
+        interval_ticks: melee_interval(data.base_period_ms, data.attack_speed_index)
+            .expect("validated cadence fits whole ticks"),
         range: data.attack_range,
         radius: data.radius,
     }
+}
+
+fn player_profile(data: &rol_data::Player, primary: rol_data::PrimaryAttributes) -> PlayerProfile {
+    let attributes = PrimaryAttributes {
+        strength: primary.strength,
+        dexterity: primary.dexterity,
+        intelligence: primary.intelligence,
+        concentration: primary.concentration,
+        charm: primary.charm,
+        sense: primary.sense,
+    };
+    PlayerProfile {
+        attributes,
+        combat: combat(&data.combat, attributes.melee()),
+    }
+}
+
+fn test_profiles(
+    config: &Config,
+    data: &rol_data::Player,
+) -> Result<BTreeMap<String, PlayerProfile>, StartError> {
+    let error = |message| StartError::TestProfile(format!("--test-profile: {message}"));
+    if !config.test_profiles.is_empty() && !config.listen.ip().is_loopback() {
+        return Err(error(
+            "the test setup requires a loopback listen address".into(),
+        ));
+    }
+    let mut profiles = BTreeMap::new();
+    for entry in &config.test_profiles {
+        let (name, profile) = entry
+            .split_once('=')
+            .ok_or_else(|| error(format!("expected name=profile, got {entry:?}")))?;
+        let name = PlayerName::new(name)
+            .map_err(|_| error(format!("{name:?} is not a valid player name")))?;
+        let primary = data
+            .profile(profile)
+            .ok_or_else(|| error(format!("unknown profile {profile:?} for {name}")))?;
+        if profiles
+            .insert(
+                name.as_str().to_ascii_lowercase(),
+                player_profile(data, primary),
+            )
+            .is_some()
+        {
+            return Err(error(format!("duplicate player mapping for {name}")));
+        }
+    }
+    Ok(profiles)
 }
 
 /// Why the server could not start.
@@ -42,6 +94,7 @@ fn combat(data: &rol_data::Combat) -> CombatProfile {
 pub enum StartError {
     /// The region cannot hold a space (no ground at the spawn point...).
     Space(SpaceError),
+    TestProfile(String),
     /// The runtime or the listener could not be made.
     Io(std::io::Error),
 }
@@ -50,6 +103,7 @@ impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Space(error) => write!(f, "the region cannot hold the space: {error}"),
+            Self::TestProfile(message) => f.write_str(message),
             Self::Io(error) => write!(f, "cannot listen: {error}"),
         }
     }
@@ -93,6 +147,7 @@ impl Server {
         tables: &rol_data::Tables,
         clock: impl Clock,
     ) -> Result<Self, StartError> {
+        let profiles = test_profiles(config, tables.player())?;
         let data_hash = region.data_hash();
         let tables_hash = tables.hash();
         let area = region.area();
@@ -100,7 +155,10 @@ impl Server {
             region.cells,
             area,
             config.limits.capacity,
-            PlayerFactory::new(SPAWN_POINT, combat(&tables.player().combat)),
+            PlayerFactory::new(
+                SPAWN_POINT,
+                player_profile(tables.player(), tables.player().strength),
+            ),
         )
         .map_err(StartError::Space)?
         .with_skills(tables.skills().iter().map(|skill| rol_server::Skill {
@@ -135,7 +193,17 @@ impl Server {
                 });
                 let factory = MonsterFactory {
                     kind: kind.id,
-                    combat: combat(&kind.combat),
+                    combat: combat(
+                        &kind.combat,
+                        MeleeStats {
+                            attack: kind.melee.attack,
+                            defence: kind.melee.defence,
+                            hit: kind.melee.hit,
+                            dodge: kind.melee.dodge,
+                            critical_chance: kind.melee.critical_chance,
+                            variance: [kind.melee.variance_min, kind.melee.variance_max],
+                        },
+                    ),
                     walking_speed: kind.walking_speed,
                     chasing_speed: kind.chasing_speed,
                     notice_distance: match kind.temperament {
@@ -206,7 +274,8 @@ impl Server {
             Arc::clone(&signal),
             config.area_of_interest,
         )
-        .with_monster_kinds(kinds);
+        .with_monster_kinds(kinds)
+        .with_test_profiles(profiles);
         let tick_thread = std::thread::Builder::new()
             .name("rol-tick".into())
             .spawn({

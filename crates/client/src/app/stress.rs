@@ -791,6 +791,7 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     let kind = &tables.monsters()[0];
     welcome.actors[1].what = rol_protocol::ActorKind::Monster { kind: kind.id };
     welcome.actors[1].health = kind.combat.health;
+    welcome.actors[1].maximum_health = kind.combat.health;
     let (link, script) = ScriptedLink::new();
     let mut online = super::online::Online::new(Box::new(link), "stress".into(), &welcome);
     online.set_combat_presentation(&tables, &texts, Language::English)?;
@@ -800,8 +801,10 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
         script.push(rol_protocol::ServerMessage::Strike {
             attacker: SCRIPTED_OWN,
             defender: SCRIPTED_REMOTE,
-            damage: kind.combat.damage_min,
-            health: kind.combat.health / 2,
+            outcome: rol_protocol::MeleeOutcome::Hit {
+                damage: 10,
+                health: kind.combat.health / 2,
+            },
             tick: SCRIPTED_WELCOME_TICK + offset,
         });
     }
@@ -856,6 +859,7 @@ fn show_cast_replay(
         },
         walk: standing(Vec3::new(crowd.center.x, height, crowd.center.y)),
         health: 100,
+        maximum_health: 100,
         facing: crowd.forward.to_array(),
         equipment: None,
     };
@@ -871,6 +875,7 @@ fn show_cast_replay(
         },
         walk: standing(actor.feet),
         health: 100,
+        maximum_health: 100,
         facing: actor.facing.to_array(),
         equipment: actor.equipment,
     }));

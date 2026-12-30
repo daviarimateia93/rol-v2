@@ -3,15 +3,32 @@ use rol_sim::{Movement, PLAYER_SPEED, Tick, Walk};
 use rol_world::Heightmap;
 
 use super::*;
-use crate::combat::CombatProfile;
+use crate::combat::{CombatProfile, MeleeStats, PrimaryAttributes};
 
 fn combat(health: u32) -> CombatProfile {
     CombatProfile {
         health,
-        damage: [8, 12],
+        melee: MeleeStats {
+            attack: 10,
+            defence: 0,
+            hit: 100,
+            dodge: 0,
+            critical_chance: 0,
+            variance: [-2, 2],
+        },
         interval_ticks: 20,
         range: 2.0,
         radius: 0.35,
+    }
+}
+
+fn player_profile(health: u32) -> PlayerProfile {
+    PlayerProfile {
+        attributes: PrimaryAttributes {
+            dexterity: 10,
+            ..PrimaryAttributes::default()
+        },
+        combat: combat(health),
     }
 }
 
@@ -115,14 +132,16 @@ fn an_attacker_closes_to_range_then_strikes() {
             if let DomainEvent::Strike {
                 attacker: id,
                 defender,
-                damage,
+                outcome,
                 tick,
                 ..
             } = event
                 && id.number() == attacker.number()
             {
                 assert_eq!(defender, target);
-                assert!((8..=12).contains(&damage));
+                if let MeleeOutcome::Hit { damage, .. } = outcome {
+                    assert!((8..=12).contains(&damage));
+                }
                 strikes.push(tick.number());
             }
         }
@@ -188,7 +207,7 @@ fn space(capacity: usize) -> Space<Heightmap> {
         test_ground(),
         REGION,
         capacity,
-        PlayerFactory::new(SPAWN, combat(100)),
+        PlayerFactory::new(SPAWN, player_profile(100)),
     )
     .expect("a valid space")
 }
@@ -201,14 +220,14 @@ fn entered(space: &mut Space<Heightmap>, name: &str) -> PlayerId {
 
 #[test]
 fn a_space_needs_ground_at_its_spawn_point_inside_its_region() {
-    let outside = PlayerFactory::new(Vec2::new(90.0, 1.0), combat(100));
+    let outside = PlayerFactory::new(Vec2::new(90.0, 1.0), player_profile(100));
     assert_eq!(
         Space::new(test_ground(), REGION, 4, outside).err(),
         Some(SpaceError::SpawnOutsideRegion {
             spawn: Vec2::new(90.0, 1.0)
         })
     );
-    let no_ground = PlayerFactory::new(Vec2::new(70.0, 1.0), combat(100));
+    let no_ground = PlayerFactory::new(Vec2::new(70.0, 1.0), player_profile(100));
     assert_eq!(
         Space::new(test_ground(), REGION, 4, no_ground).err(),
         Some(SpaceError::NoGroundAtSpawn {
@@ -387,7 +406,7 @@ fn walking_beyond_the_maximum_distance_is_denied() {
         test_ground(),
         wide,
         4,
-        PlayerFactory::new(SPAWN, combat(100)),
+        PlayerFactory::new(SPAWN, player_profile(100)),
     )
     .expect("a valid space");
     let id = entered(&mut space, "a");
@@ -587,7 +606,7 @@ fn run_seeded(seed: u32) -> (Vec<PlayerBits>, Vec<DomainEvent>) {
         ground,
         region,
         8,
-        PlayerFactory::new(Vec2::new(48.0, 48.0), combat(100)),
+        PlayerFactory::new(Vec2::new(48.0, 48.0), player_profile(100)),
     )
     .expect("valid");
     let mut script = Hash(seed ^ 0xA5A5);
@@ -682,7 +701,7 @@ fn the_spatial_index_finds_what_a_full_scan_finds() {
         ground,
         region,
         40,
-        PlayerFactory::new(Vec2::new(150.0, 150.0), combat(100)),
+        PlayerFactory::new(Vec2::new(150.0, 150.0), player_profile(100)),
     )
     .expect("valid");
     let mut script = Hash(77);

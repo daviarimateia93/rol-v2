@@ -1415,6 +1415,7 @@ fn capture_monster(selected: bool, struck: bool) -> (Capture, f32) {
             let monster = &mut welcome.actors[1];
             monster.what = rol_protocol::ActorKind::Monster { kind: kind.id };
             monster.health = kind.combat.health;
+            monster.maximum_health = kind.combat.health;
             let (link, script) = ScriptedLink::new();
             let mut online = Online::new(Box::new(link), "script".into(), &welcome);
             online.set_combat_presentation(&tables, &texts, Language::BrazilianPortuguese)?;
@@ -1425,8 +1426,10 @@ fn capture_monster(selected: bool, struck: bool) -> (Capture, f32) {
                 script.push(rol_protocol::ServerMessage::Strike {
                     attacker: SCRIPTED_OWN,
                     defender: SCRIPTED_REMOTE,
-                    damage: kind.combat.health / 2,
-                    health: kind.combat.health / 2,
+                    outcome: rol_protocol::MeleeOutcome::Hit {
+                        damage: kind.combat.health / 2,
+                        health: kind.combat.health / 2,
+                    },
                     tick: SCRIPTED_WELCOME_TICK,
                 });
             }

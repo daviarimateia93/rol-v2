@@ -34,7 +34,7 @@ pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
     Action, ActorId, ActorKind, ActorPresent, BAG_SLOTS, CastPhase, CastState, ClientMessage,
     CommandOutcome, CommandRefusal, DisconnectReason, DropId, GameMasterOrder, InventoryState,
-    ItemState, Point, Position, RejectReason, ServerMessage, WalkState,
+    ItemState, MeleeOutcome, Point, Position, RejectReason, ServerMessage, WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 
@@ -42,5 +42,5 @@ pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 /// the messages: 1 was the skeleton before a codec; 2 is milestone 13's; 3 is milestone 14's
 /// (walks instead of states, commands tagged with their tick, pings, the rules' version);
 /// 4 checks the combat tables during the handshake; 5 adds character facing; 6 adds skill
-/// executions, explicit actions and equipment.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// executions, explicit actions and equipment; 7 adds explicit melee outcomes and maximum health.
+pub const PROTOCOL_VERSION: u32 = 7;

@@ -33,6 +33,7 @@ fn a_bot_records_what_it_is_told() {
         },
         walk: walk(5, 9.0, None),
         health: 100,
+        maximum_health: 100,
         facing: [0.0, 1.0],
         equipment: None,
     }));

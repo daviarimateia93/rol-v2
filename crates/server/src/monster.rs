@@ -11,7 +11,7 @@ use rol_world::Ground;
 
 use crate::area::Area;
 use crate::combat::Combat;
-use crate::combat::CombatProfile;
+use crate::combat::{CombatProfile, MeleeDefence, Strike};
 use crate::facing::Facing;
 use crate::id::{MonsterId, PlayerId};
 use crate::item::Equipment;
@@ -269,13 +269,21 @@ impl Monster {
         }
     }
 
+    pub fn maximum_health(&self) -> u32 {
+        self.combat.maximum_health()
+    }
+
+    pub(crate) fn melee_defence(&self) -> MeleeDefence {
+        self.combat.defence()
+    }
+
     pub(crate) fn strike(
         &mut self,
         target: PlayerId,
         tick: Tick,
         squared: f32,
-        radius: f32,
-    ) -> Option<u32> {
+        defence: MeleeDefence,
+    ) -> Option<Strike> {
         if !self.is_vulnerable() || self.melee_target() != Some(target) {
             return None;
         }
@@ -285,7 +293,7 @@ impl Monster {
             target.number(),
             tick,
             squared,
-            radius,
+            defence,
         )
     }
 
@@ -300,7 +308,7 @@ impl Monster {
             .map(|(&id, _)| id)
     }
 
-    pub(crate) fn take_damage(&mut self, attacker: PlayerId, damage: u32, tick: Tick) -> u32 {
+    pub(crate) fn take_damage(&mut self, attacker: PlayerId, damage: u64, tick: Tick) -> u32 {
         if !self.is_vulnerable() {
             return 0;
         }
@@ -473,7 +481,7 @@ fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
         kind: 1,
         combat: CombatProfile {
             health: 60,
-            damage: [3, 6],
+            melee: crate::PrimaryAttributes::default().melee(),
             interval_ticks: 30,
             range: 2.0,
             radius: 0.25,

@@ -174,6 +174,10 @@ impl Prediction {
     }
 
     /// The server's word changed: the own character's walk from its start tick (D1 (b)).
+    pub fn server_speed(&self) -> f32 {
+        self.base.speed
+    }
+
     pub fn server_walk(&mut self, walk: Walk) {
         self.base = walk;
     }
@@ -231,6 +235,8 @@ impl Prediction {
         let corrected = moved > TOLERANCE || replayed.move_goal() != self.predicted.move_goal();
         if corrected {
             self.corrections += 1;
+        }
+        if corrected || replayed.speed() != self.predicted.speed() {
             self.predicted = replayed;
             self.previous = previous;
         }
@@ -375,6 +381,19 @@ mod tests {
 
     /// When every command reaches the server in time, the prediction is the server's word bit for
     /// bit at every reconciliation, and nothing is ever corrected (D4).
+    #[test]
+    fn an_authoritative_standing_walk_changes_the_speed_of_the_next_prediction() {
+        let ground = from_function(33, Vec2::ZERO, |_, _| 0.0);
+        let feet = Vec3::new(10.0, 0.0, 10.0);
+        let mut prediction = Prediction::new(Walk::standing(Tick::new(1), feet, 4.8));
+        prediction.server_walk(Walk::standing(Tick::new(1), feet, 5.2));
+        assert!(!prediction.reconcile(&ground, &|_| true).corrected);
+        assert_eq!(prediction.movement().speed(), 5.2);
+        prediction.command(1, Vec2::new(20.0, 10.0));
+        prediction.advance_to(1, &ground, &|_| true);
+        assert_eq!(prediction.movement().position().x, 10.0 + 5.2 / 20.0);
+    }
+
     #[test]
     fn a_prediction_in_time_is_never_corrected() {
         let (prediction, server, late) = play(|_| 2, 3);

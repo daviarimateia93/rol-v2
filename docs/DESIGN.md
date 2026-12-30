@@ -49,7 +49,12 @@ world and art are our own.
   - the chase camera: drag to turn it, the wheel zooms from **2 m to 30 m** (starting at 12 m), looking down at
     **30°** to start, pitch from about **-20° to 83°**; when a hill gets in the way it moves closer at once, and
     goes back out at **10 m/s**.
-- **Open:** attributes; classes and when they are chosen; level cap; experience curve (how long until the
+- **Decided for the milestone 19 encounter:** the local fixture stores the six primary attributes.
+  Strength (12 Strength, 9 Dexterity and 9 Concentration) is the default. Mobility (8 Strength,
+  11 Dexterity and 11 Concentration) can be assigned by name for local testing. Both use 10
+  Intelligence, Charm and Sense. Horizontal move speed is `5 + 0.2 × (Dexterity − 10)` m/s
+  within this fixture, yielding 4.8 and 5.2 m/s. A step respects the slope limit along its segment.
+- **Open:** attribute progression; classes and when they are chosen; level cap; experience curve (how long until the
   level cap); attribute and skill points per level; running, walking and other movement speeds.
 
 ## 5. Combat
@@ -60,10 +65,23 @@ world and art are our own.
   2 m melee reach between the actors' horizontal edges. Players have 100 health, strike every second and
   roll 8 to 12 damage. Both test monster kinds have 60 health, strike every 1.5 s and roll 3 to 6 damage.
   Every in-range strike hits. The timer is preserved across movement and target changes.
+- **Decided for the milestone 19 encounter:** players and both existing monster kinds resolve
+  physical melee with one seeded contact roll against `clamp(85 + hit − dodge, 10, 95)` percent.
+  Player hit is Concentration and dodge is Dexterity. Player attack is
+  `10 + floor(Strength / 2)` and defence is `floor(Strength / 2)`. Monsters author attack 10,
+  defence 6, hit 10 and dodge 10. A landed strike applies at least 1 before the remaining-health
+  cap, from attack plus variance (−2 to +2 for players, −1 to +2 for monsters) minus defence.
+  After contact, players roll critically at `min(25, floor((Sense + floor((Concentration + 20) / 5)) / 2))`
+  percent. Critical damage is 1.5 times mitigated damage rounded up. Monsters have zero critical
+  chance in this fixture. A miss spends the attempt. Retaliation still starts on applied damage.
+  Maximum health stays at 100 for players and 60 for monsters. Edge reach stays at 2 m, with
+  the two body radii added for the shared approach and strike threshold. The authored index of 100
+  gives a 20-tick basic interval for players and 30 for monsters. See the
+  [approved fixture](milestones/19-attributes-combat-formulas.md) for the worked cases.
 - **ROSE reference:** hit, attack, range and attack speed formulas in the reference's
   `docs/reference/combat-units.md`; a 250 ms global cooldown; elements on weapons, armor and monsters.
-- **Open:** damage and hit formulas; critical hits; dodge; status effects (poison, slow, stun); area combat; PvP
-  (yes, no, where?).
+- **Open:** accuracy with weapon and level modifiers; elemental and magical mitigation; status effects
+  (poison, slow, stun); PvP (yes, no, where?).
 
 ## 6. Skills
 

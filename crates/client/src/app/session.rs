@@ -88,7 +88,7 @@ use crate::scene::{
     Cameras, OfflineCharacter, SHADOW_REACH_WITHOUT_IMPOSTORS, Scene, TerrainDescription, ViewMode,
 };
 use crate::ui::{
-    draw_damage, draw_player, draw_target, player_panel_contains, target_panel_contains,
+    draw_combat_feedback, draw_player, draw_target, player_panel_contains, target_panel_contains,
 };
 
 /// Debug text color, linear RGB.
@@ -1250,9 +1250,17 @@ impl Session {
             {
                 crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
             }
-            for (at, damage, age) in online.damage_numbers() {
+            for (at, feedback, age) in online.combat_feedback() {
                 if let Some(pixel) = viewpoint.project(at, self.image_size) {
-                    draw_damage(pixel, damage, age, &mut self.frame_glyphs);
+                    let (miss, critical) = online.combat_labels();
+                    draw_combat_feedback(
+                        pixel,
+                        feedback,
+                        miss,
+                        critical,
+                        age,
+                        &mut self.frame_glyphs,
+                    );
                 }
             }
             self.frame_glyphs.as_slice()

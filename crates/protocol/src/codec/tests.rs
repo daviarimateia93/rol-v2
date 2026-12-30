@@ -136,6 +136,7 @@ fn server_messages() -> Vec<ServerMessage> {
         what: crate::ActorKind::Player { name: name.into() },
         walk,
         health: 100,
+        maximum_health: 100,
         facing: [0.0, 1.0],
         equipment: None,
     };
@@ -184,6 +185,7 @@ fn server_messages() -> Vec<ServerMessage> {
             what: crate::ActorKind::Monster { kind: u16::MAX },
             walk: walking,
             health: u32::MAX,
+            maximum_health: u32::MAX,
             facing: [0.0, 1.0],
             equipment: None,
         }),
@@ -248,9 +250,26 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerMessage::Strike {
             attacker: u64::MAX,
             defender: 1,
-            damage: u32::MAX,
-            health: 0,
+            outcome: MeleeOutcome::Hit {
+                damage: u32::MAX,
+                health: 0,
+            },
             tick: u64::MAX,
+        },
+        ServerMessage::Strike {
+            attacker: 7,
+            defender: 8,
+            outcome: MeleeOutcome::Miss,
+            tick: 129,
+        },
+        ServerMessage::Strike {
+            attacker: 7,
+            defender: 8,
+            outcome: MeleeOutcome::Critical {
+                damage: 17,
+                health: 43,
+            },
+            tick: 129,
         },
         ServerMessage::HealthRestored {
             actor: 7,
@@ -334,7 +353,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 6, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 7, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
@@ -422,6 +441,7 @@ fn actor_facing_round_trips() {
         what: crate::ActorKind::Player { name: "A".into() },
         walk: walk(1, position(0.0, 0.0, 0.0), None, 0.0),
         health: 1,
+        maximum_health: 1,
         facing: [0.0, 1.0],
         equipment: None,
     });
@@ -433,8 +453,8 @@ fn actor_facing_round_trips() {
         (
             appears,
             &[
-                33, 0, 0, 0, 2, 7, 0, 1, b'A', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 1, 0, 0, 0, 0, 0, 0, 128, 63, 0,
+                34, 0, 0, 0, 2, 7, 0, 1, b'A', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 1, 1, 0, 0, 0, 0, 0, 0, 128, 63, 0,
             ][..],
         ),
     ] {
@@ -696,6 +716,38 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
         let bytes = encode_to_vec(&message);
         let mut reader = MessageReader::new(1024);
         reader.push(&bytes);
+        assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+    }
+}
+
+#[test]
+fn melee_outcomes_encode_to_their_recorded_bytes() {
+    for (outcome, bytes) in [
+        (MeleeOutcome::Miss, &[6, 0, 0, 0, 10, 7, 8, 0, 129, 1][..]),
+        (
+            MeleeOutcome::Hit {
+                damage: 11,
+                health: 49,
+            },
+            &[8, 0, 0, 0, 10, 7, 8, 1, 11, 49, 129, 1][..],
+        ),
+        (
+            MeleeOutcome::Critical {
+                damage: 17,
+                health: 43,
+            },
+            &[8, 0, 0, 0, 10, 7, 8, 2, 17, 43, 129, 1][..],
+        ),
+    ] {
+        let message = ServerMessage::Strike {
+            attacker: 7,
+            defender: 8,
+            outcome,
+            tick: 129,
+        };
+        assert_eq!(encode_to_vec(&message), bytes);
+        let mut reader = MessageReader::new(1024);
+        reader.push(bytes);
         assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
     }
 }

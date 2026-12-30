@@ -284,3 +284,105 @@ fn acceptance_equipment_updates_inventory_and_socket() {
     assert!(changed(&equipped, &unequipped, hand, 26) > 5);
     assert_eq!(changed(&empty, &unequipped, hand, 26), 0);
 }
+
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_melee_outcomes_match_authoritative_combat() {
+    use crate::ui::CombatFeedback;
+    use rol_protocol::MeleeOutcome;
+
+    fn render_outcome(
+        outcome: MeleeOutcome,
+        expected: CombatFeedback,
+        health: u32,
+    ) -> (Image, Vec2, usize) {
+        let mut encounter = Encounter::new();
+        let before = encounter.render();
+        encounter.script.push(ServerMessage::Strike {
+            attacker: encounter.own,
+            defender: encounter.remote,
+            outcome,
+            tick: encounter.tick + 2,
+        });
+        for _ in 0..30 {
+            encounter.session.update(Duration::from_millis(20));
+            if encounter
+                .session
+                .online()
+                .unwrap()
+                .combat_feedback()
+                .next()
+                .is_some()
+            {
+                break;
+            }
+        }
+        encounter.session.update(Duration::from_millis(40));
+        let online = encounter.session.online().unwrap();
+        let (world, feedback, _) = online
+            .combat_feedback()
+            .next()
+            .expect("the outcome is presented");
+        assert_eq!(feedback, expected);
+        assert_eq!(online.selected_target().unwrap().health, health);
+        assert_eq!(
+            online.damage_numbers().count(),
+            usize::from(outcome != MeleeOutcome::Miss)
+        );
+        let screen = encounter.session.cameras.active().viewpoint();
+        let label = screen.project(world, SIZE).unwrap();
+        let center = screen.project(world - Vec3::Y * 1.0, SIZE).unwrap();
+        let image = encounter.render();
+        let label = if matches!(outcome, MeleeOutcome::Critical { .. }) {
+            label + Vec2::X * 32.0
+        } else {
+            label
+        };
+        assert!(
+            changed(&before, &image, label + Vec2::Y * 6.0, 10) > 8,
+            "outcome glyphs at {label:?}"
+        );
+        let bar = Vec2::new(SIZE.x - 45.0, 45.0);
+        let health_pixels = changed(&before, &image, bar, 8);
+        if health == 100 {
+            assert_eq!(health_pixels, 0);
+        } else {
+            assert!(health_pixels > 8);
+        }
+        (
+            image,
+            center,
+            encounter.session.effect_stats().visible_effects,
+        )
+    }
+
+    let (missed, contact, miss_emitters) =
+        render_outcome(MeleeOutcome::Miss, CombatFeedback::Miss, 100);
+    let (hit, _, hit_emitters) = render_outcome(
+        MeleeOutcome::Hit {
+            damage: 20,
+            health: 80,
+        },
+        CombatFeedback::Hit(20),
+        80,
+    );
+    let (critical, _, critical_emitters) = render_outcome(
+        MeleeOutcome::Critical {
+            damage: 30,
+            health: 70,
+        },
+        CombatFeedback::Critical(30),
+        70,
+    );
+    assert!(hit_emitters > miss_emitters);
+    assert_eq!(critical_emitters, hit_emitters);
+    assert!(
+        changed(&missed, &hit, contact, 16) > 8,
+        "contact particles appear only with landed hits"
+    );
+    assert_eq!(
+        changed(&hit, &critical, contact, 12),
+        0,
+        "both landed outcomes use the same contact"
+    );
+}

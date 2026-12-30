@@ -28,3 +28,6 @@ denial-interrupted = Coleta interrompida
 denial-unavailable = Ação indisponível
 denial-queue = Ação não pôde ser enfileirada
 denial-no-cast = Sem conjuração para cancelar
+
+hud-miss = Errou
+hud-critical = Crítico

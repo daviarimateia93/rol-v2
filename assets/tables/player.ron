@@ -1,11 +1,14 @@
 (
-    version: 1,
-    data: (combat: (
-        health: 100,
-        damage_min: 8,
-        damage_max: 12,
-        attack_interval_ms: 1000,
-        attack_range: 2.0,
-        radius: 0.35,
-    )),
+    version: 2,
+    data: (
+        combat: (
+            health: 100,
+            base_period_ms: 1000,
+            attack_speed_index: 100,
+            attack_range: 2.0,
+            radius: 0.35,
+        ),
+        strength: (strength: 12, dexterity: 9, intelligence: 10, concentration: 9, charm: 10, sense: 10),
+        mobility: (strength: 8, dexterity: 11, intelligence: 10, concentration: 11, charm: 10, sense: 10),
+    ),
 )

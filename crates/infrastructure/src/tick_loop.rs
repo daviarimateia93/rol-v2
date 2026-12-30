@@ -28,7 +28,7 @@ use rol_protocol::{
 };
 use rol_server::{
     AttackDenial, CastDenial, DomainEvent, DropContents, DropId, EnterDenial, EquipmentDenial,
-    ItemInstanceId, MonsterFactory, PickupDenial, PlayerId, Space, WalkToDenial,
+    ItemInstanceId, MonsterFactory, PickupDenial, PlayerId, PlayerProfile, Space, WalkToDenial,
 };
 use rol_sim::Walk;
 use rol_world::LoadedCells;
@@ -100,6 +100,7 @@ enum Audience {
 pub struct TickLoop<C> {
     space: Space<LoadedCells>,
     monster_kinds: BTreeMap<u16, MonsterFactory>,
+    test_profiles: BTreeMap<String, PlayerProfile>,
     connections: BTreeMap<ConnectionId, Registered>,
     by_player: BTreeMap<PlayerId, ConnectionId>,
     inbox: mpsc::Receiver<Inbound>,
@@ -249,6 +250,7 @@ impl<C: Clock> TickLoop<C> {
         Self {
             space,
             monster_kinds: BTreeMap::new(),
+            test_profiles: BTreeMap::new(),
             connections: BTreeMap::new(),
             by_player: BTreeMap::new(),
             inbox,
@@ -268,6 +270,11 @@ impl<C: Clock> TickLoop<C> {
 
     pub fn with_monster_kinds(mut self, kinds: BTreeMap<u16, MonsterFactory>) -> Self {
         self.monster_kinds = kinds;
+        self
+    }
+
+    pub fn with_test_profiles(mut self, profiles: BTreeMap<String, PlayerProfile>) -> Self {
+        self.test_profiles = profiles;
         self
     }
 
@@ -459,7 +466,10 @@ impl<C: Clock> TickLoop<C> {
                 name,
                 outbox,
                 verdict,
-            } => match self.space.enter(&name) {
+            } => match self.space.enter_with_profile(
+                &name,
+                self.test_profiles.get(&name.to_ascii_lowercase()).copied(),
+            ) {
                 Ok(player) => {
                     self.connections.insert(
                         connection,
@@ -683,6 +693,7 @@ impl<C: Clock> TickLoop<C> {
                 },
                 walk: walk_state(player.walk(tick)),
                 health: player.health(),
+                maximum_health: player.maximum_health(),
                 facing: player.facing().to_array(),
                 equipment: player
                     .inventory()
@@ -698,6 +709,7 @@ impl<C: Clock> TickLoop<C> {
             },
             walk: walk_state(monster.walk(tick)),
             health: monster.health(),
+            maximum_health: monster.maximum_health(),
             facing: monster.facing().to_array(),
             equipment: None,
         })
@@ -764,16 +776,22 @@ impl<C: Clock> TickLoop<C> {
                 DomainEvent::Strike {
                     attacker,
                     defender,
-                    damage,
-                    health,
+                    outcome,
                     tick,
                 } => Some((
                     Audience::Fight(attacker.number(), defender.number()),
                     bytes(&ServerMessage::Strike {
                         attacker: attacker.number(),
                         defender: defender.number(),
-                        damage: *damage,
-                        health: *health,
+                        outcome: match *outcome {
+                            rol_server::MeleeOutcome::Miss => rol_protocol::MeleeOutcome::Miss,
+                            rol_server::MeleeOutcome::Hit { damage, health } => {
+                                rol_protocol::MeleeOutcome::Hit { damage, health }
+                            }
+                            rol_server::MeleeOutcome::Critical { damage, health } => {
+                                rol_protocol::MeleeOutcome::Critical { damage, health }
+                            }
+                        },
                         tick: tick.number(),
                     }),
                 )),
