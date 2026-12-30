@@ -867,16 +867,22 @@ and gets networking in phase 3.
       `monsters.ron`; integers, D16; the roll from the counter-based generator, D15). Walking speed is the constant
       `PLAYER_SPEED` = 5 m/s in `rol-sim`, told in every walk, and `RULES_VERSION` is the digest of a golden walk:
       deriving the speed changes it (recording the new bits is the bump). No server type knows an attribute.
-      *Reference* (roseonline-like, `docs/reference/combat-units.md`; adopted only as the owner decides in the spec).
-      Six attributes (DESIGN 4). Attack speed is an index (100 = normal) and the interval is the clip's base duration
-      x 100 / max(index, 30); reach is the weapon's range plus a body range (milestone 15 measures reach between the
-      actors' horizontal edges); move speed is a base plus a share of Dexterity; the hit chance combines level, HIT
-      and DODGE with two rolls; normal physical damage comes from ATK, DEF and DODGE with a floor of 5, and PvP has
-      its own form.
+      *Reference* (roseonline-like: `docs/reference/combat-units.md` and `docs/plans/job-system.md`; adopted only as
+      the owner decides in the spec). Six attributes (DESIGN 4). Attack speed is an index (100 = normal) and the
+      interval is the clip's base duration x 100 / max(index, 30); reach is the weapon's range plus a body range
+      (milestone 15 measures reach between the actors' horizontal edges); move speed is a base plus a share of
+      Dexterity; the hit chance combines level, HIT and DODGE with two rolls; normal physical damage comes from ATK,
+      DEF and DODGE with a floor of 5, PvP has its own form, and mitigation is physical or magical (resistance).
+      Maximum health grows with level, job and Strength and maximum mana with level, job and Intelligence, plus
+      equipment. A monster's row has the same fields: level, health multiplier, attack, hit, defence, resistance,
+      avoid, attack speed, walk speed, range and base attack duration. Elements (on weapons, armor and monsters)
+      enter the damage formula; DESIGN 5 lists them and this plan keeps them with milestone 31.
       *Open for the spec* (DESIGN 4 and 5 leave them open): which attributes, and whether all six; the hit, damage,
-      critical and dodge formulas, and whether a strike can miss; PvP; the haste formula and its floor; whether
-      movement speed comes from an attribute and how the walk tells it; where attributes come from before
-      progression (milestone 21), for example fixed per character.
+      critical and dodge formulas, and whether a strike can miss; physical against magical damage; PvP; the haste
+      formula and its floor; whether movement speed comes from an attribute, whether running and walking are two
+      speeds (DESIGN 4) and how the walk tells it; maximum health and mana (from attributes here, or with the levels
+      of milestone 21); the shape of the monsters' rows in `monsters.ron`; where the elements go; where attributes
+      come from before progression (milestone 21), for example fixed per character.
       *Depends on*: nothing. *Feeds*: 20 to 24.
       *Note from milestone 15*: replace the provisional damage rule with attribute-based formulas; regeneration
       and what health each observer sees stay with milestone 31 unless the spec takes them.
@@ -891,11 +897,15 @@ and gets networking in phase 3.
       entries use the shipped `Attack` clip today.
       *Reference*. Weapon and armor types, with attack speed and range columns per weapon and the unarmed hand as its
       own row: in the reference's table a sword is 84 (1.468 s between strikes), a bow 84 with a longer clip
-      (1.864 s), a launcher 55 (2.969 s) and the empty hand 300 (three strikes a second).
-      *Open for the spec*: the equipment slots (DESIGN 7); which stats an item carries; how a weapon sets the
-      cadence (replacing the profile's interval or scaling it) while the strike timer still never restarts
-      (milestone 15, D17); how the attack clip follows a faster or slower interval (play it faster, or choose
-      another clip); the empty hand's numbers; whether armor and DEF are here or later.
+      (1.864 s), a launcher 55 (2.969 s) and the empty hand 300 (three strikes a second). Thirteen slots: head, face,
+      chest, back, hands, feet, main hand, off hand, two rings, necklace, earring and ammunition (no legs). A shield
+      in the off hand can change the attack speed (the reference has shields at -10 and at +5), boots add move speed
+      that grows with Dexterity, and an item can require a job.
+      *Open for the spec*: the equipment slots (DESIGN 7: which of the reference's thirteen this game has); which
+      stats an item carries; how a weapon sets the cadence (replacing the profile's interval or scaling it) while
+      the strike timer still never restarts (milestone 15, D17); how the attack clip follows a faster or slower
+      interval (play it faster, or choose another clip); the empty hand's numbers; whether armor and DEF are here
+      or later.
       *Depends on*: 19.
       *Note from milestone 16*: a compatible weapon selects its clip and authored impact through existing asset
       data, pose playback and rendering.
@@ -906,10 +916,13 @@ and gets networking in phase 3.
       *Reference*. DESIGN 4: the starting "Visitor" class, a first class chosen at level 10 among Soldier, Muse,
       Hawker and Dealer, a second class later. The roseonline-like plan (`docs/plans/job-system.md`) names the
       second jobs Knight and Champion, Cleric and Mage, Raider and Scout, Bourgeois and Artisan, unlocked at level
-      70, leaves a third tier out, and uses the job as a requirement on skills and on equipment.
+      70, leaves a third tier out, and uses the job as a requirement on skills and on equipment. Each job has a
+      health and mana profile, and the second job adds a flat bonus (+300 health, +30 attack, +25 defence and +20
+      resistance in the reference).
       *Open for the spec* (DESIGN 4 leaves them all open): the classes of this game (the names and numbers are
       ours); the level cap and the experience curve; points per level for attributes and for skills; when a class
-      is chosen; experience from a kill and who earns it; whether death loses experience (DESIGN 11).
+      is chosen; each class's health and mana profile and any flat bonus; experience from a kill and who earns it;
+      whether death loses experience (DESIGN 11).
       *Depends on*: 19. *Feeds*: 22 and 26. Level and experience persist with milestone 30.
 - [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
       *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
@@ -935,7 +948,8 @@ and gets networking in phase 3.
       (DESIGN 5); costs and heals.
       *Open for the spec* (DESIGN 5 and 6): the resource and its cost (mana, stamina or none); the status effects of
       this game (DESIGN 5 names poison, slow and stun); stacking and replacement of buffs and debuffs; target
-      filters (self, ally, enemy, area; PvP); the global cooldown; interruption by damage; heals.
+      filters (self, ally, enemy, area; PvP); the global cooldown; interruption by damage; heals; whether monsters
+      use the same skill system (DESIGN 8: monster skills with cooldowns).
       *Depends on*: 22.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for testing the slope along
       the tick's segment (the raycast's DDA, stopping exactly at the border), not only at its end point.
@@ -947,11 +961,13 @@ and gets networking in phase 3.
       the defender's drawn time reaches its tick (D18).
       *Reference*. Bow, crossbow and launcher weapon types; ammunition for ranged weapons (DESIGN 7). In the
       reference's ranged attack the result is already computed and the client shows it when the projectile arrives
-      (`docs/plans/monster-ranged-attacks.md`).
+      (`docs/plans/monster-ranged-attacks.md`). Ammunition is a slot with a quantity: one is consumed per shot,
+      taking the weapon off returns the rest to the bag, and so does a weapon that cannot use it
+      (`docs/plans/ammo-slot-quantity-unification.md`). Some monsters shoot with native projectiles (DESIGN 8).
       *Open for the spec*: whether the projectile is a server entity (travel time, can be dodged) or the
       presentation of a result resolved at the shot; ammunition and where it is carried; lag compensation, which
       milestone 15's expert view reopened for ranged attacks and skills; line of sight (`rol-world`'s raycast
-      exists); the range and the chase of a ranged attacker.
+      exists); the range and the chase of a ranged attacker; whether monsters shoot.
       *Depends on*: 20 and 23.
       *Note from milestone 15*: evaluate predicting an approach and lag compensation for skills and ranged combat
       when those rules exist.
@@ -960,8 +976,8 @@ and gets networking in phase 3.
       *Starting point*. The bag has eight non-stacking slots beside the main hand, item instances live as long as the
       space, and the HUD has the bag panel (`B`) (milestone 18). The drop table gives coins and, from one monster,
       a waystaff.
-      *Reference*. Consumable and material items next to weapons and armor; consumables with a cooldown and buffs
-      (potions, food); stacks with a quantity.
+      *Reference*. Consumable and material items next to weapons and armor; consumables with their own cooldown
+      and buffs that share an expiry (potions, food); ammunition and materials kept as stacks with a quantity.
       *Open for the spec* (DESIGN 7: inventory limits and rarities are open): the bag's size and growth; which items
       stack and how many; how an item is used (click or shortcut) and its cooldown, shared or per item; rarities;
       whether a consumable can be used while casting; the interface (a window toolkit and a scalable font,
@@ -971,11 +987,16 @@ and gets networking in phase 3.
       DESIGN 7.
       *Starting point*. An item instance is its id and its definition (milestone 18); DESIGN 7 decides equipment as
       unique instances with refining, gems and durability, every transaction atomic and audited.
-      *Reference*. Refining from +0 to +9 with a bonus per grade, gems in sockets, durability (the reference's hit
-      formula reads it, and a broken weapon changes the result) and repair.
+      *Reference*. Refining from +0 to +9 with a bonus per grade and gems in sockets. Two separate numbers: a static
+      durability from the item table (0 to 100, which the hit and avoid formulas read) and a runtime life that wears
+      (0 to 1000, starting at 1000). A weapon loses one life per attack with a chance that falls as its durability
+      rises; armor, with a chance, loses one per hit taken, on a random slot. At zero life an item is broken: it adds
+      no stats, a broken weapon cannot attack and it cannot be equipped again. An NPC repairs it to full life for a
+      price that grows with the wear; dropped items start partly worn; only players wear their equipment
+      (`docs/plans/item-durability.md`, still partly pending in the reference).
       *Open for the spec* (DESIGN 7 and 11): whether refining can fail or break the item; money sinks (the plan's
-      "money sources and sinks"); how an item wears (per strike, per hit taken, at death); gem types and sockets;
-      where repair happens (it needs the NPCs of milestone 31).
+      "money sources and sinks"); how an item wears (per strike, per hit taken, at death) and whether dropped items
+      start worn; gem types and sockets; where repair happens (it needs the NPCs of milestone 31).
       *Depends on*: 20, 21 and 25. Durable, audited transactions arrive with milestone 30: until then the state
       lives in memory like the instances of milestone 18.
 - [ ] 27. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
