@@ -1,7 +1,7 @@
 //! The game master's console (milestone 13, D9 (iii)): commands typed on the server's standard
 //! input. Whoever runs the server is the game master; there is no protocol message to abuse.
 //! Every command is logged naming who (the console), what and the target (the audit log is
-//! milestone 22's), and its answer goes through the log too (the `print_stdout` lint).
+//! milestone 30's), and its answer goes through the log too (the `print_stdout` lint).
 //!
 //! This module only parses a line into a [`ConsoleCommand`]; the tick loop carries it out at
 //! its next tick, as every other operation on the space.

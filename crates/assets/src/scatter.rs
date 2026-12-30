@@ -1,5 +1,5 @@
 //! Scattering the props over the test region (milestone 9, D8 (a) with (i)): provisional rules
-//! of a test region, the seed of milestone 20's rule-based vegetation, not the game's biomes.
+//! of a test region, the seed of milestone 28's rule-based vegetation, not the game's biomes.
 //!
 //! **One jittered grid for every kind** (expert review on D8): the world is cut in squares of
 //! [`SQUARE`] meters, aligned with the cells; each square has one candidate, somewhere inside

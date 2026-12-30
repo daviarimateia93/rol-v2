@@ -9,7 +9,7 @@
 //! The streamer loads them on its loader threads (`super::streaming`): reading and decoding
 //! the files and building the mesh's vertices there ([`load_prop_kind`]), registering them on
 //! the frame thread. The bytes come through an [`AssetSource`], the mirror of the cells'
-//! `CellSource`: loose cooked files today, packages later (milestone 25), without touching
+//! `CellSource`: loose cooked files today, packages later (milestone 33), without touching
 //! the streamer.
 //!
 //! Since milestone 11 a kind may have an **impostor** (`props/<kind>.impostor` and its two

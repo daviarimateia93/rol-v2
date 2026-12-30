@@ -1,5 +1,5 @@
 //! A player's name, a value type (milestone 13, D8 (i)). Provisional until accounts and their
-//! characters' names (milestone 22).
+//! characters' names (milestone 30).
 
 use std::fmt;
 

@@ -1,6 +1,6 @@
 //! The server's configuration (milestone 13, D10 (α)): command-line options with defaults,
 //! parsed by hand as the client's are. A file comes when the options grow (the database,
-//! milestone 22; deployment, milestone 25).
+//! milestone 30; deployment, milestone 33).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -69,7 +69,7 @@ impl Default for AreaOfInterest {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Where it listens: only this machine by default (D18), since a game master is a name
-    /// without a password until accounts exist (milestone 22).
+    /// without a password until accounts exist (milestone 30).
     pub listen: SocketAddr,
     /// The cooked root (`target/cooked/` by default), where the region is read.
     pub cooked_root: PathBuf,
