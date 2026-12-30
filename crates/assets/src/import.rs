@@ -35,7 +35,7 @@ use std::fmt;
 
 use glam::{Mat3, Mat4, Vec3};
 use gltf::Semantic;
-use rol_cooked::{MaterialAlpha, MeshVertex};
+use rol_cooked::{CookedMaterial, MaterialAlpha, MeshVertex};
 
 /// A glTF file that cannot be imported, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +66,20 @@ pub struct ImportedMaterial {
     /// How its alpha is drawn (milestone 11).
     pub alpha: MaterialAlpha,
     pub double_sided: bool,
+}
+
+impl ImportedMaterial {
+    pub(crate) fn cooked(&self, base_color: Option<String>, source: u64) -> CookedMaterial {
+        CookedMaterial {
+            tint: self.tint,
+            uv_scale: self.uv_scale,
+            base_color,
+            alpha_factor: self.alpha_factor,
+            alpha: self.alpha,
+            double_sided: self.double_sided,
+            source,
+        }
+    }
 }
 
 /// A base color texture's image as imported (milestone 10).
@@ -193,70 +207,24 @@ pub fn import_glb(bytes: &[u8], file: &str) -> Result<ImportedMesh, ImportError>
         let mirrored = linear.determinant() < 0.0;
         let name = mesh.name().unwrap_or("unnamed").to_owned();
         for primitive in mesh.primitives() {
-            if primitive.mode() != gltf::mesh::Mode::Triangles {
-                return Err(refuse(format!(
-                    "mesh {name:?} has a primitive of {:?}, not triangles",
-                    primitive.mode()
-                )));
-            }
-            let reader = primitive.reader(|buffer| match buffer.source() {
-                gltf::buffer::Source::Bin => blob,
-                gltf::buffer::Source::Uri(_) => None,
-            });
-            let positions: Vec<[f32; 3]> = reader
-                .read_positions()
-                .ok_or_else(|| refuse(format!("mesh {name:?} has a primitive without positions")))?
-                .collect();
-            let normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .ok_or_else(|| {
-                    refuse(format!(
-                        "mesh {name:?} has a primitive without normals (this cooker does not \
-                         compute them)"
-                    ))
-                })?
-                .collect();
-            let uvs: Vec<[f32; 2]> = reader
-                .read_tex_coords(0)
-                .map(|uvs| uvs.into_f32().collect())
-                .unwrap_or_else(|| vec![[0.0; 2]; positions.len()]);
-            if normals.len() != positions.len() || uvs.len() != positions.len() {
-                return Err(refuse(format!(
-                    "mesh {name:?} has a primitive whose attributes have different counts"
-                )));
-            }
+            let (mut vertices, mut indices) =
+                read_primitive_geometry(&primitive, blob, file, &name)?;
             let first = u32::try_from(imported.vertices.len())
                 .map_err(|_| refuse("more than 2^32 vertices".to_owned()))?;
-            let mut indices: Vec<u32> = match reader.read_indices() {
-                Some(indices) => indices.into_u32().collect(),
-                None => (0..positions.len() as u32).collect(),
-            };
-            if !indices.len().is_multiple_of(3) {
-                return Err(refuse(format!(
-                    "mesh {name:?} has a primitive of {} indices, not whole triangles",
-                    indices.len()
-                )));
-            }
-            if let Some(&bad) = indices.iter().find(|&&i| i as usize >= positions.len()) {
-                return Err(refuse(format!(
-                    "mesh {name:?} has index {bad} past its {} vertices",
-                    positions.len()
-                )));
-            }
             if mirrored {
                 for triangle in indices.as_chunks_mut::<3>().0 {
                     triangle.swap(1, 2);
                 }
             }
-            for ((position, normal), uv) in positions.iter().zip(&normals).zip(&uvs) {
-                let position = transform.transform_point3(Vec3::from(*position));
-                let normal = (normal_matrix * Vec3::from(*normal)).normalize_or_zero();
-                imported.vertices.push(MeshVertex {
-                    position: position.to_array(),
-                    normal: normal.to_array(),
-                    uv: *uv,
-                });
+            for vertex in &mut vertices {
+                vertex.position = transform
+                    .transform_point3(Vec3::from(vertex.position))
+                    .to_array();
+                vertex.normal = (normal_matrix * Vec3::from(vertex.normal))
+                    .normalize_or_zero()
+                    .to_array();
             }
+            imported.vertices.extend(vertices);
             let material = primitive.material();
             let submesh = match submesh_of.iter().find(|(key, _)| *key == material.index()) {
                 Some(&(_, submesh)) => submesh,
@@ -280,7 +248,85 @@ pub fn import_glb(bytes: &[u8], file: &str) -> Result<ImportedMesh, ImportError>
     Ok(imported)
 }
 
-fn read_material(
+/// Read the mesh-local attributes common to static and skinned primitives.
+pub(crate) fn read_primitive_geometry(
+    primitive: &gltf::Primitive<'_>,
+    blob: Option<&[u8]>,
+    file: &str,
+    name: &str,
+) -> Result<(Vec<MeshVertex>, Vec<u32>), ImportError> {
+    let refuse = |reason: String| ImportError {
+        file: file.to_owned(),
+        reason,
+    };
+    if primitive.mode() != gltf::mesh::Mode::Triangles {
+        return Err(refuse(format!(
+            "mesh {name:?} has a primitive of {:?}, not triangles",
+            primitive.mode()
+        )));
+    }
+    let reader = primitive.reader(|buffer| match buffer.source() {
+        gltf::buffer::Source::Bin => blob,
+        gltf::buffer::Source::Uri(_) => None,
+    });
+    let positions: Vec<_> = reader
+        .read_positions()
+        .ok_or_else(|| refuse(format!("mesh {name:?} has a primitive without positions")))?
+        .collect();
+    let normals: Vec<_> = reader
+        .read_normals()
+        .ok_or_else(|| {
+            refuse(format!(
+                "mesh {name:?} has a primitive without normals (this cooker does not compute them)"
+            ))
+        })?
+        .collect();
+    let uvs: Vec<_> = reader
+        .read_tex_coords(0)
+        .map(|uvs| uvs.into_f32().collect())
+        .unwrap_or_else(|| vec![[0.0; 2]; positions.len()]);
+    if normals.len() != positions.len() || uvs.len() != positions.len() {
+        return Err(refuse(format!(
+            "mesh {name:?} has a primitive whose attributes have different counts"
+        )));
+    }
+    let indices: Vec<_> = match reader.read_indices() {
+        Some(indices) => indices.into_u32().collect(),
+        None => {
+            let count = u32::try_from(positions.len())
+                .map_err(|_| refuse("more than 2^32 vertices".to_owned()))?;
+            (0..count).collect()
+        }
+    };
+    if !indices.len().is_multiple_of(3) {
+        return Err(refuse(format!(
+            "mesh {name:?} has a primitive of {} indices, not whole triangles",
+            indices.len()
+        )));
+    }
+    if let Some(&bad) = indices
+        .iter()
+        .find(|&&index| index as usize >= positions.len())
+    {
+        return Err(refuse(format!(
+            "mesh {name:?} has index {bad} past its {} vertices",
+            positions.len()
+        )));
+    }
+    let vertices = positions
+        .into_iter()
+        .zip(normals)
+        .zip(uvs)
+        .map(|((position, normal), uv)| MeshVertex {
+            position,
+            normal,
+            uv,
+        })
+        .collect();
+    Ok((vertices, indices))
+}
+
+pub(crate) fn read_material(
     material: &gltf::Material,
     blob: Option<&[u8]>,
     file: &str,

@@ -55,6 +55,48 @@ cargo test -p rol-assets regenerate_props -- --ignored
 A normal test checks that the committed files are the generator's output. The game never reads them: the cooker
 (`cargo xtask cook`) turns each into a cooked mesh and materials under `target/cooked/props/`.
 
+## Character assets
+
+Export a character from Blender 4.5.2 as binary glTF (`.glb`), with its feet at the origin, one skinned mesh
+node and one skin. Export the first four joint influences with normalized weights. Use linear or stepped
+translation, rotation and positive uniform scale keys. Name the nodes that define the rest camera reference
+and the hand socket. Those nodes can be joints or separate nodes parented in the rig.
+
+Put `name.glb` and `name.character.json` in `assets/characters/`. The annotation file maps exported clip names
+to presentation roles, records walk distance in meters per cycle, and gives event times in seconds from the
+start of each exported clip. Here is an example for a rig with `HeadAim` and `HandSocket` nodes.
+
+```json
+{
+  "version": 1,
+  "camera": "HeadAim",
+  "hand": "HandSocket",
+  "walk_stride": 1.4,
+  "roles": {"idle": "Stand", "walk": "Stride", "attack": "Swing", "death": "Fall"},
+  "markers": {"Swing": [{"name": "impact", "time": 0.24}]}
+}
+```
+
+Give the selected attack clip exactly one `impact` marker. To switch to another compatible clip, point the
+`attack` role at its exported name and add its marker at the frame where the held item makes contact. When
+exporting another visual, use its own file names and mapping. The rig must be compatible with its own clips.
+
+Place rigid held-item GLBs in `assets/characters/items/` with their origin at the grip. Embed base color PNGs
+or reference a PNG under `assets/textures/`. Run `cargo xtask cook` to produce
+`target/cooked/characters/name.character` and `target/cooked/characters/items/name.mesh`. The cooker checks
+the rig, clip references and marker times, and re-cooks the character when its GLB or annotations change.
+
+To regenerate the original rest-pose study from the workspace root, run:
+
+```sh
+blender --background --factory-startup --python-exit-code 1 \
+  --python tools/blender/character_rest_study.py -- target/character-study
+```
+
+The study writes an editable Blender scene, a comparison render and scratch GLBs under `target/character-study/`.
+The GLBs use a stationary probe clip to exercise the import path. The editable scene is saved before the
+probe clips are generated.
+
 ## The test region (cooked, not committed)
 
 The terrain is not here: the test region (32 x 32 cells of 256 m, milestones 7 and 8) is **cooked data**, generated

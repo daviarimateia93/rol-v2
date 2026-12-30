@@ -8,6 +8,7 @@
 //! `rol-world`, which the server reads too.
 
 mod bytes;
+pub mod character;
 pub mod far_props;
 pub mod impostor;
 pub mod keys;

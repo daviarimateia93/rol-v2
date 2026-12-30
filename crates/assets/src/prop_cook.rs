@@ -130,18 +130,7 @@ pub fn cooked_prop(kind: &str, imported: &ImportedMesh, source: u64) -> CookedPr
                     key
                 }
             });
-        materials.push((
-            key,
-            CookedMaterial {
-                tint: material.tint,
-                uv_scale: material.uv_scale,
-                base_color,
-                alpha_factor: material.alpha_factor,
-                alpha: material.alpha,
-                double_sided: material.double_sided,
-                source,
-            },
-        ));
+        materials.push((key, material.cooked(base_color, source)));
     }
     let mesh = CookedMesh {
         vertices: imported.vertices.clone(),
