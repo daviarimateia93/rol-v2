@@ -178,8 +178,9 @@ rules open.
     name can enter with a designated default test profile. Approve the roster and its six values
     after the hit, damage and movement formulas are chosen.
   - **Owner's choice**: Use distinct starting player profiles in milestone 19 (2026-12-30).
-    Assign them by name in the local server test setup only (2026-12-30). The roster, values,
-    bounds and behavior for an unlisted name remain pending.
+    Assign them by name in the local server test setup only (2026-12-30). Start the local combat
+    test with the Strength and Mobility benchmarks below (2026-12-30). The supported primary
+    ranges and behavior for an unlisted name remain pending.
 - **D3. Hit, dodge and retaliation** [open]. Set the scale, coefficients, bounds and comparison
   boundary for a single deterministic draw against a bounded hit chance. The reference's
   level-sensitive PvE success rate can still reach an escape roll when the
@@ -203,7 +204,9 @@ rules open.
     attempt and leaves the retaliating monster's damage trigger intact.
   - **Owner's choice**: Use one deterministic draw against a bounded chance based on attacker
     hit and defender dodge (2026-12-30). Revisit level and weapon terms in milestones 20–21.
-    The exact input mappings, coefficients, limits and comparison rule remain pending.
+    The owner approved 84% and 86% hit chances against the fixture monsters for the Strength
+    and Mobility profiles respectively (2026-12-30). Use the worked inputs below to reproduce
+    those opening results. Confirm the formula's supported bounds before implementation.
 - **D4. Physical damage and defence** [open]. Set the Strength contribution and authored base
   values for the melee fixture's player attack power and physical defence. The resolution takes
   effective attack power as an input so milestone 20 can derive it from the equipped weapon and
@@ -228,8 +231,10 @@ rules open.
     values to the selected equation so that the two profiles differ above the floor.
   - **Owner's choice**: Strength contributes to melee fixture attack power and physical defence.
     A landed hit uses bounded variance, flat defence subtraction and a positive damage floor
-    (2026-12-30). The exact coefficients, base values, variance limits and arithmetic details
-    remain pending. Weapon-dependent attack power belongs to milestone 20.
+    (2026-12-30). The owner approved the fixture damage bands below for the first test in both
+    directions (2026-12-30). Reproduce them with the worked inputs below. Confirm the accepted
+    input range and floor outside these examples before implementation. Weapon-dependent attack
+    power belongs to milestone 20.
 - **D5. Critical strikes** [open]. Set the formula and chance bounds for the critical stat,
   critical damage and rounding, and its order relative to mitigation. Use the visible outcome in
   D14. Keep passive critical bonuses for milestone 22.
@@ -414,11 +419,12 @@ rules open.
     cadence.
   - **Owner's choice**: pending.
 
-## Proposed D2–D5 values and worked examples
+## Opening combat benchmarks and worked examples
 
-The example values below are for review. The current encounter values in `player.ron` and
-`monsters.ron` are the baseline. Cadence, reach, movement and health remain open in D7–D10.
-Review the two profiles' fight times when those choices are made.
+The owner approved the two hit chances and normal damage bands below for the first local melee
+test. The input values document how to reproduce those benchmarks. D5's critical coefficients
+remain proposed. The current encounter values in `player.ron` and `monsters.ron` serve as the
+comparison baseline. Review the two profiles' fight times after D7–D10 are decided.
 
 - **D3. Hit chance.** Start with `clamp(85 + hit - dodge, 10, 95)` percent. For players, propose
   `hit = Concentration` and `dodge = Dexterity`. Roll an integer from 0 through 99 and hit
@@ -435,12 +441,12 @@ Review the two profiles' fight times when those choices are made.
   Apply the resulting damage up to the target's remaining health. The monster example in
   `combat-units.md` derives a critical stat from level. Propose a zero critical chance for these
   two kinds to isolate the player attribute's effect before monster levels are in use.
-- **D2. Two profiles.** Propose a Strength-focused profile with Strength 12, Dexterity 9,
-  Concentration 9, Intelligence 10, Sense 10 and Charm 10. Propose a mobility-focused profile
+- **D2. Two profiles.** Start the fixture with a Strength-focused profile with Strength 12, Dexterity 9,
+  Concentration 9, Intelligence 10, Sense 10 and Charm 10. Give the mobility-focused profile
   with Strength 8, Dexterity 11, Concentration 11, Intelligence 10, Sense 10 and Charm 10. Both have
   100 maximum health in the example. For both current monster kinds, use attack 10, defence 6,
   hit 10, dodge 10 and 60 maximum health in the examples. The default for an unlisted name
-  and the final authored values remain open.
+  and the supported primary ranges remain open.
 
 Worked cases with prescribed draws and the defender at full health:
 
@@ -456,6 +462,26 @@ Worked cases with prescribed draws and the defender at full health:
   8–12 and 6–10 respectively to the monsters. The monsters deal 3–6 and 5–8 respectively to the
   profiles. Dexterity gives the mobility profile a two-point dodge advantage here. The fixture
   still needs the D7–D9 decisions and two-window play to judge the trade-off.
+
+## Proposed cadence, reach and movement for the first test
+
+- **D7. Cadence.** Use `ceil(base_ms × 100 / (max(speed_index, 30) × 50))` ticks and keep the
+  index at 100 in this encounter. The shared player base of 1,000 ms yields 20 ticks for both
+  profiles, and the current monster base of 1,500 ms yields 30 ticks. The index and floor follow
+  the shape documented under "attackSpeed" in `combat-units.md`. The tick rounding follows our
+  50 ms simulation. Equal cadence makes it easier to compare the profiles' movement and damage.
+  Hold weapon contributions to the index for milestone 20.
+- **D8. Reach.** Keep the existing authored 2 m between the actors' edges in this encounter.
+  Adding the 0.35 m player radius and 0.25 m monster radius gives 2.6 m between centers in
+  either direction. Use that same limit for approach and attack. Decide weapon and primary
+  reach contributions in milestone 20, as proposed in D8.
+- **D9. Movement.** Try `5 + 0.2 × (Dexterity − 10)` m/s horizontally with the fixture values
+  above. The Strength profile's Dexterity 9 gives 4.8 m/s (0.24 m per tick). The Mobility
+  profile's Dexterity 11 gives 5.2 m/s (0.26 m per tick). The 0.2 m/s term is a proposed tuning
+  value for rol-v2. The reference's Dexterity term is documented in different units. Keep the
+  monster speeds at the current 2 m/s for walking and 4.5 m/s for chasing. Test the approved speed
+  range against the terrain rule before deciding the final bounds and whether the shared segment
+  check is needed.
 
 ## Acceptance criteria
 
