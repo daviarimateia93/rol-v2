@@ -1,6 +1,6 @@
 # Milestone 17: Effects
 
-Status: Draft
+Status: Approved (2026-12-30)
 
 ## Goal
 
