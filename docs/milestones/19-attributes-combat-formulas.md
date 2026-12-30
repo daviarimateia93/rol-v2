@@ -53,9 +53,10 @@ The client resolves health display values and translates strike messages in
    preserve it across ordinary walks, approaches, teleports and respawn as appropriate to the
    approved profile. `WalkState` already carries the speed. Predicting clients and bots take the
    server's speed at initialization, reconciliation and resets, including the current constant-speed
-   fallbacks in `app::online` and `rol-bot`. Keep tick and terrain handling in `rol-sim`. Apply the
-   terrain choice in D9 and refresh the golden-walk fixture and `RULES_VERSION` as planned for the
-   speed change, exercising the selected speed range. Keep the separate offline capture path usable.
+   fallbacks in `app::online` and `rol-bot`. Keep tick and terrain handling in `rol-sim`. Check
+   the walk segment against the shared terrain rule to close the verified steep-corner crossing
+   in D9. Refresh the golden-walk fixture and `RULES_VERSION` for the speed and terrain change.
+   Keep the separate offline capture path usable.
 4. **Online presentation.** Update the existing compact combat outcome and health paths as needed
    by D3, D5, D10 and D14. The server adapter keeps the current combat audience. In the client,
    `app::online` consumes the outcome on the existing presentation clock, `scene` plays the
@@ -111,12 +112,56 @@ The client resolves health display values and translates strike messages in
   current encounter and D10 covers the values needed by its HUD. The wider interface has an
   open destination. The roadmap places observer health policy and regeneration in milestone 31.
 
-### Proposed deferrals awaiting a decision
+### Later and open follow-ups
 
 - **Player run and walk modes (D9).** The recommendation uses one derived player speed for the
   encounter. A mode switch would need a new intent and rules, with its destination open.
-- **PvP and elements (D11–D12).** The recommendation leaves both to milestone 31, where combat
+- **PvP and elements (D11–D12).** The roadmap places both in milestone 31, where combat
   permissions and consequences or actual elemental attacks can exercise the proposed formulas.
+
+## Reference behavior verified during planning
+
+The independent review inspected `roseonline-like` at `b807897dc` with local working changes, using
+the normal code paths, configuration and relevant tests. Its Java tests were read. The terrain
+probe described under D9 ran against the current rol-v2 crates.
+
+- **D1–D2. Attributes and identity.** `PlayerAttributeCalculator` uses Strength for physical
+  defence and health, Concentration for hit, Dexterity for dodge and movement, Intelligence for
+  mana and magical defence, and Sense with Concentration for the critical stat. The reference also
+  reads Charm in passive and timed skill effects (`preparePassiveAttributes` and
+  `AnimateSkillEffectApplier`). `MapServer::handleHello` authenticates character identity and
+  `PlayerDTO::toPlayer` loads the six saved values. The name mapping here is a local fixture.
+- **D3–D5. Contact, mitigation and criticals.** `AnimateCombatCalculator::rollSuccessRate` and its
+  hit gate use level, hit and dodge with a conditional escape roll. The zero-damage path in
+  `Animate::applyOutgoingHit` emits a result while the monster's damage handler records actual
+  damage. `AnimateDamageFormula` also uses dodge in physical mitigation and the normal PvE
+  configuration floors damage at 5. `rollCritRate` uses the derived critical stat, a separate
+  draw and level. A critical selects its own damage formula, with hit stun handled separately.
+  The approved rol-v2 encounter uses one hit draw, flat defence and a post-mitigation multiplier.
+  Revisit weapon and level terms in 20–21, passive modifiers in 22, hit stun in 23 and the
+  equipment-grade and durability terms documented by `PlayerAttributeCalculator` in 26.
+- **D6 and D10. Damage delivery, resistance and resources.** `Player::getDamageType` reads the
+  equipped weapon, and `AnimateCombatCalculator::calculateMagic` uses magical resistance with a
+  physical defence term. `ItemDefinitions` includes magical melee staves and magical projectile
+  wands. `JobProfile::calculateMaxHp` and `calculateMaxMp` use level, job and primary stats. The
+  approved encounter uses fixed health values and retains Ground Burst's existing fixed damage.
+  Keep weapon eligibility, magical mitigation and projectile delivery distinct in 20, 23 and 24.
+- **D7–D8. Timing and reach.** `Animate::getBasicAttackPeriod` scales base duration by the attack
+  index. `Animate::tickMeleeSwing` consumes accumulator time before checking range, as tested in
+  `AnimateTest`. In rol-v2, `Combat::strike` checks range before advancing its deadline, and the
+  deadline survives walking and retargeting. Both measure horizontal distance. Rol-v2 derives the
+  center-to-center strike limit from authored edge reach and the actor radii.
+- **D9. Movement.** `PlayerAttributeCalculator` reads Dexterity for movement speed. The reference's
+  ordinary movement uses horizontal positions. Rol-v2's `Movement::step` reads actual terrain,
+  including slopes, and must enforce DESIGN's 45-degree rule across the move.
+- **D11–D12. PvP and elements.** `AnimateCombatCalculator` has distinct PvP formulas. The reviewed
+  normal client input did not establish a complete server-side zone policy. The reference roadmap
+  lists elemental formula integration as pending. The rol-v2 roadmap places PvP and elements in 31.
+- **D13–D14. Monster inputs and feedback.** `MonsterDTO::toMonster` and `MonsterAttributesDTO`
+  hydrate direct attributes and the base attack duration. `AnimateNode` distinguishes a critical
+  visually with its hit effect, and `AnimateFloatingTextOverlay` displays `MISS` for zero damage.
+  `CombatOrchestrator` coordinates the presentation of basic hits on the cue or projectile arrival.
+  Rol-v2's proposed event carries the actual applied result, including the remaining-health cap.
 
 ## Decisions needed before starting
 
@@ -308,17 +353,15 @@ rules open.
   - **Owner's choice**: Keep 2 m between actor edges for the first encounter (2026-12-30).
     With current radii of 0.35 m and 0.25 m, each player–monster pair has a 2.6 m center limit.
     Weapon and primary-attribute contributions to reach belong to milestone 20.
-- **D9. Movement speed and modes** [open]. Choose one effective player speed from a base plus
-  Dexterity, authored speeds without primary scaling, or separate player walking and running speeds
-  with a new mode intent. The "moveSpeed" section of `combat-units.md` uses a Dexterity term. Today
-  there is one player speed and two authored monster speeds. Choose the speed gained per attribute
-  point, the reference point and the limits of any stat-based formula, and whether monster speeds
-  are direct inputs or scale. Endpoint slope checks can miss a steep segment at a larger stride.
-  Choose endpoint or segment checking against the existing DESIGN section 3 movement rule.
-  Ground steeper than 45 degrees blocks movement both ways and an actor already on it can leave
-  without climbing further. Exercise the approved speed range on a steep-corner fixture in both
-  directions. If the owner chooses a different rule, record it explicitly in DESIGN and update
-  the fixture's expectations.
+- **D9. Movement speed and modes** (answered 2026-12-30). The approved player speeds derive from
+  Dexterity, following the relationship in the reference in rol-v2 units. The two monster speeds
+  are authored. DESIGN section 3 already sets the terrain rule at 45 degrees. Segment checking is
+  needed to preserve that rule at both approved speeds.
+  - **Verified case**. A temporary Rust test against `rol_world::Heightmap` and `rol_sim::Movement`
+    used a 4 × 4 heightmap at 1 m spacing, with all heights zero except 2 m at sample `(1, 1)`.
+    A segment centered at `(1.95, 1.95)` along the horizontal direction `(1, −1)` has flat
+    endpoints at both 0.24 m and 0.26 m of length, and crosses terrain steeper than 45 degrees.
+    The current `Movement::step` crossed the steep corner at both speeds in both directions.
   - **Recommendation**. Use one bounded Dexterity-based player speed anchored at 5 m/s, with
     the existing monster walk and chase values as profile inputs. Defer a player mode switch.
     Use the server's existing walk speed field for remote movement and own prediction.
@@ -330,12 +373,13 @@ rules open.
   - **Synthesis**: Use one bounded horizontal player speed derived from Dexterity, anchored
     at the current 5 m/s at the approved reference value. Keep the authored monster walk and
     chase speeds. The server transmits the resulting speed through the existing walk contract.
-    Test the approved stride range in both directions at steep corners and add the shared segment
-    check if the endpoint behavior fails the agreed terrain rule. Keep a separate run mode open.
+    Add the shared segment check and exercise both approved strides in both directions and from
+    an already steep start. The test demonstrated the failure of checking the endpoints alone.
+    Keep a separate run mode open.
   - **Owner's choice**: Use 5 m/s at Dexterity 10, changing speed by 0.2 m/s per point for the
     first test (2026-12-30). That gives 4.8 m/s for Strength and 5.2 m/s for Mobility. Keep the
-    existing 45-degree terrain rule and use the steep-corner fixture to verify both strides and
-    settle the supported speed range and terrain check. A separate run mode remains open.
+    existing 45-degree terrain rule. The supported speeds of this fixture are the two approved
+    profiles. Broader movement ranges and a separate run mode remain open for later work.
 - **D10. Maximum health and mana** (answered 2026-12-30). The fixture uses authored maximum
   health shared by player profiles and authored maximum health for each monster kind. The
   reference's job formulas include level, class coefficients and Strength or Intelligence
@@ -356,10 +400,10 @@ rules open.
   - **Owner's choice**: Keep 100 maximum health for both player profiles and 60 for both monster
     kinds in the test (2026-12-30). Move class-based health and mana to milestone 21 and mana
     spending to milestone 23.
-- **D11. PvP formula policy** [open]. Keep current player targeting inspect-only or define what
-  formulas could apply later to PvP. The PvE damage section of `combat-units.md` also documents
-  the separate PvP expression and its boundary cases. An actionable PvP mode needs permission,
-  area and consequence rules beyond the monster encounter.
+- **D11. PvP formula policy** (roadmap scope). The current encounter keeps player targeting for
+  inspection. The PvE damage section of `combat-units.md` also documents the separate PvP
+  expression and its boundary cases. An actionable PvP mode needs permission, area and consequence
+  rules, which the roadmap places in milestone 31.
   - **Recommendation**. Preserve inspect-only player targeting and defer a PvP formula to the
     PvP design in 31.
   - **Expert view**: **Defer**. Keep player selection for inspection. Combat permissions and consequences
@@ -367,17 +411,16 @@ rules open.
   - **Synthesis**: Retain inspection of other players. Choose the PvP formula with the
     permission, area and consequence rules in milestone 31, where the formula can be exercised
     in an approved PvP scenario.
-  - **Owner's choice**: pending.
-- **D12. Elements** [open]. Keep formulas free of element inputs or name a future place for a
-  matchup modifier in the damage order. DESIGN section 5 names elements on weapons, armor and
-  monsters, and `roseonline-like/docs/ROADMAP.md` records that their formula integration was still
-  pending. A neutral element field today would add an authored field with no live behavior.
+  - **Roadmap disposition**. PvP rules and formulas belong to milestone 31.
+- **D12. Elements** (roadmap scope). DESIGN section 5 names elements on weapons, armor and
+  monsters as reference mechanics. `roseonline-like/docs/ROADMAP.md` records that their formula
+  integration was still pending. The rol-v2 roadmap places elemental matchups in milestone 31.
   - **Recommendation**. Defer the fields, matchups and modifier ordering to 31.
   - **Expert view**: **Defer**. Choose elemental inputs and damage ordering in milestone 31 when there are real
     elemental attacks and defences to test.
   - **Synthesis**: Schedule elemental matchups and their place in the damage formula for
     milestone 31, with an attack and defence that exercise the selected rules.
-  - **Owner's choice**: pending.
+  - **Roadmap disposition**. Element inputs, matchups and damage ordering belong to milestone 31.
 - **D13. Monster table shape** [open]. Give monster kinds authored combat inputs, derive them from
   the same primaries as players, or combine a base with per-kind overrides. Today each kind owns
   raw health, damage, interval, reach, walk speed and chase speed. The reference authors monster
@@ -480,9 +523,37 @@ Worked cases with prescribed draws and the defender at full health:
   above. The Strength profile's Dexterity 9 gives 4.8 m/s (0.24 m per tick). The Mobility
   profile's Dexterity 11 gives 5.2 m/s (0.26 m per tick). The owner approved this slope for the
   test. The reference's Dexterity term is documented in different units. Keep the
-  monster speeds at the current 2 m/s for walking and 4.5 m/s for chasing. Test the approved speed
-  range against the terrain rule before deciding the final bounds and whether the shared segment
-  check is needed.
+  monster speeds at the current 2 m/s for walking and 4.5 m/s for chasing. The temporary test
+  reproduced a steep-corner crossing at both player speeds. Check the segment in the shared
+  movement path and test both strides when implementing the milestone.
+
+## Consolidated synthesis for approval
+
+The synthesis combines the revised independent review, the owner's approved first-test values
+and the implemented reference behavior above. It proposes one set of remaining choices:
+
+- **Profile fallback (D2).** Use Strength for a name without a mapping, so ordinary joins and
+  bots can exercise the encounter. A named override belongs to the explicitly enabled local test
+  setup. The persistent character supplies its own attributes when milestone 30 adds character selection.
+- **Remaining fixture rules (D1–D5 and D13).** Use the exact integer equations in the worked
+  examples, including the 10–95% hit bounds, positive damage floor of 1 and critical chance cap
+  of 25%. The two monsters have zero critical chance for this test. They supply effective combat
+  inputs per kind while the same PvE resolution handles both attacker roles. Version the changed
+  tables individually and validate finite inputs, units and arithmetic bounds. Set wider stat
+  ranges when progression supplies them.
+- **Attack and movement timing (D7–D9).** Use the documented index conversion with the approved
+  index-100 fixture, tested upward rounding and the existing strike deadline rule. Leave equipment
+  index limits and weapon reach to milestone 20. The 45-degree terrain rule and the demonstrated
+  corner crossing call for a shared segment check in `rol-sim`, using `rol-world` terrain data.
+- **Combat feedback (D14).** Use one compact ticked result for hit, critical and miss. Display
+  actual applied damage in the current HUD, with distinguishable critical feedback. A miss gets
+  localized feedback and finishes the swing without contact. Keep the existing combat audience
+  and measure traffic under the chosen cadence.
+
+The approved outcomes already fix the basic trade-off. Under the proposed fixture formulas,
+including criticals, expected damage per attempted strike is about 8.71 for Strength and 7.17 for
+Mobility. Monsters deliver about 3.87 and 5.46 respectively. These are arithmetic expectations at
+fixed inputs. Evaluate the movement advantage and encounter duration in two windows during gameplay.
 
 ## Acceptance criteria
 
@@ -496,7 +567,9 @@ Worked cases with prescribed draws and the defender at full health:
   durations on and between tick boundaries. Walk interruptions, chase and retargets preserve the
   timer. Use the same approved reach inside the approach and strike logic. Test just inside, at
   and outside the horizontal edge limit and prove that an invalid or out-of-range target consumes
-  no attempt. [check: server melee cadence and reach lifecycle tests]
+  no attempt. With a player swing at tick 100, the next eligible tick is 120. If reach is restored
+  at tick 126, the next deadline is 146. A monster swing at tick 100 gives a deadline of 130.
+  [check: server melee cadence and reach lifecycle tests]
 - Table loads accept approved player profiles and monster fixtures and diagnose unsupported
   versions, missing or invalid inputs, non-finite distances and arithmetic bounds. Each player
   profile loads and preserves its six primary values. Two named players entering the same local
@@ -510,9 +583,9 @@ Worked cases with prescribed draws and the defender at full health:
   walk, approach, teleport and death/respawn transitions. The owner and a remote mirror receive
   the authoritative speed and predicting bots converge under the existing latency and loss
   fixture. A stationary prediction also adopts a different authoritative speed before its next
-  walk if it receives one. Test the agreed terrain behavior in both directions at a steep corner
-  and from a steep start over the approved speed range. Pin the updated rules version with the
-  golden walk.
+  walk if it receives one. Both authorized speeds reject steep crossings at the verified corner
+  in both directions even when the endpoints are flat. An actor starting on a steep triangle can
+  leave without climbing farther. Pin the updated rules version with the golden walk.
   [check: speed propagation, terrain boundary and prediction tests]
 - A clocked socket encounter verifies hit, miss and critical outcomes for the
   attacker, defender and eligible observers. Check actors newly in view, health initialization,
