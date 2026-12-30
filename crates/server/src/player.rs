@@ -3,6 +3,8 @@
 //! [`Space`](crate::Space) calls them, so every change to a player goes through the space that
 //! owns it.
 
+use std::collections::BTreeMap;
+
 use glam::{Vec2, Vec3};
 use rol_sim::{
     Chase, ChaseWalk, Movement, PLAYER_SPEED, TICKS_PER_SECOND, Tick, Walk, is_walkable,
@@ -11,8 +13,10 @@ use rol_world::Ground;
 
 use crate::combat::{Combat, CombatProfile};
 use crate::facing::Facing;
-use crate::id::{DropId, MonsterId, PlayerId};
+use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId};
+use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance};
 use crate::name::PlayerName;
+use crate::skill::{Cast, CastDenial};
 
 /// Where players enter the space (milestone 13, D8 (α)): every player at the same point, on the
 /// flat area of the test region, until regions describe their spawn points (milestone 20).
@@ -31,6 +35,9 @@ pub struct Player {
     pickup: Option<(DropId, Chase)>,
     respawn_at: Option<Tick>,
     money: u64,
+    cast: Option<Cast>,
+    cooldown_until: BTreeMap<u16, Tick>,
+    inventory: Inventory,
 }
 
 /// Why a teleport was refused.
@@ -70,6 +77,79 @@ impl Player {
 
     pub fn money(&self) -> u64 {
         self.money
+    }
+
+    pub fn cast(&self) -> Option<Cast> {
+        self.cast
+    }
+
+    pub fn cooldown_until(&self, skill: u16) -> Option<Tick> {
+        self.cooldown_until.get(&skill).copied()
+    }
+
+    pub(crate) fn start_cast(&mut self, cast: Cast) -> Result<(), CastDenial> {
+        if self.health() == 0 {
+            return Err(CastDenial::Dead);
+        }
+        if self.cast.is_some() {
+            return Err(CastDenial::AlreadyCasting);
+        }
+        if self
+            .cooldown_until(cast.skill.id)
+            .is_some_and(|until| cast.start < until)
+        {
+            return Err(CastDenial::CoolingDown);
+        }
+        let feet = self.position();
+        self.walk_to(Vec2::new(feet.x, feet.z));
+        self.cast = Some(cast);
+        Ok(())
+    }
+
+    pub(crate) fn interrupt_cast(&mut self) -> Option<Cast> {
+        self.cast.take()
+    }
+
+    pub(crate) fn complete_cast(&mut self, tick: Tick) -> Option<Cast> {
+        let cast = self.cast.filter(|cast| cast.due <= tick)?;
+        self.cast = None;
+        self.cooldown_until.insert(
+            cast.skill.id,
+            Tick::new(tick.number().saturating_add(cast.skill.cooldown_ticks)),
+        );
+        Some(cast)
+    }
+
+    pub fn inventory(&self) -> InventoryState {
+        self.inventory.state()
+    }
+
+    pub(crate) fn collect_item(&mut self, item: ItemInstance) -> Result<(), EquipmentDenial> {
+        self.can_change_equipment()?;
+        self.inventory.collect(item)
+    }
+
+    pub(crate) fn equip(
+        &mut self,
+        id: ItemInstanceId,
+    ) -> Result<(ItemInstance, Option<ItemInstance>), EquipmentDenial> {
+        self.can_change_equipment()?;
+        self.inventory.equip(id)
+    }
+
+    pub(crate) fn unequip(&mut self, id: ItemInstanceId) -> Result<ItemInstance, EquipmentDenial> {
+        self.can_change_equipment()?;
+        self.inventory.unequip(id)
+    }
+
+    fn can_change_equipment(&self) -> Result<(), EquipmentDenial> {
+        if self.health() == 0 {
+            return Err(EquipmentDenial::Dead);
+        }
+        if self.cast.is_some() {
+            return Err(EquipmentDenial::Casting);
+        }
+        Ok(())
     }
 
     pub(crate) fn has_approach(&self) -> bool {
@@ -326,6 +406,9 @@ impl PlayerFactory {
             pickup: None,
             respawn_at: None,
             money: 0,
+            cast: None,
+            cooldown_until: BTreeMap::new(),
+            inventory: Inventory::default(),
         })
     }
 }

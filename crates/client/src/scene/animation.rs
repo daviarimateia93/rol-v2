@@ -1,8 +1,12 @@
 //! Samples cooked clips and resolves rigs in parent order. Anchors use the posed node
 //! transforms, and weighted vertices use the palette in the GLB's joint order.
 
+use std::collections::BTreeMap;
+
 use glam::{Mat4, Quat, Vec3, Vec4};
-use rol_cooked::character::{Anchor, CookedCharacter, Interpolation, Key, Role, Track, Transform};
+use rol_cooked::character::{
+    Anchor, Clip, CookedCharacter, Interpolation, Key, Role, Track, Transform,
+};
 
 use crate::render::skin::JointMatrix;
 use crate::render::{Bounds, DrawKind, MaterialId, MeshId, MeshPlacement, transformed_bounds};
@@ -36,7 +40,7 @@ impl MeshParts {
 pub struct CharacterAssets {
     pub player: CharacterVisual,
     pub monsters: [CharacterVisual; 2],
-    pub held: Option<(MeshParts, Bounds)>,
+    pub held: BTreeMap<u16, (MeshParts, Bounds)>,
 }
 
 pub struct CharacterVisual {
@@ -58,6 +62,10 @@ impl CharacterVisual {
             influences,
             camera_height,
         }
+    }
+
+    pub fn supports(&self, binding: &super::effects::ClipBinding) -> bool {
+        binding.resolve(&self.asset).is_some()
     }
 
     pub(super) fn place_loop(
@@ -156,8 +164,11 @@ impl Pose {
     }
 
     pub fn sample(&mut self, asset: &CookedCharacter, role: Role, time: f32) {
+        self.sample_clip(asset, asset.clip(role), time);
+    }
+
+    pub(super) fn sample_clip(&mut self, asset: &CookedCharacter, clip: &Clip, time: f32) {
         self.reset_locals(asset);
-        let clip = asset.clip(role);
         let time = time.clamp(0.0, clip.duration);
         for channel in &clip.channels {
             let local = &mut self.locals[usize::from(channel.node)];

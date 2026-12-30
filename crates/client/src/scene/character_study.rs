@@ -96,7 +96,7 @@ impl CharacterStudy {
             });
         }
         self.placed[3] =
-            self.assets.held.as_ref().map(|(_, bounds)| {
+            self.assets.held.values().next().map(|(_, bounds)| {
                 own.attach(&self.poses[0], self.assets.player.asset.hand, *bounds)
             });
     }
@@ -118,7 +118,7 @@ impl CharacterStudy {
             Some(&self.assets.player.mesh),
             Some(&self.assets.monsters[0].mesh),
             Some(&self.assets.monsters[1].mesh),
-            self.assets.held.as_ref().map(|(mesh, _)| mesh),
+            self.assets.held.values().next().map(|(mesh, _)| mesh),
         ];
         for (index, (mesh, placed)) in meshes.into_iter().zip(self.placed).enumerate() {
             if let (Some(mesh), Some(placed)) = (mesh, placed)

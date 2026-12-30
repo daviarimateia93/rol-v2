@@ -1,0 +1,455 @@
+use std::collections::BTreeMap;
+
+use rol_protocol::{Action, CastPhase, CommandRefusal, InventoryState, Point};
+
+use super::*;
+
+fn send_action(test: &TestServer, bot: &Bot, tick: u64, request: u64, action: Action) {
+    test.send(
+        bot,
+        ClientMessage::Action {
+            tick,
+            request,
+            action,
+        },
+    );
+}
+
+fn wait_action(
+    test: &TestServer,
+    bot: &Bot,
+    peers: &[&Bot],
+    request: u64,
+    action: Action,
+) -> CommandOutcome {
+    let tick = test.server.tick() + 2;
+    send_action(test, bot, tick, request, action);
+    test.settle(peers);
+    test.step_until_seen(bot, "a private action result", |seen| {
+        seen.actions.iter().any(|&(id, _)| id == request)
+    });
+    test.settle(peers);
+    bot.observed()
+        .actions
+        .iter()
+        .find(|&&(id, _)| id == request)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn skill_and_equipment_follow_authoritative_state() {
+    let test = TestServer::start_wide("skill-and-equipment", |config| {
+        config.game_masters = vec!["caster".into(), "observer".into()];
+    });
+    let owner = test.join("caster");
+    let owner_id = owner.id();
+    let observer = test.join("observer");
+    let peers = [&owner, &observer];
+    test.settle(&peers);
+    assert_eq!(
+        owner.observed().inventory,
+        [rol_protocol::InventoryState::default()]
+    );
+    teleport(&test, &observer, &peers, 205.0, 205.0);
+    assert!(console(&test, "spawn 1 15 13").starts_with("spawned monster"));
+    test.settle(&peers);
+    let monster = *owner.observed().monsters.keys().next().unwrap();
+    let cast_action = Action::Cast {
+        skill: 1,
+        at: Point { x: 15.0, z: 13.0 },
+    };
+    let tick = test.server.tick() + 2;
+    send_action(&test, &owner, tick, 1, cast_action);
+    test.settle(&peers);
+    while test.server.tick() < tick {
+        test.step();
+    }
+    test.settle(&peers);
+    let (cast, _, _) = owner.observed().casts[0];
+    assert_eq!(cast.due, tick + 12);
+    assert_eq!(
+        owner.observed().actions,
+        [(1, CommandOutcome::Applied { tick })]
+    );
+    assert!(observer.observed().casts.is_empty());
+    teleport(&test, &observer, &peers, SPAWN.x, SPAWN.y);
+    assert_eq!(
+        observer.observed().casts,
+        [(cast, CastPhase::Started, tick)]
+    );
+    while test.server.tick() < cast.due {
+        test.step();
+    }
+    test.settle(&peers);
+    for bot in peers {
+        let seen = bot.observed();
+        assert_eq!(
+            seen.casts,
+            [
+                (cast, CastPhase::Started, tick),
+                (cast, CastPhase::Completed, cast.due)
+            ]
+        );
+        assert_eq!(
+            seen.skill_hits,
+            [rol_bot::Hit {
+                attacker: owner_id,
+                defender: monster,
+                damage: 12,
+                health: 48,
+                tick: cast.due,
+            }]
+        );
+    }
+    assert_eq!(
+        wait_action(&test, &owner, &peers, 2, cast_action),
+        CommandOutcome::Refused(CommandRefusal::CoolingDown)
+    );
+    assert!(matches!(
+        wait_action(&test, &owner, &peers, 3, Action::Attack { target: monster }),
+        CommandOutcome::Applied { .. }
+    ));
+    test.step_until_seen(&owner, "the monster drops the waystaff", |seen| {
+        !seen.equipment_drops.is_empty()
+    });
+    test.settle(&peers);
+    let drop = *owner.observed().equipment_drops.keys().next().unwrap();
+    assert_eq!(
+        wait_action(&test, &observer, &peers, 41, Action::PickUp { drop }),
+        CommandOutcome::Refused(CommandRefusal::NotDropOwner)
+    );
+    let requested = test.server.tick() + 2;
+    assert!(
+        matches!(wait_action(&test, &owner, &peers, 4, Action::PickUp { drop }),
+        CommandOutcome::Applied { tick } if tick >= requested)
+    );
+    let inventory = *owner.observed().inventory.last().unwrap();
+    let staff = inventory.bag[0].unwrap();
+    assert_eq!(staff.definition, 1);
+    assert_ne!(staff.instance, drop);
+    assert!(matches!(
+        wait_action(
+            &test,
+            &owner,
+            &peers,
+            5,
+            Action::Equip {
+                item: staff.instance
+            }
+        ),
+        CommandOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        owner.observed().inventory.last().unwrap().main_hand,
+        Some(staff)
+    );
+    assert_eq!(observer.observed().equipment.get(&owner.id()), Some(&1));
+    teleport(&test, &observer, &peers, 205.0, 205.0);
+    assert!(!observer.observed().equipment.contains_key(&owner.id()));
+    teleport(&test, &observer, &peers, SPAWN.x, SPAWN.y);
+    assert_eq!(observer.observed().equipment.get(&owner.id()), Some(&1));
+    assert!(matches!(
+        wait_action(
+            &test,
+            &owner,
+            &peers,
+            6,
+            Action::Unequip {
+                item: staff.instance
+            }
+        ),
+        CommandOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        owner.observed().inventory.last().unwrap().bag[0],
+        Some(staff)
+    );
+    assert!(!observer.observed().equipment.contains_key(&owner.id()));
+    assert_eq!(
+        observer.observed().inventory,
+        [rol_protocol::InventoryState::default()]
+    );
+    assert_eq!(
+        observer.observed().actions,
+        [(41, CommandOutcome::Refused(CommandRefusal::NotDropOwner))]
+    );
+
+    assert!(matches!(
+        wait_action(&test, &owner, &peers, 7, cast_action),
+        CommandOutcome::Applied { .. }
+    ));
+    assert!(matches!(
+        wait_action(&test, &owner, &peers, 8, Action::CancelCast),
+        CommandOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        observer.observed().casts.last().unwrap().1,
+        CastPhase::Cancelled
+    );
+    assert!(!owner.observed().closed && !observer.observed().closed);
+}
+
+#[test]
+fn action_admission_refusals_are_private_and_do_not_replace_the_walk() {
+    let test = TestServer::start("action-admission", |_| {});
+    let player = test.join("player");
+    let peer = test.join("peer");
+    let peers = [&player, &peer];
+    let tick = test.server.tick() + 4;
+    for request in 1..=9 {
+        send_action(&test, &player, tick, request, Action::CancelCast);
+    }
+    send_action(&test, &player, tick + 30, 10, Action::CancelCast);
+    test.send(
+        &player,
+        ClientMessage::WalkTo {
+            tick,
+            x: 15.0,
+            z: 13.0,
+        },
+    );
+    test.settle(&peers);
+    while test.server.tick() < tick {
+        test.step();
+    }
+    test.settle(&peers);
+    let seen = player.observed();
+    assert_eq!(
+        seen.actions.iter().copied().collect::<BTreeMap<_, _>>(),
+        (1..=10)
+            .map(|request| {
+                let reason = match request {
+                    9 => CommandRefusal::ActionQueueFull,
+                    10 => CommandRefusal::TickTooFarAhead,
+                    _ => CommandRefusal::NoCast,
+                };
+                (request, CommandOutcome::Refused(reason))
+            })
+            .collect()
+    );
+    assert_eq!(
+        seen.acknowledged,
+        [(tick, CommandOutcome::Applied { tick })]
+    );
+    assert!(peer.observed().actions.is_empty());
+    assert!(!seen.closed);
+}
+
+const CROWD_PLAYERS: u32 = 100;
+const TRACE_TICKS: u64 = 400;
+
+fn trace_bots(test: &TestServer, conditions: Option<rol_protocol::Conditions>) -> Vec<Bot> {
+    use std::sync::Arc;
+    let ground: rol_bot::SharedGround = Arc::new(load_region(&test.root).unwrap().cells);
+    let clock: Arc<dyn rol_bot::Clock> = Arc::new(TestClock(test.clock.clone()));
+    let mut bots = Vec::new();
+    for index in 0..CROWD_PLAYERS {
+        let name = format!("bot{index}");
+        let hello = rol_protocol::hello(
+            &name,
+            test.data_hash,
+            test.tables_hash,
+            rol_sim::RULES_VERSION,
+        );
+        let expected = test.server.traffic_totals().0 + hello.len() as u64;
+        let setup = rol_bot::Setup {
+            conditions: conditions.map(|conditions| conditions.with_seed(2026 + u64::from(index))),
+            ground: Some(ground.clone()),
+            clock: clock.clone(),
+            ..rol_bot::Setup::direct()
+        };
+        let (addr, hash, tables_hash) = (test.addr(), test.data_hash, test.tables_hash);
+        let joining = test
+            .runtime
+            .spawn(async move { Bot::join_with(addr, &name, hash, tables_hash, setup).await });
+        let deadline = std::time::Instant::now() + DEADLINE;
+        while test.server.traffic_totals().0 < expected {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "waiting for the fixed Hello"
+            );
+            std::thread::yield_now();
+        }
+        test.step();
+        bots.push(test.runtime.block_on(joining).unwrap().unwrap());
+        test.settle(&bots.iter().collect::<Vec<_>>());
+    }
+    bots
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TraceResult {
+    hits: Vec<rol_bot::Hit>,
+    actions: Vec<Vec<(u64, CommandOutcome)>>,
+    items: Vec<InventoryState>,
+}
+
+fn station(index: usize) -> Point {
+    Point {
+        x: 18.0 + (index % 10) as f32 * 9.0,
+        z: 18.0 + (index / 10) as f32 * 9.0,
+    }
+}
+
+fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
+    for (index, bot) in bots.iter().enumerate() {
+        let Point { x, z } = station(index);
+        let action = match offset {
+            0 | 63 | 126 | 189 | 252 => Action::Cast {
+                skill: 1,
+                at: Point { x: x + 2.0, z },
+            },
+            288 => {
+                let seen = bot.observed();
+                let drop = seen
+                    .equipment_drops
+                    .keys()
+                    .copied()
+                    .find(|drop| {
+                        let position = seen.drops[drop];
+                        (position.x - (x + 2.8)).abs() < 1.0 && (position.z - z).abs() < 1.0
+                    })
+                    .expect("the corresponding monster dropped the waystaff");
+                Action::PickUp { drop }
+            }
+            325 => Action::Equip {
+                item: bot.observed().inventory.last().unwrap().bag[0]
+                    .unwrap()
+                    .instance,
+            },
+            365 => Action::Unequip {
+                item: bot
+                    .observed()
+                    .inventory
+                    .last()
+                    .unwrap()
+                    .main_hand
+                    .unwrap()
+                    .instance,
+            },
+            _ => return,
+        };
+        send_action(test, bot, test.server.tick() + 9, offset + 1, action);
+    }
+}
+
+fn run_cast_trace(
+    name: &str,
+    conditions: Option<rol_protocol::Conditions>,
+) -> (TraceResult, String) {
+    use std::fmt::Write as _;
+
+    let test = TestServer::start_wide(name, |config| {
+        config.limits.messages_per_second = 100_000;
+        config.limits.message_burst = 100_000;
+    });
+    let bots = trace_bots(&test, conditions);
+    let mut replies = Vec::new();
+    for (index, bot) in bots.iter().enumerate() {
+        let Point { x, z } = station(index);
+        for command in [
+            format!("teleport {} {x} {z}", bot.name()),
+            format!("spawn 1 {} {z}", x + 2.0),
+        ] {
+            replies.push(test.server.console(parse(&command).unwrap().unwrap()));
+        }
+    }
+    test.step();
+    for reply in replies {
+        assert!(!reply.recv_timeout(DEADLINE).unwrap().contains("refused"));
+    }
+    run_crowd(&test, &bots, 14);
+    let baseline: Vec<_> = bots.iter().map(|bot| bot.observed().clone()).collect();
+    assert!(
+        baseline
+            .iter()
+            .all(|seen| seen.monsters.len() == CROWD_PLAYERS as usize)
+    );
+    let mut previous: Vec<_> = bots.iter().map(|bot| bot.traffic().1).collect();
+    let bytes_before = previous.clone();
+    let mut peaks = [0; CROWD_PLAYERS as usize];
+    let start = test.server.tick();
+    for offset in 0..TRACE_TICKS {
+        issue_trace_actions(&test, &bots, offset);
+        run_crowd(&test, &bots, 1);
+        for (index, bot) in bots.iter().enumerate() {
+            let now = bot.traffic().1;
+            peaks[index] = peaks[index].max(now - previous[index]);
+            previous[index] = now;
+        }
+    }
+    assert_eq!(test.server.tick() - start, TRACE_TICKS);
+    let seconds = TICK.as_secs_f64() * TRACE_TICKS as f64;
+    let mut maximum = 0.0_f64;
+    let mut report =
+        format!("{name}: {CROWD_PLAYERS} players, {CROWD_PLAYERS} monsters, {seconds:.0} s\n");
+    let mut result = TraceResult {
+        hits: Vec::new(),
+        actions: Vec::new(),
+        items: Vec::new(),
+    };
+    for (index, bot) in bots.iter().enumerate() {
+        let seen = bot.observed();
+        let before = &baseline[index];
+        let payload = previous[index] - bytes_before[index];
+        let late = seen
+            .cast_lateness
+            .iter()
+            .skip(before.cast_lateness.len())
+            .filter(|&&delay| delay > 0.0)
+            .count();
+        let expired = seen.expired_cast_cues - before.expired_cast_cues;
+        maximum = maximum.max(payload as f64 / seconds);
+        writeln!(
+            report,
+            "{}: {:.0} B/s, peak {} B/tick, {late} late and {expired} expired cues",
+            bot.name(),
+            payload as f64 / seconds,
+            peaks[index]
+        )
+        .unwrap();
+        for (kind, bytes) in &seen.bytes_by_kind {
+            let observed = bytes - before.bytes_by_kind.get(kind).copied().unwrap_or(0);
+            writeln!(report, "  {kind}: {observed} B").unwrap();
+        }
+        assert_eq!(seen.actions.len(), 8, "{} action results", bot.name());
+        assert!(
+            seen.actions
+                .iter()
+                .all(|(_, outcome)| matches!(outcome, CommandOutcome::Applied { .. }))
+        );
+        assert_eq!(seen.skill_hits.len(), 5 * CROWD_PLAYERS as usize);
+        assert!(
+            seen.inventory
+                .last()
+                .is_some_and(|state| state.main_hand.is_none() && state.bag[0].is_some())
+        );
+        if index == 0 {
+            result.hits = seen.skill_hits.clone();
+        }
+        result.actions.push(seen.actions.clone());
+        result.items.push(*seen.inventory.last().unwrap());
+    }
+    writeln!(
+        report,
+        "Maximum length-prefixed payload per client: {maximum:.0} B/s"
+    )
+    .unwrap();
+    (result, report)
+}
+
+#[test]
+fn cast_crowd_trace_reports_traffic_and_matching_authoritative_results() {
+    let (direct, direct_report) = run_cast_trace("cast-trace-direct", None);
+    let (conditioned, conditioned_report) =
+        run_cast_trace("cast-trace-conditioned", Some(fight_conditions()));
+    assert_eq!(conditioned, direct);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("cast-traffic.txt"),
+        format!("{direct_report}\n{conditioned_report}"),
+    )
+    .unwrap();
+}

@@ -28,6 +28,7 @@ use crate::net::{
 };
 use crate::render::{MeshInstance, TerrainRing};
 use crate::scene::animated_actors::{ActorVisualInput, Look, MotionEvent, VisualTime};
+use crate::scene::effects::{CastTimeline, CastVisual};
 use crate::scene::lod::Frustum;
 use crate::scene::predicted::PredictedCharacter;
 use crate::scene::{
@@ -37,7 +38,7 @@ use crate::scene::{
 };
 use crate::scene::{Mirrors, MonsterLook};
 use crate::ui::{Catalogs, Language, PlayerStatus, Target};
-use rol_protocol::ActorKind;
+use rol_protocol::{Action, ActorKind, CastPhase, CommandRefusal, InventoryState, Point};
 
 fn vec3(position: Position) -> Vec3 {
     Vec3::new(position.x, position.y, position.z)
@@ -79,9 +80,7 @@ struct MonsterVisual {
 #[derive(Clone, Copy)]
 enum Intent {
     Walk(Vec2),
-    Attack(u64),
-    PickUp(u64),
-    CancelApproach,
+    Action { request: u64, action: Action },
 }
 
 enum FightEvent {
@@ -92,6 +91,7 @@ enum FightEvent {
         damage: u32,
         health: u32,
         anchor: Option<Vec3>,
+        melee: bool,
     },
     Death {
         actor: u64,
@@ -109,9 +109,20 @@ enum FightEvent {
     DropAppeared {
         id: u64,
         position: Vec3,
+        equipment: Option<u16>,
+    },
+    Equipment {
+        actor: u64,
+        visual: Option<u16>,
     },
     DropDisappeared(u64),
     MoneyChanged(u64),
+}
+
+struct SkillDisplay {
+    name: String,
+    radius: f32,
+    cooldown_ticks: u64,
 }
 
 struct DamageNumber {
@@ -131,6 +142,18 @@ pub struct Online {
     monster_visuals: BTreeMap<u16, MonsterVisual>,
     player_health: u32,
     drops: BTreeMap<u64, Vec3>,
+    equipment_drops: BTreeMap<u64, u16>,
+    equipment: BTreeMap<u64, u16>,
+    inventory: InventoryState,
+    item_names: BTreeMap<u16, String>,
+    item_icons: BTreeMap<u16, u16>,
+    loot_names: BTreeMap<u16, String>,
+    skills: BTreeMap<u16, SkillDisplay>,
+    timeline: CastTimeline,
+    pending_cast: Option<u64>,
+    cooldown: Option<(u16, u64)>,
+    refusal: Option<(CommandRefusal, Duration)>,
+    skill_labels: Option<crate::ui::SkillLabels>,
     loot_label: String,
     health_label: String,
     respawn_label: String,
@@ -154,8 +177,9 @@ pub struct Online {
     pings: VecDeque<(u32, Duration)>,
     next_ping: u32,
     last_ping: Option<Duration>,
-    /// The goal of the last click not sent yet: at most one `WalkTo` leaves a tick (D12 (a)).
-    click: Option<Intent>,
+    /// Explicit actions retain their order around the surviving walk of each tick.
+    intents: VecDeque<Intent>,
+    next_request: u64,
     following: bool,
     /// The latest server state, which can arrive before its visual effect is due.
     server_approach: bool,
@@ -227,6 +251,22 @@ impl Online {
                 .find(|actor| actor.id == welcomed.player)
                 .map_or(1, |actor| actor.health),
             drops: BTreeMap::new(),
+            equipment_drops: BTreeMap::new(),
+            equipment: welcomed
+                .actors
+                .iter()
+                .filter_map(|actor| actor.equipment.map(|visual| (actor.id, visual)))
+                .collect(),
+            inventory: InventoryState::default(),
+            item_names: BTreeMap::new(),
+            item_icons: BTreeMap::new(),
+            loot_names: BTreeMap::new(),
+            skills: BTreeMap::new(),
+            timeline: CastTimeline::default(),
+            pending_cast: None,
+            cooldown: None,
+            refusal: None,
+            skill_labels: None,
             loot_label: String::new(),
             health_label: String::new(),
             respawn_label: String::new(),
@@ -243,7 +283,8 @@ impl Online {
             pings: VecDeque::new(),
             next_ping: 0,
             last_ping: None,
-            click: None,
+            intents: VecDeque::new(),
+            next_request: 1,
             following: false,
             server_approach: false,
             pending_approach: None,
@@ -269,6 +310,23 @@ impl Online {
         self.health_label = catalogs.text(language, "hud-health", &[])?;
         self.respawn_label = catalogs.text(language, "hud-respawning", &[])?;
         self.coins_label = catalogs.text(language, "hud-coins", &[])?;
+        self.skill_labels = Some(crate::ui::SkillLabels::read(catalogs, language)?);
+        for item in tables.items() {
+            let name = catalogs.text(language, &item.name, &[])?;
+            self.loot_names.insert(item.visual_id, name.clone());
+            self.item_names.insert(item.id, name);
+            self.item_icons.insert(item.id, item.visual_id);
+        }
+        for skill in tables.skills() {
+            self.skills.insert(
+                skill.id,
+                SkillDisplay {
+                    name: catalogs.text(language, &skill.name, &[])?,
+                    radius: skill.radius,
+                    cooldown_ticks: skill.cooldown_ms / rol_sim::TICK.as_millis() as u64,
+                },
+            );
+        }
         for kind in tables.monsters() {
             let name = catalogs.text(language, &kind.name, &[])?;
             let look = MonsterLook::new(kind.visual_id, kind.combat.radius).ok_or_else(|| {
@@ -299,8 +357,12 @@ impl Online {
                 Some((id, distance))
             })
             .chain(self.drops.iter().filter_map(|(&id, &at)| {
-                actor_hit(eye, ray, at, COIN_PICK_RADIUS, COIN_PICK_HEIGHT)
-                    .map(|distance| (id, distance))
+                let (radius, height) = if self.equipment_drops.contains_key(&id) {
+                    (0.45, 0.95)
+                } else {
+                    (COIN_PICK_RADIUS, COIN_PICK_HEIGHT)
+                };
+                actor_hit(eye, ray, at, radius, height).map(|distance| (id, distance))
             }))
             .filter(|&(_, distance)| distance <= ground_distance)
             .min_by(|(left, distance), (right, other)| {
@@ -329,17 +391,25 @@ impl Online {
         }
         if self.selected == Some(id) {
             if matches!(self.actors.get(&id), Some((ActorKind::Monster { .. }, _))) {
-                self.click = Some(Intent::Attack(id));
+                self.queue_action(Action::Attack { target: id });
             } else if self.drops.contains_key(&id) {
-                self.click = Some(Intent::PickUp(id));
+                self.queue_action(Action::PickUp { drop: id });
             }
         } else {
             self.select(Some(id));
             if self.server_approach
                 || self.pending_approach.is_some()
-                || matches!(self.click, Some(Intent::Attack(_) | Intent::PickUp(_)))
+                || self.intents.iter().any(|intent| {
+                    matches!(
+                        intent,
+                        Intent::Action {
+                            action: Action::Attack { .. } | Action::PickUp { .. },
+                            ..
+                        }
+                    )
+                })
             {
-                self.click = Some(Intent::CancelApproach);
+                self.queue_action(Action::CancelApproach);
             }
         }
     }
@@ -362,7 +432,11 @@ impl Online {
         let id = self.selected?;
         if self.drops.contains_key(&id) {
             return Some(Target {
-                name: &self.loot_label,
+                name: self
+                    .equipment_drops
+                    .get(&id)
+                    .and_then(|visual| self.loot_names.get(visual))
+                    .map_or(self.loot_label.as_str(), String::as_str),
                 health: 0,
                 maximum: 0,
             });
@@ -434,7 +508,7 @@ impl Online {
         self.lost = Some(reason.as_str().into());
         self.state = ConnectionState::Lost(reason);
         self.requested = None;
-        self.click = None;
+        self.intents.clear();
     }
 
     fn apply(&mut self, message: ServerMessage) {
@@ -451,6 +525,7 @@ impl Online {
                 log::info!("actor {} came into view: {:?}", present.id, present.what);
                 self.actors
                     .insert(present.id, (present.what, present.health));
+                self.set_equipment(present.id, present.equipment);
                 self.mirrors.appeared(present.id, walk_of(present.walk));
                 self.mirrors
                     .initial_facing(present.id, Vec2::from_array(present.facing));
@@ -472,6 +547,7 @@ impl Online {
                 }
                 self.mirrors.disappeared(id);
                 self.actors.remove(&id);
+                self.equipment.remove(&id);
                 if self.selected == Some(id) {
                     self.select(None);
                 }
@@ -491,14 +567,65 @@ impl Online {
                 if let CommandOutcome::Refused(refusal) = outcome {
                     log::info!("the command of tick {tagged} was refused: {refusal:?}");
                 }
-                if self
-                    .pending_approach
-                    .is_some_and(|pending| pending <= tagged)
-                {
-                    self.pending_approach = None;
-                }
                 self.own.acknowledged(tagged);
                 self.heard = true;
+            }
+            ServerMessage::ActionResult { request, outcome } => {
+                if self.pending_approach == Some(request) {
+                    self.pending_approach = None;
+                }
+                if let CommandOutcome::Refused(reason) = outcome {
+                    if self.pending_cast == Some(request) {
+                        self.pending_cast = None;
+                    }
+                    self.refusal = Some((reason, self.local));
+                }
+            }
+            ServerMessage::CastCue { cast, phase, tick } => {
+                if cast.caster == self.own_id() && phase != CastPhase::Started {
+                    self.pending_cast = None;
+                }
+                if cast.caster == self.own_id()
+                    && phase == CastPhase::Completed
+                    && let Some(skill) = self.skills.get(&cast.skill)
+                {
+                    self.cooldown = Some((cast.skill, tick.saturating_add(skill.cooldown_ticks)));
+                }
+                self.timeline.receive(cast, phase, tick);
+            }
+            ServerMessage::SkillHit {
+                caster,
+                defender,
+                damage,
+                health,
+                tick,
+                ..
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::Strike {
+                        attacker: caster,
+                        defender,
+                        damage,
+                        health,
+                        melee: false,
+                        anchor: self
+                            .damage_anchor(defender)
+                            .or_else(|| self.damage_anchor(caster)),
+                    },
+                );
+            }
+            ServerMessage::Inventory(inventory) => {
+                if inventory.revision >= self.inventory.revision {
+                    self.inventory = inventory;
+                }
+            }
+            ServerMessage::EquipmentChanged {
+                actor,
+                visual,
+                tick,
+            } => {
+                self.queue_fight(tick, FightEvent::Equipment { actor, visual });
             }
             ServerMessage::ApproachChanged { active, tick } => {
                 self.server_approach = active;
@@ -523,6 +650,7 @@ impl Online {
                         defender,
                         damage,
                         health,
+                        melee: true,
                         anchor: self
                             .damage_anchor(defender)
                             .or_else(|| self.damage_anchor(attacker)),
@@ -566,12 +694,18 @@ impl Online {
                     },
                 );
             }
-            ServerMessage::DropAppeared { id, position, tick } => {
+            ServerMessage::DropAppeared {
+                id,
+                position,
+                tick,
+                equipment,
+            } => {
                 self.queue_fight(
                     tick,
                     FightEvent::DropAppeared {
                         id,
                         position: vec3(position),
+                        equipment,
                     },
                 );
             }
@@ -646,13 +780,16 @@ impl Online {
                     damage,
                     health,
                     anchor,
+                    melee,
                 } => {
-                    self.mirrors.face_through(attacker, tick);
-                    self.motion_events.push(MotionEvent::Contact {
-                        attacker,
-                        defender,
-                        tick,
-                    });
+                    if melee {
+                        self.mirrors.face_through(attacker, tick);
+                        self.motion_events.push(MotionEvent::Contact {
+                            attacker,
+                            defender,
+                            tick,
+                        });
+                    }
                     if let Some((_, current)) = self.actors.get_mut(&defender) {
                         *current = health;
                     }
@@ -677,7 +814,7 @@ impl Online {
                             position,
                             rol_sim::PLAYER_SPEED,
                         ));
-                        self.click = None;
+                        self.intents.clear();
                         self.requested = None;
                     }
                 }
@@ -705,15 +842,24 @@ impl Online {
                             .filter(|walk| walk.start > spawn.start)
                             .unwrap_or(spawn);
                         self.own.reset(walk);
-                        self.click = None;
+                        self.intents.clear();
                         self.requested = None;
                     }
                 }
-                FightEvent::DropAppeared { id, position } => {
+                FightEvent::DropAppeared {
+                    id,
+                    position,
+                    equipment,
+                } => {
                     self.drops.insert(id, position);
+                    if let Some(visual) = equipment {
+                        self.equipment_drops.insert(id, visual);
+                    }
                 }
+                FightEvent::Equipment { actor, visual } => self.set_equipment(actor, visual),
                 FightEvent::DropDisappeared(id) => {
                     self.drops.remove(&id);
+                    self.equipment_drops.remove(&id);
                     if self.selected == Some(id) {
                         self.select(None);
                     }
@@ -780,7 +926,11 @@ impl Online {
         }
         let here = self.own_now();
         match check_goal(ground, here, goal) {
-            Ok(()) => self.click = Some(Intent::Walk(goal)),
+            Ok(()) => {
+                self.intents
+                    .retain(|intent| !matches!(intent, Intent::Walk(_)));
+                self.intents.push_back(Intent::Walk(goal));
+            }
             Err(refusal) => log::info!("walk to ({}, {}) refused: {refusal:?}", goal.x, goal.y),
         }
     }
@@ -796,7 +946,7 @@ impl Online {
                     z: to.y,
                 }));
             self.requested = None;
-            self.click = None;
+            self.intents.clear();
         }
     }
 
@@ -821,6 +971,7 @@ impl Online {
             let own_time = now + self.clock.lead();
             let drawn = now - self.clock.mirror_delay();
             self.show_fight_through(drawn, own_time - 1.0);
+            self.timeline.advance(self.own_id(), now, drawn);
             self.own_vitality_tick = if self.following {
                 drawn
             } else {
@@ -834,35 +985,34 @@ impl Online {
             }
             let target = own_time.max(0.0).floor() as u64;
             let predicted = self.own.prediction().tick();
-            if target > predicted
-                && let Some(intent) = self.click.take()
-            {
-                // at most one a tick: the tick after the predicted one (D12 (a))
+            if target > predicted {
                 let tag = predicted + 1;
-                let message = match intent {
-                    Intent::Walk(goal) => {
-                        self.own.command(tag, goal);
-                        self.following = false;
-                        self.requested = Some((tag, goal));
-                        ClientMessage::WalkTo {
-                            tick: tag,
-                            x: goal.x,
-                            z: goal.y,
+                while let Some(intent) = self.intents.pop_front() {
+                    let message = match intent {
+                        Intent::Walk(goal) => {
+                            self.own.command(tag, goal);
+                            self.following = false;
+                            self.requested = Some((tag, goal));
+                            ClientMessage::WalkTo {
+                                tick: tag,
+                                x: goal.x,
+                                z: goal.y,
+                            }
                         }
-                    }
-                    Intent::Attack(target) => {
-                        self.pending_approach = Some(tag);
-                        self.requested = None;
-                        ClientMessage::Attack { tick: tag, target }
-                    }
-                    Intent::PickUp(drop) => {
-                        self.pending_approach = Some(tag);
-                        self.requested = None;
-                        ClientMessage::PickUp { tick: tag, drop }
-                    }
-                    Intent::CancelApproach => ClientMessage::CancelApproach { tick: tag },
-                };
-                self.link.send(&message);
+                        Intent::Action { request, action } => {
+                            if matches!(action, Action::Attack { .. } | Action::PickUp { .. }) {
+                                self.pending_approach = Some(request);
+                                self.requested = None;
+                            }
+                            ClientMessage::Action {
+                                tick: tag,
+                                request,
+                                action,
+                            }
+                        }
+                    };
+                    self.link.send(&message);
+                }
             }
             if self.own_health() != 0 {
                 self.own.advance_to(target, ground, loaded);
@@ -950,7 +1100,6 @@ impl Online {
     }
 
     /// The client's clock now, in ticks (a fraction into the server's tick).
-    #[cfg(test)]
     pub fn clock_now(&self) -> f64 {
         self.clock.now(self.local)
     }
@@ -986,6 +1135,8 @@ impl Online {
                 alive: *health > 0,
                 predicted,
                 discontinuity,
+                equipment: self.equipment.get(&id).copied(),
+                cast: self.timeline.pose(id),
             })
         }));
     }
@@ -995,6 +1146,7 @@ impl Online {
             own: self.own_id(),
             remote_tick: self.mirrors.time(),
             own_vitality_tick: self.own_vitality_tick,
+            own_cast_tick: self.clock_now(),
             elapsed: self.local.as_secs_f64(),
             delta: frame_time.as_secs_f32(),
         }
@@ -1008,8 +1160,152 @@ impl Online {
         self.motion_events.clear();
     }
 
+    fn set_equipment(&mut self, actor: u64, visual: Option<u16>) {
+        if let Some(visual) = visual {
+            self.equipment.insert(actor, visual);
+        } else {
+            self.equipment.remove(&actor);
+        }
+    }
+
+    fn queue_action(&mut self, action: Action) -> u64 {
+        let request = self.next_request;
+        self.next_request += 1;
+        self.intents.push_back(Intent::Action { request, action });
+        request
+    }
+
+    pub fn can_aim(&self) -> bool {
+        self.state == ConnectionState::Connected && self.own_health() > 0 && !self.skills.is_empty()
+    }
+
+    pub fn confirm_cast(&mut self, at: Vec2) {
+        if let Some((&skill, _)) = self.skills.first_key_value() {
+            self.pending_cast = Some(self.queue_action(Action::Cast {
+                skill,
+                at: Point { x: at.x, z: at.y },
+            }));
+        }
+    }
+
+    pub fn cancel_cast(&mut self) {
+        if self.pending_cast.is_some() || self.timeline.active(self.own_id()).is_some() {
+            self.queue_action(Action::CancelCast);
+        }
+    }
+
+    pub fn equipment_action(&mut self, slot: crate::ui::EquipmentSlot) {
+        match slot {
+            crate::ui::EquipmentSlot::Bag(index) => {
+                if let Some(item) = self.inventory.bag.get(index).copied().flatten() {
+                    self.queue_action(Action::Equip {
+                        item: item.instance,
+                    });
+                }
+            }
+            crate::ui::EquipmentSlot::MainHand => {
+                if let Some(item) = self.inventory.main_hand {
+                    self.queue_action(Action::Unequip {
+                        item: item.instance,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn skill_view(&self, aiming: bool) -> Option<crate::ui::SkillView<'_>> {
+        let (&id, skill) = self.skills.first_key_value()?;
+        let labels = self.skill_labels.as_ref()?;
+        let now = self.clock_now();
+        let (status, progress) = if let Some(cast) = self.own_cast() {
+            let elapsed = now - cast.start as f64;
+            let duration = (cast.due - cast.start).max(1) as f64;
+            (labels.casting.as_str(), Some((elapsed / duration) as f32))
+        } else if let Some((cooling, end)) = self.cooldown
+            && cooling == id
+            && (end as f64) > now
+        {
+            let remaining = end as f64 - now;
+            (
+                labels.cooldown.as_str(),
+                Some((remaining / skill.cooldown_ticks.max(1) as f64) as f32),
+            )
+        } else if self.pending_cast.is_some() {
+            (labels.pending.as_str(), None)
+        } else if aiming {
+            (labels.aiming.as_str(), None)
+        } else {
+            (labels.ready.as_str(), None)
+        };
+        let refusal = self
+            .refusal
+            .filter(|&(_, when)| self.local.saturating_sub(when) < Duration::from_secs(2))
+            .map(|(reason, _)| labels.denial(reason));
+        Some(crate::ui::SkillView {
+            name: &skill.name,
+            status,
+            progress,
+            refusal,
+        })
+    }
+
+    pub fn inventory_view<'a>(
+        &'a self,
+        catalog: &'a crate::scene::effects::EffectCatalog,
+    ) -> Option<crate::ui::InventoryView<'a>> {
+        let labels = self.skill_labels.as_ref()?;
+        let row = |item: Option<rol_protocol::ItemState>| {
+            let name = item
+                .and_then(|item| self.item_names.get(&item.definition))
+                .map_or(labels.empty.as_str(), String::as_str);
+            let icon = item
+                .and_then(|item| self.item_icons.get(&item.definition))
+                .and_then(|id| catalog.equipment.get(id))
+                .map(|entry| entry.icon);
+            crate::ui::InventoryRow { name, icon }
+        };
+        Some(crate::ui::InventoryView {
+            title: &labels.inventory,
+            hand_label: &labels.hand,
+            hand: row(self.inventory.main_hand),
+            bag: self.inventory.bag.map(row),
+        })
+    }
+
+    pub fn aim_radius(&self) -> Option<f32> {
+        self.skills.first_key_value().map(|(_, skill)| skill.radius)
+    }
+
+    pub fn skill_radius(&self, skill: u16) -> Option<f32> {
+        self.skills.get(&skill).map(|skill| skill.radius)
+    }
+
+    pub fn own_cast(&self) -> Option<rol_protocol::CastState> {
+        self.timeline.active(self.own_id())
+    }
+
+    pub fn cast_visuals(&self) -> &[CastVisual] {
+        self.timeline.visuals()
+    }
+
+    /// The offscreen stress camera follows its scripted position without adding a crowd actor.
+    pub(super) fn omit_viewer_model(&mut self) {
+        self.actors.remove(&self.own_id());
+    }
+
+    pub fn equipment_drops(&self) -> impl Iterator<Item = (u16, Vec3)> + '_ {
+        self.equipment_drops
+            .iter()
+            .filter_map(|(id, visual)| self.drops.get(id).map(|&at| (*visual, at)))
+    }
+
     pub fn drop_instances(&self, out: &mut Vec<MeshInstance>) {
-        out.extend(self.drops.values().copied().map(coin_instance));
+        out.extend(
+            self.drops
+                .iter()
+                .filter(|(id, _)| !self.equipment_drops.contains_key(id))
+                .map(|(_, &at)| coin_instance(at)),
+        );
     }
 
     /// Every player's capsule, appended to `out`: the others' mirrors and the own prediction.

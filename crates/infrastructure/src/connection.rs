@@ -52,19 +52,11 @@ pub enum Inbound {
         x: f32,
         z: f32,
     },
-    Attack {
+    Action {
         connection: ConnectionId,
         tick: u64,
-        target: u64,
-    },
-    CancelApproach {
-        connection: ConnectionId,
-        tick: u64,
-    },
-    PickUp {
-        connection: ConnectionId,
-        tick: u64,
-        drop: u64,
+        request: u64,
+        action: rol_protocol::Action,
     },
     TeleportSelf {
         connection: ConnectionId,
@@ -72,9 +64,7 @@ pub enum Inbound {
         z: f32,
     },
     /// The connection is gone: its player leaves at the next tick.
-    Closed {
-        connection: ConnectionId,
-    },
+    Closed { connection: ConnectionId },
     /// A game master's command from the server's console; each line of its answer is sent
     /// through `reply`.
     Console {
@@ -447,18 +437,15 @@ impl Connection<'_> {
                         x,
                         z,
                     },
-                    ClientMessage::Attack { tick, target } => Inbound::Attack {
+                    ClientMessage::Action {
+                        tick,
+                        request,
+                        action,
+                    } => Inbound::Action {
                         connection,
                         tick,
-                        target,
-                    },
-                    ClientMessage::CancelApproach { tick } => {
-                        Inbound::CancelApproach { connection, tick }
-                    }
-                    ClientMessage::PickUp { tick, drop } => Inbound::PickUp {
-                        connection,
-                        tick,
-                        drop,
+                        request,
+                        action,
                     },
                     ClientMessage::Ping { id } => {
                         // answered here, not by the tick loop, so the answer never waits for

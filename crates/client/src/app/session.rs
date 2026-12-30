@@ -121,9 +121,12 @@ pub struct Session {
     catalog: EffectCatalog,
     preview: Option<EffectPreview>,
     preview_center: Option<Vec2>,
+    aiming: bool,
+    bag_open: bool,
     preview_cycle: Option<u64>,
     effect_crowd: Option<[Vec3; CROWD_EFFECT_COUNT]>,
     effect_crowd_cycle: Option<u64>,
+    cast_particles: bool,
     renderer: Renderer,
     pub scene: Scene,
     pub cameras: Cameras,
@@ -249,6 +252,12 @@ impl Session {
         let source = std::fs::read(&catalog_path)
             .map_err(|error| format!("{}: {error}", catalog_path.display()))?;
         let catalog = EffectCatalog::decode(&catalog_path.to_string_lossy(), &source)?;
+        let tables_path = super::assets::asset_root().join("tables");
+        let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+            std::fs::read(tables_path.join(file))
+        })
+        .map_err(|error| error.to_string())?;
+        catalog.validate_tables(&tables, &catalog_path.to_string_lossy())?;
         let mut renderer = Renderer::new(
             device,
             queue,
@@ -373,7 +382,8 @@ impl Session {
         let (character_study, animated) = if world.capsule_actors {
             (None, None)
         } else {
-            let assets = load_characters(&root, context, &mut renderer, !world.no_held_item)?;
+            let assets =
+                load_characters(&root, context, &mut renderer, &catalog, !world.no_held_item)?;
             if world.character_study {
                 cameras.character.wanted_distance = 6.5;
                 (
@@ -385,7 +395,10 @@ impl Session {
                     None,
                 )
             } else {
-                (None, Some(AnimatedActors::new(assets)))
+                (
+                    None,
+                    Some(AnimatedActors::new(assets).with_catalog(&catalog)),
+                )
             }
         };
         let mut session = Self {
@@ -400,9 +413,12 @@ impl Session {
             catalog,
             preview: world.effect_preview,
             preview_center: None,
+            aiming: false,
+            bag_open: false,
             preview_cycle: None,
             effect_crowd: None,
             effect_crowd_cycle: None,
+            cast_particles: true,
             renderer,
             scene,
             cameras,
@@ -653,8 +669,28 @@ impl Session {
         }
     }
 
+    pub fn aim_skill(&mut self) {
+        self.aiming = self.online.as_ref().is_some_and(Online::can_aim);
+    }
+
+    pub fn cancel_skill(&mut self) {
+        self.aiming = false;
+        if let Some(online) = &mut self.online {
+            online.cancel_cast();
+        }
+    }
+
+    pub fn toggle_bag(&mut self) {
+        self.bag_open = self.online.is_some() && !self.bag_open;
+    }
+
     /// Resolve a press against the frame that the cursor is over.
     pub fn click_target(&self, cursor: Vec2) -> Option<ClickTarget> {
+        if self.bag_open
+            && let Some(slot) = crate::ui::inventory_hit(cursor, self.image_size)
+        {
+            return Some(ClickTarget::Interface(slot));
+        }
         let on_hud = self.online.as_ref().is_some_and(|online| {
             player_panel_contains(cursor, self.image_size)
                 || (online.selected_target().is_some()
@@ -668,6 +704,9 @@ impl Session {
                 .ground
                 .raycast(view.eye, ray, 0.0, f32::INFINITY)
                 .map(|hit| hit.position);
+            if self.aiming {
+                return (ground, None);
+            }
             let limit = ground.map_or(f32::INFINITY, |hit| view.eye.distance(hit));
             let entity = self
                 .online
@@ -679,11 +718,25 @@ impl Session {
 
     pub fn click(&mut self, target: ClickTarget) {
         match target {
-            ClickTarget::Ground(goal) => {
-                if let Some(online) = &mut self.online {
-                    online.select(None);
+            ClickTarget::Interface(slot) => {
+                if self.bag_open
+                    && let (Some(slot), Some(online)) = (slot, &mut self.online)
+                {
+                    online.equipment_action(slot);
                 }
-                self.walk_to(goal);
+            }
+            ClickTarget::Ground(goal) => {
+                if self.aiming
+                    && let Some(online) = &mut self.online
+                {
+                    online.confirm_cast(Vec2::new(goal.x, goal.z));
+                    self.aiming = false;
+                } else {
+                    if let Some(online) = &mut self.online {
+                        online.select(None);
+                    }
+                    self.walk_to(goal);
+                }
             }
             ClickTarget::Entity(id) => {
                 if let Some(online) = &mut self.online {
@@ -776,6 +829,8 @@ impl Session {
                             alive: true,
                             predicted: true,
                             discontinuity: 0,
+                            equipment: Some(crate::scene::animated_actors::STUDY_EQUIPMENT),
+                            cast: None,
                         });
                         0
                     };
@@ -783,6 +838,7 @@ impl Session {
                         own,
                         remote_tick: 0.0,
                         own_vitality_tick: 0.0,
+                        own_cast_tick: 0.0,
                         elapsed: self.elapsed.as_secs_f64(),
                         delta: dt,
                     };
@@ -807,6 +863,12 @@ impl Session {
 
     fn present_effects(&mut self) {
         let now = self.elapsed.as_secs_f64();
+        if self.cast_particles
+            && let Some(online) = &self.online
+        {
+            self.effects
+                .casts(&self.catalog, online.cast_visuals(), now);
+        }
         if let Some(online) = &self.online
             && !online.motion_events().is_empty()
         {
@@ -866,11 +928,50 @@ impl Session {
         }
     }
 
-    pub fn visible_effect_sites(&self) -> usize {
+    fn terrain_decal(&self) -> Option<crate::render::TerrainDecal> {
+        if let Some(online) = &self.online {
+            if let Some(cast) = online.own_cast()
+                && let Some(visual) = self.catalog.skills.get(&cast.skill)
+            {
+                let center = Vec2::new(cast.epicenter.x, cast.epicenter.z);
+                return Some(crate::render::TerrainDecal {
+                    center,
+                    radius: online
+                        .skill_radius(cast.skill)
+                        .unwrap_or(visual.warning.radius),
+                    ..visual.warning
+                });
+            }
+            if self.aiming
+                && let Some(at) = self.pointed
+                && let Some(radius) = online.aim_radius()
+            {
+                return Some(crate::render::TerrainDecal {
+                    center: Vec2::new(at.x, at.z),
+                    radius,
+                    ..self.catalog.indicator
+                });
+            }
+        }
+        let center = self.preview_center?;
+        match self.preview? {
+            EffectPreview::Area => Some(crate::render::TerrainDecal {
+                center,
+                ..self.catalog.indicator
+            }),
+            EffectPreview::Outline => Some(crate::render::TerrainDecal {
+                center,
+                fill: 0.0,
+                ..self.catalog.indicator
+            }),
+            EffectPreview::Impact | EffectPreview::Crowd => None,
+        }
+    }
+
+    pub fn visible_effect_sites(&self, sites: &[Vec3]) -> usize {
         let viewpoint = self.cameras.active().viewpoint();
-        self.effect_crowd
+        sites
             .iter()
-            .flatten()
             .filter(|&&site| {
                 viewpoint
                     .project(site, self.image_size)
@@ -905,6 +1006,7 @@ impl Session {
         self.streamer
             .prepare(&mut self.renderer.registrar(device, queue));
         let position = self.own_position();
+        let terrain_decal = self.terrain_decal();
         let center = Vec2::new(position.x, position.z);
         let viewpoint = self.cameras.active().viewpoint();
         // the characters' capsules: the offline character, or every mirror
@@ -1140,6 +1242,14 @@ impl Session {
                 self.image_size,
                 &mut self.frame_glyphs,
             );
+            if let Some(view) = online.skill_view(self.aiming) {
+                crate::ui::draw_skill(view, self.image_size, &mut self.frame_glyphs);
+            }
+            if self.bag_open
+                && let Some(view) = online.inventory_view(&self.catalog)
+            {
+                crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
+            }
             for (at, damage, age) in online.damage_numbers() {
                 if let Some(pixel) = viewpoint.project(at, self.image_size) {
                     draw_damage(pixel, damage, age, &mut self.frame_glyphs);
@@ -1159,6 +1269,9 @@ impl Session {
         self.meshes.push_instance(&self.scene.leaf_card);
         for capsule in &self.capsules {
             self.meshes.push_instance(capsule);
+        }
+        if let (Some(online), Some(actors)) = (&self.online, &self.animated) {
+            actors.extract_item_drops(&mut self.meshes, online.equipment_drops());
         }
         // the scene's objects cast into every cascade whose box holds them (milestone 12)
         let casting = &mut self.shadow_caster_batches[..self.cascades.len()];
@@ -1307,22 +1420,7 @@ impl Session {
                     lod_center: position,
                     tint_lod: self.show_lod,
                     ring: self.online.as_ref().and_then(Online::selected_ring),
-                    decal: match (self.preview, self.preview_center) {
-                        (
-                            Some(preview @ (EffectPreview::Area | EffectPreview::Outline)),
-                            Some(center),
-                        ) => {
-                            let mut decal = crate::render::TerrainDecal {
-                                center,
-                                ..self.catalog.indicator
-                            };
-                            if preview == EffectPreview::Outline {
-                                decal.fill = 0.0;
-                            }
-                            Some(decal)
-                        }
-                        _ => None,
-                    },
+                    decal: terrain_decal,
                 },
                 meshes: self.meshes.batch(),
                 joint_palettes: match (&self.animated, &self.character_study) {
@@ -1362,6 +1460,10 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn set_cast_particles(&mut self, enabled: bool) {
+        self.cast_particles = enabled;
+    }
+
     #[cfg(test)]
     pub fn set_preview_center(&mut self, center: Vec2) {
         self.preview_center = Some(center);
@@ -1374,6 +1476,15 @@ impl Session {
     #[cfg(test)]
     pub fn animation_playback(&self, id: u64) -> Option<(rol_cooked::character::Role, f64)> {
         self.animated.as_ref()?.playback(id)
+    }
+
+    #[cfg(test)]
+    pub fn posed_hand(&self, id: u64) -> Option<Vec3> {
+        let frustum = Frustum::of_view(
+            &self.cameras.active().viewpoint(),
+            self.image_size.x / self.image_size.y,
+        );
+        self.animated.as_ref()?.effect_hand(id, &frustum)
     }
 
     pub fn character_counts(&self) -> CharacterCounts {

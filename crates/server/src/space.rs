@@ -20,15 +20,19 @@ use glam::{Vec2, Vec3};
 use rol_sim::{GoalRefusal, Tick, Walk, check_goal};
 use rol_world::Ground;
 
-pub use self::drop::GroundDrop;
+pub use self::drop::{DropContents, GroundDrop};
 use crate::area::Area;
-use crate::id::{ActorId, DropId, MonsterId, PlayerId};
+use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId};
+use crate::item::{InventoryState, ItemInstance, ItemLocation};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
 use crate::player::{HealDenial, Player, PlayerFactory, TeleportDenial};
+use crate::skill::{Cast, CastPhase, Skill};
 use crate::spatial::SpatialIndex;
 
+mod casting;
 mod drop;
+mod equipment;
 mod fight;
 
 /// Something that happened in the space (glossary), recorded by its operations and taken by the
@@ -69,6 +73,20 @@ pub enum DomainEvent {
         health: u32,
         tick: Tick,
     },
+    CastChanged {
+        caster: PlayerId,
+        cast: Cast,
+        phase: CastPhase,
+        tick: Tick,
+    },
+    SkillHit {
+        execution: CastId,
+        caster: PlayerId,
+        defender: MonsterId,
+        damage: u32,
+        health: u32,
+        tick: Tick,
+    },
     Death {
         actor: ActorId,
         position: Vec3,
@@ -98,6 +116,24 @@ pub enum DomainEvent {
     },
     DropExpired {
         drop: DropId,
+        tick: Tick,
+    },
+    PickupFinished {
+        player: PlayerId,
+        drop: DropId,
+        result: Result<(), PickupDenial>,
+        tick: Tick,
+    },
+    ItemMoved {
+        item: ItemInstance,
+        from: ItemLocation,
+        to: ItemLocation,
+        tick: Tick,
+    },
+    InventoryChanged {
+        player: PlayerId,
+        inventory: Box<InventoryState>,
+        appearance_changed: bool,
         tick: Tick,
     },
     /// A player's walk changed at the walk's `start` tick (D1 (b)): told a goal (none if it was
@@ -144,6 +180,7 @@ pub enum WalkToDenial {
 pub enum AttackDenial {
     UnknownAttacker,
     Dead,
+    Casting,
     UnknownTarget,
     TargetDead,
     NotHostile,
@@ -154,9 +191,12 @@ pub enum AttackDenial {
 pub enum PickupDenial {
     UnknownPlayer,
     Dead,
+    Casting,
     UnknownDrop,
     NotOwner,
     MoneyLimit,
+    BagFull,
+    Interrupted,
 }
 
 /// Why a player could not leave.
@@ -203,6 +243,7 @@ pub struct Space<G> {
     region: Area,
     capacity: usize,
     factory: PlayerFactory,
+    skills: BTreeMap<u16, Skill>,
     /// By id: a `BTreeMap`, so every walk over them has one order (docs/CONVENTIONS.md,
     /// section 6).
     players: BTreeMap<PlayerId, Player>,
@@ -249,6 +290,7 @@ impl<G: Ground> Space<G> {
             region,
             capacity,
             factory,
+            skills: BTreeMap::new(),
             players: BTreeMap::new(),
             monsters: BTreeMap::new(),
             respawns: BTreeMap::new(),
@@ -262,6 +304,12 @@ impl<G: Ground> Space<G> {
             monster_positions: SpatialIndex::new(),
             drop_positions: SpatialIndex::new(),
         })
+    }
+
+    /// The authored skills available to the players in this space.
+    pub fn with_skills(mut self, skills: impl IntoIterator<Item = Skill>) -> Self {
+        self.skills = skills.into_iter().map(|skill| (skill.id, skill)).collect();
+        self
     }
 
     /// Populates the space with its initial monsters, or leaves it untouched if a spawn fails.
@@ -432,6 +480,7 @@ impl<G: Ground> Space<G> {
             GoalRefusal::NoGround => WalkToDenial::GoalWithoutGround,
             GoalRefusal::TooFar => WalkToDenial::GoalTooFar,
         })?;
+        let _ = self.interrupt_cast(player, self.tick.next());
         self.end_approach(player, self.tick.next());
         self.players
             .get_mut(&player)
@@ -452,6 +501,7 @@ impl<G: Ground> Space<G> {
             return Err(TeleportDenial::OutsideRegion);
         }
         let position = target.teleport(&self.ground, to)?;
+        let _ = self.interrupt_cast(player, self.tick.next());
         self.end_approach(player, self.tick.next());
         self.spatial.place(player, horizontal(position));
         self.events.push(DomainEvent::PlayerTeleported {
@@ -464,9 +514,17 @@ impl<G: Ground> Space<G> {
 
     /// The player leaves the space.
     pub fn leave(&mut self, player: PlayerId) -> Result<(), LeaveDenial> {
-        self.players
+        if !self.players.contains_key(&player) {
+            return Err(LeaveDenial::UnknownPlayer);
+        }
+        let tick = self.tick.next();
+        let _ = self.interrupt_cast(player, tick);
+        self.end_approach(player, tick);
+        let leaving = self
+            .players
             .remove(&player)
-            .ok_or(LeaveDenial::UnknownPlayer)?;
+            .expect("the player was present through cancellation");
+        self.discard_inventory(player, leaving.inventory(), tick);
         self.walked.remove(&player);
         self.spatial.remove(player);
         for monster in self.monsters.values_mut() {
@@ -540,6 +598,7 @@ impl<G: Ground> Space<G> {
                 .place(id, horizontal(monster.position()));
         }
         self.resolve_fight(tick);
+        self.resolve_casts(tick);
         self.tick = tick;
     }
 

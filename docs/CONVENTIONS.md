@@ -85,7 +85,8 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
       values with rules of their own and the seeded arithmetic that produces rolls (milestone 15);
    2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
       interest and the rules; `combat`, strike timing for milestone 15): rules over values, shared
-      by several aggregates, owning no entity;
+      by several aggregates, owning no entity. The `skill` context holds cast values and the
+      `item` context holds inventory rules and equipment values. Players own their cast and inventory;
    3. **aggregates** (`player`, `monster`; later items): each protects its own data and refers to others only
       by id;
    4. **the `Space`** (`space`), on top: it owns every aggregate of a map and orchestrates the operations
@@ -411,6 +412,8 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | denial | `Denial` | a named reason why the domain refused an operation |
 | domain event | `DomainEvent` | something that happened in the domain, later translated into a network message |
 | caster | `caster` | whoever performs a skill |
+| cast | `Cast` | one execution of a skill, from authorized start through completion or cancellation |
+| cooldown | `cooldown_until` | the server tick at which a skill becomes ready again |
 | attacker / defender | `attacker` / `defender` | the roles in the damage calculation |
 | melee target | `melee_target` | the target of the basic attack in progress |
 | splash epicenter | `splash_epicenter` | the center of an area effect |
@@ -420,6 +423,8 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | tick | `tick` | one fixed step of the simulation (20 per second on the server) |
 | command | `Command` | an order (such as walking to a move goal) and the tick it applies to: what input becomes, what a replay runs again |
 | item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |
+| bag | `bag` | the player's carried inventory slots apart from equipped items |
+| main hand | `main_hand` | the separate equipment slot for the held weapon |
 | transaction | `Transaction` | an atomic economic operation: everything happens or nothing happens |
 | checkpoint | `checkpoint` | a periodic save of the player's state |
 | directory | `Directory` | the service that knows which spaces exist and creates instances |

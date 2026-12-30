@@ -354,13 +354,16 @@ fn acceptance_animated_bounds_cover_pose_and_socket() {
     let mut actors = AnimatedActors::new(CharacterAssets {
         player: body(),
         monsters: [body(), body()],
-        held: Some((
-            MeshParts {
-                mesh: item,
-                materials: vec![fixture.green],
-            },
-            rigid.bounds(),
-        )),
+        held: std::collections::BTreeMap::from([(
+            1,
+            (
+                MeshParts {
+                    mesh: item,
+                    materials: vec![fixture.green],
+                },
+                rigid.bounds(),
+            ),
+        )]),
     });
 
     let origin = fixture.view.render_origin();
@@ -399,11 +402,14 @@ fn acceptance_animated_bounds_cover_pose_and_socket() {
         alive: true,
         predicted: false,
         discontinuity: 0,
+        equipment: Some(1),
+        cast: None,
     };
     let time = VisualTime {
         own: 1,
         remote_tick: 40.0,
         own_vitality_tick: 40.0,
+        own_cast_tick: 40.0,
         elapsed: 2.0,
         delta: 0.05,
     };
@@ -488,6 +494,7 @@ fn acceptance_skinned_combat_presents_authoritative_impact() {
     .unwrap();
     let kind = &tables.monsters()[0];
     welcome.actors[0].facing = (enemy_at - start).normalize().to_array();
+    welcome.actors[0].equipment = Some(1);
     welcome.actors[1].what = rol_protocol::ActorKind::Monster { kind: kind.id };
     welcome.actors[1].health = kind.combat.health;
     let english = std::fs::read_to_string(root.join("text/en.ftl")).unwrap();

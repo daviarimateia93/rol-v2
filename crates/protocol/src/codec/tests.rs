@@ -79,14 +79,43 @@ fn client_messages() -> Vec<ClientMessage> {
         ClientMessage::KeepAlive,
         ClientMessage::Ping { id: 0 },
         ClientMessage::Ping { id: u32::MAX },
-        ClientMessage::Attack {
+        ClientMessage::Action {
             tick: u64::MAX,
-            target: u64::MAX,
+            request: u64::MAX,
+            action: crate::Action::Attack { target: u64::MAX },
         },
-        ClientMessage::CancelApproach { tick: u64::MAX },
-        ClientMessage::PickUp {
-            tick: u64::MAX,
-            drop: u64::MAX,
+        ClientMessage::Action {
+            tick: 8,
+            request: 10,
+            action: crate::Action::Cast {
+                skill: u16::MAX,
+                at: Point { x: -3.0, z: 4.0 },
+            },
+        },
+        ClientMessage::Action {
+            tick: 8,
+            request: 11,
+            action: crate::Action::CancelCast,
+        },
+        ClientMessage::Action {
+            tick: 8,
+            request: 12,
+            action: crate::Action::CancelApproach,
+        },
+        ClientMessage::Action {
+            tick: 8,
+            request: 13,
+            action: crate::Action::PickUp { drop: u64::MAX },
+        },
+        ClientMessage::Action {
+            tick: 8,
+            request: 14,
+            action: crate::Action::Equip { item: u64::MAX },
+        },
+        ClientMessage::Action {
+            tick: 8,
+            request: 15,
+            action: crate::Action::Unequip { item: u64::MAX },
         },
     ]
 }
@@ -108,6 +137,7 @@ fn server_messages() -> Vec<ServerMessage> {
         walk,
         health: 100,
         facing: [0.0, 1.0],
+        equipment: None,
     };
     vec![
         ServerMessage::Welcome {
@@ -155,6 +185,7 @@ fn server_messages() -> Vec<ServerMessage> {
             walk: walking,
             health: u32::MAX,
             facing: [0.0, 1.0],
+            equipment: None,
         }),
         ServerMessage::ActorDisappeared { id: 0 },
         ServerMessage::ActorDisappeared { id: u64::MAX },
@@ -244,6 +275,7 @@ fn server_messages() -> Vec<ServerMessage> {
             id: u64::MAX,
             position: position(9.0, 1.0, 13.0),
             tick: u64::MAX,
+            equipment: None,
         },
         ServerMessage::DropDisappeared {
             id: u64::MAX,
@@ -302,7 +334,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 5, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 6, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
@@ -391,6 +423,7 @@ fn actor_facing_round_trips() {
         walk: walk(1, position(0.0, 0.0, 0.0), None, 0.0),
         health: 1,
         facing: [0.0, 1.0],
+        equipment: None,
     });
     for (message, record) in [
         (
@@ -400,8 +433,8 @@ fn actor_facing_round_trips() {
         (
             appears,
             &[
-                32, 0, 0, 0, 2, 7, 0, 1, b'A', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 1, 0, 0, 0, 0, 0, 0, 128, 63,
+                33, 0, 0, 0, 2, 7, 0, 1, b'A', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 1, 0, 0, 0, 0, 0, 0, 128, 63, 0,
             ][..],
         ),
     ] {
@@ -601,4 +634,68 @@ fn decoding_arbitrary_bytes_never_panics() {
     }
     // the mutated streams still hold whole messages before the first mutation
     assert!(decoded > 1000, "only {decoded} messages decoded");
+}
+
+#[test]
+fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
+    let cast = crate::CastState {
+        execution: u64::MAX,
+        caster: u64::MAX,
+        skill: u16::MAX,
+        epicenter: position(5.0, 8.0, -2.0),
+        start: 9,
+        due: 21,
+    };
+    let item = Some(crate::ItemState {
+        instance: u64::MAX,
+        definition: u16::MAX,
+    });
+    let inventory = crate::InventoryState {
+        revision: u64::MAX,
+        bag: [item; crate::BAG_SLOTS],
+        main_hand: item,
+    };
+    let last = ServerMessage::Inventory(inventory);
+    assert!(encode_to_vec(&last).len() < 1024);
+    let samples = [
+        ServerMessage::CastCue {
+            cast,
+            phase: crate::CastPhase::Started,
+            tick: 9,
+        },
+        ServerMessage::CastCue {
+            cast,
+            phase: crate::CastPhase::Cancelled,
+            tick: 12,
+        },
+        ServerMessage::CastCue {
+            cast,
+            phase: crate::CastPhase::Completed,
+            tick: 21,
+        },
+        ServerMessage::SkillHit {
+            execution: cast.execution,
+            caster: cast.caster,
+            defender: 99,
+            damage: 12,
+            health: 48,
+            tick: 21,
+        },
+        ServerMessage::ActionResult {
+            request: u64::MAX,
+            outcome: CommandOutcome::Refused(CommandRefusal::BagFull),
+        },
+        ServerMessage::EquipmentChanged {
+            actor: cast.caster,
+            visual: Some(u16::MAX),
+            tick: 22,
+        },
+        last,
+    ];
+    for message in samples {
+        let bytes = encode_to_vec(&message);
+        let mut reader = MessageReader::new(1024);
+        reader.push(&bytes);
+        assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+    }
 }

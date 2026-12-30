@@ -156,7 +156,10 @@ fn two_players_kill_a_monster() -> (Space<Heightmap>, PlayerId, PlayerId, Ground
     assert_eq!(drop.owner, owner);
     assert_eq!(drop.source, monster);
     assert_eq!(drop.born, space.tick());
-    assert!((1..=5).contains(&drop.coins));
+    let DropContents::Coins(coins) = drop.contents else {
+        panic!("expected coins")
+    };
+    assert!((1..=5).contains(&coins));
     assert!(
         space
             .take_events()
@@ -181,13 +184,16 @@ fn a_drop_is_picked_up_by_whom_it_belongs_to() {
     step_until(&mut space, 60, |space| space.drop(drop.id).is_none());
     let player = space.player(owner).unwrap();
     assert!(horizontal(player.position()).distance(horizontal(drop.position)) <= 2.0);
-    assert_eq!(player.money(), drop.coins);
+    let DropContents::Coins(coins) = drop.contents else {
+        panic!("expected coins")
+    };
+    assert_eq!(player.money(), coins);
     assert!(space.take_events().contains(&DomainEvent::CoinsPickedUp {
         drop: drop.id,
         player: owner,
         source: drop.source,
-        coins: drop.coins,
-        money: drop.coins,
+        coins,
+        money: coins,
         tick: space.tick(),
     }));
     assert_eq!(

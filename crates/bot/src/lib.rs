@@ -157,6 +157,17 @@ pub struct Observed {
     pub deaths: Vec<(u64, u64)>,
     pub drops: BTreeMap<u64, Position>,
     pub money: u64,
+    pub equipment: BTreeMap<u64, u16>,
+    pub equipment_drops: BTreeMap<u64, u16>,
+    pub inventory: Vec<rol_protocol::InventoryState>,
+    pub actions: Vec<(u64, CommandOutcome)>,
+    pub casts: Vec<(rol_protocol::CastState, rol_protocol::CastPhase, u64)>,
+    pub skill_hits: Vec<Hit>,
+    pub cast_lateness: Vec<f64>,
+    pub expired_cast_cues: usize,
+    /// Length-prefixed payload received per message kind after the welcome.
+    pub bytes_by_kind: BTreeMap<&'static str, u64>,
+
     pub respawned: Vec<(u64, u64)>,
     /// Every walk it was told of each player, oldest first (a teleport is a walk standing where
     /// it landed, from the tick after it): where the player is at any tick follows from them.
@@ -228,6 +239,11 @@ impl Observed {
                 self.monsters.insert(present.id, kind);
             }
         }
+        if let Some(visual) = present.equipment {
+            self.equipment.insert(present.id, visual);
+        } else {
+            self.equipment.remove(&present.id);
+        }
         self.health.insert(present.id, present.health);
         self.walks.remove(&present.id);
         self.walked(present.id, walk_of(present.walk));
@@ -235,6 +251,23 @@ impl Observed {
 
     fn apply(&mut self, message: ServerMessage) {
         self.messages += 1;
+        let kind = match &message {
+            ServerMessage::CastCue { phase, .. } => match phase {
+                rol_protocol::CastPhase::Started => "cast start",
+                rol_protocol::CastPhase::Cancelled => "cast cancel",
+                rol_protocol::CastPhase::Completed => "cast completion",
+            },
+            ServerMessage::SkillHit { .. } => "skill damage",
+            ServerMessage::Inventory(_) => "inventory",
+            ServerMessage::EquipmentChanged { .. } => "appearance",
+            ServerMessage::DropAppeared {
+                equipment: Some(_), ..
+            } => "item drop",
+            ServerMessage::ActionResult { .. } => "action result",
+            _ => "other",
+        };
+        *self.bytes_by_kind.entry(kind).or_default() +=
+            rol_protocol::encode_to_vec(&message).len() as u64;
         match message {
             ServerMessage::ActorAppeared(present) => {
                 self.entered.push(present.id);
@@ -245,6 +278,7 @@ impl Observed {
                 self.names.remove(&id);
                 self.monsters.remove(&id);
                 self.health.remove(&id);
+                self.equipment.remove(&id);
                 self.walks.remove(&id);
             }
             ServerMessage::ActorWalked { id, walk } => {
@@ -335,13 +369,22 @@ impl Observed {
                     Walk::standing(Tick::new(tick + 1), at, rol_sim::PLAYER_SPEED),
                 );
             }
-            ServerMessage::DropAppeared { id, position, tick } => {
+            ServerMessage::DropAppeared {
+                id,
+                position,
+                tick,
+                equipment,
+            } => {
                 self.heard(tick);
                 self.drops.insert(id, position);
+                if let Some(visual) = equipment {
+                    self.equipment_drops.insert(id, visual);
+                }
             }
             ServerMessage::DropDisappeared { id, tick } => {
                 self.heard(tick);
                 self.drops.remove(&id);
+                self.equipment_drops.remove(&id);
             }
             ServerMessage::MoneyChanged { money, tick } => {
                 self.heard(tick);
@@ -354,6 +397,46 @@ impl Observed {
             } => {
                 self.heard(tick);
                 self.pongs.push((id, tick, into_tick));
+            }
+            ServerMessage::ActionResult { request, outcome } => {
+                self.actions.push((request, outcome));
+            }
+            ServerMessage::CastCue { cast, phase, tick } => {
+                self.heard(tick);
+                self.casts.push((cast, phase, tick));
+            }
+            ServerMessage::SkillHit {
+                caster,
+                defender,
+                damage,
+                health,
+                tick,
+                ..
+            } => {
+                self.heard(tick);
+                if let Some(known) = self.health.get_mut(&defender) {
+                    *known = health;
+                }
+                self.skill_hits.push(Hit {
+                    attacker: caster,
+                    defender,
+                    damage,
+                    health,
+                    tick,
+                });
+            }
+            ServerMessage::Inventory(state) => self.inventory.push(state),
+            ServerMessage::EquipmentChanged {
+                actor,
+                visual,
+                tick,
+            } => {
+                self.heard(tick);
+                if let Some(visual) = visual {
+                    self.equipment.insert(actor, visual);
+                } else {
+                    self.equipment.remove(&actor);
+                }
             }
             ServerMessage::Disconnected { reason } => self.disconnected = Some(reason),
             // only before the welcome, handled by `connect`

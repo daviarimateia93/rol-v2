@@ -34,7 +34,7 @@ impl Fighter {
             return None;
         }
         let answer = |tagged| {
-            seen.acknowledged
+            seen.actions
                 .iter()
                 .rev()
                 .find(|&&(tag, _)| tag == tagged)
@@ -95,23 +95,29 @@ impl Fighter {
             monster,
             tagged: tick,
         });
-        Some(ClientMessage::Attack {
+        Some(ClientMessage::Action {
             tick,
-            target: monster,
+            request: tick,
+            action: rol_protocol::Action::Attack { target: monster },
         })
     }
     fn pick_up_at(&mut self, tick: u64, at: Vec2, seen: &Observed) -> Option<ClientMessage> {
         self.refused_drops.retain(|id| seen.drops.contains_key(id));
-        let (&drop, _) = seen
-            .drops
-            .iter()
-            .find(|&(id, pos)| !self.refused_drops.contains(id) && Vec2::new(pos.x, pos.z) == at)?;
+        let (&drop, _) = seen.drops.iter().find(|&(id, pos)| {
+            !self.refused_drops.contains(id)
+                && !seen.equipment_drops.contains_key(id)
+                && Vec2::new(pos.x, pos.z) == at
+        })?;
         self.action = Some(Action::PickUp {
             drop,
             tagged: tick,
             at,
         });
-        Some(ClientMessage::PickUp { tick, drop })
+        Some(ClientMessage::Action {
+            tick,
+            request: tick,
+            action: rol_protocol::Action::PickUp { drop },
+        })
     }
 }
 
@@ -128,12 +134,20 @@ fn a_refused_drop_does_not_hide_another_drop_at_the_same_point() {
     let mut fighter = Fighter::default();
     assert_eq!(
         fighter.pick_up_at(1, at, &seen),
-        Some(ClientMessage::PickUp { tick: 1, drop: 4 })
+        Some(ClientMessage::Action {
+            tick: 1,
+            request: 1,
+            action: rol_protocol::Action::PickUp { drop: 4 }
+        })
     );
-    seen.acknowledged
+    seen.actions
         .push((1, CommandOutcome::Refused(CommandRefusal::NotDropOwner)));
     assert_eq!(
         fighter.command(2, at, false, &seen),
-        Some(ClientMessage::PickUp { tick: 2, drop: 5 })
+        Some(ClientMessage::Action {
+            tick: 2,
+            request: 2,
+            action: rol_protocol::Action::PickUp { drop: 5 }
+        })
     );
 }

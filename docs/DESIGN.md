@@ -67,6 +67,12 @@ world and art are our own.
 
 ## 6. Skills
 
+- **Decided for the milestone 18 encounter:** Ground Burst targets a fixed point on the ground
+  within 8 m horizontally. It casts for 600 ms and deals 12 damage to up to eight living,
+  vulnerable monsters whose centers are within 2.5 m, including the edge. Distance then identity
+  determines priority. It needs no equipment or resource payment. Ground and reach are checked
+  at start and completion. A walk, cancellation, death, teleport or departure interrupts the cast.
+  A valid completion starts the 2.5 s cooldown even on empty ground. The cooldown survives respawn.
 - **Open:** how many skills per class; a tree with prerequisites or a linear list; cost (mana, stamina); buffs,
   debuffs and heals; how skills level up.
 
@@ -78,6 +84,10 @@ world and art are our own.
   1 to 5 coins. The highest damage contributor can pick them up before the drop expires.
 - **Decided for now (milestone 15):** both test monster kinds roll 1 to 5 coins per kill from their drop table.
   The drop is reserved for the highest damage contributor for 60 seconds and can be picked up within 2 m.
+- **Decided for the milestone 18 encounter:** the retaliating monster also drops one waystaff, which
+  follows the same reservation, reach and expiry. The bag holds eight separate items, with a main
+  hand slot outside the bag. Replacing an equipped staff puts it in the vacated slot. Unequipping
+  needs a free bag slot. The waystaff changes appearance and has no stat bonus.
 - **ROSE reference:** equipment refining, gems in sockets, durability, ammunition for ranged weapons, NPC shops,
   player trading, personal shops.
 - **Open:** rarities; equipment slots; can refining fail or break the item?; **money sources and sinks** (where

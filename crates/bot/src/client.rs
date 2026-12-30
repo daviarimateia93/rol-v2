@@ -108,6 +108,24 @@ impl Client {
     pub fn hear(&mut self, message: &ServerMessage, now: Duration, observed: &mut Observed) {
         if self.clock.round_trip().is_some() {
             let own = self.own;
+            if let ServerMessage::CastCue { cast, phase, tick } = message {
+                let clock = self.clock.now(now)
+                    - if cast.caster == own {
+                        0.0
+                    } else {
+                        self.clock.mirror_delay()
+                    };
+                let late = clock - *tick as f64;
+                observed.cast_lateness.push(late);
+                let expired = match phase {
+                    rol_protocol::CastPhase::Started => clock >= cast.due as f64,
+                    rol_protocol::CastPhase::Completed => {
+                        late >= 2.0 * f64::from(rol_sim::TICKS_PER_SECOND)
+                    }
+                    rol_protocol::CastPhase::Cancelled => false,
+                };
+                observed.expired_cast_cues += usize::from(expired);
+            }
             let subject = match message {
                 ServerMessage::Strike { defender, tick, .. } => Some((*tick, *defender == own)),
                 ServerMessage::Death { actor, tick, .. }

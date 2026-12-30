@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::{PI, TAU};
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use rol_cooked::character::{Clip, IMPACT_MARKER, Role};
 use rol_world::Ground;
 
 use super::animation::{CharacterAssets, CharacterVisual, PlacedMesh, Pose, camera_hides_own};
 use super::batch::MeshBatchBuilder;
+use super::effects::{ClipBinding, EffectCatalog};
 use super::lod::Frustum;
 use crate::render::skin::JointMatrix;
 
@@ -29,7 +30,12 @@ pub struct ActorVisualInput {
     pub alive: bool,
     pub predicted: bool,
     pub discontinuity: u64,
+    pub equipment: Option<u16>,
+    pub cast: Option<rol_protocol::CastState>,
 }
+
+/// The authored waystaff shown by the offline character study and crowd fixture.
+pub const STUDY_EQUIPMENT: u16 = 1;
 
 #[derive(Clone, Copy)]
 pub enum MotionEvent {
@@ -51,6 +57,7 @@ pub struct VisualTime {
     pub own: u64,
     pub remote_tick: f64,
     pub own_vitality_tick: f64,
+    pub own_cast_tick: f64,
     pub elapsed: f64,
     pub delta: f32,
 }
@@ -61,11 +68,18 @@ struct Swing {
     defender: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MotionId {
+    Swing(u64),
+    Cast(u64),
+}
+
 struct Actor {
     pose: Pose,
     seen: bool,
     placed: bool,
     look: Look,
+    equipment: Option<u16>,
     feet: Vec3,
     yaw: f32,
     desired_facing: Vec2,
@@ -75,7 +89,7 @@ struct Actor {
     started_dying: Option<f64>,
     swings: VecDeque<Swing>,
     contact: Option<(u64, f64)>,
-    marker_clip: Option<(Role, Option<u64>)>,
+    marker_clip: Option<(Role, Option<MotionId>)>,
     markers: Markers,
 }
 
@@ -86,6 +100,7 @@ impl Actor {
             seen: false,
             placed: false,
             look: input.look,
+            equipment: input.equipment,
             feet: input.feet,
             yaw: yaw(input.facing),
             desired_facing: input.facing,
@@ -100,7 +115,7 @@ impl Actor {
         }
     }
 
-    fn event(&mut self, event: MotionEvent, elapsed: f64, attack: &Clip) {
+    fn event(&mut self, event: MotionEvent, elapsed: f64, attack: (&Clip, f64)) {
         match event {
             MotionEvent::Reset(_) => {
                 self.placed = false;
@@ -120,9 +135,9 @@ impl Actor {
                 self.advance_markers(
                     attacker,
                     Role::Attack,
-                    Some(tick),
-                    attack,
-                    impact_time(attack),
+                    Some(MotionId::Swing(tick)),
+                    attack.0,
+                    attack.1,
                 );
             }
         }
@@ -133,6 +148,8 @@ impl Actor {
         input: ActorVisualInput,
         time: VisualTime,
         visual: &CharacterVisual,
+        attack_clip: (&Clip, f64),
+        cast_clip: Option<(&Clip, f64)>,
         palettes: &mut Vec<JointMatrix>,
     ) -> PlacedMesh {
         let travel = input.feet - std::mem::replace(&mut self.feet, input.feet);
@@ -152,6 +169,15 @@ impl Actor {
         if input.predicted && walking {
             self.desired_facing = travel;
         }
+        if let Some(cast) = input.cast {
+            let facing = Vec2::new(
+                cast.epicenter.x - input.feet.x,
+                cast.epicenter.z - input.feet.z,
+            );
+            if let Some(direction) = facing.try_normalize() {
+                self.desired_facing = direction;
+            }
+        }
         let goal = yaw(self.desired_facing);
         if jumped {
             self.yaw = goal;
@@ -159,21 +185,45 @@ impl Actor {
             let difference = (goal - self.yaw + PI).rem_euclid(TAU) - PI;
             self.yaw = (self.yaw + difference * (1.0 - (-time.delta * 18.0).exp())).rem_euclid(TAU);
         }
-        let (role, attack, elapsed) = if !input.alive {
+        let (role, motion, elapsed, clip) = if !input.alive {
             self.swings.clear();
             self.contact = None;
             let start = self.started_dying.get_or_insert(time.elapsed);
-            (Role::Death, None, time.elapsed - *start)
+            (
+                Role::Death,
+                None,
+                time.elapsed - *start,
+                visual.asset.clip(Role::Death),
+            )
         } else {
             self.started_dying = None;
-            if let Some((tick, phase)) = self.swing(time, visual.asset.clip(Role::Attack)) {
-                (Role::Attack, Some(tick), phase)
+            if let (Some(cast), Some((clip, marker))) = (input.cast, cast_clip) {
+                let now = if input.id == time.own {
+                    time.own_cast_tick
+                } else {
+                    time.remote_tick
+                };
+                let elapsed = cast_elapsed(cast, now, marker);
+                (
+                    Role::Attack,
+                    Some(MotionId::Cast(cast.execution)),
+                    elapsed,
+                    clip,
+                )
+            } else if let Some((tick, phase)) = self.swing(time, attack_clip) {
+                (
+                    Role::Attack,
+                    Some(MotionId::Swing(tick)),
+                    phase,
+                    attack_clip.0,
+                )
             } else if walking {
                 (
                     Role::Walk,
                     None,
                     self.travel / f64::from(visual.asset.walk_stride)
                         * f64::from(visual.asset.clip(Role::Walk).duration),
+                    visual.asset.clip(Role::Walk),
                 )
             } else {
                 let elapsed = if self.marker_clip == Some((Role::Idle, None)) {
@@ -181,10 +231,9 @@ impl Actor {
                 } else {
                     0.0
                 };
-                (Role::Idle, None, elapsed)
+                (Role::Idle, None, elapsed, visual.asset.clip(Role::Idle))
             }
         };
-        let clip = visual.asset.clip(role);
         let duration = f64::from(clip.duration);
         let looping = matches!(role, Role::Idle | Role::Walk);
         let sample = if looping {
@@ -192,8 +241,8 @@ impl Actor {
         } else {
             elapsed.min(duration)
         };
-        self.advance_markers(input.id, role, attack, clip, elapsed);
-        self.pose.sample(&visual.asset, role, sample as f32);
+        self.advance_markers(input.id, role, motion, clip, elapsed);
+        self.pose.sample_clip(&visual.asset, clip, sample as f32);
         visual.place(&self.pose, input.feet, self.yaw, palettes)
     }
 
@@ -201,7 +250,7 @@ impl Actor {
         &mut self,
         id: u64,
         role: Role,
-        attack: Option<u64>,
+        attack: Option<MotionId>,
         clip: &Clip,
         elapsed: f64,
     ) {
@@ -216,8 +265,7 @@ impl Actor {
         );
     }
 
-    fn swing(&self, time: VisualTime, clip: &Clip) -> Option<(u64, f64)> {
-        let impact = impact_time(clip);
+    fn swing(&self, time: VisualTime, (clip, impact): (&Clip, f64)) -> Option<(u64, f64)> {
         if let Some(swing) = self.swings.front() {
             let clock = if swing.defender == time.own {
                 time.own_vitality_tick
@@ -238,6 +286,16 @@ impl Actor {
             }
         }
         None
+    }
+}
+
+fn cast_elapsed(cast: rol_protocol::CastState, now: f64, marker: f64) -> f64 {
+    if now < cast.due as f64 {
+        let duration = (cast.due.saturating_sub(cast.start)).max(1) as f64;
+        ((now - cast.start as f64) / duration).clamp(0.0, 1.0)
+            * f64::from((marker as f32).next_down().max(0.0))
+    } else {
+        marker + (now - cast.due as f64) / f64::from(rol_sim::TICKS_PER_SECOND)
     }
 }
 
@@ -295,10 +353,29 @@ impl Markers {
 pub struct AnimatedActors {
     assets: CharacterAssets,
     actors: BTreeMap<u64, Actor>,
-    frame: Vec<(u64, Look, PlacedMesh, Option<PlacedMesh>)>,
+    frame: Vec<PlacedActor>,
     palettes: Vec<JointMatrix>,
     own: u64,
     hidden: bool,
+    empty_hand: ClipBinding,
+    weapon_attacks: BTreeMap<u16, ClipBinding>,
+    cast_clips: BTreeMap<u16, ClipBinding>,
+}
+
+struct PlacedActor {
+    id: u64,
+    look: Look,
+    body: PlacedMesh,
+    held: Option<(u16, PlacedMesh)>,
+}
+
+fn attack_clip<'a>(visual: &'a CharacterVisual, binding: Option<&ClipBinding>) -> (&'a Clip, f64) {
+    binding
+        .and_then(|binding| binding.resolve(&visual.asset))
+        .unwrap_or_else(|| {
+            let clip = visual.asset.clip(Role::Attack);
+            (clip, impact_time(clip))
+        })
 }
 
 impl AnimatedActors {
@@ -310,7 +387,25 @@ impl AnimatedActors {
             palettes: Vec::new(),
             own: 0,
             hidden: false,
+            empty_hand: ClipBinding::default(),
+            weapon_attacks: BTreeMap::new(),
+            cast_clips: BTreeMap::new(),
         }
+    }
+
+    pub fn with_catalog(mut self, catalog: &EffectCatalog) -> Self {
+        self.empty_hand = catalog.empty_hand.clone();
+        self.weapon_attacks = catalog
+            .equipment
+            .iter()
+            .map(|(&id, item)| (id, item.attack.clone()))
+            .collect();
+        self.cast_clips = catalog
+            .skills
+            .iter()
+            .map(|(&id, skill)| (id, skill.cast.clone()))
+            .collect();
+        self
     }
 
     pub fn aim_point(&self, feet: Vec3) -> Vec3 {
@@ -335,6 +430,7 @@ impl AnimatedActors {
                 .or_insert_with(|| Actor::new(*input));
             actor.seen = true;
             actor.look = input.look;
+            actor.equipment = input.equipment;
         }
         self.actors
             .retain(|_, actor| std::mem::take(&mut actor.seen));
@@ -346,10 +442,15 @@ impl AnimatedActors {
                 }
             };
             if let Some(actor) = self.actors.get_mut(&id) {
-                let clip = visual_for(&self.assets, actor.look)
-                    .asset
-                    .clip(Role::Attack);
-                actor.event(event, time.elapsed, clip);
+                let visual = visual_for(&self.assets, actor.look);
+                let binding = if actor.look != Look::Player {
+                    None
+                } else if let Some(item) = actor.equipment {
+                    self.weapon_attacks.get(&item)
+                } else {
+                    Some(&self.empty_hand)
+                };
+                actor.event(event, time.elapsed, attack_clip(visual, binding));
             }
         }
         for &input in inputs {
@@ -358,14 +459,37 @@ impl AnimatedActors {
                 .get_mut(&input.id)
                 .expect("this actor is in the visible set");
             let visual = visual_for(&self.assets, input.look);
-            let body = actor.place(input, time, visual, &mut self.palettes);
-            let held = self
-                .assets
-                .held
-                .as_ref()
-                .filter(|_| input.look == Look::Player)
-                .map(|(_, bounds)| body.attach(&actor.pose, visual.asset.hand, *bounds));
-            self.frame.push((input.id, input.look, body, held));
+            let binding = if input.look != Look::Player {
+                None
+            } else if let Some(item) = input.equipment {
+                self.weapon_attacks.get(&item)
+            } else {
+                Some(&self.empty_hand)
+            };
+            let cast_clip = input
+                .cast
+                .and_then(|cast| self.cast_clips.get(&cast.skill))
+                .and_then(|binding| binding.resolve(&visual.asset));
+            let body = actor.place(
+                input,
+                time,
+                visual,
+                attack_clip(visual, binding),
+                cast_clip,
+                &mut self.palettes,
+            );
+            let held = input.equipment.and_then(|id| {
+                self.assets
+                    .held
+                    .get(&id)
+                    .map(|(_, bounds)| (id, body.attach(&actor.pose, visual.asset.hand, *bounds)))
+            });
+            self.frame.push(PlacedActor {
+                id: input.id,
+                look: input.look,
+                body,
+                held,
+            });
         }
     }
 
@@ -379,7 +503,7 @@ impl AnimatedActors {
         if id == self.own && self.hidden {
             return None;
         }
-        let &(_, look, body, _) = self.frame.iter().find(|placed| placed.0 == id)?;
+        let &PlacedActor { look, body, .. } = self.frame.iter().find(|placed| placed.id == id)?;
         frustum
             .intersects(body.bounds.0, body.bounds.1)
             .then_some((look, body))
@@ -403,31 +527,57 @@ impl AnimatedActors {
     pub fn highest_caster(&self) -> f32 {
         self.frame
             .iter()
-            .flat_map(|(_, _, body, held)| std::iter::once(body).chain(held.as_ref()))
+            .flat_map(|actor| {
+                std::iter::once(&actor.body).chain(actor.held.as_ref().map(|(_, held)| held))
+            })
             .map(|mesh| mesh.bounds.1.y)
             .fold(f32::NEG_INFINITY, f32::max)
     }
 
     pub fn extract(&self, batch: &mut MeshBatchBuilder, frustum: &Frustum, main: bool) -> usize {
         let mut drawn = 0;
-        for (id, look, body, held) in &self.frame {
-            if main && self.hidden && *id == self.own {
+        for &PlacedActor {
+            id,
+            look,
+            body,
+            held,
+        } in &self.frame
+        {
+            if main && self.hidden && id == self.own {
                 continue;
             }
             let body_visible = frustum.intersects(body.bounds.0, body.bounds.1);
             let held_visible =
-                held.is_some_and(|item| frustum.intersects(item.bounds.0, item.bounds.1));
+                held.is_some_and(|(_, item)| frustum.intersects(item.bounds.0, item.bounds.1));
             drawn += usize::from(body_visible || held_visible);
             if body_visible {
-                visual_for(&self.assets, *look)
+                visual_for(&self.assets, look)
                     .mesh
                     .push(batch, body.model, body.palette);
             }
-            if held_visible && let (Some(item), Some((mesh, _))) = (held, &self.assets.held) {
+            if held_visible
+                && let Some((visual, item)) = held
+                && let Some((mesh, _)) = self.assets.held.get(&visual)
+            {
                 mesh.push(batch, item.model, 0);
             }
         }
         drawn
+    }
+
+    pub fn extract_item_drops(
+        &self,
+        batch: &mut MeshBatchBuilder,
+        drops: impl Iterator<Item = (u16, Vec3)>,
+    ) {
+        for (visual, position) in drops {
+            if let Some((mesh, _)) = self.assets.held.get(&visual) {
+                let model = Mat4::from_translation(position + Vec3::Y * 0.32)
+                    * Mat4::from_rotation_z(1.1)
+                    * Mat4::from_scale(Vec3::splat(0.65));
+                mesh.push(batch, model, 0);
+            }
+        }
     }
 }
 
@@ -474,6 +624,8 @@ impl Crowd {
                 alive: true,
                 predicted: false,
                 discontinuity: 0,
+                equipment: (look == Look::Player).then_some(STUDY_EQUIPMENT),
+                cast: None,
             })
         }));
     }
@@ -506,7 +658,7 @@ mod tests {
         let mut actors = AnimatedActors::new(CharacterAssets {
             player: body(),
             monsters: [body(), body()],
-            held: None,
+            held: BTreeMap::new(),
         });
         let attacker = input();
         let defender = ActorVisualInput {
@@ -553,9 +705,73 @@ mod tests {
             own: 1,
             remote_tick: tick,
             own_vitality_tick: tick + 4.0,
+            own_cast_tick: tick,
             elapsed: tick / f64::from(rol_sim::TICKS_PER_SECOND),
             delta: 0.05,
         }
+    }
+
+    #[test]
+    fn skill_and_weapon_bindings_select_independent_markers_and_fallbacks() {
+        let bytes = include_bytes!("../../../../assets/effects/catalog.ron");
+        let mut catalog = EffectCatalog::decode("test", bytes).unwrap();
+        let mut rig = test_character();
+        let clip = rig.clip(Role::Attack).clone();
+        let mut named = |name: &str, time: f32| {
+            let mut alternate = clip.clone();
+            alternate.source_name = name.to_owned();
+            alternate.markers[0].time = time;
+            rig.clips.push(alternate);
+            ClipBinding {
+                clip: name.to_owned(),
+                marker: IMPACT_MARKER.to_owned(),
+            }
+        };
+        catalog.empty_hand = named("bare", 0.25);
+        catalog.equipment.get_mut(&1).unwrap().attack = named("staff", 0.375);
+        catalog.skills.get_mut(&1).unwrap().cast = named("cast", 0.125);
+        let mut actors = AnimatedActors::new(CharacterAssets {
+            player: visual(rig),
+            monsters: [visual(test_character()), visual(test_character())],
+            held: BTreeMap::new(),
+        })
+        .with_catalog(&catalog);
+        let mut input = input();
+        let cast = rol_protocol::CastState {
+            execution: 6,
+            caster: input.id,
+            skill: 1,
+            epicenter: rol_protocol::Position {
+                x: 0.0,
+                y: 0.0,
+                z: 2.0,
+            },
+            start: 8,
+            due: 20,
+        };
+        input.cast = Some(cast);
+        actors.update(&[input], &[], time(20.0), 4.0);
+        assert_eq!(actors.playback(input.id), Some((Role::Attack, 0.125)));
+        input.cast = Some(rol_protocol::CastState { skill: 99, ..cast });
+        actors.update(&[input], &[], time(20.0), 4.0);
+        assert_eq!(actors.playback(input.id).unwrap().0, Role::Idle);
+
+        input.cast = None;
+        let contact = MotionEvent::Contact {
+            attacker: input.id,
+            defender: 2,
+            tick: 22,
+        };
+        actors.update(&[input], &[contact], time(22.0), 4.0);
+        assert_eq!(actors.playback(input.id), Some((Role::Attack, 0.25)));
+        input.equipment = Some(1);
+        actors.update(&[input], &[contact], time(22.0), 4.0);
+        assert_eq!(actors.playback(input.id), Some((Role::Attack, 0.375)));
+        input.equipment = Some(99);
+        actors.update(&[input], &[contact], time(22.0), 4.0);
+        let impact = impact_time(actors.assets.player.asset.clip(Role::Attack));
+        assert_eq!(actors.playback(input.id), Some((Role::Attack, impact)));
+        assert_eq!(cast.due, 20);
     }
 
     fn input() -> ActorVisualInput {
@@ -567,6 +783,8 @@ mod tests {
             alive: true,
             predicted: true,
             discontinuity: 0,
+            equipment: None,
+            cast: None,
         }
     }
 
@@ -606,14 +824,31 @@ mod tests {
                 tick: 40,
             },
             0.0,
-            visual.asset.clip(Role::Attack),
+            attack_clip(&visual, None),
         );
-        actor.place(input, time(38.0), &visual, &mut Vec::new());
-        assert_eq!(actor.marker_clip, Some((Role::Attack, Some(40))));
-        actor.event(MotionEvent::Reset(1), 2.0, visual.asset.clip(Role::Attack));
+        actor.place(
+            input,
+            time(38.0),
+            &visual,
+            attack_clip(&visual, None),
+            None,
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            actor.marker_clip,
+            Some((Role::Attack, Some(MotionId::Swing(40))))
+        );
+        actor.event(MotionEvent::Reset(1), 2.0, attack_clip(&visual, None));
         assert_eq!(actor.marker_clip, None);
         assert_eq!(actor.markers.elapsed, None);
-        actor.place(input, time(41.0), &visual, &mut Vec::new());
+        actor.place(
+            input,
+            time(41.0),
+            &visual,
+            attack_clip(&visual, None),
+            None,
+            &mut Vec::new(),
+        );
         assert_eq!(actor.marker_clip, Some((Role::Idle, None)));
         assert_eq!(actor.markers.elapsed, Some(0.0));
     }
@@ -640,13 +875,30 @@ mod tests {
                 tick: 40,
             },
             0.0,
-            visual.asset.clip(Role::Attack),
+            attack_clip(&visual, None),
         );
         let mut palette = Vec::new();
-        actor.place(input, time(34.0), &visual, &mut palette);
+        actor.place(
+            input,
+            time(34.0),
+            &visual,
+            attack_clip(&visual, None),
+            None,
+            &mut palette,
+        );
         assert_eq!(actor.marker_clip, Some((Role::Idle, None)));
-        actor.place(input, time(37.5), &visual, &mut palette);
-        assert_eq!(actor.marker_clip, Some((Role::Attack, Some(40))));
+        actor.place(
+            input,
+            time(37.5),
+            &visual,
+            attack_clip(&visual, None),
+            None,
+            &mut palette,
+        );
+        assert_eq!(
+            actor.marker_clip,
+            Some((Role::Attack, Some(MotionId::Swing(40))))
+        );
         assert_eq!(actor.markers.elapsed, Some(0.125));
         actor.event(
             MotionEvent::Contact {
@@ -655,10 +907,17 @@ mod tests {
                 tick: 40,
             },
             2.0,
-            clip,
+            (clip, impact_time(clip)),
         );
         let first = actor
-            .place(input, time(40.0), &visual, &mut palette)
+            .place(
+                input,
+                time(40.0),
+                &visual,
+                attack_clip(&visual, None),
+                None,
+                &mut palette,
+            )
             .palette as usize;
         assert_eq!(actor.markers.elapsed, Some(0.25));
         assert_eq!(Mat4::from_cols_array_2d(&palette[first]).w_axis.y, 0.25);

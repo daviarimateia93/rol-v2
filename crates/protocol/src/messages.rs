@@ -1,4 +1,4 @@
-//! The messages, version 4 (milestone 15). Plain data with primitives and ids only: the server
+//! The messages, version 6. Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
@@ -66,33 +66,65 @@ pub enum ClientMessage {
     /// Walk to this point on the ground (x, z), from the server's tick `tick` (D3 (a)): the
     /// `move_goal`, movement as intent, never a position. The client sends at most one a tick,
     /// so the tick identifies it (D12 (a)); the server answers `Acknowledged`.
-    WalkTo {
-        tick: u64,
-        x: f32,
-        z: f32,
-    },
+    WalkTo { tick: u64, x: f32, z: f32 },
     /// A game master's order, accepted only from a name the server lists (milestone 13, D9).
     GameMaster(GameMasterOrder),
     /// Nothing to say, but still here: sent after a while without any other message, so the
     /// server's idle limit tells a silent client from a lost one.
     KeepAlive,
     /// Asks for a `Pong` with the same `id` (D3): the round trip and the server's tick.
-    Ping {
-        id: u32,
-    },
-    /// Start auto-attacking the selected actor (milestone 15, D6).
-    Attack {
+    Ping { id: u32 },
+    /// An ordered intent with a private, connection-scoped result.
+    Action {
         tick: u64,
-        target: ActorId,
+        request: u64,
+        action: Action,
     },
-    /// Cancel an active approach when selection changes.
-    CancelApproach {
-        tick: u64,
-    },
-    PickUp {
-        tick: u64,
-        drop: DropId,
-    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Action {
+    Attack { target: ActorId },
+    CancelApproach,
+    PickUp { drop: DropId },
+    Cast { skill: u16, at: Point },
+    CancelCast,
+    Equip { item: u64 },
+    Unequip { item: u64 },
+}
+
+/// Public phases share one execution id. The connection's request id stays private.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CastState {
+    pub execution: u64,
+    pub caster: ActorId,
+    pub skill: u16,
+    pub epicenter: Position,
+    pub start: u64,
+    pub due: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CastPhase {
+    Started,
+    Cancelled,
+    Completed,
+}
+
+pub const BAG_SLOTS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemState {
+    pub instance: u64,
+    pub definition: u16,
+}
+
+/// A size-bounded owner snapshot. Its revision advances on successful transfers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryState {
+    pub revision: u64,
+    pub bag: [Option<ItemState>; BAG_SLOTS],
+    pub main_hand: Option<ItemState>,
 }
 
 /// What a game master may order from the game (milestone 13, D9); the console has more.
@@ -112,6 +144,7 @@ pub struct ActorPresent {
     pub health: u32,
     /// Horizontal direction in x, z order.
     pub facing: [f32; 2],
+    pub equipment: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +233,7 @@ pub enum ServerMessage {
         id: DropId,
         position: Position,
         tick: u64,
+        equipment: Option<u16>,
     },
     DropDisappeared {
         id: DropId,
@@ -218,6 +252,29 @@ pub enum ServerMessage {
     ActorTurned {
         id: ActorId,
         facing: [f32; 2],
+        tick: u64,
+    },
+    ActionResult {
+        request: u64,
+        outcome: CommandOutcome,
+    },
+    CastCue {
+        cast: CastState,
+        phase: CastPhase,
+        tick: u64,
+    },
+    SkillHit {
+        execution: u64,
+        caster: ActorId,
+        defender: ActorId,
+        damage: u32,
+        health: u32,
+        tick: u64,
+    },
+    Inventory(InventoryState),
+    EquipmentChanged {
+        actor: ActorId,
+        visual: Option<u16>,
         tick: u64,
     },
 }
@@ -251,6 +308,18 @@ pub enum CommandRefusal {
     UnknownDrop,
     NotDropOwner,
     MoneyLimit,
+    ActionQueueFull,
+    PickupPending,
+    PickupInterrupted,
+    Casting,
+    UnknownSkill,
+    NoCast,
+    CoolingDown,
+    InvalidGround,
+    CastOutOfReach,
+    ItemNotInBag,
+    ItemNotInHand,
+    BagFull,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

@@ -30,6 +30,7 @@ fn welcome() -> ServerMessage {
                 goal: None,
                 speed: 5.0,
             },
+            equipment: None,
         }],
     }
 }
