@@ -36,15 +36,16 @@ event. The client receives current health and reads maximum health from the shar
    preserve it across ordinary walks, approaches, teleports and respawn as appropriate to the
    approved profile. `WalkState` already carries the speed. Predicting clients and bots take the
    server's speed at initialization, reconciliation and resets, including the current constant-speed
-   fallbacks in `app::online` and `rol-bot`. Keep the tick and terrain rules in `rol-sim`. Refresh
-   the golden-walk fixture and `RULES_VERSION` as planned for the speed change, exercising the
-   selected speed range. Keep the separate offline capture path usable.
+   fallbacks in `app::online` and `rol-bot`. Keep tick and terrain handling in `rol-sim`. Apply the
+   terrain choice in D9 and refresh the golden-walk fixture and `RULES_VERSION` as planned for the
+   speed change, exercising the selected speed range. Keep the separate offline capture path usable.
 4. **Online presentation.** Update the existing compact combat outcome and health paths as needed
    by D3, D5, D10 and D14. The server adapter keeps the current combat audience. In the client,
    `app::online` consumes the outcome on the existing presentation clock, `scene` plays the
    appropriate motion and impact, and `ui` draws localized feedback and the health display from
-   authoritative values. If a miss is enabled, its swing needs a path through the combat timeline
-   without defender contact. Skill hits keep their separate presentation. The renderer still
+   authoritative values. If a miss is enabled, release the queued swing at its resolution tick and
+   play recovery without defender contact. Today only `MotionEvent::Contact` releases the swing
+   held before its impact marker. Skill hits keep their separate presentation. The renderer still
    receives plain extracted frame data.
 5. **Playable fixture.** Use the existing player, two monster kinds, animations and HUD. Before
    approval, record the selected formulas with units, valid ranges, coefficients, floors, rounding
@@ -77,6 +78,9 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   - **Recommendation**. Start with Strength for attack, Concentration for hit and Dexterity for
     dodge and movement. Add other primaries when an approved formula uses them. Leave any defence,
     reach and cadence mapping to the decisions below.
+  - **Expert view**: **Keep**. Start with primaries whose effects are observable now. Dexterity fits dodge if D3
+    uses it and speed if D9 selects derivation. Define units and bounds, and keep the primary inputs
+    separate from the derived results so milestones 20–23 can compose changes.
   - **Owner's choice**: pending.
 - **D2. Attribute sources and fixture values** [open]. Choose one authored default for all joining
   players, distinct fixed test profiles, or player-selected presets. An authored default uses the
@@ -87,6 +91,9 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
     profiles to show differences. Start balance review from the existing encounter's 100 player HP,
     60 monster HP and damage bands of 8–12 and 3–6, adjusting the authored inputs through approval.
     Decide the actual values and valid ranges together with the selected formulas.
+  - **Expert view**: **Keep**. Use the existing factory for one authored player profile and use contrasting test
+    profiles. Calibrate encounter duration as well as health and damage, since chance and interval
+    change expected damage over time.
   - **Owner's choice**: pending.
 - **D3. Hit, dodge and retaliation** [open]. Choose guaranteed contact with dodge as mitigation,
   one bounded chance based on attacker hit and defender dodge, or the reference's level-sensitive
@@ -100,17 +107,27 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
     dodge, with the conversion factors and limits approved explicitly. Spend the interval on an
     in-range miss, leave health and contribution alone, and keep the retaliating monster's
     damage-based trigger for this encounter.
+  - **Expert view**: **Keep**. Use one bounded integer draw from the existing deterministic generator and
+    consume the interval on a miss. Preserve the damage-based retaliation in DESIGN section 8.
+    Skip `Monster::take_damage` on a miss because even a zero argument can affect contribution and
+    start a chase.
   - **Owner's choice**: pending.
 - **D4. Physical damage and defence** [open]. Choose flat subtraction with a damage floor,
-  diminishing-return mitigation, or the reference's ATK/DEF/DODGE expression. Decide whether to
-  retain damage variance, its bounds and when to roll it, and the rounding order and minimum
-  successful damage. Flat subtraction is straightforward to inspect but can drive an entire
+  diminishing-return mitigation, or the reference's ATK/DEF/DODGE expression. Choose the source
+  of attack and defence, including how primaries, authored base values or both produce each value.
+  Decide their units and bounds, whether to retain damage variance, when and how to roll it,
+  and the rounding order and minimum successful damage. Flat subtraction can drive an entire
   damage range to the floor. A ratio adds a tuning parameter and makes extra defence matter less
   at higher values. The reference's normal physical PvE example in `combat-units.md` uses a damage
   floor of 5 and lets dodge also affect damage.
   - **Recommendation**. Keep dodge in the contact decision. Start with attack plus a bounded
-    variance roll minus defence, with a positive floor approved for this encounter. Use distinct
-    roll purposes for contact and variance, and pin exact results in tests.
+    variance roll minus defence, with a positive floor approved for this encounter. Use an authored
+    base plus a Strength term for player attack and authored defence until equipment modifiers
+    arrive. Use distinct roll purposes for contact and variance, and pin exact results in tests.
+  - **Expert view**: **Reframe**. Set the source, units and bounds of attack and defence before choosing the
+    mitigation formula. Subtraction, bounded variance and a positive floor fit this slice if the
+    examples show defence having an effect above the floor. Pin operation order and use wide,
+    signed intermediate values to handle subtraction safely.
   - **Owner's choice**: pending.
 - **D5. Critical strikes** [open]. Defer criticals, add a bounded chance and multiplier after a
   successful hit, or adopt a separate critical damage expression, as described in the physical PvE
@@ -119,6 +136,8 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   - **Recommendation**. Defer criticals to the passive-skill spec (22), where a source and its
     composition can be chosen. Keep the distinction between a missed attempt and damage applied
     whichever way the owner answers.
+  - **Expert view**: **Defer** to milestone 22, when a passive can use a critical outcome. Use a separate roll
+    purpose if that milestone adds criticals and avoid carrying an unused attribute today.
   - **Owner's choice**: pending.
 - **D6. Physical and magical damage** [open]. Keep Ground Burst's approved fixed 12 damage, run it
   through the same defence as melee, or give it a magical path with a separate resistance input.
@@ -127,6 +146,9 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   resistance, as do the second-job bonuses in `job-system.md`.
   - **Recommendation**. Apply the formulas to physical basic attacks and leave Ground Burst's
     damage and cast rules in place. Decide mitigation and resistance for magical skills in 23.
+  - **Expert view**: **Keep**. Preserve the approved Ground Burst value of 12 before limiting actual damage to
+    the defender's remaining health, and retain the separate cast path. Introduce resistance and
+    magical damage with a skill that uses them in milestone 23.
   - **Owner's choice**: pending.
 - **D7. Attack interval** [open]. Choose a base duration divided by a bounded speed index, a tick
   formula that subtracts a stat-based amount from a base duration, or a profile that supplies its
@@ -140,6 +162,11 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
     round the resulting duration up to a whole tick and require at least one tick. Approve a
     fixture interval range that lets the existing cues read, keep the server timing independent
     of clip assets and revisit per-weapon clip scaling in 20.
+  - **Expert view**: **Keep**. A base duration and an effective index compose naturally with future weapons,
+    passives and buffs. Round the ratio up once to whole ticks, with a positive denominator,
+    validated intermediates and boundary tests. Bound cadence for the existing clips and traffic.
+    The combat state should keep owning the next strike tick. A future profile change needs a
+    decision before it can restart that deadline.
   - **Owner's choice**: pending.
 - **D8. Attack reach** [open]. Use a profile-supplied base reach, add a bounded primary-attribute
   contribution to that reach, or keep an invariant reach until weapon types. Any choice keeps the
@@ -151,6 +178,10 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   - **Recommendation**. Make reach a bounded derived profile value with an authored base and a
     small Strength contribution if primary scaling is desired. Anchor the fixture near the
     current 2 m edge reach and reserve weapon contributions for 20.
+  - **Expert view**: **Change**. Author the edge reach in the profile and derive the center-to-center threshold by
+    adding the two body radii. Defer a Strength contribution until milestone 20, when weapons can
+    differentiate reach. Strength scaling would tie connection distance to damage. If the owner
+    chooses this option, record the deferral of primary scaling explicitly against the roadmap.
   - **Owner's choice**: pending.
 - **D9. Movement speed and modes** [open]. Choose one effective player speed from a base plus
   Dexterity, authored speeds without primary scaling, or separate player walking and running speeds
@@ -158,11 +189,17 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   there is one player speed and two authored monster speeds. Choose the speed gained per attribute
   point, the reference point and the limits of any stat-based formula, and whether monster speeds
   are direct inputs or scale. Endpoint slope checks can miss a steep segment at a larger stride.
-  Approve the supported range against a steep-corner fixture and
-  decide whether to constrain the range or extend the segment check if it can skip one.
+  Approve the supported range against a steep-corner fixture. If the approved movement must detect
+  every steep crossing, add a segment check. If the current endpoint behavior is acceptable,
+  document its limitation and the bounded range exercised by the fixture.
   - **Recommendation**. Use one bounded Dexterity-based player speed anchored at 5 m/s, with
     the existing monster walk and chase values as profile inputs. Defer a player mode switch.
     Use the server's existing walk speed field for remote movement and own prediction.
+  - **Expert view**: **Reframe**. Use a single Dexterity-derived player speed and two authored monster speeds.
+    Approve the range against the terrain behavior. Endpoint checks alone cannot guarantee
+    detection of every narrow crossing at a triangle corner. Verify authoritative speed on join,
+    approach, teleport, respawn and stationary reconciliation. Decide running and in-flight speed
+    changes when their gameplay exists.
   - **Owner's choice**: pending.
 - **D10. Maximum health and mana** [open]. Set maximum health from authored values or derive it
   from an approved primary, with level and class coefficients added in 21. For mana, choose
@@ -175,6 +212,9 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
     If derivation is approved now, supply the authoritative maximum alongside current health
     when the actor appears, within the existing HUD audience, and refill to that value on respawn
     or heal as before.
+  - **Expert view**: **Keep**. Use authored maximum health and defer mana. If a later choice makes the maximum
+    vary per character, project it authoritatively at entry and when it changes. Heal and respawn
+    use the current maximum. The shared data already covers the authored case.
   - **Owner's choice**: pending.
 - **D11. PvP formula policy** [open]. Keep current player targeting inspect-only or define what
   formulas could apply later to PvP. The PvE damage section of `combat-units.md` also documents
@@ -182,12 +222,16 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
   area and consequence rules beyond the monster encounter.
   - **Recommendation**. Preserve inspect-only player targeting and defer a PvP formula to the
     PvP design in 31.
+  - **Expert view**: **Defer**. Keep player selection for inspection. Combat permissions and consequences
+    belong with PvP in milestone 31.
   - **Owner's choice**: pending.
 - **D12. Elements** [open]. Keep formulas free of element inputs or name a future place for a
   matchup modifier in the damage order. DESIGN section 5 names elements on weapons, armor and
   monsters, and `roseonline-like/docs/ROADMAP.md` records that their formula integration was still
   pending. A neutral element field today would add an authored field with no live behavior.
   - **Recommendation**. Defer the fields, matchups and modifier ordering to 31.
+  - **Expert view**: **Defer**. Choose elemental inputs and damage ordering in milestone 31 when there are real
+    elemental attacks and defences to test.
   - **Owner's choice**: pending.
 - **D13. Monster table shape** [open]. Give monster kinds authored combat inputs, derive them from
   the same primaries as players, or combine a base with per-kind overrides. Today each kind owns
@@ -200,6 +244,9 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
     their current roles. Introduce level, resistance and other fields when a chosen formula reads
     them. Version the files with changed schemas and continue reading the existing skill and item
     schema versions.
+  - **Expert view**: **Keep**. Use authored monster inputs to the same melee rules without requiring player
+    primaries. The current reader has one global `VERSION`. Version changed schemas per file
+    so unchanged tables remain readable.
   - **Owner's choice**: pending.
 - **D14. Visible outcome and wire representation** [open]. Use the current encounter HUD with
   localized outcome feedback, or add a small readout of effective values for the owner. If outcomes
@@ -212,6 +259,10 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
     needs them, keep the existing audience and bump the preamble version when the message layout
     changes. Exercise contrasting profiles with fixtures and use the existing overlays for
     development diagnostics.
+  - **Expert view**: **Reframe**. Keep one compact typed result and the current HUD. A miss must finish the
+    animation attempt on the presentation clock without contact on the defender. Check late
+    and consecutive misses. Measure message frequency as well as bytes per event under the
+    approved cadence. Bump the preamble version for a changed wire format.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -235,19 +286,22 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
 - A real-socket trace exercises walking at an approved non-default speed and the existing
   walk, approach, teleport and death/respawn transitions. The owner and a remote mirror receive
   the authoritative speed and predicting bots converge under the existing latency and loss
-  fixture. Test the slope boundary throughout the approved speed range and pin the updated
-  rules version with the golden walk. [check: speed propagation, terrain boundary and prediction tests]
+  fixture. A stationary prediction also adopts a different authoritative speed before its next
+  walk if it receives one. Test the agreed terrain behavior over the approved speed range and
+  pin the updated rules version with the golden walk.
+  [check: speed propagation, terrain boundary and prediction tests]
 - A clocked socket encounter verifies the hit and any approved miss or critical outcome for the
   attacker, defender and eligible observers. Check actors newly in view, health initialization,
   healing and respawn with the correct maximum, plus exclusion of an out-of-view observer under
   the current audience rules. Round-trip any changed wire type, pin its bytes, test version
-  rejection and run the decoder fuzz tests. Record combat payload bytes per client against the
-  milestone 18 crowd trace if the wire shape changes.
+  rejection and run the decoder fuzz tests. Record attempts, outcomes and payload bytes per
+  client against the milestone 18 crowd trace if outcome frequency or wire shape changes.
   [check: combat audience, health lifecycle and protocol tests]
 - A scripted-link timeline presents each applicable outcome once at the intended drawn tick,
   including late delivery. Damage uses the authored impact and updates the existing health
-  presentation. An enabled miss plays a swing and localized feedback in English and Brazilian
-  Portuguese without damage text or contact particles. Skill impact remains separate.
+  presentation. An enabled miss plays a swing, recovery and localized feedback in English and
+  Brazilian Portuguese without damage text or contact particles. Verify consecutive misses and a
+  miss followed by a hit, including recovery after a late outcome. Skill impact remains separate.
   [check: client outcome timeline and localized HUD tests]
 - The existing scripted impact capture keeps its hit and health feedback. If miss feedback ships,
   pair it with an offscreen scripted miss case that probes the HUD feedback and absence of
@@ -269,9 +323,9 @@ The ROSE references below are design sources. See the sibling `roseonline-like` 
 - `cargo xtask accept`. Keep the existing skinned melee, Ground Burst and equipment checks.
   Probe the approved melee outcome feedback using the same scripted-link path.
 - `cargo xtask stress`. Run the existing release views, including the 200-actor, 50-effect crowd
-  at both zooms. Record the adapter and valid sample counts. For a wire change, record
-  length-prefixed traffic in the comparable 100-player and 100-monster trace with the same
-  applied command ticks for direct and conditioned variants.
+  at both zooms. Record the adapter and valid sample counts. For a change to outcome frequency
+  or wire shape, record length-prefixed traffic in the comparable 100-player and 100-monster trace
+  with the same applied command ticks for direct and conditioned variants.
 
 ## New concepts
 
