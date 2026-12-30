@@ -43,8 +43,9 @@ The client resolves health display values and translates strike messages in
    outcomes. The actor's combat state owns the next eligible strike tick. Derive the interval and
    reach from the approved profile and use one reach calculation for approach, facing and strike
    eligibility. Measure from the actors' horizontal edges as in milestone 15. Walking and retargeting
-   preserve the next eligible tick. If enabled, a miss consumes its scheduled attempt and follows
-   D3's retaliation policy. A miss never applies damage or contributes to loot.
+   preserve the next eligible tick. A miss consumes its scheduled attempt and follows D3's
+   retaliation policy. A miss never applies damage or contributes to loot. A landed hit can be
+   critical under D5.
 3. **Movement and recovery.** Establish authoritative movement speed at actor creation and
    preserve it across ordinary walks, approaches, teleports and respawn as appropriate to the
    approved profile. `WalkState` already carries the speed. Predicting clients and bots take the
@@ -56,10 +57,10 @@ The client resolves health display values and translates strike messages in
    by D3, D5, D10 and D14. The server adapter keeps the current combat audience. In the client,
    `app::online` consumes the outcome on the existing presentation clock, `scene` plays the
    appropriate motion and impact, and `ui` draws localized feedback and the health display from
-   authoritative values. If a miss is enabled, release the queued swing at its resolution tick and
-   play recovery without defender contact. Today only `MotionEvent::Contact` releases the swing
-   held before its impact marker. Skill hits keep their separate presentation. The renderer still
-   receives plain extracted frame data.
+   authoritative values. On a miss, release the queued swing at its resolution tick and play
+   recovery without defender contact. Today only `MotionEvent::Contact` releases the swing held
+   before its impact marker. Show the critical outcome through the presentation chosen in D14.
+   Skill hits keep their separate presentation. The renderer still receives plain extracted frame data.
 5. **Playable fixture.** Use the existing player character, two monster kinds, animations and HUD.
    Before approval, record the selected formulas with units, valid ranges, coefficients, floors,
    rounding and the initial values for each player profile. Include worked examples for both
@@ -74,8 +75,11 @@ The client resolves health display values and translates strike messages in
   has a visual effect and carries no stat bonus under the approved encounter rules.
 - **Classes, levels, experience and allocation.** Milestone 21 provides these sources of attributes.
   D2 chooses the starting values and their source for this encounter.
+- **Weapon and level terms in the reference's accuracy formula.** D3 uses a single draw for this
+  encounter. Revisit those terms and the separate escape draw while deciding weapon accuracy and
+  levels in milestones 20–21.
 - **Passive modifiers and skill ranks.** Milestone 22 decides how learned skills change primary
-  attributes and derived values, after milestone 21 introduces advancement.
+  attributes and derived values, including critical bonuses, after milestone 21 introduces advancement.
 - **Active skill costs, buffs, debuffs, statuses and monster casting.** Milestone 23 supplies the
   resource and timed effects rules needed by those systems. Ground Burst gives this milestone an
   existing cast to exercise alongside basic attacks.
@@ -103,9 +107,6 @@ The client resolves health display values and translates strike messages in
 
 ### Proposed deferrals awaiting a decision
 
-- **Critical outcomes (D5).** The initial recommendation places them with passive skills in
-  milestone 22. The synthesis proposes a basic critical outcome in milestone 19 to give Sense a
-  direct role. Passive bonuses remain a milestone 22 decision.
 - **Magical damage and resistance (D6).** The recommendation places these in milestone 23 so a
   skill can exercise the chosen rules. The approved Ground Burst fixture currently requests 12
   damage regardless of defence.
@@ -148,8 +149,9 @@ rules open.
     Concentration for the critical stat if D5 is accepted. Reserve Intelligence for mana and
     magic and Charm for skill scaling. Confirm their roles where milestones 21–23 introduce
     the corresponding rules. The 19 profile can carry values for roles activated later.
-  - **Owner's choice**: Include all six primary attributes (2026-12-30). The roles active in
-    milestone 19 remain pending.
+  - **Owner's choice**: Include all six primary attributes (2026-12-30). The approved direction
+    for D4 and D5 uses Strength for attack and physical defence and Sense with Concentration for
+    criticals. The remaining mappings and all coefficients stay open.
 - **D2. Starting profiles and assignment** [open]. Players can enter the same online encounter
   with distinct starting profiles through an explicitly enabled local test setup. Choose which
   profiles the fixture includes, their six primary values and bounds, and the behavior for a
@@ -174,15 +176,13 @@ rules open.
   - **Owner's choice**: Use distinct starting player profiles in milestone 19 (2026-12-30).
     Assign them by name in the local server test setup only (2026-12-30). The roster, values,
     bounds and behavior for an unlisted name remain pending.
-- **D3. Hit, dodge and retaliation** [open]. Choose guaranteed contact with dodge as mitigation,
-  one bounded chance based on attacker hit and defender dodge, or the reference's level-sensitive
-  multi-roll approach. The reference's PvE success rate can still reach an escape roll when the
+- **D3. Hit, dodge and retaliation** [open]. Set the scale, coefficients, bounds and comparison
+  boundary for a single deterministic draw against a bounded hit chance. The reference's
+  level-sensitive PvE success rate can still reach an escape roll when the
   intermediate rate is low or negative ("ATK do arco e dano físico normal contra Woopie Chef" in
   `combat-units.md`). Its level term and weapon HIT inputs need placeholder
-  policy before milestones 20–21. If misses exist, choose the chance scale, cap, floor and comparison
-  boundary. Decide whether a missed hostile swing alerts a retaliating monster or the monster keeps
-  reacting to damage only, as it does today. Alerting on a miss would replace the milestone 15 rule
-  in DESIGN section 8. Record that change there and update the retaliation tests if approved.
+  policy before milestones 20–21. The existing retaliating monster starts chasing after damage
+  under DESIGN section 8.
   - **Recommendation**. Use one seeded integer roll against a clamped base chance plus hit minus
     dodge, with the conversion factors and limits approved explicitly. Spend the interval on an
     in-range miss, leave health and contribution alone, and keep the retaliating monster's
@@ -197,15 +197,14 @@ rules open.
     The single roll is a proposed first-slice choice while weapon accuracy modifiers and levels are
     absent. Revisit the level and weapon terms in milestones 20–21. A miss uses the scheduled
     attempt and leaves the retaliating monster's damage trigger intact.
-  - **Owner's choice**: pending.
-- **D4. Physical damage and defence** [open]. Choose flat subtraction with a damage floor,
-  diminishing-return mitigation, or the reference's ATK/DEF/DODGE expression. Choose the source
-  of attack and defence, including how primaries, authored base values or both produce each value.
-  Decide their units and bounds, whether to retain damage variance, when and how to roll it,
-  and the rounding order and minimum successful damage. Flat subtraction can drive an entire
-  damage range to the floor. A ratio adds a tuning parameter and makes extra defence matter less
-  at higher values. The reference's normal physical PvE example in `combat-units.md` uses a damage
-  floor of 5 and lets dodge also affect damage.
+  - **Owner's choice**: Use one deterministic draw against a bounded chance based on attacker
+    hit and defender dodge (2026-12-30). Revisit level and weapon terms in milestones 20–21.
+    The exact input mappings, coefficients, limits and comparison rule remain pending.
+- **D4. Physical damage and defence** [open]. Set the Strength contribution and authored base
+  values for player attack and defence. Choose their units and bounds, the variance range and roll
+  order, the rounding order and minimum successful damage. Flat subtraction can drive an entire
+  damage range to the floor. The reference's normal physical PvE example in `combat-units.md`
+  uses a damage floor of 5 and lets dodge also affect damage.
   - **Recommendation**. Keep dodge in the contact decision. Start with attack plus a bounded
     variance roll minus defence, with a positive floor approved for this encounter. Use an authored
     base plus a Strength term for player attack and authored defence until equipment modifiers
@@ -221,11 +220,12 @@ rules open.
     rate zero yields 13 and 16 damage. Flat subtraction of those same attack and defence values
     with variance fixed at zero would put both results at a positive floor. Calibrate this game's
     values to the selected equation so that the two profiles differ above the floor.
-  - **Owner's choice**: pending.
-- **D5. Critical strikes** [open]. Defer criticals, add a bounded chance and multiplier after a
-  successful hit, or adopt a separate critical damage expression, as described in the physical PvE
-  section of `combat-units.md`. If included, approve the chance source, multiplier, mitigation order
-  and rounding, plus visible feedback.
+  - **Owner's choice**: Strength contributes to attack and defence. A landed hit uses bounded
+    variance, flat defence subtraction and a positive damage floor (2026-12-30). The exact
+    coefficients, base values, variance limits and arithmetic details remain pending.
+- **D5. Critical strikes** [open]. Set the formula and chance bounds for the critical stat,
+  critical damage and rounding, and its order relative to mitigation. Use the visible outcome in
+  D14. Keep passive critical bonuses for milestone 22.
   - **Recommendation**. Defer criticals to the passive-skill spec (22), where a source and its
     composition can be chosen. Keep the distinction between a missed attempt and damage applied
     whichever way the owner answers.
@@ -236,7 +236,9 @@ rules open.
     critical stat. Propose a separate seeded roll after a successful hit and an explicitly
     approved damage multiplier and order, with visible feedback. Keep passive critical bonuses
     for milestone 22. This adds a result case to the strike event proposed in D14.
-  - **Owner's choice**: pending.
+  - **Owner's choice**: Include basic critical strikes in milestone 19, with Sense and
+    Concentration contributing (2026-12-30). The chance conversion, coefficients, multiplier,
+    mitigation order and rounding remain pending.
 - **D6. Physical and magical damage** [open]. Keep Ground Burst's approved fixed 12 damage, run it
   through the same defence as melee, or give it a magical path with a separate resistance input.
   The current skill follows the milestone 18 cast, target and contribution rules and has no
@@ -389,7 +391,7 @@ rules open.
   miss. Today `Strike` carries applied damage, current health and tick, and `app::online` schedules
   both swing and contact. Treating a miss as numeric zero along that path would still schedule a
   contact and make it ambiguous with zero applied damage.
-  - **Recommendation**. Keep the existing HUD, show localized miss feedback if enabled and use
+  - **Recommendation**. Keep the existing HUD, show localized miss feedback and use
     an explicit outcome in the ticked melee event. Pass health and damage only where the outcome
     needs them, keep the existing audience and bump the preamble version when the message layout
     changes. Exercise contrasting profiles with fixtures and use the existing overlays for
@@ -400,17 +402,60 @@ rules open.
     approved cadence. Bump the preamble version for a changed wire format.
   - **Synthesis**: Use an explicit outcome on the compact, ticked melee event and the
     current localized HUD. A miss completes the swing and lets it recover without a contact cue.
-    A critical, if approved in D5, shows its own feedback. Keep the existing audience, advance
+    A critical shows its own feedback. Keep the existing audience, advance
     the protocol version if the layout changes, and measure bytes per client at the approved
     cadence.
   - **Owner's choice**: pending.
+
+## Proposed D2–D5 values and worked examples
+
+The example values below are for review. The current encounter values in `player.ron` and
+`monsters.ron` are the baseline. Cadence, reach, movement and health remain open in D7–D10.
+Review the two profiles' fight times when those choices are made.
+
+- **D3. Hit chance.** Start with `clamp(85 + hit - dodge, 10, 95)` percent. For players, propose
+  `hit = Concentration` and `dodge = Dexterity`. Roll an integer from 0 through 99 and hit
+  when it is strictly below the chance. A miss spends the interval, leaves health and contribution
+  intact and leaves the damage-triggered retaliation rule in place.
+- **D4. Physical damage.** Set player attack to `10 + floor(Strength / 2)` and physical defence
+  to `floor(Strength / 2)` with an authored defence base of zero for these profiles. After a hit,
+  roll an inclusive variance of −2 through +2 for players and −1 through +2 for these monsters.
+  Compute `max(1, attack + variance - defence)` using signed intermediate values.
+- **D5. Criticals.** Propose `Sense + floor((Concentration + 20) / 5)` for the player critical stat,
+  following `PlayerAttributeCalculator` in the reference for these fixture inputs. Map the stat
+  to `min(25, floor(critical_stat / 2))` percent in this fixture, with an independent integer draw
+  from 0 through 99 after a hit. A critical multiplies the mitigated damage by 1.5 and rounds up.
+  Apply the resulting damage up to the target's remaining health. The monster example in
+  `combat-units.md` derives a critical stat from level. Propose a zero critical chance for these
+  two kinds to isolate the player attribute's effect before monster levels are in use.
+- **D2. Two profiles.** Propose a Strength-focused profile with Strength 12, Dexterity 9,
+  Concentration 9, Intelligence 10, Sense 10 and Charm 10. Propose a mobility-focused profile
+  with Strength 8, Dexterity 11, Concentration 11, Intelligence 10, Sense 10 and Charm 10. Both have
+  100 maximum health in the example. For both current monster kinds, use attack 10, defence 6,
+  hit 10, dodge 10 and 60 maximum health in the examples. The default for an unlisted name
+  and the final authored values remain open.
+
+Worked cases with prescribed draws and the defender at full health:
+
+- **Strength profile against monster.** Chance to hit is 84% and critical chance on a hit is 7%.
+  With hit draw 83 and variance +1, the mitigated damage is 11. Critical draw 6 raises the
+  applied damage to 17 and leaves the monster at 43 health. Hit draw 84 misses and leaves it at 60.
+- **Mobility profile against monster.** Chance to hit is 86% and critical chance on a hit is 8%.
+  Hit draw 85, variance zero and critical draw 8 produce 8 normal damage and leave 52 health.
+- **Monster against both profiles.** Against the Strength profile, hit draw 85 is within the
+  86% chance and zero variance gives 4 damage. Against the mobility profile, the chance is 84%.
+  Hit draw 83 with zero variance gives 6 damage, while 84 misses.
+- **Damage bands after defence and before criticals.** The Strength and mobility profiles deal
+  8–12 and 6–10 respectively to the monsters. The monsters deal 3–6 and 5–8 respectively to the
+  profiles. Dexterity gives the mobility profile a two-point dodge advantage here. The fixture
+  still needs the D7–D9 decisions and two-window play to judge the trade-off.
 
 ## Acceptance criteria
 
 - Same seed and applied commands produce the same ordered attempts, outcomes, applied health, deaths
   and drops. Pin exact expected examples for both attacker roles, hit boundaries, mitigation,
-  rounding, selected damage and chance floors or caps, and criticals if selected. Health saturates
-  at zero. An enabled miss emits a distinct result, contributes zero damage, follows the approved
+  rounding, damage and chance floors or caps, and criticals. Health saturates at zero. A miss
+  emits a distinct result, contributes zero damage, follows the approved
   aggro policy and cannot kill. Ground Burst follows D6 and retains its cast, target and cooldown
   rules. [check: server formula, combat replay and skill regression tests]
 - The clocked fight verifies exact strike ticks for the selected intervals, including converted
@@ -435,7 +480,7 @@ rules open.
   and from a steep start over the approved speed range. Pin the updated rules version with the
   golden walk.
   [check: speed propagation, terrain boundary and prediction tests]
-- A clocked socket encounter verifies the hit and any approved miss or critical outcome for the
+- A clocked socket encounter verifies hit, miss and critical outcomes for the
   attacker, defender and eligible observers. Check actors newly in view, health initialization,
   healing and respawn with the correct maximum, plus exclusion of an out-of-view observer under
   the current audience rules. Round-trip any changed wire type, pin its bytes, test version
@@ -445,13 +490,14 @@ rules open.
   [check: combat audience, health lifecycle and protocol tests]
 - A scripted-link timeline presents each applicable outcome once at the intended drawn tick,
   including late delivery. Damage uses the authored impact and updates the existing health
-  presentation. An enabled miss plays a swing, recovery and localized feedback in English and
+  presentation. A miss plays a swing, recovery and localized feedback in English and
   Brazilian Portuguese without damage text or contact particles. Verify consecutive misses and a
-  miss followed by a hit, including recovery after a late outcome. Skill impact remains separate.
+  miss followed by a hit, including recovery after a late outcome. A critical has distinguishable
+  feedback. Skill impact remains separate.
   [check: client outcome timeline and localized HUD tests]
-- An offscreen scripted hit probes the impact and health feedback. If miss feedback ships, add a
-  scripted miss case to the same test and probe the HUD feedback and absence of defender contact
-  particles. Retain the existing skinned impact capture.
+- Offscreen scripted outcomes probe normal impact and health feedback, the distinction for a
+  critical and the miss HUD feedback with no defender contact particles. Retain the existing
+  skinned impact capture.
   [accept: acceptance_melee_outcomes_match_authoritative_combat]
 - In two windows with distinct starting profiles, walk and fight the existing monsters, compare
   the approved cadence, reach and other stats against the current encounter, and judge the
