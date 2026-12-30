@@ -1,6 +1,6 @@
 # Milestone 19: Attributes and combat formulas
 
-Status: Draft
+Status: Approved (2026-12-30)
 
 ## Goal
 
@@ -176,7 +176,7 @@ probe described under D9 ran against the current rol-v2 crates.
 
 The dated owner choices and roadmap dispositions define the agreed scope. The recommendations,
 expert views and synthesis entries record how each decision was reached. The worked examples
-give the exact initial values. The spec stays in Draft while the owner reviews this final text.
+give the exact initial values.
 
 - **D1. Primary attributes and initial roles** (answered 2026-12-30). The player profile stores Strength, Dexterity, Intelligence, Concentration, Charm and
   Sense as nonnegative integer inputs. The encounter derives combat values from those inputs
@@ -512,8 +512,7 @@ Worked cases with prescribed draws and the defender at full health:
 
 ## Approved package and implementation boundaries
 
-The owner approved the consolidated package on 2026-12-30. This draft incorporates the decisions
-and is ready for review as a whole.
+The owner approved the consolidated package on 2026-12-30.
 
 - **Profile fallback (D2).** Use Strength for a name without a mapping, so ordinary joins and
   bots can exercise the encounter. A named override belongs to the explicitly enabled local test
