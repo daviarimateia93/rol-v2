@@ -38,8 +38,9 @@ GPU sample counts.
    multisampled scene color before sampling it in post-processing, preserve the color-space boundary
    with the window and captures, and keep screen-space glyphs and UI at their existing display colors.
    Tone mapping fits the scene into the display range. Add adjustable bloom with a launch option for
-   verification and measure the scene, bloom, composition and UI passes. Select a tone curve, exposure
-   policy and bloom chain below. Check the chosen format against pinned wgpu 31.0.1 and the project's
+   verification and measure the scene, bloom and composition at real GPU pass boundaries. Use
+   paired runs for the increment of work that shares a pass, such as particles or UI. Select a tone
+   curve, exposure policy and bloom chain below. Check the chosen format against pinned wgpu 31.0.1 and the project's
    Metal, Vulkan and DX12 paths. Review the existing visuals, including the sky, shadowed faces, foliage
    and impostors, under the selected settings.
 4. **Ground AoE indicator.** Add a world-space preview that follows uneven terrain, including cell or
@@ -48,11 +49,12 @@ GPU sample counts.
    how the boundary reads while the camera moves. Its preview dimensions are developer fixture data.
 5. **Stress and verification.** Preserve the existing views and add reproducible near and far combined
    workloads at the densest site. Each uses the 200-character scene and requests 50 simultaneous
-   presentations. Measure the same placement and effect schedule with toggles that isolate HDR
-   composition, bloom and particles. Report requested and drawn effects, actual visibility, rejected GPU
-   timestamps, CPU time, draw and dispatch counts, per-pass GPU timings where supported and bytes for
-   new textures and buffers. Compare with milestone 16 and review the 16.6 ms budget on the M1 Pro
-   when available. Record the adapter and results even when it returns few valid frame timestamps.
+   presentations, with fixed seeds, start times and a recorded mix of particles and decals. Measure
+   the same frame sequence in the HDR baseline, with particles, and with particles and bloom.
+   Record actual visibility, requested and drawn effects by kind, the projected sprite area estimate,
+   CPU time, draws, dispatches where used, new texture and buffer bytes and valid GPU timing samples
+   by pass. Compare HDR composition with the recorded milestone 16 baseline and review the 16.6 ms
+   budget on the M1 Pro when available. Record the adapter and results even when it returns few valid frame timestamps.
 
 ## Out of scope
 
@@ -79,7 +81,10 @@ GPU sample counts.
     to time, lifetime, count, placement and visual parameters needed by the two examples. Keep file
     reading in `app` and let `scene` consume validated descriptions. Use existing texture keys when a sprite
     needs a texture. Consider a cooked binary or streaming only when content size calls for it.
-  - **Expert view**: pending.
+  - **Expert view**: Choose a small versioned RON catalog, loaded by `app` using logical keys. `rol-data` already
+    uses RON 0.12.3 and Serde and is a client dependency. An isolated pure decoder can reuse those
+    crates without adding visual data to the gameplay tables hash. Existing BC7 cooking serves an
+    optional sprite texture. A future cooked representation can keep the keys and descriptions.
   - **Owner's choice**: pending.
 - **D2. Impact origin and fallback** [open]. Choose whether a hit effect starts (a) near the visible
   defender at an agreed height, (b) at the attacker's posed contact point such as the hand socket, or
@@ -91,7 +96,12 @@ GPU sample counts.
     attacker contact anchor when the defender is absent. Emit once when the resolved contact is presented,
     even if pose playback jumped to the marker. Suppress a world-space effect when it has no known visible
     anchor. Keep event and anchor data reusable by a future cast effect.
-  - **Expert view**: pending.
+  - **Expert view**: Emit from one typed signal carrying attacker, defender and tick when `app::online` consumes
+    the due strike. The current animation contact holds only attacker and tick, and marker crossings
+    are logged. The marker synchronizes the animation with the resolved hit. After actor placement,
+    prefer the defender's drawn position, then the visible attacker's posed hand, then omit the effect
+    if both anchors are gone. A historical damage-number position need not become a spawn point.
+    Verify concurrent contacts and missing participants.
   - **Owner's choice**: pending.
 - **D3. First GPU particle path and blending** [open]. Choose (a) procedural vertex expansion that
   evaluates particle age and trajectories from bounded emitter records, (b) a persistent compute-updated
@@ -102,7 +112,10 @@ GPU sample counts.
   - **Recommendation**: Start with (a) and additive sparks with depth testing and no depth writes.
     Keep the emitter data independent of the chosen GPU algorithm. Introduce persistent state or a second
     blend path when an approved example or measurement justifies it. Verify zero CPU per-particle updates.
-  - **Expert view**: pending.
+  - **Expert view**: Choose analytic trajectories in the vertex shader, with a shared instanced batch and stable
+    indices and seeds. Draw additive sparks in the HDR scene pass after opaque and masked geometry
+    and the sky. Test reverse-Z depth and leave depth writes off. This keeps multisampled depth transient
+    and gives future stateful simulation the same emitter inputs.
   - **Owner's choice**: pending.
 - **D4. Effects budget and overload behavior** [open]. Choose per-view emitter and particle caps, what
   the high, low and off quality tiers change, and whether to cap projected sprite coverage up front or
@@ -114,7 +127,12 @@ GPU sample counts.
     accepted or revised as renderer settings. Keep a deterministic high, low and off selection with an
     explicit tie break within each priority group. Report coverage proxies and downgrade or drop the
     least relevant work. Do not add new party data.
-  - **Expert view**: pending.
+  - **Expert view**: Budget emitter and particle counts and report a conservative estimate of the aggregate
+    projected quad area after culling and the size clamp. Counts and per-quad limits alone cannot
+    explain the cost of many overlapping quads. Treat 64 and 4,096 as initial benchmark settings.
+    Keep priority and ties deterministic, retain emitter age across quality changes, and expose
+    expiry, culling and quality changes separately in the measurements. Adopt an aggregate area cap
+    when the M1 Pro measurement shows a need or the owner chooses it up front.
   - **Owner's choice**: pending.
 - **D5. HDR, tone curve and exposure** [open]. Choose linear scene format and whether to start with
   (a) fixed exposure and a neutral photographic tone mapper, (b) fixed exposure with an ACES-style
@@ -128,7 +146,13 @@ GPU sample counts.
     sRGB display or capture target, and use (a) with an explicit, adjustable fixed exposure. Apply display
     conversion once and compose UI after tone mapping. Choose tone curve and baseline exposure after
     looking at side-by-side captures of the current world and characters.
-  - **Expert view**: pending.
+  - **Expert view**: Keep `Rgba16Float` with a 4x transient attachment and a filterable single-sample resolve.
+    Evaluate neutral fixed exposure first. The sizes above are logical payloads and physical
+    allocation depends on the backend. Pick a supported sRGB surface format or view explicitly.
+    The current default surface picks the first advertised format. Tone-map in linear RGB and
+    encode sRGB once with the display attachment. Compose text in SDR after the curve. Check
+    glyph coverage because today's text is drawn at 4x with an always-passing depth test and
+    composition may draw at 1x without depth.
   - **Owner's choice**: pending.
 - **D6. Bloom scale and threshold** [open]. Choose (a) a threshold and soft knee with a short sequence
   of smaller buffers, (b) a single lower-resolution blurred highlight buffer, or (c) a thresholdless
@@ -137,7 +161,10 @@ GPU sample counts.
   - **Recommendation**: Choose (a), with a half-resolution start, fixed bounded levels and a bloom-off
     verification option. Tune highlight threshold and intensity from the same reference views as exposure.
     Reuse targets on a stable window size. Measure bandwidth and pass cost before extending the chain.
-  - **Expert view**: pending.
+  - **Expert view**: Use soft knee with a strictly bounded initial chain, for example half and quarter resolution.
+    Extract and add glow in linear HDR before the tone curve. Bloom-off skips the chain and keeps the
+    same composition. The M1 Pro timing path records pass boundaries. Use paired runs for draws that
+    share a pass and avoid adding a depth pass or carrying a parallel SDR renderer for timing.
   - **Owner's choice**: pending.
 - **D7. Terrain decal mechanism and visual language** [open]. Choose (a) a bounded world-space terrain
   overlay using the same draw path as the selection ring, (b) projected decals reconstructed from a
@@ -149,7 +176,11 @@ GPU sample counts.
     fill. Keep bounds and transitions in world units. Test that it follows the rendered terrain across
     slopes and LOD transitions and leaves props, characters and the existing selection ring intact.
     Revisit depth projection when effects need arbitrary receivers.
-  - **Expert view**: pending.
+  - **Expert view**: Evaluate the decal analytically on the terrain's interpolated world XZ after the LOD morph.
+    Use a screen-space derivative for the edge and the existing fog and occlusion. Composite the
+    selection ring over the indicator and start with a small explicit decal cap before expanding the
+    terrain shader's per-pixel work. Leave other receivers and depth projection for a later need.
+    Keep radius as fixture data because AoE rules are open in DESIGN.
   - **Owner's choice**: pending.
 - **D8. Lighting review and image baseline** [open]. Choose (a) retune the existing sun, ambient and
   shadow strength against fixed HDR captures and keep tolerant probes, (b) also lock a synthetic
@@ -159,7 +190,10 @@ GPU sample counts.
   - **Recommendation**: Choose (a) for development and decide (b) after the owner reviews the final
     daylight, under-canopy and impact views. Record foliage, atmosphere and local-light follow-ups if
     the captures justify them. Keep difficult-to-compare machines on tolerant pixel probes.
-  - **Expert view**: pending.
+  - **Expert view**: Retune current sun and ambient lighting in fixed views and keep the tolerant probes for
+    foliage masks, impostors and selection. Add whole-image references as a small follow-up after
+    the owner approves the look. Use captures to justify any future foliage, atmosphere or local
+    lighting work.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
