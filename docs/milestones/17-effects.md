@@ -22,11 +22,12 @@ GPU sample counts.
 1. **Effect authoring and impact.** Add an original melee impact and a ground indicator preview. Use
    versioned, validated definitions with logical effect keys and bounded emitters, with the exact data
    boundary decided below. Describe where a new compatible effect is authored and how it is previewed.
-   `scene` owns effect playback, world placement and presentation priorities. `app` connects a resolved
-   melee contact to its effect on the same presentation frame as the existing damage number. Use the
-   authored character contact when the clip and target are available and define a fallback below.
-   The offline verification fixture feeds the same presentation seam. The server continues to send the
-   existing strike, death and loot events.
+   `scene` owns effect playback, world placement and presentation priorities. `app` extracts a typed
+   melee contact with attacker, defender and tick when it consumes the due strike. That signal requests
+   the effect once on the damage presentation frame. The authored marker synchronizes the animation
+   with that contact. Resolve the agreed anchor after placing the actors for the frame. Provide a
+   documented local preview command for the impact and indicator through the same presentation path
+   and keep the existing network messages.
 2. **GPU particles with a budget.** Draw camera-facing particles, with age, position and appearance
    evaluated on the GPU. The client sends bounded plain emitter or spawn records through `RenderFrame`.
    The selection follows the plan's priority of own player, target, party when available, then other
@@ -38,23 +39,26 @@ GPU sample counts.
    multisampled scene color before sampling it in post-processing, preserve the color-space boundary
    with the window and captures, and keep screen-space glyphs and UI at their existing display colors.
    Tone mapping fits the scene into the display range. Add adjustable bloom with a launch option for
-   verification and measure the scene, bloom and composition at real GPU pass boundaries. Use
-   paired runs for the increment of work that shares a pass, such as particles or UI. Select a tone
-   curve, exposure policy and bloom chain below. Check the chosen format against pinned wgpu 31.0.1 and the project's
-   Metal, Vulkan and DX12 paths. Review the existing visuals, including the sky, shadowed faces, foliage
+   verification and measure the scene, bloom and composition at GPU pass boundaries. When particles share
+   the scene pass, use paired runs to estimate their incremental cost. Count UI with composition when they
+   share a pass. Select a tone curve, exposure policy and bloom chain below. Check the chosen format against
+   pinned wgpu 31.0.1 and the project's Metal, Vulkan and DX12 paths. Review the existing visuals, including the sky, shadowed faces, foliage
    and impostors, under the selected settings.
 4. **Ground AoE indicator.** Add a world-space preview that follows uneven terrain, including cell or
    LOD boundaries. Use the existing selection ring as the baseline and preserve its interactions.
    Choose the rendering mechanism below. Have the owner compare filled and outlined styles and observe
    how the boundary reads while the camera moves. Its preview dimensions are developer fixture data.
 5. **Stress and verification.** Preserve the existing views and add reproducible near and far combined
-   workloads at the densest site. Each uses the 200-character scene and requests 50 simultaneous
-   presentations, with fixed seeds, start times and a recorded mix of particles and decals. Measure
-   the same frame sequence in the HDR baseline, with particles, and with particles and bloom.
+   workloads at the densest site. Each uses the 200-character scene and a documented crowd fixture with
+   fixed cameras, seeds, placement and start times. At a recorded sample frame, 50 simultaneous particle
+   effects are active and in view before budgeting. Verify the decal in a separate fixed capture.
+   Compare the same crowd frame sequence in HDR with effects off, with particles, and with particles
+   and bloom.
    Record actual visibility, requested and drawn effects by kind, the projected sprite area estimate,
    CPU time, draws, dispatches where used, new texture and buffer bytes and valid GPU timing samples
    by pass. Compare HDR composition with the recorded milestone 16 baseline and review the 16.6 ms
-   budget on the M1 Pro when available. Record the adapter and results even when it returns few valid frame timestamps.
+   budget on the M1 Pro when available. Record the adapter and results even when it returns few valid
+   frame timestamps.
 
 ## Out of scope
 
@@ -75,12 +79,16 @@ GPU sample counts.
 - **D1. Authored effect data and logical keys** [open]. Choose (a) a small versioned client-side RON
   catalog with named effects and a timed emitter list or (b) a versioned cooker input and a separate
   compact cooked representation. The project already uses RON for combat tables and a stamped cooker
-  for GLB and texture assets. Future skills should reference the same logical effect key without carrying
-  rendering assets or knowing emitter paths.
-  - **Recommendation**: Choose (a), validate once before the first frame and keep the first fields limited
-    to time, lifetime, count, placement and visual parameters needed by the two examples. Keep file
-    reading in `app` and let `scene` consume validated descriptions. Use existing texture keys when a sprite
-    needs a texture. Consider a cooked binary or streaming only when content size calls for it.
+  for GLB and texture assets. For (a), choose a pure presentation decoder inside `rol-client` with
+  direct dependencies on the workspace's existing RON 0.12.3 and Serde 1.0.230 packages, or an isolated
+  reader in `rol-data`. The latter expands that crate's current responsibility for combat tables and
+  needs a recorded boundary change in the implementation PR. The server does not load the visual catalog
+  and its keys do not enter the combat tables hash. Future skills can reference logical effect keys.
+  - **Recommendation**: Choose (a), with the pure decoder in the presentation layer of `rol-client`.
+    Validate once before the first frame. Limit the first fields to time, lifetime, count, placement
+    and visual parameters needed by the examples. Keep file reading in `app` and let `scene` consume
+    validated descriptions. Use existing texture keys when a sprite needs a texture. Consider a
+    cooked binary or streaming only when content size calls for it.
   - **Expert view**: Choose a small versioned RON catalog, loaded by `app` using logical keys. `rol-data` already
     uses RON 0.12.3 and Serde and is a client dependency. An isolated pure decoder can reuse those
     crates without adding visual data to the gameplay tables hash. Existing BC7 cooking serves an
@@ -182,14 +190,13 @@ GPU sample counts.
     terrain shader's per-pixel work. Leave other receivers and depth projection for a later need.
     Keep radius as fixture data because AoE rules are open in DESIGN.
   - **Owner's choice**: pending.
-- **D8. Lighting review and image baseline** [open]. Choose (a) retune the existing sun, ambient and
-  shadow strength against fixed HDR captures and keep tolerant probes, (b) also lock a synthetic
-  whole-image baseline after the owner approves the look, or (c) include an additional approved foliage
-  or lighting change in this milestone. The plan defers whole-image references until art and HDR settle.
-  The first added effects can be emissive without a new light affecting surrounding geometry.
-  - **Recommendation**: Choose (a) for development and decide (b) after the owner reviews the final
-    daylight, under-canopy and impact views. Record foliage, atmosphere and local-light follow-ups if
-    the captures justify them. Keep difficult-to-compare machines on tolerant pixel probes.
+- **D8. Lighting review and image baseline** [open]. Choose (a) adjust exposure and retune the existing
+  sun, ambient and shadow strength against fixed HDR captures, or (b) keep the current lighting values
+  and tune only the post-processing parameters based on those views. The plan defers whole-image
+  references until art and HDR settle. The first effects can be emissive without lighting nearby geometry.
+  - **Recommendation**: Choose (a) if the daylight, under-canopy and impact comparisons show a need
+    beyond exposure. Keep tolerant probes and record foliage, atmosphere and local-light follow-ups
+    when the captures justify them.
   - **Expert view**: Retune current sun and ambient lighting in fixed views and keep the tolerant probes for
     foliage masks, impostors and selection. Add whole-image references as a small follow-up after
     the owner approves the look. Use captures to justify any future foliage, atmosphere or local
@@ -200,26 +207,28 @@ GPU sample counts.
 
 - The project loads the two original effects through one versioned format. Invalid keys, references,
   non-finite timings, negative lifetimes and oversized counts name the source and field. Changing
-  only an effect definition visibly changes playback through the same preview. [check: rol-client effect_definitions_validate_and_select_by_key]
-- A scripted resolved impact shows one effect on the damage presentation frame. Covers timely and late
-  arrivals, two contacts in one update, a missing subject, and the agreed fallback. The old health,
-  death and loot assertions still pass. [check: rol-client a_melee_contact_presents_one_effect_per_hit]
+  only an effect definition changes the extracted emitter records through the same preview setup. [check: rol-client effect_definitions_validate_and_select_by_key]
+- A scripted resolved impact emits one effect request on the damage presentation frame. Cover timely and
+  late arrivals, two contacts in one update, each missing participant and the agreed anchor fallback or
+  omission. The old health, death and loot assertions still pass. [check: rol-client a_melee_contact_presents_one_effect_per_hit]
 - A fixed request stream below and above the budgets produces a stable selection, enforces caps, and
   preserves own-player and target priority. Counters expose requested, selected, reduced and dropped
   work. [check: rol-client effect_selection_enforces_priority_and_budget]
 - A GPU fixture observes known particles at two fixed times. Ground or opaque geometry occludes the
-  correct ones and changing views or restarting the fixture leaves no stale particles. [accept: acceptance_gpu_particles_follow_time_and_depth]
+  correct ones. A camera change re-evaluates visibility with the same particle age. Restarting the fixture
+  clears the previous particles. [accept: acceptance_gpu_particles_follow_time_and_depth]
 - Known samples below and above display white reach the agreed output curve. Bloom spreads light near a
   bright sample, is bounded, and disappears when disabled. The HUD and glyph coverage stay consistent
   across toggles and resize. [accept: acceptance_hdr_bloom_preserves_display_overlays]
-- Probes at projected world positions find the preview's edge and fill on flat and sloped terrain at
-  a cell or LOD transition. A nearby character or prop retains its material and the existing selection
-  ring still lies under the selected target. [accept: acceptance_aoe_decal_follows_rendered_terrain]
-- A reproducible near and far fixture requests 50 simultaneous effects with 200 characters. The report
-  includes configured budgets, actual counts, pass costs, buffer and texture bytes and valid GPU sample
-  counts even when measurements are unavailable. [check: rol-client the_effect_stress_scene_records_combined_work]
-- Run `cargo xtask check` and `cargo xtask accept`. Keep the earlier mesh, foliage, shadow, skinning
-  and combat assertions. Document any expected numeric changes caused by an approved tone or color change. [check]
+- Probes at projected world positions find the chosen appearance on flat and sloped terrain at a
+  cell or LOD transition. The probes cover each visible layer of the approved style, including fill
+  when it is selected. A nearby character or prop retains its material and the existing selection ring
+  still lies under the selected target. [accept: acceptance_aoe_decal_follows_rendered_terrain]
+- At the documented fixture frame, both stress cameras place 50 active, pre-budget effects in view
+  with 200 characters. The setup test verifies the visibility and deterministic inputs at that frame.
+  The report includes budgets, effects submitted or cut, pass costs, buffer and texture bytes and valid
+  GPU sample counts even when measurements are unavailable. [check: rol-client the_effect_stress_scene_records_combined_work]
+- Pass `cargo xtask check`, including the earlier non-GPU regression tests. [check]
 - Run `cargo xtask stress` and attach the report. Compare the available timing and memory series with
   milestone 16, including the M1 Pro at both zooms when available, and review which pass dominates. [owner]
 - Review the impact under the chase camera in the local encounter, including with a conditioned observer.
@@ -231,7 +240,8 @@ GPU sample counts.
 - `cargo xtask check`: versioned data, validation, marker delivery and fallbacks, budget and quality
   selection, particle record layout, shader validation, resize and reset state, stress setup and report.
 - `cargo xtask accept`: projected-pixel probes for particle motion and depth, HDR transfer and bloom,
-  display overlays, terrain decals and regression coverage in the existing scene.
+  display overlays and terrain decals. Keep the earlier GPU mesh, foliage, shadow, skinning and combat
+  assertions. Document numeric reference changes justified by the approved tone or color change.
 - `cargo xtask stress`: original comparisons plus the 200-character and 50-effect views with the agreed
   toggles and per-pass metrics.
 
