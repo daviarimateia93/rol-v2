@@ -76,9 +76,11 @@ The client resolves health display values and translates strike messages in
 - **Active skill costs, buffs, debuffs, statuses and monster casting.** Milestone 23 supplies the
   resource and timed effects rules needed by those systems. Ground Burst gives this milestone an
   existing cast to exercise alongside basic attacks.
-- **Ranged combat and projectile travel.** Milestone 24 follows the weapon and skill work. It also
-  revisits lag compensation for ranged combat and skills. Predicted combat results have no agreed
-  destination. This encounter uses the existing authoritative combat timeline.
+- **Basic ranged attacks and projectile travel.** Milestone 24 follows the weapon and skill work.
+  The roadmap names bows, crossbows and launchers. It leaves projectile authority and ranged
+  monster attacks open. It also revisits lag compensation for ranged combat and skills. Predicted
+  combat results have no agreed destination. This encounter uses the existing authoritative
+  combat timeline.
 - **Consumables, stacks and equipment wear.** Milestone 25 covers consumables and stacks, and
   milestone 26 covers durability, refining and gems. The existing bag, item and equipment paths
   are sufficient to exercise the encounter and receive its drops.
@@ -414,6 +416,14 @@ rules open.
 - Milestones 21–23 should decide recalculation triggers for class changes, attribute allocation,
   passive ranks and timed modifiers, including current health when its maximum changes. Revisit
   movement segment checking before approving faster buffs if the range in D9 did not need it.
+- For milestone 24, compare ordinary player and monster shots with the reference described under
+  "attackSpeed" in `docs/reference/combat-units.md` and in `docs/plans/monster-ranged-attacks.md`.
+  The client shows the result on projectile arrival after the server has resolved the strike.
+  The reference's `WeaponType::ammoCategory` includes pistols and dual guns, and
+  `ProjectileSourceResolver.resolve(AnimateEquipmentSourceData)` also handles a wand's basic
+  projectile using the weapon effect without ammunition. Pistols, dual guns and magic wand shots
+  are open weapon scope decisions for milestones 20 and 24. Decide any basic magic mitigation
+  with the physical and magical damage rules discussed in D6.
 - Milestone 31 should settle regeneration, health visibility and PvP and elemental formulas.
 - Personal shops are listed as a reference mechanic in [DESIGN](../DESIGN.md), section 7. Their
   scope and milestone destination are open.
