@@ -229,15 +229,15 @@ buffer**, **network conditioner**); `CLAUDE.md` if it summarizes a changed rule.
   the attacker saw the target), monsters and their movement (their walks reuse D1's messages), the A* grid, pathfinding
   for players: milestone 15.
 - An **unreliable channel** (UDP, `renet`): D6 keeps TCP; encryption, accounts, reconnecting after a lost connection:
-  milestone 22.
+  milestone 30.
 - A slow authoritative state as a safety net under the walks (D1 (c)), recording the applied commands for replays
   (D13), a minimum interval between walks (D12 (b)), holding the button to walk (a DESIGN question).
-- **Load tests** with 300 to 500 bots and the server's budget under them: milestone 25 (this milestone measures a crowd
+- **Load tests** with 300 to 500 bots and the server's budget under them: milestone 33 (this milestone measures a crowd
   of D10's size and the area of interest's effect).
 - An **adaptive interpolation delay** following measured jitter for remote mirrors (milestone 13's D7 (ii)), unless the
   owner's walk under the conditioner asks for it (a note for the plan).
 - **Facing** (`yaw`) and animation: milestone 16 (with walks, a direction comes for free: a note for the plan).
-- **Visibility** by anything but distance (line of sight, stealth): not on the roadmap yet; instances are milestone 21's
+- **Visibility** by anything but distance (line of sight, stealth): not on the roadmap yet; instances are milestone 29's
   standalone maps.
 - Fixing the terrain morph's offset under remote players beyond 80 m (milestone 8's note): judged in the owner's walk;
   if it shows, a follow-up (raise R0, or the morph's CPU twin), not this milestone's work.
@@ -362,11 +362,11 @@ line; applied in this text.
     hysteresis, buckets of 32 or 64 m (divisors of 256, aligned with the cells); the spatial index in the domain, in
     layer 2 (a rule context: it owns no entity), the per-connection sets in the infrastructure as CONVENTIONS 5.6 says.
     Milestone 15 needs the same query for aggro and area effects, so (y) would soon be redone. Corrected the 3 x 3
-    cells' edge (applied above). For milestone 25: recomputing the area of interest every 4 or 5 ticks is enough (20 m
+    cells' edge (applied above). For milestone 33: recomputing the area of interest every 4 or 5 ticks is enough (20 m
     of hysteresis is 4 s of walking); a teleport stays immediate.
   - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (b), (ii) and (x)**, R = 150 m, h =
     20 m and buckets of 64 m (a divisor of the 256 m cell) as data, the sets recomputed after every tick in this
-    milestone (the expert's cadence of 4 or 5 ticks waits for milestone 25's load test to ask). The plan's and the
+    milestone (the expert's cadence of 4 or 5 ticks waits for milestone 33's load test to ask). The plan's and the
     glossary's "by cells" are reworded in this milestone's pull request, as scope item 12 says.
   - **Owner's choice** (2026-12-29): the synthesis: (b) a circle of R = 150 m with (ii) h = 20 m and (x) the spatial
     index in the domain (layer 2), buckets of 64 m, the sets in the infrastructure recomputed after every tick. The
@@ -506,7 +506,7 @@ line; applied in this text.
     by a token; meaningful with D1 (a) or (c), almost nothing to carry with D1 (b).
   - **(c) `renet` 2.0.1 with `renet_netcode` 2.0.1** (on `renetcode` 2.0.0 and RustCrypto's `chacha20poly1305` ^0.10;
     passes the three-platform lint, probed in milestone 13's expert review; polls without `tokio`): reliable and
-    unreliable channels on one UDP socket, encrypted; its connect tokens assume a login service (milestone 22). New
+    unreliable channels on one UDP socket, encrypted; its connect tokens assume a login service (milestone 30). New
     dependencies and a rewrite of the transport under the seam (`renet` also requires `bytes` ^1.1, in the lock at
     1.12.2, and `octets` ^0.3, new; planner review).
   - **Recommendation: (a)**: with D1 (b) every movement message is an event that must arrive anyway, so an unreliable
@@ -694,7 +694,7 @@ line; applied in this text.
     explicitly (`game-architect`, 2026-12-28).
   - **Synthesis** (the agent working with the owner, 2026-12-29): **follow both: (a), a jitter buffer in the
     infrastructure** calling the `Space`'s operations at their tick, the domain never seeing a tag, written explicitly
-    in the scope; recording the applied commands for replays deferred (milestone 25's note). The glossary's `Command`
+    in the scope; recording the applied commands for replays deferred (milestone 33's note). The glossary's `Command`
     stays `rol-sim`'s.
   - **Owner's choice** (2026-12-29): the synthesis: (a), a jitter buffer in the infrastructure. The owner followed the
     synthesis on every decision.
@@ -923,9 +923,9 @@ To explain to the owner in Portuguese in the pull request:
 - *For milestone 16*: with walks, a remote character's facing follows its walk's direction for free; `yaw` returns to
   the protocol only for turning in place.
 - *For milestone 17 (effects)*: effects as compact reliable events (PLAN 3), counted against D10's budget.
-- *For milestone 22*: the unreliable channel and encryption together, since D6 keeps TCP (`renet` with
+- *For milestone 30*: the unreliable channel and encryption together, since D6 keeps TCP (`renet` with
   `renet_netcode`'s connect tokens fit a login service), if combat's events and D6's measure ask; reconnecting.
-- *For milestone 25*: the load test reads the bytes per client and the area of interest's cost with 300 to 500 bots; an
+- *For milestone 33*: the load test reads the bytes per client and the area of interest's cost with 300 to 500 bots; an
   adaptive interpolation delay if the owner's walk under the conditioner shows stutter.
 - *Research and polish*: the terrain morph's offset under remote players beyond 80 m, if the owner's walk shows it
   (milestone 8's note).
@@ -933,9 +933,9 @@ To explain to the owner in Portuguese in the pull request:
   whether lag compensation is needed** (milestone 15: with exact walks, drawing the others at the server's estimated
   tick may spare most of it in a click-to-target game); **holding the button to walk** (DESIGN, before milestone 15; it
   changes D12 and the bandwidth); **the area of interest's cadence and the query's cost with 500 players** (milestone
-  25: every 4 or 5 ticks is enough with 20 m of hysteresis, teleports immediate).
+  33: every 4 or 5 ticks is enough with 20 m of hysteresis, teleports immediate).
 - *Notes from the expert review*: milestone 15's monsters retell walks at a bounded rate, closing to range becomes a
   walk to a point, and D6 reopens if combat's events show head-of-line blocking; milestone 18's speed buffs retell the
-  walk with the new speed; milestone 25: a variable-length length prefix (3 bytes a message saved) only if bandwidth
+  walk with the new speed; milestone 33: a variable-length length prefix (3 bytes a message saved) only if bandwidth
   asks, a journal of applied commands for replays, the bytes per connection in the exported metrics; if D11 splits the
   milestone, the area of interest comes before combat.

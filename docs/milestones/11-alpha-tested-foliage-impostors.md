@@ -367,14 +367,14 @@ away (1 304 on the stress scene's 1080 lines), so a 5 m tree is about 22 pixels 
     **every** texture with its use in its stamp (`hash(source, version, use)`); (d) the impostors last. Each file then
     has one writer and a conflict is seen with up-to-date props too. Write the rule for a texture named by an opaque
     and a masked material (the opaque one samples the masked, filled cook; logged). (2) and (ii) have no user until
-    the editor's per-texture settings (milestone 20); Unreal keeps the coverage threshold on the texture, but here
+    the editor's per-texture settings (milestone 28); Unreal keeps the coverage threshold on the texture, but here
     glTF brings the cutoff, so deriving it from the material is the cheapest.
   - **Synthesis** (the agent working with the owner, 2026-12-25): **follow the expert: (1) with (i), by its
     mechanism**: the props cook first, a planning step reads every kind's cooked materials (version 2) into a map
     from texture key to use and refuses a conflicting cutoff there, the sweep cooks every texture with its use in its
     stamp, the impostors last. The drafter's meaning stands; only the expert's mechanism gives each file one writer
     and sees a conflict when the props are up to date, both of which the drafter's first version missed. (2) and (ii)
-    wait for the editor's per-texture settings (milestone 20), as both say. With D9 (b) as the expert narrows it,
+    wait for the editor's per-texture settings (milestone 28), as both say. With D9 (b) as the expert narrows it,
     this whole decision arrives with the leaf cards, not in the first step: the impostor's atlas is cooked by the
     baker itself, not by the sweep.
   - **Owner's choice** (2026-12-25): the synthesis: (1) with (i), by the expert's mechanism (props first, a planning
@@ -889,7 +889,7 @@ masked draws go after opaque ones on tile-based GPUs.
   quality levels without MSAA need `discard` variants of the masked pipelines (the masks assume 4 samples; milestone
   12 builds `discard` for the shadows); a depth prepass for masked materials if the cards' overdraw shows in the
   stress scene.
-- **Note for milestone 20 (editor and content)**: the per-kind table of the impostor bake's parameters is the seed of
+- **Note for milestone 28 (editor and content)**: the per-kind table of the impostor bake's parameters is the seed of
   impostors for many kinds; per-texture settings (a cutoff stored on the texture, D2 (2) or (ii)) when the editor
   has them.
 - **Note for milestone 16 (art style)**: bent, crown-shaped normals for foliage (D1's sub-choice (2)) and leaf

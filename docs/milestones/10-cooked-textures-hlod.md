@@ -243,7 +243,7 @@ own.
 - Props near or far in the shadow pass (milestone 12, cascaded shadows: see "Notes for the plan").
 - A scripted walk with streaming in the stress scene (D11 (b)): a note for the plan.
 - Props as obstacles, the server reading props (milestones 13 and 15); characters and spells in the stress scene
-  (milestones 16 to 18); HLOD of unique, hand-placed meshes such as buildings (milestone 20's editor and later);
+  (milestones 16 to 18); HLOD of unique, hand-placed meshes such as buildings (milestone 28's editor and later);
   `meshopt` (milestone 9's D4) is not needed, since D10 (a) merges no geometry.
 - Milestones 7 to 9's pull request follow-ups stay follow-ups (the atomic rename over an open file on Windows, the
   eviction asking again for cells that do not fit, small per-frame lists in the ring and streamer, failed cells not
@@ -470,7 +470,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
     Rust); but the props' test compares the `.glb` files' bytes, so with (i) an update of `png` or its compressors
     (`fdeflate`, `flate2`, `miniz_oxide`) changes them and fails the test until they are regenerated, where loose PNG
     files are checked by their decoded pixels (corrected by the expert review). The textures are test patterns, not
-    the game's art (the art style is decided before milestone 15).
+    the game's art (the art style is decided before milestone 16).
   - **Recommendation: (a) with (i)**: the tree and the bush are where foliage shows and stresses the frame (bushes are
     the most numerous props near the eye); embedded images are the path a real export takes and keep each prop one
     file; sharing images across kinds matters when there are many kinds, which (ii) or a later content pipeline can
@@ -513,7 +513,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
     for foliage.
   - **glTF's `BLEND`** (raised by the planner review; scope item 4): **(i)** refused with an error naming the file;
     **(ii)** drawn as `MASK` at a cutoff of 0.5, logged; **(iii)** drawn opaque, logged, as milestone 9 does today.
-  - **Recommendation: (a)**, with (b)'s `discard` kept for the shadow pass of milestone 11 (a note for the plan); on
+  - **Recommendation: (a)**, with (b)'s `discard` kept for the shadow pass of milestone 12 (a note for the plan); on
     `BLEND` (written after the planner review), **(ii)**: an exported leaf material marked `BLEND` by mistake still
     looks like foliage, and the log says what happened.
   - **Expert view** (`game-architect`, 2026-12-25): **keep (a), with two adjustments**. The fact checks: wgpu-hal
@@ -524,7 +524,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
     lines, the same result on Metal, DX12 and Vulkan, and exactly the mechanism D9's cross-fade needs; the hardware
     flag can be the first step. **Draw order**: draw masked materials **after** all the opaque ones, since on
     tile-based (TBDR) GPUs such as Apple's, geometry with discard or alpha-to-coverage hinders hidden surface removal
-    (Apple's guidance, quoted from memory, not verified). The `discard` stays for milestone 11's shadows.
+    (Apple's guidance, quoted from memory, not verified). The `discard` stays for milestone 12's shadows.
   - **Synthesis** (the agent working with the owner, 2026-12-25): with D1 (b'), moves to milestone 11 with its views
     as that spec's notes. For that spec I lean to the expert's: (a) with the coverage computed in the shader and
     written to `@builtin(sample_mask)` (this milestone's fade, D16, builds that machinery first), masked draws after
@@ -571,7 +571,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
     switch distance (a 5 m tree is about 22 pixels tall at 200 m in a 720-line image, so 64-pixel frames suffice).
   - **Expert view** (`game-architect`, 2026-12-25): **keep (a) with (ii)**, to be answered in the impostors' spec.
     The size checks (512² in BC7 is 256 KiB, plus a third for mipmaps, about 341 KiB). One more argument for (ii):
-    with normals the impostor **receives the cascaded shadows** (milestone 11) and dynamic light; with baked light it
+    with normals the impostor **receives the cascaded shadows** (milestone 12) and dynamic light; with baked light it
     does not. Notes for that spec: limit the atlas's mip levels or put a margin between frames (at 64 pixels, level 6
     mixes neighboring frames); fill the color of transparent texels (D18); the camera almost always looks near the
     horizon (at 200 m from 30 m up, about 8.5° of elevation), so a distribution of frames favoring the horizon is worth
@@ -722,7 +722,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
     measures the frame's work (extract, prepare, record), not the wait for the GPU; on the integrated M1 (a fanless
     Air) warm up long enough and note thermal throttling: it is the machine that sets the target and was never
     measured, so treat it as the `[owner]` check's priority; the densest spot moves when the content changes (milestone
-    19), so record the positions used and accept breaks in the series. (b), the walk with streaming, measures the
+    28), so record the positions used and accept breaks in the series. (b), the walk with streaming, measures the
     spikes (what breaks 60 fps): defer it with a note for when streaming changes. (iii), a profile with symbols, is
     optional; switching later costs a line.
   - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a), (i), (α), (1), with the expert's
@@ -762,9 +762,9 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
   - **(b) Now**: a budget for props' meshes and textures; a kind at zero stays loaded, evictable least recently used
     first when the budget is reached.
   - **Recommendation: (a)**: three kinds, every one used by most cells, never reach zero in practice; the LRU earns
-    its place with many kinds (milestone 19's biomes).
+    its place with many kinds (milestone 28's biomes).
   - **Expert view** (`game-architect`, 2026-12-25): **keep (a)**, not yet: counting and showing the textures is
-    enough; the LRU comes with milestone 19 and its many kinds.
+    enough; the LRU comes with milestone 28 and its many kinds.
   - **Synthesis** (the agent working with the owner, 2026-12-25): follow both: (a); three kinds never reach zero in
     practice.
   - **Owner's choice** (2026-12-25): the synthesis: (a), not yet.
@@ -835,7 +835,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
     per-texture settings file waits for the editor. With D4 (ii) one texture may be used by two materials with
     different cutoffs: **(i)** refused with an error naming both; **(ii)** cooked once per (texture, cutoff).
   - **(b) A settings file next to each source texture** (for example `ground.png.toml`): explicit, but a format to
-    define and read (and with TOML a dependency) before milestone 14's data tables decide one.
+    define and read (and with TOML a dependency) before milestone 15's data tables decide one.
   - **(c) As (a) without the table** (added after the planner review): every texture under `assets/textures/` is a
     color unless a material says otherwise (every scene and terrain texture is a color today), so the cooker needs no
     constants of the scene's; a table returns only when a data texture appears.
@@ -1083,7 +1083,7 @@ request. Milestone numbers here are the renumbered ones (D1 (b')).
   review: impostors with baked normals can receive the cascaded shadows.
 - **Note for the stress scene** (from the expert review): a scripted walk with streaming (D11 (b)) measures the
   spikes that break 60 fps; add it when streaming changes. The integrated M1 (a fanless Air) is measured after a long
-  warm-up, noting thermal throttling. The densest spot moves when the content changes (milestone 20): record the
+  warm-up, noting thermal throttling. The densest spot moves when the content changes (milestone 28): record the
   positions used and accept breaks in the series.
 - **Research** (from the expert review): beyond about 2 to 3 km, trees of 1 to 2 pixels shimmer even with MSAA; open
   world games often replace very distant forests by a canopy tone in the distant terrain's texture (here, the horizon
@@ -1096,7 +1096,7 @@ request. Milestone numbers here are the renumbered ones (D1 (b')).
 - **Notes for deferred texture work** (planner review): texture mip streaming when the textures' memory measured by
   the stress scene nears a budget; BC5 for the terrain's normal maps (PLAN 5's leaning) when the cells' memory or
   bandwidth matters; normal maps for props with the art style, before milestone 16.
-- **Note for milestone 20 (editor) and later**: a classic merged HLOD (D10 (b)) becomes worth it for unique meshes
+- **Note for milestone 28 (editor) and later**: a classic merged HLOD (D10 (b)) becomes worth it for unique meshes
   (buildings, hand-placed sets), with `meshopt`'s sloppy simplifier and its C++ build script reopened then (milestone
   9, D4); scatter rules with many kinds make the props' assets budget (D13) worth building; with more density and
   kinds, the far props' file may keep a subset (only large trees beyond some distance, scaled to compensate; expert

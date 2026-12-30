@@ -51,7 +51,7 @@ is `render::CLEAR_COLOR`, which several acceptance tests read as "no terrain her
    loose for nodes inside it: a small min/max pyramid per cell (8 x 8 + 4 x 4 + 2 x 2 + 1 = 85 ranges for 32 m
    leaves) is computed on the loader thread, and the horizon map's when it loads, with nothing added to the files
    (expert review). The selection starts from a grid of root nodes, not from a power-of-two region (`CellRect` takes
-   any size; expert review), and takes the view's frustum and the LOD center apart, so milestone 11's shadow pass can
+   any size; expert review), and takes the view's frustum and the LOD center apart, so milestone 12's shadow pass can
    reuse it with its own frustum (expert review). The selection runs every frame on the CPU in `scene::terrain`, without a GPU, and hands the renderer plain
    render data (one instance per node: which heights it reads, where it is, its level and its morph range), extracted
    into a reused buffer (CONVENTIONS 7.1, rule 1), with no allocation per frame in the selection (CONVENTIONS 9;
@@ -201,18 +201,18 @@ milestones 9 to 24); it never splits the milestone on its own.
 
 ## Out of scope
 
-- HDR, tonemapping and bloom (milestone 16); a physically based atmosphere and aerial perspective (needs HDR; a
+- HDR, tonemapping and bloom (milestone 17); a physically based atmosphere and aerial perspective (needs HDR; a
   research item); clouds, a day and night cycle, weather, water (PLAN 4, "Research and polish"); shadows
-  (milestone 11).
-- Mesh LOD and HLOD of props, impostors (milestones 9 and 10); GPU culling and indirect draws (milestone 10, PLAN 2:
+  (milestone 12).
+- Mesh LOD and HLOD of props, impostors (milestones 9, 10 and 11); GPU culling and indirect draws (milestone 10, PLAN 2:
   "after measuring").
 - Ground queries beyond the full-resolution cells: clicking on far terrain does nothing (no ground there for the
-  mouse ray, as today beyond the ring); the server's view of the region (milestone 12).
+  mouse ray, as today beyond the ring); the server's view of the region (milestone 13).
 - Triplanar or biplanar mapping (milestone 5, D8: reconsidered with the art style and the stress scene); virtual
-  texturing (research only, milestone 4's note); different layer sets per cell (milestone 19).
+  texturing (research only, milestone 4's note); different layer sets per cell (milestone 28).
 - The cooker writing the cells and the horizon map, compression and GPU formats (milestone 9); texture mip streaming
   (milestone 7, D9).
-- Real mountains taller than a cell's 256 m span (milestone 19's note).
+- Real mountains taller than a cell's 256 m span (milestone 28's note).
 - Skipping a layer whose splat weight is 0 (`textureSampleGrad` or `textureSampleLevel`, milestone 5's note): an
   optimization for the stress scene, after measuring (CONVENTIONS 9).
 - Milestone 7's pull request follow-ups stay follow-ups (planner review): the atomic rename over an open file on
@@ -256,14 +256,14 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
     cell, so a node's data source is clean (the cell up to level 2, the horizon map from level 3); data not loaded
     simply means "do not subdivide"; culling is per node; the level follows the 3D distance, so a slope gets more
     detail than a plane at the same 2D distance, where a clipmap's resolution depends only on the 2D position; the
-    same selection serves milestone 11's shadow cascades and can move to a compute shader in milestone 10; clipmaps
+    same selection serves milestone 12's shadow cascades and can move to a compute shader in milestone 10; clipmaps
     would need a resident pyramid per level, updated toroidally from the cells. Implementation note: Strugar's
     `morphVertex` (checked in the paper's code) moves each odd vertex onto its even neighbor; worked out on a 2 x 2
     case, with the same diagonal (i, j) to (i + 1, j + 1) at every level a full morph reproduces exactly the coarse
     triangles of `Heightmap::triangles`, with exact heights at both ends (samples); it recommends that variant and a
     test covering it, and a selection starting from a grid of root nodes, never assuming a power-of-two region (now
     in scope item 1).
-  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a) CDLOD, with the expert's morph variant (each odd vertex moved onto its even neighbor, the same diagonal at every level, so a full morph reproduces the coarser `Heightmap::triangles` exactly) and its test. It reuses the cells, the streamer and the header's height ranges as built, and the same selection serves milestone 11's shadows.
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (a) CDLOD, with the expert's morph variant (each odd vertex moved onto its even neighbor, the same diagonal at every level, so a full morph reproduces the coarser `Heightmap::triangles` exactly) and its test. It reuses the cells, the streamer and the header's height ranges as built, and the same selection serves milestone 12's shadows.
   - **Owner's choice** (2026-12-24): the synthesis: (a) CDLOD, with the expert's morph variant (each odd vertex onto its even neighbor, the same diagonal at every level) and its test.
 - **D2. Where the far terrain comes from** (answered 2026-12-24) (milestone 5's and 7's notes above; PLAN 1: "terrain up to the
   region's edge"). The cells at full resolution cost about 0.38 MiB each on the GPU (item 4): 32 x 32 cells are
@@ -274,7 +274,7 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
     exact decimations of the cells' (every 8th sample, the same step and an integer base), so where level 2 morphs
     into level 3 both read identical heights: no crack between the cells and the far terrain. One extra file, written
     by the generator now and the cooker later; with the cells' 16-bit samples and step, the region must span at most
-    256 m of height, as a cell does (milestone 19's note). Other spacings: 4 m (2 049^2: 8 + 16 MiB) or 16 m
+    256 m of height, as a cell does (milestone 28's note). Other spacings: 4 m (2 049^2: 8 + 16 MiB) or 16 m
     (513^2: 0.5 + 1 MiB). **The file**: its own (for example magic `ROLHRZN`), next to the manifest, which stays the
     small file the server reads; or a section added to the manifest (a version 2), which milestone 7's note named
     as the place for a pyramid.
@@ -395,7 +395,7 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
   - **Expert view**: **keep (b), reframing the question**: the real question is an invariant, **the LOD center is the
     streaming center**, both chosen by `app` per camera mode. With (a), an eye up to 30 m from the character would
     need 30 m more ring; the far view and the overview would ask for full resolution where nothing is loaded; once
-    milestone 19's editor has a free camera, both centers move together. (b) also keeps milestone 5's tests
+    milestone 28's editor has a free camera, both centers move together. (b) also keeps milestone 5's tests
     meaningful: the drafter is right.
   - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: (b) the character, with the expert's invariant written into the scope: the LOD center is the streaming center, both chosen by `app` per camera mode. It keeps the full-resolution data under the finest levels in every view and milestone 5's tests meaningful (their points limited to level 0's unmorphed range).
   - **Owner's choice** (2026-12-24): the synthesis: (b) the character; the LOD center is the streaming center, both chosen by `app` per camera mode.
@@ -473,7 +473,7 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
   - **Synthesis** (the agent working with the owner, 2026-12-24): follow the expert: (a) reframed: the render origin snapped to the meter (node corners and patch offsets are then exact integers relative to it, the remainder under 1 m carried by the view matrix), and the real guarantee in scope item 7: a shared vertex gets its position and morph factor from identical inputs through the same code. Small, contained in `render::viewpoint`, testable without a GPU.
   - **Owner's choice** (2026-12-24): the synthesis: (a) as the expert reframed it: the render origin snapped to the meter, and shared vertices computed from identical inputs through the same code.
 - **D9. The sky** (answered 2026-12-24) (PLAN 2: "atmospheric sky and fog", "forward rendering ... no global illumination"; DESIGN
-  14: "stylized, colorful"; no HDR before milestone 16, so colors stay in 0..1).
+  14: "stylized, colorful"; no HDR before milestone 17, so colors stay in 0..1).
   - **(a) A stylized gradient**: a horizon color, a zenith color and a color below the horizon, blended by the view
     direction's height, plus a soft glow (and optionally a disk) around the sun's direction; drawn as one triangle
     covering the screen at infinite depth (depth 0 with reversed-Z), behind everything. A few lines of WGSL, values as
@@ -486,7 +486,7 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
   - **(c) A precomputed atmosphere** (Bruneton 2008, Hillaire 2020: lookup textures computed on the GPU, aerial
     perspective included): the reference of modern engines, several passes and textures; belongs with HDR.
   - **Recommendation: (a)**: matches the stylized look, costs nothing, no HDR needed; (c) can replace it with
-    milestone 16's HDR if the owner wants a day and night cycle.
+    milestone 17's HDR if the owner wants a day and night cycle.
   - **Expert view**: **keep (a)**. Draw the sky after the opaque geometry, testing depth equal to the cleared 0
     (reversed-Z) without writing depth, so only empty samples are shaded (a small gain on the M1's tile-based GPU,
     not on the immediate-mode GPUs of Windows and Linux; its own knowledge, not verified). The fog uses the same
@@ -604,7 +604,7 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
   - **(c) A base per cell-sized area of the horizon map, 16-bit samples**: 2.0 MiB and no region-wide limit, but a
     sample on a cell's edge belongs to two areas, which complicates the format and the shader.
   - **Recommendation: (b)**: 2 MiB more on disk for no new limit and the simplest exact encoding; the relief limit
-    stays the cells' (milestone 19's note).
+    stays the cells' (milestone 28's note).
   - **Expert view**: (raised it) **`i32` steps on disk** (with `R32Float` meters on the GPU): a single 16-bit base
     turns the per-cell limit into a region-wide one, against PLAN 1's distant mountains; a base per cell area works
     but is more complex.
@@ -626,7 +626,7 @@ level of detail whose vertices are 2^k m apart (level 0: the cells' 1 m samples)
     written from world positions and exact at every 8th sample, so drawing it hides nothing false. (b) does not
     remove "drawn, but no ground": cells still loading or over the budget are drawn from the horizon map too, and
     the character stops at their edge. `Failed` is forgotten when the cell leaves the ring (`drop_cell`), so with
-    (b) the hole appears only as the character approaches. Once the server has the cell (milestone 12), remote
+    (b) the hole appears only as the character approaches. Once the server has the cell (milestone 13), remote
     characters would walk over a hole. (a) costs a lasting crack along that cell's edges (item 7 must say so); the
     failure stays visible in the log and, if wanted, through `C` (a third state in `CellShown`, milestone 7's
     follow-up). Also found: the spec does not say what happens if the horizon map itself is missing or bad (item
@@ -815,20 +815,20 @@ request.
   masks and heights" becomes "BC4 for masks".
 - **Note for milestone 10 (GPU culling, HLOD)**: the terrain's nodes are the first candidates for GPU culling and
   indirect draws; a texture array of cell slots (D6 (b)) makes the whole terrain one draw.
-- **Note for milestone 16 (HDR, bloom)**: a physically based sky and aerial perspective (D9 (c), D10 (c)) need HDR
+- **Note for milestone 17 (HDR, bloom)**: a physically based sky and aerial perspective (D9 (c), D10 (c)) need HDR
   and tonemapping; the sky's and fog's colors, and the ambient light, may then come from one atmosphere model.
-- **Note for milestone 19 (editor)**: editing a cell rewrites the horizon map's samples over it (every 8th sample)
+- **Note for milestone 28 (editor)**: editing a cell rewrites the horizon map's samples over it (every 8th sample)
   and its averaged splat; mountains taller than 256 m need a larger step in the cells and the horizon map alike.
-- **Note for milestone 11 (shadows), from the expert review**: the terrain in the shadow pass uses the same
+- **Note for milestone 12 (shadows), from the expert review**: the terrain in the shadow pass uses the same
   selection (the same center and ranges) with the light's frustum, or the geometry casting shadows differs from the
   drawn one (acne); the selection already takes the frustum and the center apart.
-- **Note for milestones 13 and 15 (remote characters), from the expert review**: level 0's morph starts at about
+- **Note for milestones 14 and 16 (remote characters), from the expert review**: level 0's morph starts at about
   80 m and the area of interest reaches about 150 m: monsters and players stand on the 1 m query while the ground is
   drawn morphing, a few centimeters off (about a pixel there); raise R0 or adjust the drawn position with the
   morph's CPU twin if it shows.
 - **Note for graphics options (PLAN 4, research), from the expert review**: R0 and the fog's density are data, the
   seeds of quality settings.
-- **Note for milestone 23 (second region)**: a region's edge seen from afar is designed (a pass, PLAN 3), not only
+- **Note for milestone 32 (second region)**: a region's edge seen from afar is designed (a pass, PLAN 3), not only
   fogged.
 - **Note for later (picking far away)**: the mouse ray has no ground beyond the loaded cells; a raycast against the
   horizon map (a `Heightmap` with 8 m spacing answers it as it is) could let a click far away walk towards it.

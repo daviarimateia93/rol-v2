@@ -53,7 +53,7 @@ renders without jitter.
 
 ## Out of scope
 
-- The game's real text and UI (fonts, layout, windows): milestone 14, once a UI library supports our wgpu.
+- The game's real text and UI (fonts, layout, windows): milestone 15, once a UI library supports our wgpu.
 - GPU timelines inside the profiler: when the profiler integration for our wgpu exists.
 - Golden-image tests (first stable renderer milestones: terrain, shadows); this milestone only adds the capture.
 - Textures, terrain and any new mesh type (milestones 4 and 5).

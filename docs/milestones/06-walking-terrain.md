@@ -10,8 +10,8 @@ stopping where the ground is too steep, while a ROSE-style **chase camera** foll
 mouse and zoomed with the wheel, and never goes into the ground: when a hill comes between the camera and the
 character, the camera moves closer. The walking rules live in the new **`rol-sim`** crate, advanced in fixed
 **ticks** of the simulation (20 per second, the server's rate) and drawn at the screen's rate by interpolating
-between the last two ticks: the same rules the server will run in milestone 12 and the client will predict with in
-milestone 13.
+between the last two ticks: the same rules the server will run in milestone 13 and the client will predict with in
+milestone 14.
 
 ## Scope
 
@@ -39,9 +39,9 @@ in `app::session`.
 2. **The tick** (PLAN 1 and 3: the server simulates at 20 ticks per second; CONVENTIONS 7.1, rule 3): `rol-sim`
    defines the length of a tick, 50 ms, as a constant and as a `Duration` (time in the rules is the tick, never the
    system clock; CONVENTIONS 5.8 and 6), and a tick counter. The client predicts with the server's step (milestone
-   13), so this milestone uses that rate rather than the screen's. Commands carry the tick they apply to (raised by
+   14), so this milestone uses that rate rather than the screen's. Commands carry the tick they apply to (raised by
    the expert review): a walk command is queued by the input and applied at the start of the next tick, with that
-   tick's number, which is what the determinism test replays and the seed of milestone 13's history of
+   tick's number, which is what the determinism test replays and the seed of milestone 14's history of
    unacknowledged commands (PLAN 3: "record a match's inputs and replay them").
 3. **Movement as a functional core**: a movement state (the character's position on the ground and its
    `move_goal`, the glossary's term; its type's name enters the glossary in the pull request if it is a new
@@ -58,7 +58,7 @@ in `app::session`.
    of D1 (measured as D2 says), does not move the character and clears the `move_goal`: it stops where it is (D1
    says whether it stops or slides; D8 says what happens when it already stands on steep ground). The speed is
    read as D9 decides. All calls to `height` and the slope query go through one private function of `rol-sim`, so
-   milestone 7 swaps them for a region-level query in one place. Nothing here is DDD (the server's aggregates are milestone 12's); the rules
+   milestone 7 swaps them for a region-level query in one place. Nothing here is DDD (the server's aggregates are milestone 13's); the rules
    are functions the server's `Player` will call.
 4. **The slope of the ground in `rol-world`** (D2): a query for how steep the ground is at a point, from the normal
    D2 chooses; with D2's recommendation, the **gradient of the drawn triangle** containing the point (dh/dx, dh/dz,
@@ -86,7 +86,7 @@ in `app::session`.
    6, 9...; a test pins it (found by the planner review: 1/60 s is not a whole number of nanoseconds, and the
    truncated 16 666 666 ns would make three frames 2 ns short of a tick and move every tick to frames 4, 7, 10;
    today's `Duration::from_secs_f32(1/60)` happens to give 16 666 668 ns). Every capture is the same every run.
-6. **The character in the scene** (`scene::character`, the seed of milestone 12's mirror; CONVENTIONS 7.1, rule 1):
+6. **The character in the scene** (`scene::character`, the seed of milestone 13's mirror; CONVENTIONS 7.1, rule 1):
    holds the two sim states and the interpolation, and extracts every frame what is drawn: the capsule (D6) at the
    interpolated position, and as debug shapes the `move_goal` (a small marker on the ground, like milestone 5's
    mouse marker, while the character is walking), with D10's recommendation the unwalkable triangles near the
@@ -107,7 +107,7 @@ in `app::session`.
    capsule bounds, later culling). The capsule has a flat material of its own: milestone 4's model is texture
    times tint, so it uses a **1 × 1 white texture made in code** (no new asset file) and a tint distinct from the
    terrain's layers and the debug colors, so the acceptance tests can find it. Its origin is the center of its base, at the feet (the expert review: what a
-   skinned glTF character has in milestone 15), so the instance's translation is the point on the ground. The
+   skinned glTF character has in milestone 16), so the instance's translation is the point on the ground. The
    renderer still never reads the scene.
 8. **The chase camera** (`scene::camera`, a second controller producing a `Viewpoint`; CONVENTIONS 7.1, rule 2;
    PLAN 2 "Chase camera"): it orbits an **aim point** at the character's head (the interpolated position plus the
@@ -161,13 +161,13 @@ in `app::session`.
 
 ## Out of scope
 
-- The network, the server and authority (milestone 12); prediction, reconciliation and the server's correction
-  (milestone 13). Here the client runs `rol-sim` alone, as the authority of a single player.
+- The network, the server and authority (milestone 13); prediction, reconciliation and the server's correction
+  (milestone 14). Here the client runs `rol-sim` alone, as the authority of a single player.
 - Pathfinding: the character walks in a straight line and stops where it cannot go. A* on a grid over the
-  heightmap is for monsters (milestone 14); whether players get it too is a later question (Notes for the plan).
+  heightmap is for monsters (milestone 15); whether players get it too is a later question (Notes for the plan).
 - Collision with objects and other characters: the test cubes are not obstacles, the capsule walks through them
-  (props with collision come with the cooker and the props, milestones 9 and 10; characters with milestone 13).
-- Facing and turning, animation, a real character model, equipment: milestone 15. The capsule is symmetric, so it
+  (props with collision come with the cooker and the props, milestones 9 and 10; characters with milestone 14).
+- Facing and turning, animation, a real character model, equipment: milestone 16. The capsule is symmetric, so it
   has no facing yet.
 - Walking and running as two speeds, jumping, swimming, falling, sliding down slopes by gravity: not planned now
   (one speed, D3).
@@ -175,8 +175,8 @@ in `app::session`.
   edge is the edge of the world here.
 - Keyboard movement (`W`, `A`, `S`, `D`): not ROSE's controls (PLAN 2); not planned.
 - Camera turning by itself to stay behind the character: not ROSE-style; the owner turns it.
-- A decal for the move goal or the selection circle: milestones 14 and 16; a debug marker here.
-- Remappable keys and the `input` module: with the game interface (milestone 14 or later).
+- A decal for the move goal or the selection circle: milestones 15 and 17; a debug marker here.
+- Remappable keys and the `input` module: with the game interface (milestone 15 or later).
 - Collision of the orbit (main) camera with the ground: it is a developer view and may still go through hills.
 
 ## Decisions needed before starting
@@ -190,8 +190,8 @@ by the planner review.
 
 - **D1. The maximum walkable slope and what happens there** (answered 2026-12-21) (design, absent from `docs/DESIGN.md`; milestone
   5's note for this milestone). How steep can the ground be before the character cannot walk on it, and what does
-  it do at the limit? The same rule will be the server's (milestone 12 runs `rol-sim`) and will mark the blocked
-  squares of milestone 14's A* grid (PLAN 3, "Navigation"), so monsters and players agree on where one can go.
+  it do at the limit? The same rule will be the server's (milestone 13 runs `rol-sim`) and will mark the blocked
+  squares of milestone 15's A* grid (PLAN 3, "Navigation"), so monsters and players agree on where one can go.
   Facts about the test cell (`app::generated_terrain`): the generator limits slopes to `MAX_SLOPE`, tan 48°, before
   quantizing heights to steps of 1/256 m, so the committed file's steepest triangle is 48.11° (measured by the
   expert review; the first draft said "just under 48°"); rock fades in between slopes of about 29° and 36°
@@ -212,7 +212,7 @@ by the planner review.
     **(iii) stop only going up**, downhill always allowed.
   - **Recommendation: a limit with (i) stop**, the value the owner's; the drafter leans to **(b) 45°**: the common
     default, it blocks little while the world is a test cell, and it can be lowered once the art style and the real
-    terrain (milestone 19) show what reads as climbable. (i) is the smallest rule that the server and the A* grid
+    terrain (milestone 28) show what reads as climbable. (i) is the smallest rule that the server and the A* grid
     can share exactly; (ii) can come later, with a measured need.
   - **Expert view** (`game-architect` review, 2026-12-18): **keep** a limit with (i) stop; 45° is technically
     sound. With no pathfinding for players, a limit that blocks little means fewer clicks that end with the
@@ -220,13 +220,13 @@ by the planner review.
     character climbs rock and stops where the owner sees no reason; the `[owner]` check "stops at the foot of the
     slope" is then hard to see, so either draw the unwalkable triangles near the character with debug lines (now
     D10) or choose 40°; the value stays the owner's. Two holes to close: (1) as written, a character already on
-    steep ground (a bad spawn, a GM teleport in milestone 12, a knockback, a terrain edit, a lowered limit) can
+    steep ground (a bad spawn, a GM teleport in milestone 13, a knockback, a terrain edit, a lowered limit) can
     never leave, since every tick ends on steep ground: block only **entering** steep ground (now D8); (2) express
     the limit as a gradient (rise over run, the tangent written as a literal, like the generator's `MAX_SLOPE`) and
     compare `(dh/dx)² + (dh/dz)² > tan²`, with only correctly rounded operations, so the client and the server
     never disagree at the border because of an `acos`. Checking only the tick's end point lets a step cut across
     the corner of a steep triangle in slivers thinner than one move (0.25 m at 5 m/s): acceptable now, worse with
-    speed buffs (milestone 17: 0.5 m per tick at 10 m/s); a check along the segment, reusing the raycast's DDA and
+    speed buffs (milestone 18: 0.5 m per tick at 10 m/s); a check along the segment, reusing the raycast's DDA and
     stopping exactly at the border, is cheap later, since the rule lives in one function of `rol-sim` that both
     sides call. (ii) sliding can wait, as the drafter says.
   - **Synthesis** (the agent working with the owner, 2026-12-21): follow both: a limit with **(i) stop**, at
@@ -234,14 +234,14 @@ by the planner review.
     close the two holes the expert found. 45° leaves the test cell almost all walkable, so with no pathfinding the
     owner rarely sees the character stop for no reason, and the debug key makes the two blocked patches visible for
     the `[owner]` check; the value is design and cheap to change (one literal), so it can drop to 40° or 35° when
-    milestone 19's generator makes "rock means you cannot climb" true. Checking the end point only is enough until
-    speed buffs exist (the note for milestone 17).
+    milestone 28's generator makes "rock means you cannot climb" true. Checking the end point only is enough until
+    speed buffs exist (the note for milestone 18).
   - **Owner's choice** (2026-12-21): the synthesis: a limit of **45°** where the character **stops** ((i), both ways), with D8 (c) and D10 (a).
 - **D2. Which normal measures the slope** (answered 2026-12-21) (milestone 5's note: "choose between the triangle's flat normal and
   the smoothed normal for gameplay").
   - **(a) The flat normal of the drawn triangle** (scope item 4): the plane `height(x, z)` lies on, so the slope the
     character is judged by is exactly the ground it stands on; one value per triangle, cheap, and an A* grid
-    (milestone 14) can mark whole squares from the same two triangles. The border between walkable and blocked
+    (milestone 15) can mark whole squares from the same two triangles. The border between walkable and blocked
     follows the triangles' edges, a zigzag at 1 m.
   - **(b) The smoothed normal**, `normal(x, z)` (the barycentric blend of the vertex normals, what the lighting
     shows): a smoother border, but a triangle steeper than the limit can be walkable where its neighbors are gentle
@@ -250,7 +250,7 @@ by the planner review.
   - **Recommendation: (a)**, the triangle's flat normal: gameplay judges the ground the character stands on;
     smoothing is for the eye.
   - **Expert view**: **keep (a)**, the drawn triangle's flat normal: it is the surface `height(x, z)` lies on and
-    what milestone 14's A* grid can mark. The `rol-world` query should return the triangle's **gradient**
+    what milestone 15's A* grid can mark. The `rol-world` query should return the triangle's **gradient**
     (dh/dx, dh/dz), from which the normal and the angle follow. The formula already exists in
     `app::generated_terrain::steepest_triangle` (triangle +x: (h10 − h00, h11 − h10); triangle +z:
     (h11 − h01, h01 − h00)); moving it into `rol-world` gives the generator, `rol-sim` and the A* one definition. On
@@ -262,7 +262,7 @@ by the planner review.
   - **Owner's choice** (2026-12-21): the synthesis: (a), the drawn triangle's gradient, one formula in `rol-world`.
 - **D3. The character's and the camera's numbers** (answered 2026-12-21) (design: `docs/DESIGN.md` has no movement speed and leaves
   the character's proportions open, section 14: "realistic or ROSE's chibi style"). The values are provisional
-  constants, recorded in `DESIGN.md`, and revisited with the real character (milestone 15).
+  constants, recorded in `DESIGN.md`, and revisited with the real character (milestone 16).
   - **Speed** (one speed, horizontal, the same uphill and downhill): about 1.4 m/s is a person walking, about 5 m/s
     a person running. At 5 m/s the 256 m cell is crossed in about 51 s and the 8 km region in about 27 min; at
     7 m/s, 37 s and 19 min. Measured horizontally (simple to validate on the server: distance seen from above per
@@ -280,8 +280,8 @@ by the planner review.
     12 m, starting at pitch 30° and yaw 0.6, pitch -20° to 83°, back out at 10 m/s. Plain numbers that feel like the reference and keep the camera close, all easy to
     change.
   - **Expert view**: **keep the numbers**, with two changes of form. (1) **The speed is an input, not a constant of
-    the crate**: the step reads it from the movement state or takes it as a parameter, since milestone 14's
-    monsters use the same function with another speed and milestone 17 brings a movement speed attribute (ROSE has
+    the crate**: the step reads it from the movement state or takes it as a parameter, since milestone 15's
+    monsters use the same function with another speed and milestone 18 brings a movement speed attribute (ROSE has
     `MOVE_SPEED`); 5 m/s becomes the default recorded in `DESIGN.md` (now D9). Horizontal speed is right: the
     server's check is trivial. (2) **The capsule's size belongs to `scene`**: movement is a point on the ground with
     no collision, so the size is presentation; the mesh's origin at the center of its base, at the feet (now in
@@ -294,9 +294,9 @@ by the planner review.
     horizontal (as a default carried by the movement state, D9), a 1.8 m capsule with a 0.35 m radius whose size
     lives in `scene`, aim at 1.6 m, zoom 2 to 30 m from 12 m (the pulled-in distance free to go below 2 m), pitch
     -20° to 83° starting at 30°, yaw 0.6, back out at 10 m/s. All are provisional feel numbers, recorded in
-    `DESIGN.md` and revisited with the real character in milestone 15; the owner will judge them in the window
+    `DESIGN.md` and revisited with the real character in milestone 16; the owner will judge them in the window
     (the `[owner]` checks) and any can change in one line.
-  - **Owner's choice** (2026-12-21): the synthesis: 5 m/s horizontal (the default, D9), a 1.8 m capsule with a 0.35 m radius, aim at 1.6 m, zoom 2 to 30 m from 12 m, pitch -20° to 83° starting at 30°, yaw 0.6, back out at 10 m/s; provisional, revisited in milestone 15.
+  - **Owner's choice** (2026-12-21): the synthesis: 5 m/s horizontal (the default, D9), a 1.8 m capsule with a 0.35 m radius, aim at 1.6 m, zoom 2 to 30 m from 12 m, pitch -20° to 83° starting at 30°, yaw 0.6, back out at 10 m/s; provisional, revisited in milestone 16.
 - **D4. Clicking and dragging with the mouse** (answered 2026-12-21) (PLAN 2 decided "click on the ground to walk, drag to rotate
   the camera (telling clicks from drags)"; which buttons and the details are open). Today the left button drags the
   orbit camera.
@@ -360,7 +360,7 @@ by the planner review.
   today, `Renderer::cube`, and `MeshInstance` names no mesh).
   - **(a) A capsule mesh and mesh ids** (scope item 7): a CPU-built capsule (`MeshData`, 16-bit indices: a few
     hundred vertices), registered like terrains and materials, and `MeshInstance` names its `MeshId`. The renderer
-    learns to draw more than one mesh, which the cooker's props (milestone 9) and the character (milestone 15) need
+    learns to draw more than one mesh, which the cooker's props (milestone 9) and the character (milestone 16) need
     anyway, and the mesh generator is tested on the CPU (closed, normals out, winding).
   - **(b) The cube, scaled** to the capsule's size (0.7 × 1.8 × 0.7 m, a "box character"): no renderer change at
     all; not a capsule, and its sharp corners make the ground contact look wrong on slopes.
@@ -424,7 +424,7 @@ by the planner review.
   - **Owner's choice** (2026-12-21): the synthesis: (d), one ray against the ground raised by 0.5 m.
 - **D8. Leaving steep ground** (answered 2026-12-21) (raised by the expert review). As D1 (i) is written, a tick that would end on
   ground steeper than the limit does not move. A character already standing on steep ground (a spawn on a slope, a
-  GM teleport in milestone 12, a knockback in milestone 14 or later, an edited terrain in milestone 19, a limit
+  GM teleport in milestone 13, a knockback in milestone 15 or later, an edited terrain in milestone 28, a limit
   lowered later) then never moves again, since every tick ends on steep ground.
   - **(a) Block only entering steep ground**: a tick that starts on walkable ground and would end on steep ground
     does not move; a tick that starts on steep ground may go anywhere inside the cell. One more test.
@@ -433,7 +433,7 @@ by the planner review.
   - **(c) From steep ground, allow a tick only if it ends on walkable ground or does not climb** (its end height
     no higher than its start) (raised by the planner review): with (a), every tick up a cliff starts on steep
     ground and is allowed, so a character put at the foot of a steep patch (a knockback, a GM teleport) could walk
-    up it, breaking D1's "a cliff is a wall both ways" and the agreement with milestone 14's A* grid; (c) lets it
+    up it, breaking D1's "a cliff is a wall both ways" and the agreement with milestone 15's A* grid; (c) lets it
     out but never further up. One more test: a character on a steep triangle cannot go higher.
   - **Recommendation: (c)**, changed from the first draft's (a) after the planner review: as easy to share with the
     server, and it never strands a character nor lets one climb a cliff.
@@ -445,21 +445,21 @@ by the planner review.
     character on steep ground is never stranded, since going down or level is always allowed. (a) has a hole the
     expert's concern did not cover: from steep ground every tick is allowed, so a character put on the lowest steep
     triangle of a cliff could walk all the way up it, one tick on steep ground after another, and the client, the
-    server and milestone 14's A* grid would disagree about where one can go. The cost is the same (one comparison
+    server and milestone 15's A* grid would disagree about where one can go. The cost is the same (one comparison
     of two heights, correctly rounded) plus one test.
   - **Owner's choice** (2026-12-21): the synthesis: (c), from steep ground a tick is allowed only if it ends on walkable ground or does not climb.
 - **D9. The speed: a constant or an input of the rule** (answered 2026-12-21) (raised by the expert review).
   - **(a) An input**: the movement state carries its speed (or the step takes it as a parameter); the character's
     is D3's default, recorded in `DESIGN.md`. Milestone 14's monsters walk with the same function at their own
-    speed, and milestone 17's movement speed attribute (ROSE's `MOVE_SPEED`) changes it without touching the rule.
+    speed, and milestone 18's movement speed attribute (ROSE's `MOVE_SPEED`) changes it without touching the rule.
   - **(b) A constant of `rol-sim`**: the simplest now; the rule is refactored when monsters or speed changes
     arrive.
   - **Recommendation: (a)**: it costs a field now and keeps the server's rule from changing shape later.
   - **Expert view**: **(a)**, as part of its view of D3: the speed is an input, 5 m/s the default in `DESIGN.md`;
     it costs nothing now and avoids refactoring the rule later.
   - **Synthesis** (the agent working with the owner, 2026-12-21): follow both: (a), the speed carried by the
-    movement state, 5 m/s the default in `DESIGN.md`. One field now, and the rule the server runs in milestone 12
-    keeps its shape when monsters (milestone 14) and speed buffs (milestone 17) arrive.
+    movement state, 5 m/s the default in `DESIGN.md`. One field now, and the rule the server runs in milestone 13
+    keeps its shape when monsters (milestone 15) and speed buffs (milestone 18) arrive.
   - **Owner's choice** (2026-12-21): the synthesis: (a), the speed is carried by the movement state, 5 m/s the default.
 - **D10. Showing where the ground is too steep** (answered 2026-12-21) (raised by the expert review). With a limit of 45° (D1 (b)),
   rock from 29° up is walkable and only two small patches of the test cell are blocked, so the owner cannot see why
@@ -470,7 +470,7 @@ by the planner review.
   - **(b) Nothing**: the owner finds the steep patches by trying, or reads the slope in the overlay.
   - **(c) Choose a lower limit in D1** (40° or 35°), where blocked ground coincides more with the rock layer.
   - **Recommendation: (a) behind a key** (for example `G`), off by default, so the game view stays clean; it is
-    useful whatever D1's value, and the walkable rule is what milestone 14's A* grid will draw too.
+    useful whatever D1's value, and the walkable rule is what milestone 15's A* grid will draw too.
   - **Expert view**: optional, but recommended if D1 is 45°: debug lines over the unwalkable triangles near the
     character (a small item; immediate mode already exists); otherwise choose 40°.
   - **Synthesis** (the agent working with the owner, 2026-12-21): follow both, given the synthesis of D1 (45°):
@@ -627,7 +627,7 @@ The fixed time step and the accumulator ("fix your timestep"): why the simulatio
 whatever the screen's rate, and why a frame may run zero, one or several ticks; the "spiral of death" and the cap
 on ticks per frame; interpolating between the last two states, and why it shows the character up to one tick
 behind the simulation; determinism and why a rule may not read the clock; a functional core (pure functions over
-plain data) shared by the client and the server, against a rich domain model (the server's, milestone 12);
+plain data) shared by the client and the server, against a rich domain model (the server's, milestone 13);
 kinematic movement following the ground against physics (gravity, forces); the slope of a triangle from its
 normal (the angle between the normal and +Y: `cos θ = n.y`), comparing a gradient with a tangent to avoid
 trigonometry where client and server must agree, and the flat normal against the smoothed one; telling
@@ -647,7 +647,7 @@ request.
   and the chase camera's ray needs the region-level raycast already noted there. `rol-sim`'s step takes a
   `&Heightmap`; its calls to the height and slope queries are gathered in one private function, so the swap is in
   one place.
-- **Note for milestone 13 (authoritative movement)**: the client steps `rol-sim` at the server's 20 ticks per
+- **Note for milestone 14 (authoritative movement)**: the client steps `rol-sim` at the server's 20 ticks per
   second and draws one tick behind by interpolation; prediction then replays the unacknowledged commands from the
   server's state with the same functions. The movement command sent is the `move_goal` (PLAN 2: "movement sent as
   intent, not position"); the server checks the goal is on the ground and walkable with the same rule (D1, D2).
@@ -657,19 +657,19 @@ request.
   since movement is a pure function of (position, goal, starting tick, ground), the server could send "walks from P
   to G at tick T" events and remote clients simulate them with `rol-sim`, as ROSE does, which may cut bandwidth
   well below snapshots at 10 to 20 Hz, important for the ~10 KB/s per player target.
-- **Note for milestone 14 (combat and AI)**: the A* grid over the heightmap marks blocked squares with the same
+- **Note for milestone 15 (combat and AI)**: the A* grid over the heightmap marks blocked squares with the same
   slope rule as `rol-sim` (D1, D2), so monsters and players agree on where one can walk; a square is blocked if
   either of its triangles is steep, more conservative than the player, which is acceptable. The game interface must
   take a click before it becomes a walk. Open question: do players get pathfinding too (clicking behind a cliff
   walks around it), or do they keep walking straight and stopping?
-- **Note for milestone 15 (character)**: the capsule is replaced by the skinned character; the head height the
+- **Note for milestone 16 (character)**: the capsule is replaced by the skinned character; the head height the
   camera aims at comes from the skeleton; facing and turning (the server sends angles, PLAN 3) start there; the
   provisional numbers of D3 are revisited with the character's proportions (`DESIGN.md`, section 14); hide or fade
   the character when the camera pulls in closer than about 1 m (expert review).
-- **Note for milestone 17 (skills and items)**: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking
+- **Note for milestone 18 (skills and items)**: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking
   the slope along the tick's segment (the raycast's DDA, stopping exactly at the border) instead of only at its end
   point, which lets a move cut across a steep triangle's corner (expert review on D1).
-- **Note for milestone 19 (editor and generation)**: the generator should align rock with the walkable limit ("rock
+- **Note for milestone 28 (editor and generation)**: the generator should align rock with the walkable limit ("rock
   means you cannot climb") and separate walkable ground from cliffs clearly; cliffs steeper than 48° need a larger
   camera margin, or a sphere instead of a ray, for the chase camera (expert review).
 - **Polish (when it bothers)**: on macOS winit 0.30.13 delivers the click that focuses an inactive window
