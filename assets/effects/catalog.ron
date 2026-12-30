@@ -1,0 +1,44 @@
+(
+    version: 1,
+    melee: "combat/melee-impact",
+    indicator: "preview/ground-area",
+    effects: [
+        (
+            key: "combat/melee-impact",
+            visual: Burst(
+                defender_height: 0.95,
+                emitters: [
+                    (
+                        delay: 0.0,
+                        lifetime: 0.26,
+                        count: 14,
+                        color: (1.0, 0.59, 0.17),
+                        intensity: 7.0,
+                        diameter: 0.18,
+                        speed: 3.4,
+                        gravity: 7.0,
+                    ),
+                    (
+                        delay: 0.06,
+                        lifetime: 0.34,
+                        count: 8,
+                        color: (1.0, 0.27, 0.055),
+                        intensity: 4.5,
+                        diameter: 0.1,
+                        speed: 1.8,
+                        gravity: 6.0,
+                    ),
+                ],
+            ),
+        ),
+        (
+            key: "preview/ground-area",
+            visual: Ground(
+                radius: 2.8,
+                half_width: 0.09,
+                color: (0.09, 0.77, 0.94),
+                fill: 0.19,
+            ),
+        ),
+    ],
+)

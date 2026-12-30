@@ -918,6 +918,7 @@ fn facing_survives_walking_idle_and_late_entry() {
         event,
         MotionEvent::Contact {
             attacker: 2,
+            defender: 99,
             tick: 17
         }
     )));
@@ -1108,4 +1109,94 @@ fn an_animated_strike_presents_each_authoritative_hit_once() {
         timeline
     };
     assert_eq!(replay(true), replay(false));
+}
+
+#[test]
+fn a_melee_contact_presents_one_effect_per_hit() {
+    use crate::render::Viewpoint;
+    use crate::scene::effects::{EffectCatalog, Effects};
+    use crate::scene::lod::Frustum;
+
+    let (mut online, script) = joined();
+    let catalog = EffectCatalog::decode(
+        "catalog.ron",
+        include_bytes!("../../../../../assets/effects/catalog.ron"),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let mut effects = Effects::default();
+    let view = Viewpoint {
+        eye: Vec3::new(14.5, 1.0, 24.0),
+        forward: Vec3::NEG_Z,
+        vertical_fov: 0.95,
+    };
+    let size = Vec2::new(800.0, 480.0);
+    let frustum = Frustum::of_view(&view, size.x / size.y);
+    let hand = Vec3::new(9.3, 1.0, 13.2);
+    let show_frame = |online: &mut Online, effects: &mut Effects, time: f64| {
+        effects.contacts(
+            &catalog.melee,
+            online.motion_events(),
+            time,
+            |defender| online.effect_feet(defender, &frustum),
+            |attacker| (attacker == 1).then_some(hand),
+        );
+        online.clear_motion_events();
+        effects.extract(time, &view, size, &frustum, online.effect_audience());
+    };
+    let strike = |attacker, defender, tick| ServerMessage::Strike {
+        attacker,
+        defender,
+        tick,
+        damage: 10,
+        health: 90,
+    };
+
+    // One strike reaches the client before its presentation tick.
+    script.push(strike(1, 2, 13));
+    frame(&mut online, MS);
+    show_frame(&mut online, &mut effects, 0.001);
+    assert!(effects.emitters().is_empty());
+    assert_eq!(online.damage_numbers().count(), 0);
+    frame(&mut online, MS * 350);
+    show_frame(&mut online, &mut effects, 0.351);
+    assert_eq!(effects.stats().visible_effects, 1);
+    assert_eq!(
+        effects.emitters()[0].position,
+        Vec3::new(20.0, catalog.melee.defender_height, 13.0)
+    );
+    assert_eq!(effects.emitters()[0].age, 0.0);
+    assert_eq!(online.damage_numbers().count(), 1);
+
+    // The same drained frame emits nothing a second time.
+    show_frame(&mut online, &mut effects, 0.351);
+    assert_eq!(effects.stats().visible_effects, 1);
+
+    // Late contacts in one update: the missing attacker uses the defender, the
+    // missing defender uses the hand, and a hit with no visible anchors is omitted.
+    script.push(strike(99, 2, 14));
+    script.push(strike(1, 99, 14));
+    script.push(strike(99, 98, 14));
+    frame(&mut online, MS * 500);
+    show_frame(&mut online, &mut effects, 0.851);
+    assert_eq!(effects.stats().visible_effects, 2);
+    assert_eq!(
+        effects
+            .emitters()
+            .iter()
+            .filter(|burst| burst.age == 0.0)
+            .count(),
+        2
+    );
+    assert!(
+        effects
+            .emitters()
+            .iter()
+            .any(|burst| burst.position == hand)
+    );
+    assert!(
+        effects
+            .emitters()
+            .iter()
+            .any(|burst| burst.position.x == 20.0)
+    );
 }

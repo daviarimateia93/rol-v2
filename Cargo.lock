@@ -1894,6 +1894,8 @@ dependencies = [
  "rol-protocol",
  "rol-sim",
  "rol-world",
+ "ron",
+ "serde",
  "wgpu",
  "winit",
 ]

@@ -29,6 +29,8 @@ impl GpuContext {
         let info = adapter.get_info();
         log::info!("GPU adapter: {info:?}");
         let features = device_features(adapter.features())?;
+        super::post::check_format(adapter.get_texture_format_features(super::post::HDR_FORMAT))
+            .map_err(|error| format!("{}: {error}", info.name))?;
         if !features.contains(wgpu::Features::TIMESTAMP_QUERY) {
             log::info!("no TIMESTAMP_QUERY: the GPU time will show n/a");
         }
@@ -93,21 +95,50 @@ pub fn device_features(available: wgpu::Features) -> Result<wgpu::Features, Stri
     Ok(REQUIRED_FEATURES | (available & OPTIONAL_FEATURES))
 }
 
+/// Prefer an advertised sRGB format. Some surfaces expose only its linear
+/// counterpart and allow an sRGB view of the swapchain image.
+fn surface_formats(
+    formats: &[wgpu::TextureFormat],
+    downlevel: wgpu::DownlevelFlags,
+) -> Option<(wgpu::TextureFormat, wgpu::TextureFormat)> {
+    if let Some(format) = formats
+        .iter()
+        .copied()
+        .find(wgpu::TextureFormat::has_srgb_suffix)
+    {
+        return Some((format, format));
+    }
+    if downlevel.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS) {
+        return formats.iter().copied().find_map(|format| {
+            let view = format.add_srgb_suffix();
+            (format != view).then_some((format, view))
+        });
+    }
+    None
+}
+
 /// Owns the window surface. Knows nothing about what is drawn.
 pub struct WindowSurface {
     instance: wgpu::Instance,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    output_format: wgpu::TextureFormat,
 }
 
 impl WindowSurface {
-    pub fn new(event_loop: &ActiveEventLoop, window: Arc<Window>) -> (Self, GpuContext) {
+    pub fn new(
+        event_loop: &ActiveEventLoop,
+        window: Arc<Window>,
+    ) -> Result<(Self, GpuContext), String> {
         let display_handle = event_loop.owned_display_handle();
         pollster::block_on(Self::init(display_handle, window))
     }
 
-    async fn init(display_handle: OwnedDisplayHandle, window: Arc<Window>) -> (Self, GpuContext) {
+    async fn init(
+        display_handle: OwnedDisplayHandle,
+        window: Arc<Window>,
+    ) -> Result<(Self, GpuContext), String> {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -117,7 +148,7 @@ impl WindowSurface {
         );
         let surface = instance
             .create_surface(window.clone())
-            .expect("failed to create the surface");
+            .map_err(|error| format!("failed to create the surface: {error}"))?;
 
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -126,30 +157,43 @@ impl WindowSurface {
                 ..Default::default()
             })
             .await
-            .expect("no suitable GPU adapter found");
-        let context = GpuContext::from_adapter(&adapter)
-            .await
-            .unwrap_or_else(|error| panic!("{error}"));
+            .map_err(|error| format!("no suitable GPU adapter found: {error}"))?;
+        let context = GpuContext::from_adapter(&adapter).await?;
 
-        let config = surface
+        let mut config = surface
             .get_default_config(&adapter, width, height)
-            .expect("the surface is not supported by the adapter");
+            .ok_or("the surface is not supported by the adapter")?;
+        let supported = surface.get_capabilities(&adapter).formats;
+        let (format, output_format) = surface_formats(&supported, context.downlevel)
+            .ok_or_else(|| format!("{}: the window surface needs an sRGB output format or view; advertised {supported:?}", context.adapter.name))?;
+        config.format = format;
+        if output_format != format {
+            config.view_formats.push(output_format);
+        }
         surface.configure(&context.device, &config);
-        log::info!("surface format: {:?}", config.format);
+        log::info!("surface format: {format:?}, output format: {output_format:?}");
 
-        (
+        Ok((
             Self {
                 instance,
                 window,
                 surface,
                 config,
+                output_format,
             },
             context,
-        )
+        ))
     }
 
     pub fn color_format(&self) -> wgpu::TextureFormat {
-        self.config.format
+        self.output_format
+    }
+
+    pub fn output_view(&self, frame: &wgpu::SurfaceTexture) -> wgpu::TextureView {
+        frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.output_format),
+            ..Default::default()
+        })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -220,6 +264,26 @@ impl WindowSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_uses_native_srgb_or_a_supported_srgb_view() {
+        use wgpu::{DownlevelFlags as Flags, TextureFormat as Format};
+        let linear = Format::Bgra8Unorm;
+        let srgb = Format::Bgra8UnormSrgb;
+        assert_eq!(
+            surface_formats(&[linear, srgb], Flags::empty()),
+            Some((srgb, srgb))
+        );
+        assert_eq!(
+            surface_formats(&[linear], Flags::SURFACE_VIEW_FORMATS),
+            Some((linear, srgb))
+        );
+        assert_eq!(surface_formats(&[linear], Flags::empty()), None);
+        assert_eq!(
+            surface_formats(&[Format::Rgba16Float], Flags::SURFACE_VIEW_FORMATS),
+            None
+        );
+    }
 
     /// `[check: device feature test]`: an adapter without `TEXTURE_COMPRESSION_BC` is refused
     /// with an error naming the feature; one with it gets it, and timestamps where it has

@@ -1,5 +1,5 @@
 //! Draws the frame: the terrain, lit meshes, the sky where nothing else is (milestone 8),
-//! then lines, then text, all in one render pass ("the main pass").
+//! then lines in the HDR scene pass, followed by post-processing and display-space text.
 //!
 //! The renderer draws a [`RenderFrame`]: plain data built fresh every frame by the
 //! layers above (a viewpoint, mesh instances, line vertices, glyphs). It never
@@ -75,6 +75,8 @@ use super::material::{
     Material, MaterialId, MaterialUniform, MemoryUsage, Registrar, Registry, TextureId,
 };
 use super::mesh::{GpuMesh, MeshData, MeshId, MeshInstanceGpu, Vertex};
+use super::particles::{EmitterInstance, MAX_SPRITE_PIXELS, ParticleRenderer};
+use super::post::{HDR_FORMAT, PostProcessor, PostSettings, color_pass};
 use super::shadow::{Cascade, MAX_CASCADES, ShadowSettings, ShadowUniform};
 use super::skin::{JointMatrix, PaletteBuffer, SkinVertices, VertexSkin};
 use super::sky::{Fog, Sky};
@@ -141,6 +143,10 @@ pub struct GlobalsUniform {
     pub fog: [f32; 4],
     /// Ring center relative to the render origin in x/z, its radius and half width.
     pub terrain_ring: [f32; 4],
+    pub terrain_decal: [f32; 4],
+    pub terrain_decal_color: [f32; 4],
+    pub particle_view: [f32; 4],
+    pub particle_limits: [f32; 4],
 }
 
 /// Lighting: one sun plus ambient light. Colors are linear RGB. The values are the
@@ -254,6 +260,7 @@ pub struct TerrainFrame<'a> {
     /// Debug setting (`L`): tint the terrain by level of detail.
     pub tint_lod: bool,
     pub ring: Option<TerrainRing>,
+    pub decal: Option<TerrainDecal>,
 }
 
 /// A ring painted on the drawn terrain. Center and widths are in world meters.
@@ -262,6 +269,16 @@ pub struct TerrainRing {
     pub center: glam::Vec2,
     pub radius: f32,
     pub half_width: f32,
+}
+
+/// A terrain-only marking specified in world meters and linear RGB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerrainDecal {
+    pub center: glam::Vec2,
+    pub radius: f32,
+    pub half_width: f32,
+    pub color: Vec3,
+    pub fill: f32,
 }
 
 /// What one cascade's shadow pass draws (milestone 12): the terrain's nodes its own selection
@@ -331,6 +348,8 @@ pub struct RenderFrame<'a> {
     pub lines: &'a [LineVertex],
     /// In pixels from the top-left corner of the image.
     pub glyphs: &'a [GlyphInstance],
+    pub post: PostSettings,
+    pub emitters: &'a [EmitterInstance],
     /// Debug setting: `false` samples textures from level 0 only (no mipmaps, no
     /// anisotropic filtering), to show the aliasing mipmaps prevent.
     pub mipmaps: bool,
@@ -395,8 +414,10 @@ pub struct DrawCounts {
     pub far_props: KindCounts,
     /// The impostors (milestone 11): two triangles a copy.
     pub impostors: KindCounts,
-    /// The sky, the debug lines and the text.
+    /// The sky and debug lines.
     pub other: KindCounts,
+    pub post: KindCounts,
+    pub particles: KindCounts,
     /// Subset of object draws that deform vertices in the main and shadow passes.
     pub skinned_main: KindCounts,
     pub skinned_shadows: [KindCounts; MAX_CASCADES],
@@ -407,11 +428,17 @@ pub struct DrawCounts {
 impl DrawCounts {
     /// Every pass's: the main pass and the shadow passes.
     pub fn total(&self) -> KindCounts {
-        self.main() + self.shadow_casters()
+        self.main() + self.shadow_casters() + self.post
     }
 
     pub fn main(&self) -> KindCounts {
-        self.terrain + self.objects + self.props + self.far_props + self.impostors + self.other
+        self.terrain
+            + self.objects
+            + self.props
+            + self.far_props
+            + self.impostors
+            + self.other
+            + self.particles
     }
 
     /// The shadow passes' casters, every cascade's.
@@ -439,12 +466,7 @@ struct RenderTargets {
 }
 
 impl RenderTargets {
-    fn new(
-        device: &wgpu::Device,
-        color_format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-    ) -> Self {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         let (width, height) = (width.max(1), height.max(1));
         let target = |label, format| {
             device
@@ -468,7 +490,7 @@ impl RenderTargets {
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
         Self {
-            color: target("msaa color", color_format),
+            color: target("multisampled HDR color", HDR_FORMAT),
             depth: target("msaa depth", DEPTH_FORMAT),
             width,
             height,
@@ -487,8 +509,9 @@ struct SkinPipelines {
 }
 
 pub struct Renderer {
-    color_format: wgpu::TextureFormat,
     targets: RenderTargets,
+    post: PostProcessor,
+    particles: ParticleRenderer,
     mesh_shader: wgpu::ShaderModule,
     mesh_pipeline: wgpu::RenderPipeline,
     /// The same, for copies fading out (milestone 10): writes only their samples.
@@ -558,12 +581,13 @@ impl Renderer {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        color_format: wgpu::TextureFormat,
+        output_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
         filtering: TextureFiltering,
         downlevel: wgpu::DownlevelFlags,
     ) -> Self {
+        let color_format = HDR_FORMAT;
         let globals_layout = globals_layout(device);
         let material_layout = material_layout(device);
 
@@ -720,8 +744,9 @@ impl Renderer {
         let sky = SkyRenderer::new(device, color_format, &globals_layout);
         let lines = LineRenderer::new(device, color_format, &globals_layout);
         Self {
-            color_format,
-            targets: RenderTargets::new(device, color_format, width, height),
+            targets: RenderTargets::new(device, width, height),
+            post: PostProcessor::new(device, output_format, width, height),
+            particles: ParticleRenderer::new(device, &globals_layout),
             mesh_shader: shader,
             mesh_pipeline,
             mesh_faded_pipeline,
@@ -771,7 +796,7 @@ impl Renderer {
             terrain,
             sky,
             lines,
-            text: TextRenderer::new(device, color_format),
+            text: TextRenderer::new(device, output_format),
             timer: GpuTimer::new(device, queue),
         }
     }
@@ -938,6 +963,12 @@ impl Renderer {
                 .skin
                 .as_ref()
                 .map_or(0, |skin| skin.palette.buffer_bytes()),
+            hdr_color: u64::from(self.targets.width)
+                * u64::from(self.targets.height)
+                * u64::from(SAMPLE_COUNT + 1)
+                * 8,
+            bloom_targets: self.post.bloom_bytes(),
+            particle_buffer: self.particles.bytes(),
             ..self.registry.memory()
         }
     }
@@ -1030,13 +1061,17 @@ impl Renderer {
 
     /// The multisampled targets must have exactly the size of the output image.
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        self.targets = RenderTargets::new(device, self.color_format, width, height);
+        if (width.max(1), height.max(1)) != (self.targets.width, self.targets.height) {
+            self.targets = RenderTargets::new(device, width, height);
+            self.post.resize(device, width, height);
+        }
     }
 
     /// Uploads everything the frame needs: positions made relative to the render origin
     /// (the eye snapped to the meter, milestone 8), lighting, lines and text.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &RenderFrame) {
         profiling::scope!("prepare frame");
+        self.post.prepare(queue, frame.post);
         let origin = frame.viewpoint.render_origin();
         let aspect_ratio = self.targets.width as f32 / self.targets.height as f32;
         let (lighting, sky) = (frame.lighting, frame.sky);
@@ -1070,7 +1105,27 @@ impl Renderer {
                     ring.half_width,
                 ]
             }),
+            terrain_decal: frame.terrain.decal.map_or([0.0; 4], |decal| {
+                [
+                    decal.center.x - origin.x,
+                    decal.center.y - origin.z,
+                    decal.radius,
+                    decal.half_width,
+                ]
+            }),
+            terrain_decal_color: frame
+                .terrain
+                .decal
+                .map_or([0.0; 4], |decal| decal.color.extend(decal.fill).to_array()),
+            particle_view: [
+                self.targets.width as f32,
+                self.targets.height as f32,
+                frame.emitters.len() as f32,
+                frame.viewpoint.projection(aspect_ratio).y_axis.y,
+            ],
+            particle_limits: [MAX_SPRITE_PIXELS, 0.0, 0.0, 0.0],
         };
+        self.particles.prepare(queue, origin, frame.emitters);
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
         if let Some(skin) = &mut self.skin {
             skin.palette.upload(device, queue, frame.joint_palettes);
@@ -1371,11 +1426,11 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
     ) -> DrawCounts {
-        profiling::scope!("record main pass");
+        profiling::scope!("record frame passes");
         let mut counts = DrawCounts::default();
         let shadows = self.shadow_cascades > 0 && self.shadow_caster_pipelines.is_some();
         if let Some(timer) = &mut self.timer {
-            timer.arm(shadows);
+            timer.arm(shadows, self.post.bloom_enabled());
         }
         self.record_shadow_passes(encoder, &mut counts);
         // the far props' visible slices into the frame's ranges, before the pass reads them
@@ -1387,7 +1442,7 @@ impl Renderer {
                 view: &self.targets.color,
                 depth_slice: None,
                 // the samples are averaged into the output at the end of the pass
-                resolve_target: Some(output),
+                resolve_target: Some(self.post.resolved()),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(CLEAR_COLOR),
                     // the samples themselves are not needed after the resolve
@@ -1504,13 +1559,27 @@ impl Renderer {
 
         // lines read the same globals (group 0), still bound; their pipeline layout
         // has only group 0, and their shader does not use the sampler
+        let particles = self.particles.draw(&mut pass, globals);
+        counts
+            .particles
+            .add(u32::from(particles > 0), particles * 2);
         counts.other.add(self.lines.draw(&mut pass), 0);
 
-        // last and not depth-tested: always on top
-        let (text_draws, text_triangles) = self.text.draw(&mut pass);
-        counts.other.add(text_draws, text_triangles);
-
         drop(pass);
+        if self.post.bloom_enabled() {
+            self.post.draw_bloom(encoder, self.timer.as_ref());
+            counts.post.add(2, 2);
+        }
+        let timing = self
+            .timer
+            .as_ref()
+            .and_then(GpuTimer::composition_timestamps);
+        let mut compose = color_pass(encoder, output, "display composition", timing);
+        self.post.compose(&mut compose);
+        counts.post.add(1, 1);
+        let (text_draws, text_triangles) = self.text.draw(&mut compose);
+        counts.post.add(text_draws, text_triangles);
+        drop(compose);
         if let Some(timer) = &self.timer {
             timer.resolve(encoder);
         }
@@ -2218,6 +2287,16 @@ mod tests {
                 ("eye", offset_of!(GlobalsUniform, eye)),
                 ("fog", offset_of!(GlobalsUniform, fog)),
                 ("terrain_ring", offset_of!(GlobalsUniform, terrain_ring)),
+                ("terrain_decal", offset_of!(GlobalsUniform, terrain_decal)),
+                (
+                    "terrain_decal_color",
+                    offset_of!(GlobalsUniform, terrain_decal_color),
+                ),
+                ("particle_view", offset_of!(GlobalsUniform, particle_view)),
+                (
+                    "particle_limits",
+                    offset_of!(GlobalsUniform, particle_limits),
+                ),
             ],
         );
         // every 3D shader starts with it

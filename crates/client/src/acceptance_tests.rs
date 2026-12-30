@@ -58,6 +58,7 @@ use crate::scene::{
 use rol_assets::region::{GRASS_LAYER, ROCK_LAYER};
 use rol_assets::textures::{QUADRANT_COLORS, dirt, ground, moss, rock};
 
+mod effects;
 mod shadows;
 mod skinning;
 
@@ -454,7 +455,9 @@ fn acceptance_boxes_surround_the_cubes() {
                 })
         });
         let fraction = visible_fraction(&capture, points, 4, &format!("box {index}"), |pixel| {
-            capture.any_near(pixel, 2, |found| found.distance(BOX_COLOR) < 0.2)
+            capture.any_near(pixel, 2, |found| {
+                found.distance(crate::render::tone_map(BOX_COLOR, 1.0)) < 0.2
+            })
         });
         assert!(
             fraction >= 0.8,
@@ -1784,7 +1787,7 @@ fn acceptance_sky_is_drawn() {
             {
                 continue;
             }
-            let expected = capture.background_at(pixel);
+            let expected = crate::render::tone_map(capture.background_at(pixel), 1.0);
             let color = capture.color(x, y);
             checked += 1;
             if color.distance(expected) > 0.012 {
@@ -2787,7 +2790,7 @@ fn acceptance_stress_scene_reports_its_numbers() {
     for numbers in &report.views {
         assert_eq!(
             text.matches(numbers.view.name).count(),
-            7 + usize::from(numbers.view.crowd),
+            7 + usize::from(numbers.view.crowd) + usize::from(!numbers.effects.is_empty()),
             "{text}"
         );
     }

@@ -111,6 +111,10 @@ pub(super) struct PlacedMesh {
 }
 
 impl PlacedMesh {
+    pub fn anchor_position(self, pose: &Pose, anchor: Anchor) -> Vec3 {
+        (self.actor * pose.anchor(anchor)).w_axis.truncate()
+    }
+
     pub fn attach(self, pose: &Pose, anchor: Anchor, bounds: Bounds) -> Self {
         let model = self.actor * pose.anchor(anchor);
         Self {

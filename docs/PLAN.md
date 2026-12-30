@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-29 (milestone 16 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Last updated: 2026-12-30 (milestone 17 implementation and measurements recorded; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -90,7 +90,8 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 17** (GPU effects, HDR and tone mapping).
+**Milestone 17** is implemented and has passed the local checks. The in-game art and timing review and
+the M1 Pro reference measurement are owner checks before closing it.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -150,6 +151,7 @@ a loading screen, connected to the world through portals.
 | `naga 31` as a dev-dependency | validates the WGSL shaders in `cargo test` with the same compiler wgpu uses |
 | New dependencies only after being discussed and recorded here | rule from `docs/CONVENTIONS.md` |
 | `ron` 0.12.3 for versioned combat tables in `rol-data` (milestone 15, D8) | approved with the milestone spec: named fields and comments, syntax and type diagnostics with positions, and a shared reader for the server adapter, client and bots. The game domain receives validated values and never reads RON |
+| `ron` 0.12.3 and `serde` 1.0.230 from the existing lockfile are direct client dependencies for the versioned effects catalog (milestone 17, D1) | `app` loads visual data at startup and `scene` validates it. The catalog is independent of the combat tables, their hash and the cooker |
 | Profiler: **puffin through the `profiling` facade** (already used inside wgpu): `rol-client` feature `profile-with-puffin`, off by default, with `puffin 0.20` and a `puffin_http 0.17.0` server on `127.0.0.1:8585`; the owner's viewer is `puffin_viewer 0.23.0` (`cargo install`, not a project dependency) (decided for milestone 3, D1) | measuring before optimizing from the start; one timeline for our code and wgpu's; every version in the chain lines up on `puffin 0.20`; pure Rust; normal builds contain no profiler and open no port. Tracy was the first choice but `profiling` reaches it through `tracy-client ^0.18` (Tracy 0.14 protocol), not the 0.15 in Homebrew; revisit when that changes |
 | `font8x8` 0.3.1 for debug text, drawn by our own renderer (decided for milestone 3) | no dependencies, public-domain glyphs with Latin-1 accents, and no tie to the wgpu version |
 | `png` 0.18.1 to read (and, for generated assets and tests, write) PNG textures (decided for milestone 4, D1); **in the cooker only since milestone 10** (an architecture rule forbids it in `rol-client`) | the image-rs project's PNG codec, the smallest chain for the one format we need (about 7 small MIT/Apache/Zlib crates; `miniz_oxide` 0.8 and 0.9 both in the lock, accepted rather than holding `flate2` back; `zlib-rs` is listed in `Cargo.lock` as a weak optional dependency of `flate2` but never compiled). `image` was rejected: it always pulls a color-management crate (`moxcms`) we do not need, since a texture's color space comes from its use, not from the file. The client reads cooked textures (milestone 10) |
@@ -771,6 +773,30 @@ and gets networking in phase 3.
       revisit animation cadence, mesh LOD, atlases or compute only when the crowd budget needs them.
       The M1 Pro reference run and the conditioned two-window art and timing review are owner checks.
 - [ ] 17. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals.
+      See [the spec](milestones/17-effects.md) and the [effect catalog guide](../assets/README.md#effects).
+      *Impact and particles (D1–D4)*. The versioned catalog defines an original timed melee burst and
+      an area preview. When a resolved strike is displayed, `app::online` emits one contact with attacker,
+      defender and tick. The scene synchronizes the marker and resolves the visible defender or the visible
+      attacker's posed hand. The renderer expands analytic sparks from emitter records in one additive,
+      depth-tested draw. The initial limits are 64 visible emitters, 4,096 particles and 96 pixels per
+      sprite, with stable priority and age across quality changes. At the fixture sample, both zooms
+      see 50 effects and select 64 of 100 emitters, drawing 704 of 1,100 particles from 32 effects.
+      *Output and terrain (D5–D8)*. The 4x scene renders into transient `Rgba16Float`, resolves to a
+      filterable image and adds soft-threshold bloom from half- and quarter-resolution textures before
+      neutral fixed-exposure tone mapping. The sRGB composition pass draws the UI and glyphs after the
+      curve. Preview settings start with exposure 1.0, bloom strength 0.15 and highlight threshold 1.25.
+      The terrain shader draws an outlined decal with a light fill on the morphed terrain under the
+      existing selection ring. Captures use the current lighting values and focused GPU probes.
+      *Measurements*. Release at 1920 x 1080 on Apple M4 Metal, 120 warm-up and 300 measured frames.
+      With effects and bloom enabled, the near and far crowd scene medians were 3.08 and 3.12 ms, and the
+      bloom pass envelope was 1.69 and 2.03 ms, with 300 valid samples for each. The paired scene median
+      change with particles alone was -0.01 and +0.04 ms. Whole-frame estimates had 1 and 3 valid samples
+      with particles and bloom, too few for a frame-budget conclusion. The previous 200-character crowd
+      views gave 4.99 and 4.72 ms now (4 and 1 valid samples), beside milestone 16's 4.15 and 3.99 ms
+      (42 and 34). The HDR scene is 79.1 MiB logical including transient samples. Bloom uses 4.9 MiB
+      and emitter records use 4 KiB. The M1 Pro reference and the owner visual review are pending.
+      *Follow-ups*. Revisit whole-image baselines once the look is approved. Wider particle simulation,
+      local lighting, arbitrary decal receivers and atmosphere need a visual or measured reason.
       *Note from milestone 16*: animation's named impact marker can drive an authored hit effect on the
       existing presentation clock. Review shadow strength, bent foliage normals and leaf translucency
       with the new lighting and keep whole-image goldens until the look settles.
@@ -787,6 +813,8 @@ and gets networking in phase 3.
       look settles after this milestone
 - [ ] 18. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
       instanced items (unique id), equipping changes the visuals.
+      *Note from milestone 17*: map skill IDs to logical effect keys and trigger timelines from compact
+      events. An area skill can share one ground cue and present individual results as the rules specify.
       *Note from milestone 16*: connect equipment appearance to rig sockets and extend the role mapping
       with weapon types. A compatible weapon selects its clip and authored impact through existing asset
       data, pose playback and rendering. Skill casts can use the same markers. Add remote nameplates
@@ -798,6 +826,7 @@ and gets networking in phase 3.
       along the tick's segment (the raycast's DDA, stopping exactly at the border) instead of only at its end
       point, which lets a move cut across a steep triangle's corner
 - [ ] 19. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
+      *Note from milestone 17*: connect sound dispatch to the presentation timeline alongside the authored markers.
       *Note from milestone 16*: connect the existing named marker dispatch to footsteps and impacts.
 
 ### Phase 5: content and an MMO world

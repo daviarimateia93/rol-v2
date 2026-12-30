@@ -31,6 +31,7 @@ pub mod batch;
 pub mod camera;
 pub mod character;
 pub mod character_study;
+pub mod effects;
 pub mod far_props;
 pub mod lod;
 pub mod mirror;

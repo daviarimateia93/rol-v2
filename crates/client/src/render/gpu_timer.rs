@@ -13,22 +13,19 @@
 //! collected from the ones whose mapping has completed. If all are still busy, that
 //! frame is simply not measured.
 //!
-//! Timestamps at pass level are the only kind the owner's Apple M1 Pro supports
-//! (not inside passes or encoders), so the whole main pass (scene, lines and text)
-//! is measured as one number. Since milestone 12 four are written: the beginning of the first
-//! shadow pass and the end of the last one, the beginning and the end of the main pass. The
-//! frame's time runs from the first to the last; the shadows' from their first to their last.
-//! On a tile-based GPU passes may overlap, so the parts need not add up to the whole.
+//! Pass-level timestamps cover shadows, the HDR scene, bloom and display composition.
+//! The frame's time runs from its first to its last pass. On a tile-based GPU passes may
+//! overlap, so the parts need not add up to the whole.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 pub const RING_SIZE: usize = 3;
-/// Four timestamps: the shadow passes' beginning and end, the main pass's beginning and end.
-const QUERY_COUNT: u32 = 4;
-/// Where the main pass's two are.
+const QUERY_COUNT: u32 = 8;
 const MAIN_FIRST: u32 = 2;
+const BLOOM_FIRST: u32 = 4;
+const COMPOSITION_FIRST: u32 = 6;
 const RESULT_BYTES: u64 = QUERY_COUNT as u64 * size_of::<u64>() as u64;
 
 /// A frame's GPU times: the whole frame's, and the shadow passes' when there were any.
@@ -36,6 +33,9 @@ const RESULT_BYTES: u64 = QUERY_COUNT as u64 * size_of::<u64>() as u64;
 pub struct GpuTimes {
     pub frame: Option<Duration>,
     pub shadows: Option<Duration>,
+    pub scene: Option<Duration>,
+    pub bloom: Option<Duration>,
+    pub composition: Option<Duration>,
 }
 
 /// An out-of-order pair or an error sentinel cannot measure a pass. Treating reversed samples
@@ -76,6 +76,7 @@ struct Slot {
     frame: u64,
     /// Whether that frame had shadow passes (else only the main pass's two were written).
     shadows: bool,
+    bloom: bool,
     /// Written by the `map_async` callback, which may run on another thread.
     state: Arc<AtomicU8>,
 }
@@ -122,6 +123,7 @@ impl GpuTimer {
             }),
             frame: 0,
             shadows: false,
+            bloom: false,
             state: Arc::new(AtomicU8::new(FREE)),
         });
         Some(Self {
@@ -154,16 +156,14 @@ impl GpuTimer {
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
             let between = |begin, end| timestamp_duration(begin, end, self.period);
-            let times = if slot.shadows {
-                GpuTimes {
-                    frame: between(stamps[0], stamps[3]),
-                    shadows: between(stamps[0], stamps[1]),
-                }
-            } else {
-                GpuTimes {
-                    frame: between(stamps[2], stamps[3]),
-                    shadows: None,
-                }
+            let pair = |first: u32| between(stamps[first as usize], stamps[first as usize + 1]);
+            let first = if slot.shadows { 0 } else { MAIN_FIRST as usize };
+            let times = GpuTimes {
+                frame: between(stamps[first], stamps[COMPOSITION_FIRST as usize + 1]),
+                shadows: slot.shadows.then(|| pair(0)).flatten(),
+                scene: pair(MAIN_FIRST),
+                bloom: slot.bloom.then(|| pair(BLOOM_FIRST)).flatten(),
+                composition: pair(COMPOSITION_FIRST),
             };
             // slots can finish in any order: keep the newest frame's time
             if self.latest.is_none_or(|(frame, _)| slot.frame > frame) {
@@ -183,7 +183,7 @@ impl GpuTimer {
 
     /// Picks a free slot for the frame being recorded, which has shadow passes or not;
     /// `false` if every slot is still busy (the frame is not measured).
-    pub fn arm(&mut self, shadows: bool) -> bool {
+    pub fn arm(&mut self, shadows: bool, bloom: bool) -> bool {
         let Some(free) = self
             .slots
             .iter()
@@ -196,6 +196,7 @@ impl GpuTimer {
         let slot = &mut self.slots[free];
         slot.frame = self.frames_armed;
         slot.shadows = shadows;
+        slot.bloom = bloom;
         slot.state.store(RECORDED, Ordering::Release);
         self.armed = Some(free);
         true
@@ -227,8 +228,25 @@ impl GpuTimer {
         })
     }
 
-    /// After the passes: copies the timestamps written into the armed slot (the main pass's
-    /// alone when there was no shadow pass, at their place).
+    pub fn composition_timestamps(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.armed?;
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(COMPOSITION_FIRST),
+            end_of_pass_write_index: Some(COMPOSITION_FIRST + 1),
+        })
+    }
+
+    pub fn bloom_timestamps(&self, first: bool) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.armed?;
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: first.then_some(BLOOM_FIRST),
+            end_of_pass_write_index: (!first).then_some(BLOOM_FIRST + 1),
+        })
+    }
+
+    /// Copy only written queries into the readback slot.
     pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
         let Some(armed) = self.armed else {
             return;
@@ -238,16 +256,24 @@ impl GpuTimer {
         } else {
             MAIN_FIRST
         };
-        let bytes = u64::from(QUERY_COUNT - first) * size_of::<u64>() as u64;
-        // a resolve's destination must be aligned to 256 bytes: resolved at 0, copied to place
-        encoder.resolve_query_set(&self.query_set, first..QUERY_COUNT, &self.resolve_buffer, 0);
-        encoder.copy_buffer_to_buffer(
-            &self.resolve_buffer,
-            0,
-            &self.slots[armed].buffer,
-            u64::from(first) * size_of::<u64>() as u64,
-            bytes,
-        );
+        let mut resolve = |start, end| {
+            let word = size_of::<u64>() as u64;
+            // Resolves require 256-byte alignment. Resolve at zero, then copy into place.
+            encoder.resolve_query_set(&self.query_set, start..end, &self.resolve_buffer, 0);
+            encoder.copy_buffer_to_buffer(
+                &self.resolve_buffer,
+                0,
+                &self.slots[armed].buffer,
+                u64::from(start) * word,
+                u64::from(end - start) * word,
+            );
+        };
+        if self.slots[armed].bloom {
+            resolve(first, QUERY_COUNT);
+        } else {
+            resolve(first, BLOOM_FIRST);
+            resolve(COMPOSITION_FIRST, QUERY_COUNT);
+        }
     }
 
     /// After the frame was submitted: asks for the armed slot to be mapped. The

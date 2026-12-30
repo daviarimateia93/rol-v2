@@ -280,6 +280,10 @@ fn two_bots_see_each_other_walk() {
     let walk = bob.observed().walk(a).expect("alice walks");
     assert_eq!(alice.observed().walk(a), Some(walk));
     assert_eq!(walk.from, glam::Vec3::new(SPAWN.x, 0.0, SPAWN.y));
+    // The walk and its acknowledgement are separate messages on Alice's connection.
+    test.wait(&alice, "the walk acknowledgement", |seen| {
+        !seen.acknowledged.is_empty()
+    });
     assert!(
         matches!(
             alice.observed().acknowledged.last(),

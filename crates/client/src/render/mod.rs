@@ -22,6 +22,8 @@ pub mod impostor;
 pub mod lines;
 mod material;
 mod mesh;
+pub mod particles;
+mod post;
 mod readback;
 mod renderer;
 pub mod shadow;
@@ -44,10 +46,14 @@ pub use mesh::{Bounds, MeshData, MeshId, Vertex, bounds_of, transformed_bounds};
 // the plain-data id bookkeeping, a `Registrar` for tests without a GPU
 #[cfg(test)]
 pub use material::Registry;
+pub use post::PostSettings;
+#[cfg(test)]
+pub use post::tone_map;
 pub use readback::OffscreenTarget;
 pub use renderer::{
     DrawCounts, DrawKind, KindCounts, Lighting, MeshBatch, MeshDraw, MeshInstance, MeshPlacement,
-    RenderFrame, Renderer, ShadowCasters, ShadowFrame, TerrainFrame, TerrainRing, TextureFiltering,
+    RenderFrame, Renderer, ShadowCasters, ShadowFrame, TerrainDecal, TerrainFrame, TerrainRing,
+    TextureFiltering,
 };
 // the shadow passes' counts by cascade, for the stress report's tests (milestone 12)
 #[cfg(test)]

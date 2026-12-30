@@ -149,6 +149,10 @@ pub struct MemoryUsage {
     /// Joint matrices from the latest frame and capacity of their shared GPU buffer.
     pub joint_palette: u64,
     pub joint_palette_buffer: u64,
+    /// Logical bytes, including transient color samples.
+    pub hdr_color: u64,
+    pub bloom_targets: u64,
+    pub particle_buffer: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
