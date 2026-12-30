@@ -17,6 +17,16 @@ and body radius. The player walks at 5 m/s. Monsters already have separate walk 
 Basic melee always hits when a strike is due and the target is in reach. Skill damage has its own
 event. The client receives current health and reads maximum health from the shared tables.
 
+The current data is in [`player.ron`](../../assets/tables/player.ron) and
+[`monsters.ron`](../../assets/tables/monsters.ron). Verify range and cadence through `Combat::reach`
+and `Combat::strike` in [the combat context](../../crates/server/src/combat.rs), and skill damage
+through `Space::hit_monster` and `HitKind::Skill` in [fight resolution](../../crates/server/src/space/fight.rs).
+The existing movement contract comes from `PLAYER_SPEED` and `Movement::step` in
+[movement](../../crates/sim/src/movement.rs) and `WalkState` in [protocol messages](../../crates/protocol/src/messages.rs).
+The client resolves health display values and translates strike messages in
+[the online client](../../crates/client/src/app/online.rs). `Actor::swing` and `Actor::event` in
+[actor animation](../../crates/client/src/scene/animated_actors.rs) show how contact releases the queued swing.
+
 1. **Authored inputs and derived values.** Model all six player primaries from D1. Extend the
    versioned player and monster tables with the inputs selected in D1–D2 and D7–D13. Validate
    bounds and units in `rol-data`, with diagnostics by file, row and field. Keep the tables in the
@@ -56,13 +66,45 @@ event. The client receives current health and reads maximum health from the shar
 
 ## Out of scope
 
-- Weapon types, weapon clip cadence and equipment modifiers (20), progression, classes and
-  allocation (21), passive modifiers (22), active skill costs, buffs, debuffs and status
-  lifecycles (23), and ranged combat and projectiles (24).
-- Persistence (30), elemental matchups and regeneration (31), a wider character interface and
-  broader observer health policy. D6 and D10 cover only the current encounter and the existing HUD.
-- New monsters, meshes, animation clips, renderer pipelines, navigation systems, lag compensation,
-  predicted combat results or audio (27).
+- **Weapon types and equipment modifiers.** Milestone 20 composes weapon attack, cadence and reach
+  with this profile and decides how weapon styles affect clip timing. The milestone 18 waystaff
+  has a visual effect and carries no stat bonus under the approved encounter rules.
+- **Classes, levels, experience and allocation.** Milestone 21 provides these sources of attributes.
+  D2 chooses the starting values and their source for this encounter.
+- **Passive modifiers and skill ranks.** Milestone 22 decides how learned skills change primary
+  attributes and derived values, after milestone 21 introduces advancement.
+- **Active skill costs, buffs, debuffs, statuses and monster casting.** Milestone 23 supplies the
+  resource and timed effects rules needed by those systems. Ground Burst gives this milestone an
+  existing cast to exercise alongside basic attacks.
+- **Ranged combat and projectile travel.** Milestone 24 follows the weapon and skill work. It also
+  revisits lag compensation for ranged combat and skills. Predicted combat results have no agreed
+  destination. This encounter uses the existing authoritative combat timeline.
+- **Consumables, stacks and equipment wear.** Milestone 25 covers consumables and stacks, and
+  milestone 26 covers durability, refining and gems. The existing bag, item and equipment paths
+  are sufficient to exercise the encounter and receive its drops.
+- **Persistence and audio.** Milestone 30 persists progression and items, and milestone 27
+  connects audio to the presentation timeline. The formula fixture uses in-memory actors and
+  existing visual cues.
+- **New monster kinds, art, rendering and navigation.** The two shipped kinds, clips and terrain
+  provide the inputs needed for formula and presentation tests. A new kind, clip, pipeline or
+  navigation system has no agreed destination as a dependency of this encounter.
+- **Broader character UI and observer health policy.** D14 concerns visible outcomes in the
+  current encounter and D10 covers the values needed by its HUD. The wider interface has an
+  open destination. The roadmap places observer health policy and regeneration in milestone 31.
+
+### Proposed deferrals awaiting a decision
+
+- **Critical outcomes (D5).** The recommendation places them with passive skills in milestone 22,
+  which can exercise a source of critical chance and how it composes with Sense.
+- **Magical damage and resistance (D6).** The recommendation places these in milestone 23 so a
+  skill can exercise the chosen rules. The approved Ground Burst fixture currently requests 12
+  damage regardless of defence.
+- **Maximum resource scaling (D10).** The recommendation places class and level contributions to
+  maximum health and mana in milestone 21, and mana spending in milestone 23.
+- **Player run and walk modes (D9).** The recommendation uses one derived player speed for the
+  encounter. A mode switch would need a new intent and rules, with its destination open.
+- **PvP and elements (D11–D12).** The recommendation leaves both to milestone 31, where combat
+  permissions and consequences or actual elemental attacks can exercise the proposed formulas.
 
 ## Decisions needed before starting
 
@@ -372,3 +414,6 @@ rules open.
   passive ranks and timed modifiers, including current health when its maximum changes. Revisit
   movement segment checking before approving faster buffs if the range in D9 did not need it.
 - Milestone 31 should settle regeneration, health visibility and PvP and elemental formulas.
+- Personal shops and additional monster temperaments such as pack and fearful behavior are listed
+  as reference mechanics in [DESIGN](../DESIGN.md), sections 7 and 8. Their scope and milestone
+  destinations are open and belong in the roadmap discussion before drafting those systems.
