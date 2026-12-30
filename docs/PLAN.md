@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestone 18 implementation and measurements recorded; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Last updated: 2026-12-30 (milestones 19 to 26 inserted before audio, the later ones renumbered 27 to 33, and the offline toolkit documented; milestone 18 implementation and measurements recorded; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -860,14 +860,124 @@ and gets networking in phase 3.
       *Follow-ups*. Revisit a window toolkit, a scalable font and remote nameplates when the interface
       needs them. Consider predicting an approach and lag compensation when their combat rules exist.
       Speed buffs may require testing slope along each walk step to avoid crossing a steep corner.
-- [ ] 19. **Attributes and combat formulas**: the attribute set, the melee hit, defence and damage formulas, and the attack interval, reach and movement speed derived from them.
-- [ ] 20. **Equipment stats and weapon types**: weapon types with attack, attack interval and reach, equipment stat bonuses and the combat profile composed from attributes and equipment.
+- [ ] 19. **Attributes and combat formulas**: the attribute set, the hit, defence, dodge and damage formulas, and the
+      attack interval, reach and movement speed derived from attributes instead of constants.
+      *Starting point*. Combat is milestone 15's provisional rule: a player has 100 health and rolls 8 to 12 damage
+      every 20 ticks within 2 m, a monster 3 to 6 every 30, every strike hits (`assets/tables/player.ron` and
+      `monsters.ron`; integers, D16; the roll from the counter-based generator, D15). Walking speed is the constant
+      `PLAYER_SPEED` = 5 m/s in `rol-sim`, told in every walk, and `RULES_VERSION` is the digest of a golden walk:
+      deriving the speed changes it (recording the new bits is the bump). No server type knows an attribute.
+      *Reference* (roseonline-like, `docs/reference/combat-units.md`; adopted only as the owner decides in the spec).
+      Six attributes (DESIGN 4). Attack speed is an index (100 = normal) and the interval is the clip's base duration
+      x 100 / max(index, 30); reach is the weapon's range plus a body range (milestone 15 measures reach between the
+      actors' horizontal edges); move speed is a base plus a share of Dexterity; the hit chance combines level, HIT
+      and DODGE with two rolls; normal physical damage comes from ATK, DEF and DODGE with a floor of 5, and PvP has
+      its own form.
+      *Open for the spec* (DESIGN 4 and 5 leave them open): which attributes, and whether all six; the hit, damage,
+      critical and dodge formulas, and whether a strike can miss; PvP; the haste formula and its floor; whether
+      movement speed comes from an attribute and how the walk tells it; where attributes come from before
+      progression (milestone 21), for example fixed per character.
+      *Depends on*: nothing. *Feeds*: 20 to 24.
+      *Note from milestone 15*: replace the provisional damage rule with attribute-based formulas; regeneration
+      and what health each observer sees stay with milestone 31 unless the spec takes them.
+      *Note from milestone 18*: decide stats and resources here and in milestone 23.
+- [ ] 20. **Equipment stats and weapon types**: weapon types with attack, attack interval and reach, equipment stat
+      bonuses and the combat profile composed from attributes and equipment.
+      *Starting point*. Milestone 18 has one `MainHand` slot beside eight non-stacking bag slots (`items.ron`: id,
+      name key, slot, visual and icon ids), one waystaff with no stat bonus, equip and unequip by instance id, and
+      the appearance told as one visual id. A player's `CombatProfile` is built once from `player.ron`
+      (`attack_interval_ms`, `attack_range`, damage), so no weapon can change the cadence yet. The client already
+      binds a clip and its authored impact marker to a weapon id (`weapon_attacks`, milestone 18 D10); both
+      entries use the shipped `Attack` clip today.
+      *Reference*. Weapon and armor types, with attack speed and range columns per weapon and the unarmed hand as its
+      own row: in the reference's table a sword is 84 (1.468 s between strikes), a bow 84 with a longer clip
+      (1.864 s), a launcher 55 (2.969 s) and the empty hand 300 (three strikes a second).
+      *Open for the spec*: the equipment slots (DESIGN 7); which stats an item carries; how a weapon sets the
+      cadence (replacing the profile's interval or scaling it) while the strike timer still never restarts
+      (milestone 15, D17); how the attack clip follows a faster or slower interval (play it faster, or choose
+      another clip); the empty hand's numbers; whether armor and DEF are here or later.
+      *Depends on*: 19.
+      *Note from milestone 16*: a compatible weapon selects its clip and authored impact through existing asset
+      data, pose playback and rendering.
+      *Note from milestone 18*: decide weapon requirements and wider equipment rules here, with 22 and 26.
 - [ ] 21. **Progression**: levels, the class and job tiers, the experience curve, attribute points and skill points.
+      *Starting point*. A player has no level, experience or class; a kill gives coins and a drop only (milestone 15,
+      D5: the highest damage contributor earns the drop), and death costs nothing (DESIGN 11).
+      *Reference*. DESIGN 4: the starting "Visitor" class, a first class chosen at level 10 among Soldier, Muse,
+      Hawker and Dealer, a second class later. The roseonline-like plan (`docs/plans/job-system.md`) names the
+      second jobs Knight and Champion, Cleric and Mage, Raider and Scout, Bourgeois and Artisan, unlocked at level
+      70, leaves a third tier out, and uses the job as a requirement on skills and on equipment.
+      *Open for the spec* (DESIGN 4 leaves them all open): the classes of this game (the names and numbers are
+      ours); the level cap and the experience curve; points per level for attributes and for skills; when a class
+      is chosen; experience from a kill and who earns it; whether death loses experience (DESIGN 11).
+      *Depends on*: 19. *Feeds*: 22 and 26. Level and experience persist with milestone 30.
 - [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
-- [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs, debuffs and heals.
-- [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike to the target.
-- [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory limit.
-- [ ] 26. **Equipment degree: durability, refining and gems**: the persistent state of an equipped item promised by DESIGN 7.
+      *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
+      times, damage and a target cap, one skill, no learning and no ranks.
+      *Reference*. Passives that add a flat or a percentage amount to an attribute or a derived value (hit, attack
+      speed, move speed, critical); ranks that cost skill points; learning from the points and the requirements
+      (the roseonline-like project dropped skill books for points); requirements of class and of weapon type. Its
+      own composition rule sums the fixed and the percentage terms per attribute, applies the percentage once to
+      the base, truncates once and adds the fixed part.
+      *Open for the spec* (DESIGN 6): how many skills per class; a tree with prerequisites or a linear list; how a
+      skill ranks up; the passives' composition rule; whether a passive needs a weapon type.
+      *Depends on*: 19 and 21.
+      *Note from milestone 18*: decide skill learning and its requirements here.
+- [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
+      debuffs and heals.
+      *Starting point*. Milestone 18's cast: a fixed ground point, 12 ticks of wind-up, a 50-tick cooldown that
+      survives respawn, a bounded queue of actions and execution ids that join the public phases; the client's
+      catalog binds effects and an authored cast clip to a skill id (`cast_clips`). A walk carries its speed
+      (milestone 14), so a speed buff or a slow is a new walk. Game durations count ticks (milestone 13's note for
+      accounts).
+      *Reference*. Effect kinds (area target, self damage, bound duration, projectile, immediate, enforce, buff,
+      debuff); statuses such as burn with a periodic tick, slow, stun and camouflage; a 250 ms global cooldown
+      (DESIGN 5); costs and heals.
+      *Open for the spec* (DESIGN 5 and 6): the resource and its cost (mana, stamina or none); the status effects of
+      this game (DESIGN 5 names poison, slow and stun); stacking and replacement of buffs and debuffs; target
+      filters (self, ally, enemy, area; PvP); the global cooldown; interruption by damage; heals.
+      *Depends on*: 22.
+      *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for testing the slope along
+      the tick's segment (the raycast's DDA, stopping exactly at the border), not only at its end point.
+      *Note from milestone 18*: decide target filters and resources here.
+- [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
+      to the target.
+      *Starting point*. Every strike is melee within 2 m between edges, judged at the server's present tick without
+      lag compensation, the server closing to range by walking (milestone 15, D6); the client shows a strike when
+      the defender's drawn time reaches its tick (D18).
+      *Reference*. Bow, crossbow and launcher weapon types; ammunition for ranged weapons (DESIGN 7). In the
+      reference's ranged attack the result is already computed and the client shows it when the projectile arrives
+      (`docs/plans/monster-ranged-attacks.md`).
+      *Open for the spec*: whether the projectile is a server entity (travel time, can be dodged) or the
+      presentation of a result resolved at the shot; ammunition and where it is carried; lag compensation, which
+      milestone 15's expert view reopened for ranged attacks and skills; line of sight (`rol-world`'s raycast
+      exists); the range and the chase of a ranged attacker.
+      *Depends on*: 20 and 23.
+      *Note from milestone 15*: evaluate predicting an approach and lag compensation for skills and ranged combat
+      when those rules exist.
+- [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
+      limit.
+      *Starting point*. The bag has eight non-stacking slots beside the main hand, item instances live as long as the
+      space, and the HUD has the bag panel (`B`) (milestone 18). The drop table gives coins and, from one monster,
+      a waystaff.
+      *Reference*. Consumable and material items next to weapons and armor; consumables with a cooldown and buffs
+      (potions, food); stacks with a quantity.
+      *Open for the spec* (DESIGN 7: inventory limits and rarities are open): the bag's size and growth; which items
+      stack and how many; how an item is used (click or shortcut) and its cooldown, shared or per item; rarities;
+      whether a consumable can be used while casting; the interface (a window toolkit and a scalable font,
+      noted in milestones 15 and 18).
+      *Depends on*: 23 for buffs from consumables.
+- [ ] 26. **Equipment degree: durability, refining and gems**: the persistent state of an equipped item promised by
+      DESIGN 7.
+      *Starting point*. An item instance is its id and its definition (milestone 18); DESIGN 7 decides equipment as
+      unique instances with refining, gems and durability, every transaction atomic and audited.
+      *Reference*. Refining from +0 to +9 with a bonus per grade, gems in sockets, durability (the reference's hit
+      formula reads it, and a broken weapon changes the result) and repair.
+      *Open for the spec* (DESIGN 7 and 11): whether refining can fail or break the item; money sinks (the plan's
+      "money sources and sinks"); how an item wears (per strike, per hit taken, at death); gem types and sockets;
+      where repair happens (it needs the NPCs of milestone 31).
+      *Depends on*: 20, 21 and 25. Durable, audited transactions arrive with milestone 30: until then the state
+      lives in memory like the instances of milestone 18.
 - [ ] 27. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
       *Note from milestone 18*: consume cast phases and authored markers with the same execution
       identity when scheduling sound.
@@ -937,11 +1047,11 @@ and gets networking in phase 3.
       *Note from milestone 14*: the unreliable channel and encryption together if combat's events and D6's measure
       ask for one (`renet` with `renet_netcode`'s connect tokens fit a login service); TCP stays until then
 - [ ] 31. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
-      classes (jobs), refining and gems, elements, clan; the social service across spaces
-      *Note from milestone 15*: replace the provisional damage rule with attribute-based formulas and decide
-      party drop sharing, PvP, regeneration and what health each observer sees.
-      *Note from milestone 18*: decide target filters, weapon requirements, stats, resources,
-      skill learning and wider equipment rules as the corresponding systems are designed.
+      elements, clan; the social service across spaces (classes moved to milestone 21, refining and gems to 26)
+      *Note from milestone 15*: decide party drop sharing, PvP, regeneration and what health each observer sees
+      (the attribute-based formulas moved to milestone 19).
+      *Note from milestone 18*: its target filters, weapon requirements, stats, resources, skill learning and wider
+      equipment rules moved to milestones 19 to 23 and 26, where those systems are designed.
       *Note from milestone 16*: revisit approach slots if crowded melee needs attackers to stay apart.
 - [ ] 32. **Second region** and the transition between regions.
       *Note from milestone 8*: a region's edge seen from afar is designed (a pass, PLAN 3), not only fogged
@@ -1076,6 +1186,9 @@ only).
 - CI: `.github/workflows/check.yml` runs `cargo xtask check` on Linux, macOS and Windows, **only when started by
   hand** (GitHub "Actions" tab, "Run workflow"). The targets for the other platforms are listed in
   `rust-toolchain.toml`, so rustup installs them automatically.
+- Offline: where crates.io cannot be reached, `tools/offline-rust.sh cargo xtask check` runs the same gate on a
+  toolchain, a `cargo-deny` and a crate cache kept on disk, with Cargo's network off (CONVENTIONS 3a; the skills
+  take `--offline`, and the Stop hook falls back to it on a network error).
 - Run: `cargo xtask check` (the single gate), `cargo xtask accept` (GPU acceptance tests), `cargo xtask stress`
   (the world stress scene in the release profile; its report goes to `target/stress/<commit>.md`, run at the end of
   every milestone), `cargo xtask cook` (cooks what is stale under `target/cooked/`: the props, the textures for the use
