@@ -182,7 +182,10 @@ pub fn render_frames(
             leaf_card: None,
             shadows: true,
             cascade_tint: false,
-            world: WorldOptions::default(),
+            world: WorldOptions {
+                capsule_actors: true,
+                ..WorldOptions::default()
+            },
             shadow_settings: None,
             online: None,
         },
@@ -342,6 +345,7 @@ pub(crate) fn scripted_welcome(session: &Session, walk: RemoteWalk) -> Welcomed 
                     name: "capture".into(),
                 },
                 health: 100,
+                facing: [0.0, 1.0],
                 walk: WalkState {
                     tick: SCRIPTED_WELCOME_TICK + 1,
                     from: own_at,
@@ -355,6 +359,7 @@ pub(crate) fn scripted_welcome(session: &Session, walk: RemoteWalk) -> Welcomed 
                     name: "remote".into(),
                 },
                 health: 100,
+                facing: [0.0, 1.0],
                 walk: WalkState {
                     tick: remote.start.number(),
                     from: position(&session.scene, walk.from),

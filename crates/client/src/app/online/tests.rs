@@ -36,6 +36,7 @@ fn present(id: u64, name: &str, walk: WalkState) -> ActorPresent {
         what: rol_protocol::ActorKind::Player { name: name.into() },
         walk,
         health: 100,
+        facing: [0.0, 1.0],
     }
 }
 
@@ -760,6 +761,7 @@ fn changing_targets_cancels_an_attack_still_in_flight() {
         what: ActorKind::Monster { kind: 1 },
         walk: standing(11, 16.0),
         health: 60,
+        facing: [0.0, 1.0],
     }));
     online.click_entity(3);
     online.click_entity(3);
@@ -785,6 +787,7 @@ fn at_most_one_command_a_tick() {
         what: ActorKind::Monster { kind: 1 },
         walk: standing(11, 16.0),
         health: 60,
+        facing: [0.0, 1.0],
     }));
     online.walk_to(Vec2::new(30.0, 13.0), &flat());
     online.click_entity(3);
@@ -871,4 +874,238 @@ fn the_hud_texts_come_from_the_language() {
             (health, 100, money)
         );
     }
+}
+
+#[test]
+fn facing_survives_walking_idle_and_late_entry() {
+    let (mut online, script) = joined();
+    script.push(ServerMessage::ActorWalked {
+        id: 2,
+        walk: walking(11, 20.0, 24.0),
+    });
+    frame(&mut online, MS * 200);
+    assert_eq!(online.mirrors.get(2).unwrap().facing(), Vec2::X);
+    script.push(ServerMessage::ActorWalked {
+        id: 2,
+        walk: standing(15, 24.0),
+    });
+    frame(&mut online, MS * 200);
+    assert_eq!(online.mirrors.get(2).unwrap().facing(), Vec2::X);
+    // The defender is outside this observer's area of interest.
+    script.push(ServerMessage::ActorTurned {
+        id: 2,
+        tick: 17,
+        facing: [-1.0, 0.0],
+    });
+    script.push(ServerMessage::Strike {
+        attacker: 2,
+        defender: 99,
+        tick: 17,
+        damage: 5,
+        health: 90,
+    });
+    frame(&mut online, Duration::ZERO);
+    assert_eq!(online.mirrors.get(2).unwrap().facing(), Vec2::X);
+    assert!(
+        online
+            .motion_events()
+            .iter()
+            .all(|event| !matches!(event, MotionEvent::Contact { .. }))
+    );
+    frame(&mut online, MS * 100);
+    assert_eq!(online.mirrors.get(2).unwrap().facing(), Vec2::NEG_X);
+    assert!(online.motion_events().iter().any(|event| matches!(
+        event,
+        MotionEvent::Contact {
+            attacker: 2,
+            tick: 17
+        }
+    )));
+    let (anchor, damage, _) = online.damage_numbers().next().unwrap();
+    assert_eq!(damage, 5);
+    assert_eq!(anchor.x, online.mirrors.get(2).unwrap().drawn().x);
+
+    script.push(ServerMessage::ActorDisappeared { id: 2 });
+    script.push(ServerMessage::ActorAppeared(ActorPresent {
+        facing: [-1.0, 0.0],
+        ..present(2, "other", standing(21, 24.0))
+    }));
+    frame(&mut online, Duration::ZERO);
+    assert_eq!(online.mirrors.get(2).unwrap().facing(), Vec2::NEG_X);
+}
+
+#[test]
+fn a_predicted_defenders_hit_applies_the_turn_without_advancing_the_attacker() {
+    let (mut online, script) = joined();
+    script.push(ServerMessage::ActorWalked {
+        id: 2,
+        walk: walking(11, 20.0, 23.0),
+    });
+    script.push(ServerMessage::ActorTurned {
+        id: 2,
+        tick: 11,
+        facing: [-1.0, 0.0],
+    });
+    script.push(ServerMessage::Strike {
+        attacker: 2,
+        defender: 1,
+        tick: 11,
+        damage: 5,
+        health: 95,
+    });
+
+    frame(&mut online, MS * 100);
+    assert!(online.mirrors.time() < 11.0);
+    assert_eq!(online.damage_numbers().count(), 1);
+    assert_eq!(online.own_health(), 95);
+    let attacker = online.mirrors.get(2).unwrap();
+    assert_eq!(attacker.facing(), Vec2::NEG_X);
+    assert!(attacker.drawn().x < 20.25);
+}
+
+#[test]
+fn a_predicted_hit_waits_for_the_defenders_pending_respawn() {
+    let (mut online, script) = joined();
+    online.actors.get_mut(&1).unwrap().1 = 0;
+    script.push(ServerMessage::PlayerRespawned {
+        player: 1,
+        position: at(9.0),
+        health: 100,
+        tick: 11,
+    });
+    script.push(ServerMessage::Strike {
+        attacker: 2,
+        defender: 1,
+        tick: 11,
+        damage: 5,
+        health: 95,
+    });
+
+    frame(&mut online, MS * 100);
+    assert!(online.visual_time(Duration::ZERO).own_vitality_tick >= 11.0);
+    assert_eq!(online.own_health(), 0);
+    assert_eq!(online.damage_numbers().count(), 0);
+    frame(&mut online, MS * 100);
+    assert_eq!(online.own_health(), 95);
+    assert_eq!(online.damage_numbers().count(), 1);
+}
+
+#[test]
+fn an_animated_strike_presents_each_authoritative_hit_once() {
+    use rol_cooked::character::Role;
+    use rol_protocol::{Conditioner, Conditions};
+
+    use crate::render::MeshId;
+    use crate::scene::animated_actors::AnimatedActors;
+    use crate::scene::animation::{
+        CharacterAssets, CharacterVisual, MeshParts, tests::test_character,
+    };
+
+    let replay = |animate| {
+        let (mut online, script) = joined();
+        online.select(Some(2));
+        let attack = |tick, health| ServerMessage::Strike {
+            attacker: 1,
+            defender: 2,
+            tick,
+            damage: 50,
+            health,
+        };
+        // One contact arrives before its mirror's tick. Loss delays the lethal strike and
+        // the following death and drop behind it on the same ordered stream.
+        let mut wire = Conditioner::new(Conditions::new(MS * 120, MS * 20, 0.2, 3));
+        for (sent, message) in [
+            (MS * 100, attack(12, 50)),
+            (MS * 300, attack(16, 0)),
+            (
+                MS * 300,
+                ServerMessage::Death {
+                    actor: 2,
+                    position: at(20.0),
+                    tick: 16,
+                },
+            ),
+            (
+                MS * 300,
+                ServerMessage::DropAppeared {
+                    id: 99,
+                    position: at(20.0),
+                    tick: 16,
+                },
+            ),
+        ] {
+            wire.send(sent, message);
+        }
+        assert!(wire.losses() > 0);
+
+        let body = || {
+            CharacterVisual::new(
+                test_character(),
+                MeshParts {
+                    mesh: MeshId::from_index(0),
+                    materials: Vec::new(),
+                },
+            )
+        };
+        let mut visuals = bool::then(animate, || {
+            AnimatedActors::new(CharacterAssets {
+                player: body(),
+                monsters: [body(), body()],
+                held: None,
+            })
+        });
+        let step = MS * 5;
+        let mut messages = Vec::new();
+        let mut inputs = Vec::new();
+        let mut timeline = Vec::new();
+        let mut late = false;
+        let mut early = false;
+        let mut hits = 0;
+        for index in 1..=180 {
+            wire.receive(step * index, &mut messages);
+            for message in messages.drain(..) {
+                script.push(message);
+            }
+            frame(&mut online, step);
+
+            let time = online.visual_time(step);
+            for event in online.motion_events() {
+                if let MotionEvent::Swing { tick, .. } = *event {
+                    let is_late = time.remote_tick > tick as f64;
+                    late |= is_late;
+                    early |= !is_late;
+                }
+            }
+            if let Some(visuals) = &mut visuals {
+                inputs.clear();
+                online.visual_inputs(&mut inputs);
+                visuals.update(&inputs, online.motion_events(), time, 8.0);
+                if online
+                    .motion_events()
+                    .iter()
+                    .any(|event| matches!(event, MotionEvent::Contact { .. }))
+                {
+                    assert_eq!(visuals.playback(1), Some((Role::Attack, 0.5)));
+                }
+            }
+            online.clear_motion_events();
+            let strikes = online.damage_numbers().count();
+            if strikes != hits {
+                assert_eq!(strikes, hits + 1);
+                hits = strikes;
+                timeline.push((index, online.actors[&2].1, online.drops.get(&99).copied()));
+            }
+        }
+        assert!(early && late);
+        assert_eq!(hits, 2);
+        assert_eq!(timeline[0].1, 50);
+        assert_eq!(timeline[0].2, None);
+        assert_eq!(timeline[1].1, 0);
+        assert_eq!(timeline[1].2, Some(vec3(at(20.0))));
+        if let Some(visuals) = &visuals {
+            assert!(matches!(visuals.playback(2), Some((Role::Death, _))));
+        }
+        timeline
+    };
+    assert_eq!(replay(true), replay(false));
 }

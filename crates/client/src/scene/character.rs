@@ -126,7 +126,6 @@ impl OfflineCharacter {
     }
 
     /// Where the last [`Self::place`] drew it: the point on the ground under its feet.
-    #[cfg(test)]
     pub fn drawn(&self) -> Vec3 {
         self.drawn
     }

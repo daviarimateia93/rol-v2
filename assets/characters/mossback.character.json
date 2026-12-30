@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "camera": "HeadAim",
+  "hand": "HandSocket",
+  "walk_stride": 1.15,
+  "roles": {
+    "attack": "Attack",
+    "death": "Death",
+    "idle": "Idle",
+    "walk": "Walk"
+  },
+  "markers": {
+    "Attack": [
+      {
+        "name": "impact",
+        "time": 0.3333333333333333
+      }
+    ]
+  }
+}

@@ -269,7 +269,8 @@ impl Observed {
                 }
                 self.acknowledged.push((tagged, outcome));
             }
-            ServerMessage::ApproachChanged { tick, .. } => self.heard(tick),
+            ServerMessage::ApproachChanged { tick, .. }
+            | ServerMessage::ActorTurned { tick, .. } => self.heard(tick),
             ServerMessage::Strike {
                 attacker,
                 defender,

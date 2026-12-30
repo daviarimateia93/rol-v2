@@ -1,7 +1,10 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-29 (milestone 15 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
-Current status: **milestone 15 done** (the first fight: click to select, click again to attack or
+Last updated: 2026-12-29 (milestone 16 done; the previous full review is in `docs/history/PLAN-2026-12-09.md`).
+Current status: **milestone 16 done** (original Blender player, monster variants and held item,
+versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
+protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
+**milestone 15** (the first fight: click to select, click again to attack or
 pick up, server-timed strikes, monster temperaments and bounded A* pathfinding, health, respawn and
 reserved coin drops. Versioned RON tables, protocol 4, an English and Brazilian Portuguese HUD,
 and game master commands for spawning and healing), on top of **milestone 14** (the click answers at once and the network gets its shape: `rol-protocol`
@@ -87,7 +90,7 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-Next: **milestone 16** (character skinning, animation and equipment sockets).
+Next: **milestone 17** (GPU effects, HDR and tone mapping).
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -740,33 +743,37 @@ and gets networking in phase 3.
 
 ### Phase 4: looking like a game
 
-- [ ] 16. **Character** with GPU skinning, animation with events, equipment in sockets.
-      *Note from milestone 15*: give monsters skinned meshes and attack animations. Show damage at the
-      clip's hit event and face the melee target. Approach slots can keep attackers apart (milestone 16 or 23).
-      *Note from milestone 13*: facing (`yaw`) returns to the protocol with the skinned character (the state carries
-      positions only); remote characters' names over their heads come with the game interface
-      *Note from milestone 14*: with walks, a remote character's facing follows its walk's direction for free; `yaw`
-      returns to the protocol only for turning in place
-      *Note from milestone 8*: remote characters beyond 80 m stand on the 1 m ground while the terrain is drawn
-      morphing (see milestone 14's note)
-      *Notes from milestone 6*: the capsule is replaced by the skinned character (mesh origin at the feet, as the
-      capsule's); the head height the camera aims at comes from the skeleton; facing and turning start here (the
-      server sends angles); the provisional numbers of `DESIGN.md` section 4 (speed, size, camera) are revisited
-      with the character's proportions (section 14); hide or fade the character when the chase camera pulls in
-      closer than about 1 m.
-      *Notes from milestone 12*: the shadows' darkness and softness (D7, D3) and the sun's elevation (D8: 58.6
-      degrees, kept by the owner) are art choices to revisit with the style, a shadow strength (D7 (c), scene data)
-      the usual knob; the skinned character casts through the same depth pipelines, and with three cascades skinning
-      in their vertex stage runs four times a frame (the stress scene asks for 200 characters): skinning once per
-      frame in a compute pass, reused by the main and the shadow passes, is the alternative to weigh (expert review)
-      *Notes from milestone 11*: bent, crown-shaped normals for foliage (D1's sub-choice (2)) and leaf translucency
-      are art choices that change the impostors' bake too; an authored card with smooth (not flat) normals would get
-      a different sample order per pixel (the seed comes from the normal), noise rather than its own order: give
-      authored cards flat normals or another seed
-      *Notes from milestone 9*: skinned glTF characters go through the same cooker and reader, with the skins and
-      animations it skips today; vertex colors (`COLOR_0`) may be a likelier need of a stylized look than normal maps
-      (a new vertex layout value in the cooked mesh); the client's ECS question is revisited here
+- [x] 16. **Character** with GPU skinning, animation events and an equipment socket.
+      See [the spec](milestones/16-character.md) and the [asset guide](../assets/README.md).
+      *Asset pipeline (D1, D4)*: original Blender rigs with one skin per GLB, a player and a monster with
+      two variants, and one rigid staff. Versioned annotations resolve clip roles, markers, gait distance,
+      the camera reference and the hand socket. The cooker preserves the rig hierarchy, mesh bind transform
+      and glTF palette order, accepts linear and stepped keys with positive uniform scale, and plans texture
+      coverage for actor and attachment materials. Changing an annotation alone recooks its character.
+      A future compatible asset uses the same import, playback and render contracts.
+      *Presentation and rendering (D2, D3, D5–D7)*: the player's rest head anchors the chase camera.
+      The own body and held item are hidden in the main pass below 1.0 m and reappear above 1.1 m, while
+      remaining eligible to cast shadows. The client keeps poses by actor identity and samples an in-place
+      gait from drawn travel. The renderer uses one uploaded palette per actor for vertex skinning in the
+      main and shadow passes. Posed bounds cover the mesh and the held asset, which follows the joint before
+      inverse bind. Protocol 5 carries appearance facing and stationary melee turns. The attack pose reaches
+      its authored marker when the strike is shown, immediately for a late strike. Existing rules still own
+      health, loot, death and respawn. Scene state and frame extraction use the existing layer boundaries.
+      *Measurements*: Apple M4 (Metal), release, 1920 x 1080, 120 warm-up and 300 measured frames
+      per series. Both views submitted 200 visible characters and 610,400 skinned main-pass triangles.
+      The near view submitted 137 / 200 / 200 character casters by cascade and the far view 0 / 200 / 200.
+      Animation had a median of 0.11 ms at both zooms with shadows, with 172,800 bytes of pose uploads per
+      frame, a 262,144-byte palette buffer and 625,920 bytes of shared skin weights. Whole-frame CPU
+      medians with shadows were 0.81 / 0.74 ms near / far and 0.43 / 0.44 ms without shadows. The GPU
+      shadow passes had medians of 1.70 / 1.44 ms (300 valid timestamps each). Median whole-frame GPU
+      estimates were 4.15 / 3.99 ms with shadows (42 / 34 valid samples) and 1.95 / 1.93 ms without them
+      (13 / 14 valid samples). The repeated shadow triangles are measurable. Keep vertex skinning and
+      revisit animation cadence, mesh LOD, atlases or compute only when the crowd budget needs them.
+      The M1 Pro reference run and the conditioned two-window art and timing review are owner checks.
 - [ ] 17. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals.
+      *Note from milestone 16*: animation's named impact marker can drive an authored hit effect on the
+      existing presentation clock. Review shadow strength, bent foliage normals and leaf translucency
+      with the new lighting and keep whole-image goldens until the look settles.
       *Note from milestone 15*: reuse the selection circle technique for ground AoE, add hit effects, and
       consider projected decals with a depth prepass.
       *Note from milestone 14*: effects as compact reliable events (PLAN 3), counted against the ~10 KB/s budget
@@ -780,18 +787,25 @@ and gets networking in phase 3.
       look settles after this milestone
 - [ ] 18. **Skills and items**: casting, cooldown, effect as a compact event; item table, inventory with
       instanced items (unique id), equipping changes the visuals.
+      *Note from milestone 16*: connect equipment appearance to rig sockets and extend the role mapping
+      with weapon types. A compatible weapon selects its clip and authored impact through existing asset
+      data, pose playback and rendering. Skill casts can use the same markers. Add remote nameplates
+      with the game interface.
       *Note from milestone 15*: drops gain item instances, and the approach state gains casting and cooldowns.
       Revisit a window toolkit and a TrueType font when the inventory and skill book need them. Evaluate
       predicting an approach and lag compensation for skills and ranged combat when those rules exist.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for checking the slope
       along the tick's segment (the raycast's DDA, stopping exactly at the border) instead of only at its end
       point, which lets a move cut across a steep triangle's corner
-- [ ] 19. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events
+- [ ] 19. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
+      *Note from milestone 16*: connect the existing named marker dispatch to footsteps and impacts.
 
 ### Phase 5: content and an MMO world
 
 - [ ] 20. **Editor and procedural generation** (`egui`): terrain and biomes generated by rules, automatic scattering
       of vegetation and rocks; sculpt, paint and touch up; place spawns; export cells.
+      *Note from milestone 16*: use an authored stretch with points of interest and spawns to review scale,
+      visual cohesion and traversal with the original characters. Keep the region and cell export pipeline.
       *Note from milestone 15*: author spawn areas and obstacles with stable identities. Consider a per-cell
       walkability bitset if repeated terrain queries become costly. Revisit routes for ordinary player clicks
       when authored content can exercise them.
@@ -848,6 +862,7 @@ and gets networking in phase 3.
       classes (jobs), refining and gems, elements, clan; the social service across spaces
       *Note from milestone 15*: replace the provisional damage rule with attribute-based formulas and decide
       party drop sharing, PvP, regeneration and what health each observer sees.
+      *Note from milestone 16*: revisit approach slots if crowded melee needs attackers to stay apart.
 - [ ] 24. **Second region** and the transition between regions.
       *Note from milestone 8*: a region's edge seen from afar is designed (a pass, PLAN 3), not only fogged
 - [ ] 25. **Operations**: deploying the services, a launcher that updates assets, monitoring, a load test with
@@ -931,10 +946,9 @@ and gets networking in phase 3.
 | Hosting and deployment of the servers | milestone 25 | to be discussed (server on Linux) |
 | Golden images (milestone 12, D6 (b)) | after milestones 16 and 17, when the look settles | on a synthetic scene (the test cubes, the leaf card, the character on the flat area), small captures compared with a tolerance, rewritten by an ignored test, run by `cargo xtask accept` on the owner's notebook |
 | Renderer tests in CI, without a GPU | when there are golden images | Lavapipe (software Vulkan) on Linux |
-| ECS for the client's scene (the server is decided: no ECS) | milestone 16 (milestone 9: props are plain arrays per loaded cell, D13 (a)) | only if it measurably helps; standalone `bevy_ecs` or `hecs` |
 | Server database | milestone 22 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
 | Repository license | now (the repository is public) | without a license the code is visible but all rights reserved; choose one (permissive such as MIT/Apache-2.0, or keep all rights reserved) |
-| Art style and source of assets | before milestone 16 | original content; Blender pipeline to glTF |
+| Authorized local asset samples and conversion | separate tools and asset policy task | agree on local use and provenance before evaluating the candidate naROSE 667 catalog. Keep distribution rights separate. Use a repeatable offline tool under `tools/` with stable source IDs, accepted and unresolved entries and links between meshes, materials, clips and sockets. Cook GLBs and annotations under the game's own logical keys |
 | Plan B trigger | always | if phase 2 stalls for weeks, swap the render crate for Bevy |
 
 ## 6. Lessons from roseonline-like (`~/Dev/Repositories/roseonline-like`)

@@ -144,6 +144,11 @@ pub struct MemoryUsage {
     /// The shadow maps (milestone 12): 4 bytes per texel, every cascade's layer. Not uploaded:
     /// drawn by the GPU every frame, counted by the renderer.
     pub shadow_maps: u64,
+    /// Vertex influence buffers, also included in meshes.
+    pub skin_weights: u64,
+    /// Joint matrices from the latest frame and capacity of their shared GPU buffer.
+    pub joint_palette: u64,
+    pub joint_palette_buffer: u64,
 }
 
 /// Hands out texture, material, mesh and terrain ids, remembers the materials and each
@@ -271,8 +276,12 @@ impl Registry {
 
     /// Registers a mesh by its bounding box and size, and gives its id.
     pub fn push_mesh(&mut self, mesh: &MeshData) -> MeshId {
+        self.push_mesh_with_skin(mesh, 0)
+    }
+
+    pub(super) fn push_mesh_with_skin(&mut self, mesh: &MeshData, skin_bytes: u64) -> MeshId {
         let id = MeshId::from_index(self.meshes.len() as u32);
-        let bytes = mesh.gpu_bytes();
+        let bytes = mesh.gpu_bytes() + skin_bytes;
         self.meshes.push(Some((mesh.bounds(), bytes)));
         self.memory.meshes += bytes;
         id

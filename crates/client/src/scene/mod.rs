@@ -25,9 +25,12 @@
 //! time) and the verification mode (fixed time step) show exactly the same scene
 //! for the same time.
 
+pub mod animated_actors;
+pub mod animation;
 pub mod batch;
 pub mod camera;
 pub mod character;
+pub mod character_study;
 pub mod far_props;
 pub mod lod;
 pub mod mirror;
@@ -96,22 +99,28 @@ pub fn coin_instance(at: Vec3) -> MeshInstance {
 /// A monster's provisional capsule, chosen by the kind's visual id (milestone 15, D3).
 #[derive(Debug, Clone, Copy)]
 pub struct MonsterLook {
+    animated: animated_actors::Look,
     material: MaterialId,
     scale: Vec3,
 }
 
 impl MonsterLook {
     pub fn new(visual_id: u16, radius: f32) -> Option<Self> {
-        let material = match visual_id {
-            1 => RETALIATING_MATERIAL,
-            2 => AGGRESSIVE_MATERIAL,
+        let (animated, material) = match visual_id {
+            1 => (animated_actors::Look::Mossback, RETALIATING_MATERIAL),
+            2 => (animated_actors::Look::Guard, AGGRESSIVE_MATERIAL),
             _ => return None,
         };
         let width = radius / character::CHARACTER_RADIUS;
         Some(Self {
+            animated,
             material: material_id(material),
             scale: Vec3::new(width, 1.2 / character::CHARACTER_HEIGHT, width),
         })
+    }
+
+    pub fn animated(self) -> animated_actors::Look {
+        self.animated
     }
 
     pub fn shape(self) -> (f32, f32) {

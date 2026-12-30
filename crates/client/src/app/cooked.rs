@@ -170,7 +170,9 @@ pub(crate) mod tests {
             let kinds = rol_assets::prop_cook::cook_props(&assets, &root, false)
                 .expect("the props cook")
                 .0;
-            let uses = rol_assets::texture_cook::plan_texture_uses(&root, &kinds)
+            let materials = rol_assets::character_cook::cook_characters(&assets, &root, false)
+                .expect("the characters cook");
+            let uses = rol_assets::texture_cook::plan_uses_for_materials(&root, &kinds, &materials)
                 .expect("the textures' uses");
             rol_assets::texture_cook::cook_textures(&assets, &root, &uses, false)
                 .expect("the textures cook")

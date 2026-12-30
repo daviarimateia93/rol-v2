@@ -37,6 +37,21 @@ pub fn far_props_key(region: &str) -> String {
 /// under the cooked root.
 pub const PROPS: &str = "props";
 
+/// The directory of character and held-item assets.
+pub const CHARACTERS: &str = "characters";
+
+pub fn character_key(kind: &str) -> String {
+    format!("{CHARACTERS}/{kind}.character")
+}
+
+pub fn character_material_key(kind: &str, material: &str) -> String {
+    format!("{CHARACTERS}/{kind}/{material}.material")
+}
+
+pub fn character_item_key(item: &str) -> String {
+    format!("{CHARACTERS}/items/{item}.mesh")
+}
+
 /// The key of a prop kind's cooked mesh, under the cooked root.
 pub fn prop_mesh_key(kind: &str) -> String {
     format!("{PROPS}/{kind}.mesh")

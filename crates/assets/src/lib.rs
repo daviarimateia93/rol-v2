@@ -12,6 +12,8 @@
 //! 8), and the stamps that say whether a cooked file is current come from a hash of our own
 //! ([`stable_hash`]), the same on every machine.
 
+pub mod character_cook;
+pub mod character_import;
 pub mod cook;
 pub mod glb;
 pub mod import;

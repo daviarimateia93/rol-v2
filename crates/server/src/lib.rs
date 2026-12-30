@@ -12,6 +12,7 @@
 
 mod area;
 mod combat;
+mod facing;
 mod id;
 mod monster;
 mod name;

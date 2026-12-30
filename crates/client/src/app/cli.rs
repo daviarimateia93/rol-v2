@@ -47,6 +47,9 @@ usage: rol-client [world options]                  open the window, offline
                                                    smallest impostor distance)
                       --impostor-distance <meters> where trees become impostors (at most
                                                    their draw distance)
+                      --character-study           preview the character rigs offline
+                      --no-held-item              hide the player's held item
+                      --capsule-actors            draw the legacy actor fixtures
        network options (online only): a simulated bad connection, both ways
                       --simulate-latency <ms>      a round trip added, half each way
                       --simulate-jitter <ms>       at most this much more each way
@@ -109,6 +112,9 @@ pub struct WorldOptions {
     /// `--impostor-distance <meters>` (the owner's addition to D1): the impostor distance of
     /// every prop kind that has one, instead of the region's manifest's.
     pub impostor_distance: Option<f32>,
+    pub character_study: bool,
+    pub no_held_item: bool,
+    pub capsule_actors: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -354,6 +360,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
                     return Err(CliError::Repeated("--impostor-distance"));
                 }
             }
+            "--character-study" => {
+                if std::mem::replace(&mut world.character_study, true) {
+                    return Err(CliError::Repeated("--character-study"));
+                }
+            }
+            "--capsule-actors" => {
+                if std::mem::replace(&mut world.capsule_actors, true) {
+                    return Err(CliError::Repeated("--capsule-actors"));
+                }
+            }
+            "--no-held-item" => {
+                if std::mem::replace(&mut world.no_held_item, true) {
+                    return Err(CliError::Repeated("--no-held-item"));
+                }
+            }
             "--connect" => {
                 let value = args.next().ok_or(CliError::MissingValue("--connect"))?;
                 let text = value.to_string_lossy().into_owned();
@@ -423,6 +444,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, CliError>
         return Err(CliError::LanguageNeedsWindow);
     }
     let world_options = world != WorldOptions::default();
+    if world.character_study && world.capsule_actors {
+        return Err(CliError::Conflicting(
+            "--character-study",
+            "--capsule-actors",
+        ));
+    }
+    if world.character_study && connect.is_some() {
+        return Err(CliError::Conflicting("--character-study", "--connect"));
+    }
     let online = match (connect, name) {
         (None, None) if simulate.is_none() => None,
         (Some(server), Some(name)) if stress.is_none() && !capture_options => Some(OnlineOptions {
@@ -613,6 +643,7 @@ mod tests {
             sun_elevation: Some(35.0),
             shadow_reach: Some(150.0),
             impostor_distance: Some(170.0),
+            ..WorldOptions::default()
         };
         assert_eq!(
             parse_str("--sun-elevation 35 --shadow-reach 150 --impostor-distance 170"),

@@ -37,7 +37,22 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let uses = match rol_assets::texture_cook::plan_texture_uses(&root, &kinds) {
+    let character_materials = match rol_assets::character_cook::cook_characters(
+        &rol_assets::asset_root(),
+        &root,
+        force,
+    ) {
+        Ok(materials) => materials,
+        Err(error) => {
+            log::error!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let uses = match rol_assets::texture_cook::plan_uses_for_materials(
+        &root,
+        &kinds,
+        &character_materials,
+    ) {
         Ok(uses) => uses,
         Err(error) => {
             log::error!("{error}");

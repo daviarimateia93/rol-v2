@@ -1,6 +1,6 @@
 # Milestone 16: Character
 
-Status: Approved (2026-12-29)
+Status: Done (2026-12-29)
 
 ## Goal
 

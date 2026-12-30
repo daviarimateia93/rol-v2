@@ -57,6 +57,11 @@ pub enum DomainEvent {
         active: bool,
         tick: Tick,
     },
+    ActorTurned {
+        actor: ActorId,
+        facing: Vec2,
+        tick: Tick,
+    },
     Strike {
         attacker: ActorId,
         defender: ActorId,

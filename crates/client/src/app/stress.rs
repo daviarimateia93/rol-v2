@@ -45,11 +45,12 @@ use super::assets::cooked_root;
 use super::capture::FRAME_STEP;
 use super::cli::{StressOptions, WorldOptions};
 use super::cooked::{REGION, read_cell_props, read_horizon_map, read_manifest};
-use super::session::Session;
+use super::session::{CharacterCounts, Session};
 use super::streaming::RING;
 #[cfg(test)]
 use crate::render::ShadowCounts;
 use crate::render::{DrawCounts, GpuContext, KindCounts, MemoryUsage, OffscreenTarget};
+use crate::scene::animated_actors::Crowd;
 use crate::scene::camera::{
     CHASE_MAX_DISTANCE, CHASE_MIN_DISTANCE, CHASE_MIN_PITCH, CHASE_START_PITCH,
 };
@@ -84,9 +85,17 @@ pub struct StressView {
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
+    pub crowd: bool,
 }
 
 impl StressView {
+    fn crowd(&self) -> Crowd {
+        Crowd {
+            center: self.start,
+            forward: -Vec2::new(self.yaw.sin(), self.yaw.cos()),
+        }
+    }
+
     /// Points `cameras` the way this view looks.
     pub fn configure(&self, cameras: &mut Cameras) {
         cameras.view = self.mode;
@@ -209,6 +218,7 @@ pub fn stress_views(root: &Path) -> Result<Vec<StressView>, String> {
         yaw: DENSE_YAW,
         pitch: CHASE_START_PITCH,
         distance,
+        crowd: false,
     };
     Ok(vec![
         character("densest spot, nearest zoom", dense, CHASE_MIN_DISTANCE),
@@ -232,6 +242,16 @@ pub fn stress_views(root: &Path) -> Result<Vec<StressView>, String> {
             SPAWN,
             crate::scene::camera::CHASE_START_DISTANCE,
         ),
+        StressView {
+            crowd: true,
+            pitch: 0.035,
+            ..character("200 characters, nearest zoom", dense, CHASE_MIN_DISTANCE)
+        },
+        StressView {
+            crowd: true,
+            pitch: 0.22,
+            ..character("200 characters, farthest zoom", dense, CHASE_MAX_DISTANCE)
+        },
     ])
 }
 
@@ -315,6 +335,16 @@ pub struct ViewNumbers {
     /// The registered prop kinds' bytes (meshes and materials; part of the meshes' and
     /// textures').
     pub prop_kinds: u64,
+    pub crowd: Option<[CrowdNumbers; 2]>,
+}
+
+/// The animation stage and the draw passes of one crowd run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrowdNumbers {
+    pub animation: Timing,
+    pub actors: CharacterCounts,
+    pub draws: DrawCounts,
+    pub memory: MemoryUsage,
 }
 
 /// The whole stress scene's report.
@@ -487,6 +517,58 @@ impl StressReport {
                 draws(counts.shadow_casters())
             );
         }
+        if self.views.iter().any(|numbers| numbers.crowd.is_some()) {
+            let _ = writeln!(out, "\n## Animated characters\n");
+            let _ = writeln!(
+                out,
+                "Actor and draw counts are from the last measured frame of each run. Casters are counted independently in each cascade.\n"
+            );
+            for numbers in &self.views {
+                let Some([bare, shadowed]) = numbers.crowd else {
+                    continue;
+                };
+                let _ = writeln!(out, "### {}\n", numbers.view.name);
+                for (label, run) in [("Without shadows", bare), ("With shadows", shadowed)] {
+                    let _ = writeln!(
+                        out,
+                        "- **{label}**. {} posed, {} visible, {:?} casters by cascade.",
+                        run.actors.posed, run.actors.visible, run.actors.casters
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  - CPU animation median / p95 / longest (ms): {} / {} / {}.",
+                        ms(run.animation.median),
+                        ms(run.animation.p95),
+                        ms(run.animation.longest)
+                    );
+                    let all = run.draws;
+                    let _ = writeln!(
+                        out,
+                        "  - Main-pass draws / triangles: {} total, {} skinned.",
+                        draws(all.main()),
+                        draws(all.skinned_main)
+                    );
+                    for (index, (all, skin)) in
+                        all.shadows.iter().zip(all.skinned_shadows).enumerate()
+                    {
+                        let _ = writeln!(
+                            out,
+                            "  - Cascade {} draws / triangles: {} total, {} skinned.",
+                            index + 1,
+                            draws(all.total()),
+                            draws(skin)
+                        );
+                    }
+                    let memory = run.memory;
+                    let _ = writeln!(
+                        out,
+                        "  - Palette upload: {} bytes. Palette buffer: {} bytes. Skin weights: {} bytes.",
+                        memory.joint_palette, memory.joint_palette_buffer, memory.skin_weights
+                    );
+                }
+                let _ = writeln!(out);
+            }
+        }
         let _ = writeln!(out, "\n## GPU memory (MiB)\n");
         let _ = writeln!(
             out,
@@ -644,8 +726,14 @@ fn measure_view(
         height,
         TEXT_SCALE,
         view.start,
-        &WorldOptions::default(),
+        &WorldOptions {
+            capsule_actors: !view.crowd,
+            ..WorldOptions::default()
+        },
     )?;
+    if view.crowd {
+        session.show_crowd(view.crowd());
+    }
     view.configure(&mut session.cameras);
     if view.name == COMBAT_HUD {
         show_combat_hud(&mut session, warmup + 2 * (measured + 1))?;
@@ -679,16 +767,26 @@ fn measure_view(
         // timer armed with them)
         frame(session, FRAME_STEP);
         let (mut cpu, mut gpu, mut gpu_shadows) = (Vec::new(), Vec::new(), Vec::new());
+        let mut animation = Vec::with_capacity(measured as usize);
         for _ in 0..measured {
             let (cpu_time, gpu_time) = frame(session, FRAME_STEP);
             cpu.push(cpu_time);
+            if view.crowd {
+                animation.push(session.animation_time());
+            }
             gpu.extend(gpu_time.and_then(|times| times.frame));
             gpu_shadows.extend(gpu_time.and_then(|times| times.shadows));
         }
-        (cpu, gpu, gpu_shadows)
+        let crowd = view.crowd.then(|| CrowdNumbers {
+            animation: Timing::of(&animation).unwrap_or_default(),
+            actors: session.character_counts(),
+            draws: session.draw_counts(),
+            memory: session.memory(),
+        });
+        (cpu, gpu, gpu_shadows, crowd)
     };
-    let (cpu_bare, gpu_bare, _) = series(&mut session, false);
-    let (cpu, gpu, gpu_shadows) = series(&mut session, true);
+    let (cpu_bare, gpu_bare, _, crowd_bare) = series(&mut session, false);
+    let (cpu, gpu, gpu_shadows, crowd_shadowed) = series(&mut session, true);
     let viewpoint = session.cameras.active().viewpoint();
     Ok(ViewNumbers {
         view: *view,
@@ -702,6 +800,9 @@ fn measure_view(
         counts: session.draw_counts(),
         memory: session.memory(),
         prop_kinds: session.streaming().props.bytes,
+        crowd: crowd_bare
+            .zip(crowd_shadowed)
+            .map(|(bare, shadowed)| [bare, shadowed]),
     })
 }
 
@@ -798,7 +899,9 @@ mod tests {
                 "summit, towards the horizon",
                 "overview",
                 "under a tree's crown",
-                COMBAT_HUD
+                COMBAT_HUD,
+                "200 characters, nearest zoom",
+                "200 characters, farthest zoom",
             ]
         );
         let dense = views[0].start;
@@ -835,6 +938,49 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn the_character_stress_views_place_200_instances() {
+        use crate::app::cooked::tests::cooked_test_region;
+
+        cooked_test_region();
+        let views = stress_views(&cooked_root()).unwrap();
+        let [near, far] = &views[6..] else {
+            panic!("two character views")
+        };
+        assert_eq!(near.start, views[0].start);
+        assert_eq!(near.start, far.start);
+        assert!(near.crowd && far.crowd);
+        assert_eq!(
+            (near.distance, far.distance),
+            (CHASE_MIN_DISTANCE, CHASE_MAX_DISTANCE)
+        );
+        let ground =
+            rol_world::Heightmap::flat(129, 1.0, near.start - Vec2::splat(64.0), 0.0).unwrap();
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        near.crowd().place(&ground, 0.5, &mut a);
+        far.crowd().place(&ground, 0.5, &mut b);
+        assert_eq!(a.len(), 200);
+        assert_eq!(
+            a.iter().map(|actor| actor.feet).collect::<Vec<_>>(),
+            b.iter().map(|actor| actor.feet).collect::<Vec<_>>()
+        );
+        assert!(
+            a.iter()
+                .any(|actor| actor.look == crate::scene::animated_actors::Look::Player)
+        );
+        b.clear();
+        far.crowd().place(&ground, 1.0, &mut b);
+        assert!(a.iter().zip(&b).all(|(from, to)| from.id == to.id));
+        assert!(
+            a.iter()
+                .zip(&b)
+                .filter(|(from, to)| from.feet != to.feet)
+                .count()
+                > 190
+        );
+    }
+
     /// The summit is the highest sample (the first of equal ones), placed on the grid.
     #[test]
     fn the_summit_is_the_highest_sample() {
@@ -863,6 +1009,7 @@ mod tests {
                 yaw: yaw_towards(Vec2::ZERO, to * 100.0),
                 pitch: 0.0,
                 distance: 10.0,
+                crowd: false,
             }
             .configure(&mut cameras);
             let forward = cameras.character.orbit.viewpoint().forward;
@@ -900,6 +1047,7 @@ mod tests {
             yaw: 0.6,
             pitch: 0.5,
             distance: 2.0,
+            crowd: false,
         };
         let counts = DrawCounts {
             terrain: KindCounts {
@@ -997,6 +1145,7 @@ mod tests {
                         ..MemoryUsage::default()
                     },
                     prop_kinds: 1 << 19,
+                    crowd: None,
                 },
                 report_view_without_gpu(view),
             ],
@@ -1019,6 +1168,55 @@ mod tests {
             counts: DrawCounts::default(),
             memory: MemoryUsage::default(),
             prop_kinds: 0,
+            crowd: None,
+        }
+    }
+
+    #[test]
+    fn the_character_stress_report_records_pose_costs() {
+        let mut report = report();
+        let run = CrowdNumbers {
+            animation: Timing::of(&[MS]).unwrap(),
+            actors: CharacterCounts {
+                posed: 200,
+                visible: 173,
+                casters: [72, 200, 199, 0],
+            },
+            draws: DrawCounts {
+                skinned_main: KindCounts {
+                    draw_calls: 3,
+                    triangles: 9876,
+                },
+                ..DrawCounts::default()
+            },
+            memory: MemoryUsage {
+                joint_palette: 98_765,
+                joint_palette_buffer: 131_072,
+                skin_weights: 789,
+                ..MemoryUsage::default()
+            },
+        };
+        report.views[0].crowd = Some([
+            CrowdNumbers {
+                actors: CharacterCounts {
+                    casters: [0; 4],
+                    ..run.actors
+                },
+                ..run
+            },
+            run,
+        ]);
+        let text = report.to_markdown();
+        for expected in [
+            "200 posed, 173 visible, [72, 200, 199, 0] casters",
+            "200 posed, 173 visible, [0, 0, 0, 0] casters",
+            "CPU animation median / p95 / longest (ms): 1.00 / 1.00 / 1.00",
+            "3 / 9876 skinned",
+            "Cascade 3 draws / triangles",
+            "Palette upload: 98765 bytes. Palette buffer: 131072 bytes. Skin weights: 789 bytes.",
+            "Valid GPU timestamp samples",
+        ] {
+            assert!(text.contains(expected), "missing {expected}");
         }
     }
 

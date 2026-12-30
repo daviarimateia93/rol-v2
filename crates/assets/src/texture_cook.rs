@@ -89,6 +89,21 @@ pub fn texture_uses() -> TextureUses {
 /// Who uses a texture how, while planning: the use and the material that asked for it.
 type Planned = BTreeMap<String, (TextureUse, String)>;
 
+pub(crate) fn plan_material(
+    planned: &mut Planned,
+    material_key: &str,
+    material: &rol_cooked::CookedMaterial,
+) -> Result<(), CookError> {
+    let Some(texture) = &material.base_color else {
+        return Ok(());
+    };
+    let texture_use = match material.alpha {
+        rol_cooked::MaterialAlpha::Opaque => TextureUse::Opaque,
+        rol_cooked::MaterialAlpha::Mask { cutoff } => TextureUse::Masked { cutoff },
+    };
+    plan_use(planned, texture, texture_use, material_key)
+}
+
 /// Adds `material`'s use of texture `key` to `planned` (see [`plan_texture_uses`]).
 fn plan_use(
     planned: &mut Planned,
@@ -136,8 +151,17 @@ fn plan_use(
 /// (the props cook first) and the main scene's ([`texture_uses`]). A texture two masked
 /// materials cut at different cutoffs is refused naming both.
 pub fn plan_texture_uses(cooked_root: &Path, kinds: &[String]) -> Result<TextureUses, CookError> {
+    plan_uses_for_materials(cooked_root, kinds, &[])
+}
+
+/// Include character and attachment materials in the same texture-use plan as props.
+pub fn plan_uses_for_materials(
+    cooked_root: &Path,
+    kinds: &[String],
+    additional_materials: &[String],
+) -> Result<TextureUses, CookError> {
     use rol_cooked::keys::prop_mesh_key;
-    use rol_cooked::{CookedMaterial, CookedMesh, MaterialAlpha};
+    use rol_cooked::{CookedMaterial, CookedMesh};
 
     let read = |key: &str| {
         let path = resolve(cooked_root, key).map_err(|e| CookError {
@@ -162,6 +186,8 @@ pub fn plan_texture_uses(cooked_root: &Path, kinds: &[String]) -> Result<Texture
             "the main scene's leaf card",
         )?;
     }
+    let mut material_keys: std::collections::BTreeSet<_> =
+        additional_materials.iter().cloned().collect();
     for kind in kinds {
         let mesh_key = prop_mesh_key(kind);
         let mesh = CookedMesh::decode(&read(&mesh_key)?).map_err(|e| CookError {
@@ -170,22 +196,16 @@ pub fn plan_texture_uses(cooked_root: &Path, kinds: &[String]) -> Result<Texture
             path: None,
             reason: e.to_string(),
         })?;
-        for material_key in &mesh.submeshes {
-            let material = CookedMaterial::decode(&read(material_key)?).map_err(|e| CookError {
-                kind: "cooked material",
-                key: material_key.clone(),
-                path: None,
-                reason: e.to_string(),
-            })?;
-            let Some(texture) = &material.base_color else {
-                continue;
-            };
-            let texture_use = match material.alpha {
-                MaterialAlpha::Opaque => TextureUse::Opaque,
-                MaterialAlpha::Mask { cutoff } => TextureUse::Masked { cutoff },
-            };
-            plan_use(&mut planned, texture, texture_use, material_key)?;
-        }
+        material_keys.extend(mesh.submeshes);
+    }
+    for key in material_keys {
+        let material = CookedMaterial::decode(&read(&key)?).map_err(|e| CookError {
+            kind: "cooked material",
+            key: key.clone(),
+            path: None,
+            reason: e.to_string(),
+        })?;
+        plan_material(&mut planned, &key, &material)?;
     }
     Ok(planned
         .into_iter()

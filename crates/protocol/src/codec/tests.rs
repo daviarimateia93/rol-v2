@@ -107,6 +107,7 @@ fn server_messages() -> Vec<ServerMessage> {
         what: crate::ActorKind::Player { name: name.into() },
         walk,
         health: 100,
+        facing: [0.0, 1.0],
     };
     vec![
         ServerMessage::Welcome {
@@ -153,9 +154,15 @@ fn server_messages() -> Vec<ServerMessage> {
             what: crate::ActorKind::Monster { kind: u16::MAX },
             walk: walking,
             health: u32::MAX,
+            facing: [0.0, 1.0],
         }),
         ServerMessage::ActorDisappeared { id: 0 },
         ServerMessage::ActorDisappeared { id: u64::MAX },
+        ServerMessage::ActorTurned {
+            id: u64::MAX,
+            facing: [-1.0, 0.0],
+            tick: u64::MAX,
+        },
         ServerMessage::ActorWalked {
             id: 3,
             walk: standing,
@@ -295,7 +302,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 4, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 5, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
@@ -368,6 +375,40 @@ fn messages_encode_to_their_recorded_bytes() {
     ];
     for (index, (encoded, recorded)) in cases.iter().enumerate() {
         assert_eq!(encoded.as_slice(), *recorded, "case {index}");
+    }
+}
+
+#[test]
+fn actor_facing_round_trips() {
+    let turn = ServerMessage::ActorTurned {
+        id: 7,
+        facing: [1.0, 0.0],
+        tick: 129,
+    };
+    let appears = ServerMessage::ActorAppeared(ActorPresent {
+        id: 7,
+        what: crate::ActorKind::Player { name: "A".into() },
+        walk: walk(1, position(0.0, 0.0, 0.0), None, 0.0),
+        health: 1,
+        facing: [0.0, 1.0],
+    });
+    for (message, record) in [
+        (
+            turn,
+            &[12, 0, 0, 0, 17, 7, 0, 0, 128, 63, 0, 0, 0, 0, 129, 1][..],
+        ),
+        (
+            appears,
+            &[
+                32, 0, 0, 0, 2, 7, 0, 1, b'A', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 1, 0, 0, 0, 0, 0, 0, 128, 63,
+            ][..],
+        ),
+    ] {
+        assert_eq!(encode_to_vec(&message), record);
+        let mut reader = MessageReader::new(1024);
+        reader.push(record);
+        assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
     }
 }
 

@@ -33,6 +33,7 @@ fn a_bot_records_what_it_is_told() {
         },
         walk: walk(5, 9.0, None),
         health: 100,
+        facing: [0.0, 1.0],
     }));
     // from tick 6, player 2 walks 2 m along x: 8 strides of 0.25 m, arriving at tick 13
     observed.apply(ServerMessage::ActorWalked {
