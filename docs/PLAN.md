@@ -927,13 +927,16 @@ and gets networking in phase 3.
 - [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
       *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
       times, damage and a target cap, one skill, no learning and no ranks.
-      *Reference*. Passives that add a flat or a percentage amount to an attribute or a derived value (hit, attack
-      speed, move speed, critical); ranks that cost skill points; learning from the points and the requirements
-      (the roseonline-like project dropped skill books for points); requirements of class and of weapon type. Its
+      *Reference* (`docs/plans/skill-system.md`). Passives that add a flat or a percentage amount to an attribute or
+      a derived value (hit, attack speed, move speed, critical); ranks that cost skill points; learning from the
+      points and the requirements (the roseonline-like project dropped skill books for points). A skill's learn
+      prerequisites are the job class, other skills, required ability scores, skill points and weapon types; a full
+      equipment-class requirement and a money cost to learn are not finished there. Skills are grouped in pages. Its
       own composition rule sums the fixed and the percentage terms per attribute, applies the percentage once to
       the base, truncates once and adds the fixed part.
-      *Open for the spec* (DESIGN 6): how many skills per class; a tree with prerequisites or a linear list; how a
-      skill ranks up; the passives' composition rule; whether a passive needs a weapon type.
+      *Open for the spec* (DESIGN 6): how many skills per class; a tree with prerequisites or a linear list; which
+      prerequisites a skill may have; how the skill book is organised; how a skill ranks up; the passives'
+      composition rule; whether a passive needs a weapon type.
       *Depends on*: 19 and 21.
       *Note from milestone 18*: decide skill learning and its requirements here.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
@@ -943,13 +946,20 @@ and gets networking in phase 3.
       catalog binds effects and an authored cast clip to a skill id (`cast_clips`). A walk carries its speed
       (milestone 14), so a speed buff or a slow is a new walk. Game durations count ticks (milestone 13's note for
       accounts).
-      *Reference*. Effect kinds (area target, self damage, bound duration, projectile, immediate, enforce, buff,
-      debuff); statuses such as burn with a periodic tick, slow, stun and camouflage; a 250 ms global cooldown
-      (DESIGN 5); costs and heals.
+      *Reference* (`docs/plans/skill-system.md`). Skill types: immediate, area target, self damage, self and
+      target, fire bullet (a projectile), enforce weapon and enforce bullet, buffs and debuffs (for a duration or
+      permanent), summon, resurrection, emote and passive. A skill's target filter is checked for each entity, at
+      cast and again when the effect applies; the group and guild filters need the party and the clan of milestone
+      31. Combat states: stun, sleep, fainting and freeze (they block moving, casting and attacking), silence
+      (blocks casting), poison and burn (damage over time, a pulse every second), modifiers of damage and of
+      critical damage, damage reduction, a shield, taunt, invincibility, reflection, blind, health and mana
+      regeneration and camouflage. Slow is a timed modifier of move speed, not a state. A skill that harms rolls a
+      success ratio against resistance and avoid. A 250 ms global cooldown (DESIGN 5); costs and heals.
       *Open for the spec* (DESIGN 5 and 6): the resource and its cost (mana, stamina or none); the status effects of
       this game (DESIGN 5 names poison, slow and stun); stacking and replacement of buffs and debuffs; target
-      filters (self, ally, enemy, area; PvP); the global cooldown; interruption by damage; heals; whether monsters
-      use the same skill system (DESIGN 8: monster skills with cooldowns).
+      filters (self, ally, enemy, area; PvP); the global cooldown; interruption by damage; heals; which of the
+      reference's skill types and states this game has, summons and resurrection included; the success roll
+      against resistance; whether monsters use the same skill system (DESIGN 8: monster skills with cooldowns).
       *Depends on*: 22.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for testing the slope along
       the tick's segment (the raycast's DDA, stopping exactly at the border), not only at its end point.
@@ -1162,7 +1172,7 @@ and gets networking in phase 3.
 | Authorized local asset samples and conversion | separate tools and asset policy task | agree on local use and provenance before evaluating the candidate naROSE 667 catalog. Keep distribution rights separate. Use a repeatable offline tool under `tools/` with stable source IDs, accepted and unresolved entries and links between meshes, materials, clips and sockets. Cook GLBs and annotations under the game's own logical keys |
 | Plan B trigger | always | if phase 2 stalls for weeks, swap the render crate for Bevy |
 
-## 6. Lessons from roseonline-like (`~/Dev/Repositories/roseonline-like`)
+## 6. Lessons from roseonline-like (`~/Dev/Repositories/personal/roseonline-like`)
 
 The old project loaded ROSE's native formats at runtime (ZMS/ZMD/ZMO/ZSC/DDS/EFT/PTL/STB).
 

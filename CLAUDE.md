@@ -92,7 +92,7 @@ worktree. If it blocks you, fix the cause; never disable or weaken a test, lint 
 
 ## Reference project
 
-`~/Dev/Repositories/roseonline-like` (Java, JMonkeyEngine, ROSE Online assets). It is only a **design
+`~/Dev/Repositories/personal/roseonline-like` (Java, JMonkeyEngine, ROSE Online assets). It is only a **design
 reference**: combat rules, skills, server structure (its DDD inspired ours), lessons on what went wrong. Do not
 copy code or assets from it (the ROSE assets are copyrighted and the new game needs original content). See the
 "Lessons from roseonline-like" section of the plan.

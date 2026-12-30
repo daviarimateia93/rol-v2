@@ -30,7 +30,11 @@ another route to crates.io is the owner's to give.
 2. **Read** `CLAUDE.md`, `docs/PLAN.md` (the roadmap entry of milestone N, the decisions, the open questions of
    section 5 due at N, the notes that earlier specs left for milestone N in its roadmap entry, the lessons),
    `docs/CONVENTIONS.md`, `docs/DESIGN.md`, `docs/milestones/README.md` (the
-   template and the rules) and the latest specs (format and lessons). Read the code the milestone builds on. If
+   template and the rules) and the latest specs (format and lessons). Read the code the milestone builds on.
+   When the roadmap entry has a *Reference* line, or DESIGN names a ROSE reference for what the milestone
+   decides, read those files in the reference project (`CLAUDE.md` gives its path) before writing: a fact about
+   ROSE in the spec cites its file and section, and what the reference does not settle is an `[open]` decision,
+   never a fact. If
    milestone N-1 is still in a pull request, read its diff and its "Out of scope / follow-ups" too
    (`gh pr list`, `gh pr view`, `gh pr diff`): the spec builds on what N-1 really did.
 3. **Create the working copy**: `cargo xtask worktree docs-mNN-spec` (NN with two digits), and work only there.

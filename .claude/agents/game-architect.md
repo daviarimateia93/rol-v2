@@ -17,7 +17,8 @@ root after every command: run every command there as `cd <worktree> && ...` and 
 recommendation), `docs/PLAN.md` (the vision and measurable targets in section 1, the decisions in section 2,
 the architecture in section 3, the roadmap in section 4, the open questions in section 5), `docs/DESIGN.md`,
 `docs/CONVENTIONS.md` (dependencies in 12, performance in 9, platforms and client layers in 7) and the code the
-decision touches.
+decision touches. When a decision rests on how ROSE does something, read the reference file the spec cites (its path
+is in `CLAUDE.md`) and check the claim against it.
 
 **Read with these goals in mind** (as the plan states them; check that they still hold):
 - a large, continuous world streamed in cells, with a horizon, at 60 fps on the owner's notebook (an Apple M1 Pro, the stress scene's machine and the only performance reference);

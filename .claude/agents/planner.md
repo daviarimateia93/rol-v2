@@ -26,7 +26,9 @@ Check, in this order:
    dependency and every trade-off the plan does not settle is an `[open]` decision with its options, the facts
    behind them and a recommendation. A dependency's whole chain of version requirements was checked in the
    crates.io index (CONVENTIONS 12), and the versions are named. The open questions of PLAN section 5 due at
-   this milestone are present. Flag anything decided silently in the scope.
+   this milestone are present. Flag anything decided silently in the scope. A fact attributed to the ROSE
+   reference names its file and section and matches it: read that file (the reference's path is in `CLAUDE.md`);
+   a fact with no source is a finding.
 3. **Consistency**: no contradiction with a decision in PLAN section 2 or a rule in CONVENTIONS. New code is
    placed in the right crate (section 4) and the right layer of the client (section 7.1).
 4. **Small and visible**: the milestone ends in something the owner can see. Each scope item can be reviewed
