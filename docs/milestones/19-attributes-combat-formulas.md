@@ -27,8 +27,9 @@ The client resolves health display values and translates strike messages in
 [the online client](../../crates/client/src/app/online.rs). `Actor::swing` and `Actor::event` in
 [actor animation](../../crates/client/src/scene/animated_actors.rs) show how contact releases the queued swing.
 
-1. **Authored inputs and derived values.** Model all six player primaries from D1. Extend the
-   versioned player and monster tables with the inputs selected in D1–D2 and D7–D13. Validate
+1. **Authored inputs and derived values.** Model all six player primaries from D1 and support
+   distinct starting player profiles from D2 in the same online encounter. Extend the versioned
+   player and monster tables with the inputs selected in D1–D2 and D7–D13. Validate
    bounds and units in `rol-data`, with diagnostics by file, row and field. Keep the tables in the
    existing handshake hash. The infrastructure adapter
    passes validated inputs through `PlayerFactory` and `MonsterFactory`. The rule calculations live
@@ -58,11 +59,12 @@ The client resolves health display values and translates strike messages in
    play recovery without defender contact. Today only `MotionEvent::Contact` releases the swing
    held before its impact marker. Skill hits keep their separate presentation. The renderer still
    receives plain extracted frame data.
-5. **Playable fixture.** Use the existing player, two monster kinds, animations and HUD. Before
-   approval, record the selected formulas with units, valid ranges, coefficients, floors, rounding
-   and initial authored values. Include worked examples for both directions of melee, an exact
-   strike tick sequence and representative reaches and speeds. Use controlled fixtures to exercise
-   each approved outcome and the normal encounter for the owner check.
+5. **Playable fixture.** Use the existing player character, two monster kinds, animations and HUD.
+   Before approval, record the selected formulas with units, valid ranges, coefficients, floors,
+   rounding and the initial values for each player profile. Include worked examples for both
+   directions of melee, an exact strike tick sequence and representative reaches and speeds. Use
+   controlled fixtures for each approved outcome and compare two distinct profiles in the normal
+   encounter for the owner check.
 
 ## Out of scope
 
@@ -138,20 +140,23 @@ rules open.
     milestones 20–23 can compose changes.
   - **Owner's choice**: Include all six primary attributes (2026-12-30). The roles active in
     milestone 19 remain pending.
-- **D2. Attribute sources and fixture values** [open]. Choose one authored default for all joining
-  players, distinct fixed test profiles, or player-selected presets. An authored default uses the
-  current factory and keeps the milestone independent of class and allocation screens. Distinct
-  unit and socket fixtures can demonstrate actual scaling even if the live encounter has one player
-  profile.
-  - **Recommendation**. Ship one fixed player profile with a value for each of the six attributes
-    in `player.ron` and use additional test profiles to show differences. Start balance review from
-    the existing encounter's 100 player HP, 60 monster HP and damage bands of 8–12 and 3–6,
-    adjusting the authored inputs through approval.
-    Decide the actual values and valid ranges together with the selected formulas.
-  - **Expert view**: **Keep**. Use the existing factory for one authored player profile and use contrasting test
-    profiles. Calibrate encounter duration as well as health and damage, since chance and interval
-    change expected damage over time.
-  - **Owner's choice**: pending.
+- **D2. Starting profiles and assignment** [open]. Players can enter the same online encounter
+  with distinct starting profiles. Choose which profiles the milestone ships, their six primary
+  values and bounds, and how each player receives a profile on entry. Today `Space::enter` passes
+  the name to `PlayerFactory`, which uses the same combat profile for everyone. `Hello` carries
+  the name and compatibility values. Server configuration could map test names to authored
+  profiles and specify the behavior for an unlisted name. Player selection at launch could send a
+  preferred profile for the server to validate, with a protocol and admission decision about an
+  unknown profile. Both options leave class selection and spending attribute points to milestone 21.
+  - **Recommendation**. Use fixed profiles defined in `player.ron` and let local server configuration
+    assign them to test players. Choose the actual roster and valid ranges after working through
+    the selected formulas against the current encounter's 100 player HP, 60 monster HP and basic
+    damage bands of 8–12 and 3–6.
+  - **Expert view**: The initial review supported one shipped profile with contrasting test
+    profiles. Its balance advice also applies to distinct shipped profiles. Calibrate encounter
+    duration alongside health and damage, since chance and interval change expected damage over time.
+  - **Owner's choice**: Use distinct starting player profiles in milestone 19 (2026-12-30).
+    Their assignment, roster, values and bounds remain pending.
 - **D3. Hit, dodge and retaliation** [open]. Choose guaranteed contact with dodge as mitigation,
   one bounded chance based on attacker hit and defender dodge, or the reference's level-sensitive
   multi-roll approach. The reference's PvE success rate can still reach an escape roll when the
@@ -271,12 +276,12 @@ rules open.
   target HUD get the correct maximum.
   - **Recommendation**. Keep the authored maximums for this slice and settle health scaling in
     21. Leave mana for 21 and 23 to coordinate with class formulas and actual spend rules.
-    If derivation is approved now, supply the authoritative maximum alongside current health
-    when the actor appears, within the existing HUD audience, and refill to that value on respawn
-    or heal as before.
+    If the chosen profiles have different maximums, supply the authoritative maximum alongside
+    current health when the actor appears, within the existing HUD audience, and refill to that
+    value on respawn or heal as before.
   - **Expert view**: **Keep**. Use authored maximum health and defer mana. If a later choice makes the maximum
     vary per character, project it authoritatively at entry and when it changes. Heal and respawn
-    use the current maximum. The shared data already covers the authored case.
+    use the current maximum. The shared data already covers the case with one maximum for all players.
   - **Owner's choice**: pending.
 - **D11. PvP formula policy** [open]. Keep current player targeting inspect-only or define what
   formulas could apply later to PvP. The PvE damage section of `combat-units.md` also documents
@@ -340,12 +345,14 @@ rules open.
   timer. Use the same approved reach inside the approach and strike logic. Test just inside, at
   and outside the horizontal edge limit and prove that an invalid or out-of-range target consumes
   no attempt. [check: server melee cadence and reach lifecycle tests]
-- Table loads accept approved player and monster fixtures and diagnose unsupported versions,
-  missing or invalid inputs, non-finite distances and arithmetic bounds. The player fixture
-  loads and preserves each of the six primary values. Changing an authored
+- Table loads accept approved player profiles and monster fixtures and diagnose unsupported
+  versions, missing or invalid inputs, non-finite distances and arithmetic bounds. Each player
+  profile loads and preserves its six primary values. Two players entering the same online space
+  with distinct approved profiles receive the right values under D2's assignment rules. Verify
+  at least one derived difference through the normal encounter. Changing an authored
   gameplay input changes the tables hash and causes the existing handshake rejection for a
   different hash. The server factories build the expected profile from the shipped tables.
-  [check: gameplay table, version and startup tests]
+  [check: gameplay table, version, startup and online profile assignment tests]
 - A real-socket trace exercises walking at an approved non-default speed and the existing
   walk, approach, teleport and death/respawn transitions. The owner and a remote mirror receive
   the authoritative speed and predicting bots converge under the existing latency and loss
@@ -372,8 +379,9 @@ rules open.
   scripted miss case to the same test and probe the HUD feedback and absence of defender contact
   particles. Retain the existing skinned impact capture.
   [accept: acceptance_melee_outcomes_match_authoritative_combat]
-- In two windows, walk and fight the existing monsters, compare the approved cadence and reach
-  against the current encounter and judge the readability of the outcome cues. Cast Ground Burst
+- In two windows with distinct starting profiles, walk and fight the existing monsters, compare
+  the approved cadence, reach and other stats against the current encounter, and judge the
+  readability of the outcome cues. Cast Ground Burst
   and equip the dropped waystaff in the same encounter. Compare the regular release stress report
   at both crowd zooms on the M1 Pro with milestone 18, recording valid timings against the 16.6 ms
   frame target. [owner]
