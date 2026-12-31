@@ -50,21 +50,40 @@ This draft uses the recommendations below as the proposed fixture. Owner decisio
 
 ## Reference behavior verified during drafting
 
-The local Java reference at `b807897dc` is used for mechanics only.
+The local `roseonline-like` at `b807897dc`, its bundled `rose-offline` iROSE source
+and the local iROSE and naROSE weapon tables are mechanics references. The tables
+show damage type and projectile effect fields. The executable rules below are
+from the inspected reference implementations.
 
+- `LIST_WEAPON.STB` gives damage type and projectile effect separate fields. Column 37
+  is 0 or empty for every bow, crossbow and launcher row in both local tables. The
+  readers treat both as physical. Staff and wand rows are marked magical. In
+  `rose-offline` this flag feeds `calculate_damage` in `rose-game-irose/src/data/ability_values.rs`.
+  In the Java reference it feeds `WeaponItem`, `Player::getDamageType` and
+  `AnimateCombatCalculator::calculate`. Both basic-attack paths choose physical or
+  magical damage by that flag. The physical path is shared between swords and the
+  three ranged families. Its PvE damage uses effective attack, defence, dodge and
+  the rolled success rate, with separate normal and critical equations.
+- `calculate_attack_power` and the Java `WeaponStatFormula` use equipment and attributes
+  to calculate the attack value before mitigation. Bow and crossbow share coefficients
+  for Dexterity, Strength, level and arrow quality, with Sense in weapon scaling.
+  Launcher uses Strength, Concentration, level and its ammunition quality, with
+  Concentration and Sense in weapon scaling. See `docs/reference/combat-units.md`.
 - `Animate` resolves and applies ordinary hits on the server. `CombatOrchestrator` queues
   authorized ordinary damage for the client's attack animation. `WorldEventOrchestrator`
   starts the projectile and its completion displays the queued result. The advanced case
   of monster ordinary attacks and the fallback without an effect are documented in
-  `docs/plans/monster-ranged-attacks.md`.
+  `docs/plans/monster-ranged-attacks.md`. The `rose-offline-server` command system
+  likewise calculates the damage on the accepted basic attack and its damage system
+  updates server health. The projectile travels on the client.
 - `WeaponType::ammoCategory` maps bow and crossbow to one arrow category, guns to bullets and
   launchers to thrown ammunition. `Player::canHit` checks readiness, and
   `Player::resolveBasicHit` consumes a round from `PlayerEquipment` once an attempt resolves.
   `PlayerEquipment::clearAmmoIfIncompatible` tries to return the remainder to inventory and
   restores the slot if it cannot fit. See `docs/plans/ammo-slot-quantity-unification.md` for
   the corresponding design. A weapon or ammo swap must account for both locations.
-- `WeaponStatFormula` uses per-family scaling. `WeaponType` models hand occupancy separately
-  from ammunition. The initial rol-v2 values below are original fixture proposals.
+- `WeaponType` models hand occupancy separately from ammunition. The initial
+  rol-v2 values below are original fixture proposals.
 
 ## Decisions needed before starting
 
@@ -72,6 +91,10 @@ The local Java reference at `b807897dc` is used for mechanics only.
   Start implementation with a playable bow checkpoint and continue to the crossbow and launcher
   in the same milestone. A bow-only milestone would be a roadmap change for the owner to approve.
   The current bag has a single main hand. One gear ID fits each drop table.
+  Compare a shared Dexterity coefficient for the first encounter with separate attack
+  inputs inspired by ROSE, where bow and crossbow favor Dexterity and the launcher
+  favors Strength and Concentration. The latter option needs original coefficients
+  and worked cases if selected.
   - **Drafter's recommendation**. Ship all three main-hand prototypes, available to either
     origin from entry. For each new drop, reuse the retaliating monster's original model, combat,
     XP, coin, respawn and leash values. Change its kind ID, localized label and guaranteed item.
@@ -149,11 +172,16 @@ The local Java reference at `b807897dc` is used for mechanics only.
   - **Owner's choice**: pending.
 
 - **D5. Physical resolution, passives and skill boundaries** [open]. A projectile describes
-  delivery. Its damage calculation, weapon family and hand occupancy can vary independently.
-  The current family-specific passives activate from the equipped hand. Binding Thorn uses
-  direct magical damage and range checks at both ends of the cast.
-  - **Drafter's recommendation**. All three weapons reuse the current physical contact,
-    critical and defence rules. Capture the attack inputs and visual binding at release,
+  delivery. The family supplies the effective attack inputs in D1. The damage type
+  selects mitigation, and D2 decides at which tick damage applies. In the inspected
+  references the physical basic-attack path is shared. Its equations differ from rol-v2's
+  current flat defence subtraction and critical multiplier. Introducing a separate
+  ranged damage formula would be a new game rule. The current family-specific passives
+  activate from the equipped hand. Binding Thorn uses direct magical damage and range
+  checks at both ends of the cast.
+  - **Drafter's recommendation**. Use the current rol-v2 physical contact, critical
+    and defence rules for all three weapons, with attack composed separately by family
+    as decided in D1. Capture the resolved offensive values and visual binding at release,
     then check the defender and its current defence at arrival. Seed the roll from stable
     shot data. Retain passives with their exact weapon restrictions and keep unrestricted
     passives applicable, preserving the ordinary strike deadline through swaps. Keep
@@ -163,9 +191,10 @@ The local Java reference at `b807897dc` is used for mechanics only.
   - **Expert view**. Keep physical resolution and exact family passives. Capture the effective offensive
     values at release and use the target's dodge and defence at impact. Cover Binding Thorn
     retaining its direct delivery and existing targeting.
-  - **Synthesis**. Share physical damage rules between close and ranged basic attacks. Delay the contact roll
-    to impact with stable shot inputs and keep the current hand from rewriting an earlier shot.
-    Keep skill, passive and hand gates in the domain.
+  - **Synthesis**. Apply the existing rol-v2 physical resolution to the approved weapon
+    profile. Keep family scaling in attack composition and let D2 govern when to resolve
+    the result. With scheduled arrival, freeze the offensive inputs at release and resolve
+    against the defender on the arrival tick. Keep skill, passive and hand gates in the domain.
   - **Owner's choice**: pending.
 
 - **D6. Monsters and server rewind** [open]. A ranged monster would exercise the reverse
