@@ -385,7 +385,7 @@ fn acceptance_skill_cues_follow_authoritative_timing() {
         .skill_view(false)
         .unwrap();
     assert_eq!(view.status, "Cooldown");
-    assert!(changed(&windup, &impact, Vec2::new(47.0, SIZE.y - 110.0), 16) > 10);
+    assert!(changed(&windup, &impact, Vec2::new(47.0, SIZE.y - 203.0), 16) > 10);
 }
 
 #[test]

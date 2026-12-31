@@ -1516,11 +1516,13 @@ impl Online {
         if self.can_aim()
             && let Some((&skill, _)) = self.skills.first_key_value()
         {
-            let request = self.queue_action(Action::Cast {
+            self.queue_cast(
                 skill,
-                at: Point { x: at.x, z: at.y },
-            });
-            self.pending_cast = Some((request, skill));
+                Action::Cast {
+                    skill,
+                    at: Point { x: at.x, z: at.y },
+                },
+            );
         }
     }
 
@@ -1536,7 +1538,13 @@ impl Online {
             SkillTarget::SelfTarget => None,
             SkillTarget::Selected | SkillTarget::SelfOrSelected => self.selected,
         };
-        let request = self.queue_action(Action::CastOn { skill, target });
+        self.queue_cast(skill, Action::CastOn { skill, target });
+    }
+
+    fn queue_cast(&mut self, skill: u16, action: Action) {
+        self.refusal = None;
+        self.cast_cancelled = None;
+        let request = self.queue_action(action);
         self.pending_cast = Some((request, skill));
     }
 

@@ -120,15 +120,17 @@ pub struct SkillView<'a> {
 
 const SKILL_WIDTH: f32 = 260.0;
 const ACTIVE_ROW: f32 = 31.0;
+const PRIMARY_HEIGHT: f32 = 52.0;
+const SKILL_HEIGHT: f32 = PRIMARY_HEIGHT + 3.0 * ACTIVE_ROW;
 
 fn skill_origin(size: Vec2) -> Vec2 {
-    Vec2::new(12.0, (size.y - 134.0).max(0.0))
+    Vec2::new(12.0, (size.y - 82.0 - SKILL_HEIGHT).max(0.0))
 }
 
 pub fn skill_panel_contains(cursor: Vec2, size: Vec2) -> bool {
     let origin = skill_origin(size);
     let offset = cursor - origin;
-    (0.0..SKILL_WIDTH).contains(&offset.x) && (-3.0 * ACTIVE_ROW - 24.0..52.0).contains(&offset.y)
+    (0.0..SKILL_WIDTH).contains(&offset.x) && (-44.0..SKILL_HEIGHT).contains(&offset.y)
 }
 
 pub fn draw_effect_rows(
@@ -169,8 +171,7 @@ pub fn draw_skill(view: SkillView<'_>, size: Vec2, out: &mut Vec<GlyphInstance>)
     let mut top = at;
     for (index, slot) in view.others.into_iter().enumerate() {
         let Some(slot) = slot else { continue };
-        let row = at - Vec2::Y * ACTIVE_ROW * (3 - index) as f32;
-        top.y = top.y.min(row.y);
+        let row = at + Vec2::Y * (PRIMARY_HEIGHT + ACTIVE_ROW * index as f32);
         rectangle(out, row, Vec2::new(SKILL_WIDTH, ACTIVE_ROW - 2.0), PANEL);
         let key = char::from(b'2' + index as u8);
         line(
@@ -201,24 +202,24 @@ pub fn draw_skill(view: SkillView<'_>, size: Vec2, out: &mut Vec<GlyphInstance>)
             out,
         );
     }
+    if let Some(notice) = view.refusal {
+        top.y -= 21.0;
+        rectangle(out, top, Vec2::new(SKILL_WIDTH, 19.0), PANEL);
+        line(top + Vec2::new(9.0, 5.0), notice.chars(), 30, out);
+    }
     draw_effect_rows(
         view.effects,
         top - Vec2::Y * 20.0 * view.effects.iter().flatten().count() as f32,
         out,
     );
-    rectangle(out, at, Vec2::new(260.0, 52.0), PANEL);
+    rectangle(out, at, Vec2::new(SKILL_WIDTH, PRIMARY_HEIGHT - 2.0), PANEL);
     line(
         at + Vec2::new(9.0, 7.0),
         ['1', ' '].into_iter().chain(view.name.chars()),
         30,
         out,
     );
-    line(
-        at + Vec2::new(9.0, 21.0),
-        view.refusal.unwrap_or(view.status).chars(),
-        30,
-        out,
-    );
+    line(at + Vec2::new(9.0, 21.0), view.status.chars(), 30, out);
     if let Some(progress) = view.progress {
         draw_progress(at + Vec2::new(9.0, 37.0), 242.0, progress, out);
     }
