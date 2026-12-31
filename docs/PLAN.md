@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestone 20 equipment verification and the current-machine benchmark policy).
+Last updated: 2026-12-30 (milestone 20 closure and the current-machine benchmark policy).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -98,8 +98,8 @@ and review of the current machine's stress report are owner checks before closin
 **Milestone 19** is implemented and locally verified on its task branch. The two-window encounter review
 and review of the current machine's stress report are owner checks before closing it.
 
-**Milestone 20** is implemented and locally verified on its task branch. The two-window weapon
-comparison is the owner check before closing it. The stress report uses the current machine.
+**Milestone 20** is done (PR #45). The owner accepted the two-client playthrough with offscreen
+captures on the current machine.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -902,7 +902,7 @@ and gets networking in phase 3.
       *Owner checks*. Compare both profiles in the two-window encounter, including outcome cue
       readability, casting and equipping the dropped waystaff. Compare the two crowd zooms against
       the 16.6 ms frame target using the current machine's release report.
-- [ ] 20. **Equipment stats and weapon types** ([spec](milestones/20-equipment-stats-and-weapon-types.md)).
+- [x] 20. **Equipment stats and weapon types** ([spec](milestones/20-equipment-stats-and-weapon-types.md)).
       *Data and composition (D1–D5, D8–D9)*. The bag has eight slots beside MainHand. The
       retaliating monster guarantees the waystaff and the aggressive monster guarantees the
       original light blade. Both families use physical melee and share the existing eligibility
@@ -936,9 +936,11 @@ and gets networking in phase 3.
       and bloom series had 300 valid samples. Whole-frame GPU medians were 5.29 and 4.98 ms
       from four and three valid samples. The separate blade and inventory view measured
       0.58 ms median CPU with shadows, with two valid whole-frame GPU samples.
-      *Owner check*. Compare both profiles, each weapon and the empty hand in two windows.
-      Swap during pursuit, judge timing, reach and panel readability, cast Ground Burst, and
-      observe remote attachments through a delayed strike.
+      *Owner acceptance*. The owner accepted the two-client TCP playthrough with offscreen
+      captures. Both profiles acquired the dropped weapons, compared them with the empty hand
+      and equipped a different weapon during pursuit. The conditioned observer saw Ground
+      Burst and the new attachment during the prior weapon's motion. The final render test
+      verifies that the bag covers floating combat feedback where they overlap.
 - [ ] 21. **Progression**: levels, the class and job tiers, the experience curve, attribute points and skill points.
       *Starting point*. A player has no level, experience or class; a kill gives coins and a drop only (milestone 15,
       D5: the highest damage contributor earns the drop), and death costs nothing (DESIGN 11).
