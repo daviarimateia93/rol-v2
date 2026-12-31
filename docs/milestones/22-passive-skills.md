@@ -50,11 +50,11 @@ and [21](21-progression.md) supply the encounter, weapons, class lines and point
    inactive. The book, character panel and bag use the same accepted owner revision at
    entry and on every change to ranks, equipment or progression. D7 defines which
    transient availability cues appear in the book. `app` owns input and applies the
-   server messages, `ui` draws the views and the renderer receives plain data. Version the wire change
-   and bound the owner payload. Public movement, vitality and melee messages keep
-   their existing audiences. Exercise the book in the scripted combat view and both
-   crowd zooms on the current machine. Exercise the purchase and equipment loop in
-   two clients and extend the fixed 100-client combat trace.
+   server messages, `ui` draws the views and the renderer receives plain data. Version
+   the wire change and bound the owner payload. Public movement, vitality and melee
+   messages keep their existing audiences. Exercise the book in the scripted combat
+   view and both crowd zooms on the current machine. Exercise the purchase and
+   equipment loop in two clients and extend the fixed 100-client combat trace.
 
 ## Out of scope
 
@@ -132,10 +132,11 @@ is distinct from the original game's behavior and from the proposals below.
   - **Owner's choice**: pending.
 - **D3. Learning eligibility and prerequisites** [open]. Choose a flat list or
   prerequisite tree and the supported conditions for learning the first or later rank.
-  An exact-class requirement can remove access on a promotion. A class-line requirement
+  If a requirement names an exact class, decide whether a promotion blocks only the
+  next purchase or also suspends an already learned effect. A class-line requirement
   covers that first class and its two second classes under milestone 21's terminology.
-  The reference supports required skills and primary values as well as class, level and
-  points.
+  The reference supports required skills and primary values as well as class, level
+  and points.
   - **Recommendation**. Use a flat list with minimum level and optional class-line
     requirements. The current rank is the only rank prerequisite. Either starting origin
     may choose the same class line. Give a wrong-line or premature request a named
@@ -151,8 +152,9 @@ is distinct from the original game's behavior and from the proposals below.
   - **Owner's choice**: pending.
 - **D4. Weapon scope and inactive passives** [open]. Choose whether a weapon condition
   gates learning, gates effects or is absent. Choose what happens to the rank and cost
-  when the player swaps, unequips or returns to the qualifying hand. Define whether a
-  bound effect applies to the ordinary physical hand or also to Ground Burst.
+  when the player swaps, unequips or returns to the qualifying hand. The proposed
+  attack bonuses target ordinary physical attacks. Active skill interactions belong
+  to milestone 23.
   - **Recommendation**. Keep learning independent of the current weapon. A declared
     family activates the passive's effects only with the matching main hand. Other
     hands switch the effects off and preserve the rank and spent points. Returning to
@@ -215,11 +217,16 @@ is distinct from the original game's behavior and from the proposals below.
   book, an extension to the character panel or the first page of a multi-page book.
   Specify which rows show excluded classes, how a learned rank can look active or
   inactive, and what other players should see on learning or ranking up.
+  Decide whether the book shows purchase requirements from level, class, rank and
+  balance alone or also shows transient unavailability while dead or casting, using
+  the existing server messages for those transitions.
   - **Recommendation**. Use one compact localized passive page reachable separately
-    from the character panel. Show current rank, next cost and level or class gate,
-    plus the server's learning and activation status. Keep the incompatible rows in
-    the list with their class requirement. Use a short owner confirmation or named
-    denial. Keep ranks and points private. Other players see authoritative movement,
+    from the character panel. Show the current rank, the next cost, the level or class
+    gate and the effect's activation from the owner view. Keep incompatible rows in
+    the list with their class requirement. Use a short owner
+    confirmation or named denial, including the server's answer when a cast or death
+    blocks a purchase. The book can rely on the existing cast and death cues in the
+    HUD. Keep ranks and points private. Other players see authoritative movement,
     vitality where applicable and the normal melee result through their current view.
     Leave active pages and public celebration for later milestones.
   - **Expert view**. Keep one compact page and show all three rows with rank, next
@@ -263,9 +270,10 @@ is distinct from the original game's behavior and from the proposals below.
   state on re-entry to the area of interest, and no private rank, point or denial
   messages for the observer. [check: protocol and conditioned end-to-end tests]
 - Extend the fixed 100-client combat trace with purchases and hand changes. Compare
-  authoritative outcomes and report length-prefixed traffic per client against the
-  plan's approximately 10 KB/s budget, direct and conditioned.
-  [check: fixed combat trace]
+  authoritative outcomes, direct and conditioned. For each run, report the highest
+  average receive rate among the 100 clients, in bytes per second including message
+  length prefixes, and compare it with the plan's 10,000 B/s target.
+  [check: cast_crowd_trace_reports_traffic_and_matching_authoritative_results]
 - In English and Brazilian Portuguese, the skill book shows the approved rank, points
   and learning or activation state. A book click sends its correlated intent and
   captures the gesture without triggering movement or targeting. Inspect the owner
