@@ -4,16 +4,16 @@ Status: Draft
 
 ## Goal
 
-Play an encounter using active skills and see the resulting health and timed effects
-in two clients, including after entering the area of interest. The proposed playthrough
-includes healing yourself or another player, accelerating briefly, and slowing and
-poisoning a living monster. The HUD shows the approved resource, cast and cooldown cues.
+Play an encounter using four active skills and see the resulting health and timed effects
+in two clients, including after entering the area of interest. Heal yourself or another
+player, accelerate briefly, and slow and poison a living monster. The HUD shows mana,
+cast outcomes and skill readiness.
 
 ## Scope
 
 The [roadmap entry](../PLAN.md#phase-4-looking-like-a-game) covers active skills,
-target filters, buffs, debuffs and heals. D1–D11 are proposals for a small playtest
-catalog. The owner selects the final fixture and rules. Milestones
+target filters, buffs, debuffs and heals. D1–D11 record the owner's choices for the
+playtest. Milestones
 [18](18-skills-and-items.md) and [22](22-passive-skills.md) supply the existing cast,
 equipment, progression and permanent passive profiles.
 
@@ -21,32 +21,48 @@ equipment, progression and permanent passive profiles.
    `rol-data` and include the added data in the gameplay hash. Validate stable ids,
    target and effect combinations, reachable resource and profile values, timing and
    caps. The adapter builds pure domain values. Extend the current ticked cast intent
-   to support the selected self, actor and ground targets. The server validates
-   eligibility and range at authorization and resolution. Ground Burst is the
-   regression case for fixed ground, ordered victims and the existing cap.
-2. **Resource, heal and cast lifecycle.** The `Player` owns cast deadlines and any
-   approved resource. The `Space` coordinates casts between actors. Record each accepted
-   cast, completion or cancellation through the existing lifecycle. Apply resource
-   changes, cooldowns, damage and healing at the phases chosen in D2–D4. Healing uses
-   the target's actual missing health and the approved eligibility rules. A rejected
-   new request has a named reason and preserves any existing cast. Failed revalidation
-   ends that execution under D4 and reports its outcome under D9.
+   to support self, actor and ground targets. Both origins start with the four skills
+   in D1, and skill points continue to buy passive ranks. Ground Burst keeps its fixed
+   point, ordered victims and eight-target cap. Field Mend targets a living player,
+   including the caster. Wind Step targets the caster. Binding Thorn targets a living,
+   vulnerable monster. Check eligibility and horizontal center distance at authorization
+   and resolution. Follow actor targets by id and use their resolved positions for cues.
+2. **Mana, healing and cast lifecycle.** The `Player` owns mana and cast deadlines.
+   The `Space` coordinates casts. Both origins have 24 mana, full on entry and respawn.
+   Recovery grants up to 2 mana every 20 ticks, starting 20 ticks after entry or respawn.
+   Due casts resolve before recovery. Check affordability at authorization and resolution.
+   A valid completion debits mana and starts the skill's individual cooldown and the
+   caster's five-tick shared active-skill cooldown. The end tick is ready. A legal heal
+   at full health applies zero healing and pays its normal cost. A rejected request
+   preserves any existing cast, including in the command phase of its due tick. Explicit
+   cancel, accepted walk, death, teleport and departure interrupt a cast. Casts continue
+   through ordinary damage. Failed revalidation reports a named private reason and one
+   public cancellation. Interrupted and failed casts spend zero mana and start zero
+   cooldowns. Individual cooldowns survive death and respawn.
 3. **Timed effects and effective values.** An actor owns its current timed effects.
    A pure rule context evaluates composition, expiry and pulses on server ticks.
-   `Space` coordinates applications and periodic damage, uses the existing combat
-   contribution path and publishes any effective speed change from the tick of its
-   first step. Recompose from the milestone 22 profile after application, expiry and
-   progression or equipment changes. Keep effect timing independent of rendering.
-   Validate health, resource, queue, profile and active effect bounds at the appropriate
-   boundary. Define one deterministic order for expiry, commands, movement, melee,
-   pulses and due casts.
+   `Space` coordinates applications and periodic damage. Apply Binding Thorn's magical
+   resistance to the direct hit and apply slow and poison to a surviving eligible target
+   without a success roll. Store one active instance per effect definition on a target.
+   Refresh its expiry and source, preserving the next poison pulse. At the start of
+   the expiry tick, the effect is inactive. Process commands, movement, melee, due
+   pulses, due casts and mana recovery in that order. A pulse on the refresh tick uses
+   the prior source. Lethal pulses use the existing applied-damage, death and reward paths.
+   Apply the combined timed speed rate once after permanent and eligible hand bonuses.
+   Recompose after application, expiry, progression or equipment changes, preserving
+   the scheduled strike. Publish effective speed from the first affected step. Slow
+   affects monster wandering and chasing, and evade restores speed for the first step
+   home. Follow D5 for death, teleport and departure, and validate all resource, queue,
+   profile and effect bounds.
 4. **Wire, HUD and verification.** Version the wire change, retain private request
    correlation and use ticked events for public execution, outcomes and effect state.
-   Re-entry should recover the current timed effects and deadlines from the authoritative
-   view. `app` owns input and dispatches messages, `ui` presents localized controls and
-   status, `scene` presents timed world cues, and the renderer draws extracted data.
-   Use the existing animation and effects catalog. Exercise the accepted fixture with
-   two clients, the fixed 100-client trace and the current machine's release stress scene.
+   Bind the four localized slots to `1` through `4` in D9 order. Preserve the caster's
+   cast-phase audience. Deliver a heal, hit or pulse once per client that sees either
+   participant. Re-entry recovers the visible target's active effects and deadlines.
+   Keep mana and the correlated request receipt and private result owner-only. `app`
+   dispatches input, `ui` presents the localized slots and state, and `scene` presents
+   timed world cues using the existing animation and effects catalog. Exercise the
+   fixture in two clients, the fixed 100-client trace and the release stress scene.
 
 ## Out of scope
 
@@ -54,9 +70,9 @@ equipment, progression and permanent passive profiles.
   wear and refinements (26), and sound (27).
 - Accounts, persistence and transfers between spaces (29–30), and party, clan,
   trainer, quest and item acquisition systems (31).
-- Production skill catalog, new dependencies, new render pipelines and general UI
-  tooling. D1 and D8 decide which additional skill types, monster casts and states
-  belong to the approved first encounter.
+- Skill ranks and acquisition, production catalog, monster casts, hard control,
+  summons, resurrection, stealth, line of sight and PvP (D1, D3, D8).
+- New dependencies, new render pipelines and general UI tooling.
 - The complete original passive catalog has its own milestone under roadmap item 31.
 
 ## Reference behavior verified during drafting
@@ -79,9 +95,9 @@ uses the following rules and is separate from the proposed fixture here.
   pulse that is already due and starts a new interval. `Animate.applyPendingDotDrain`
   caps poison at 1 HP and allows burn to kill.
 
-## Decisions needed before starting
+## Decisions
 
-- **D1. Active skill roster, fixture values and rank availability** [open]. Compare a
+- **D1. Active skill roster, fixture values and rank availability** (answered 2026-12-31). Compare a
   small shared catalog with class-specific unlocks or ranked active purchases. Decide
   which skill types are represented now and which need future rules or content.
   - **Recommendation**. Start every playtest player with the same four available
@@ -103,8 +119,9 @@ uses the following rules and is separate from the proposed fixture here.
     available to both origins on entry. A single two-client encounter can then exercise
     ground targeting, healing, speed changes and periodic damage while the existing
     skill-point budget continues to exercise passive purchases.
-  - **Owner's choice**: pending.
-- **D2. Mana, cost and recovery** [open]. Choose mana, stamina or free use, whether
+  - **Owner's choice**: Use the four shared skills and the encounter values above for both
+    origins. This covers all four casts on entry and leaves skill points for passive ranks.
+- **D2. Mana, cost and recovery** (answered 2026-12-31). Choose mana, stamina or free use, whether
   capacity is fixed or derived, when to pay, how regeneration works and what happens
   on cancellation, late denial and respawn.
   - **Recommendation**. Use 24 maximum mana on both origins. Start at full mana and
@@ -125,8 +142,9 @@ uses the following rules and is separate from the proposed fixture here.
     expert's first recovery deadline. Pair mana spending with the cooldowns in D4 so
     one valid resolution accounts for both. Recovery after due casts gives commands
     and casts a consistent balance even on a recovery tick.
-  - **Owner's choice**: pending.
-- **D3. Target filters and healing** [open]. Choose the first relationship categories,
+  - **Owner's choice**: Use fixed mana, the stated costs and recovery after due casts. Charge
+    on valid completion so payment and cooldowns account for the same outcome.
+- **D3. Target filters and healing** (answered 2026-12-31). Choose the first relationship categories,
   whether an actor target follows the actor through the wind-up and whether a heal on
   a full target completes. Decide whether range is measured from centers or body edges
   and whether terrain can block a cast.
@@ -148,8 +166,9 @@ uses the following rules and is separate from the proposed fixture here.
     at both phases. An actor cast follows a moving target within range, while Ground
     Burst stays at the chosen point. A legal heal at full health uses the normal
     payment and cooldown, with an applied amount of zero.
-  - **Owner's choice**: pending.
-- **D4. Global cooldown, cast interruption and failed completion** [open]. Choose no
+  - **Owner's choice**: Use the stated target filters and horizontal center distance at both
+    phases. An actor cast follows its target by id, and a valid full-health heal applies zero.
+- **D4. Global cooldown, cast interruption and failed completion** (answered 2026-12-31). Choose no
   global cooldown or a shared delay, its start phase and the effect of taking damage.
   Decide how control, failed revalidation and a cast still due later in the same tick
   affect a new request.
@@ -172,8 +191,10 @@ uses the following rules and is separate from the proposed fixture here.
     Keep the existing interruptions and the cast's ownership of its due tick until
     resolution. On failed revalidation, send the private reason and one public
     cancellation and leave the two cooldown deadlines untouched.
-  - **Owner's choice**: pending.
-- **D5. Effect identity, stacking, expiry and damage attribution** [open]. Compare
+  - **Owner's choice**: Use the five-tick shared active-skill cooldown and the individual
+    cooldown at valid completion. Keep the existing interruptions and keep payment and
+    cooldowns tied to successful resolution.
+- **D5. Effect identity, stacking, expiry and damage attribution** (answered 2026-12-31). Compare
   per-caster stacks with one effect per definition on a target. Decide refresh policy,
   pulse timing, source death or departure, and whether effects survive target death,
   home return or same-space teleport.
@@ -201,8 +222,10 @@ uses the following rules and is separate from the proposed fixture here.
     Changing the source on a refresh transfers future pulses only. Keep the proposed
     death, departure, evade and teleport policies. Test pulse attribution, XP and loot
     separately when the source dies, because those paths have distinct eligibility rules.
-  - **Owner's choice**: pending.
-- **D6. Profile composition and movement handoffs** [open]. Choose the first timed
+  - **Owner's choice**: Keep one instance per effect definition, refresh its expiry and credit
+    future pulses to the new source. Use the stated lifecycle and existing damage ledger to
+    preserve source and reward eligibility.
+- **D6. Profile composition and movement handoffs** (answered 2026-12-31). Choose the first timed
   stat targets, whether a percentage reads the unmodified base or the profile with
   passives, how to combine multiple rates and which hands activate or suppress an effect.
   - **Recommendation**. Use movement speed as the only timed profile modifier in the
@@ -222,8 +245,10 @@ uses the following rules and is separate from the proposed fixture here.
     Apply the summed timed rate once to the recomposed profile, after permanent and
     eligible hand bonuses. Reuse the existing walk message from the first affected
     step so both clients follow the authoritative speed on the correct tick.
-  - **Owner's choice**: pending.
-- **D7. Magical mitigation and harmful effect success** [open]. Choose fixed damage,
+  - **Owner's choice**: Apply the summed timed speed rate once after the permanent profile and
+    eligible hand bonuses. Publish the first affected walk step, including restored speed on
+    evade.
+- **D7. Magical mitigation and harmful effect success** (answered 2026-12-31). Choose fixed damage,
   defence reuse or a distinct magical resistance. Decide whether harmful statuses have
   a success roll against resistance or avoid, and how direct and periodic damage relate.
   - **Recommendation**. Give Binding Thorn's direct magical hit a flat resistance
@@ -243,8 +268,10 @@ uses the following rules and is separate from the proposed fixture here.
     direct hit and keep fixed poison damage. Applying the effects to a surviving,
     eligible monster without a success roll lets the playthrough compare the two
     resistance values and reliably exercise expiry and refresh.
-  - **Owner's choice**: pending.
-- **D8. Monster casts, hard control and further statuses** [open]. Choose player-only
+  - **Owner's choice**: Use the two magical resistance values for direct damage and fixed
+    poison pulses. Apply effects without a success roll to an eligible survivor so the fixture
+    can exercise refresh and expiry.
+- **D8. Monster casts, hard control and further statuses** (answered 2026-12-31). Choose player-only
   casting with monsters as effect recipients, or give a monster a telegraphed cast to
   exercise negative effects on players. Decide whether the first control state includes
   stun and what it would cancel or suspend.
@@ -264,8 +291,10 @@ uses the following rules and is separate from the proposed fixture here.
   - **Synthesis**: Follow both views. Use the existing melee monsters to exercise slow
     and poison. Keep monster casts and hard control for an encounter that can test the
     warning, the player's response and the return to normal movement and combat.
-  - **Owner's choice**: pending.
-- **D9. Input, feedback and public audience** [open]. Choose how the small active
+  - **Owner's choice**: Use player casts with speed increase, slow and poison and retain
+    monster melee AI. A future telegraphed encounter can exercise monster casts and hard
+    control.
+- **D9. Input, feedback and public audience** (answered 2026-12-31). Choose how the small active
   catalog is invoked and how to show individual and global readiness, healing, timed
   effects and private resource information. Compare fixed slots with a configurable
   action bar and effect markers on actors with effects shown only when selected. Set
@@ -294,8 +323,10 @@ uses the following rules and is separate from the proposed fixture here.
     rule for an incompatible selection. Keep the private request receipt separate
     from the outcome. Ensure an observer who sees the target alone can present the
     outcome and recover any active effects on entry, using their server deadlines.
-  - **Owner's choice**: pending.
-- **D10. Poison pulse cadence on refresh** [open] (raised by the expert review).
+  - **Owner's choice**: Use the four fixed keys, localized readouts and the stated privacy and
+    audience rules. A viewer who sees only the target can present the outcome and recover its
+    active effects.
+- **D10. Poison pulse cadence on refresh** (answered 2026-12-31) (raised by the expert review).
   Decide whether refreshing a ticking effect preserves the next scheduled pulse or
   begins a full new interval. This is independent of the new expiry and source in D5.
   - **Recommendation**. Keep the next due tick and extend the expiry. A refresh just
@@ -309,8 +340,9 @@ uses the following rules and is separate from the proposed fixture here.
   - **Synthesis**: Follow both views. Keep the current pulse schedule and extend only
     the expiry. This gives two players alternating Binding Thorn the same pulse
     cadence as one player and lets each due tick have one well-defined source.
-  - **Owner's choice**: pending.
-- **D11. Poison lethality** [open] (raised by the expert review). Choose whether a poison
+  - **Owner's choice**: Preserve the next scheduled pulse on refresh. Alternating casters
+    retain the original cadence, with the due pulse credited to its current source.
+- **D11. Poison lethality** (answered 2026-12-31) (raised by the expert review). Choose whether a poison
   pulse can deal the killing blow or stops at 1 HP, and which existing combat paths it uses.
   - **Recommendation**. Allow Binding Thorn poison to kill. Its two-point pulse still
     caps at the victim's remaining health and contributes only applied damage. This
@@ -323,7 +355,9 @@ uses the following rules and is separate from the proposed fixture here.
     existing applied-damage, death and reward paths. A lethal pulse and a cast due on
     the same tick must produce only one death and reward resolution. Future effects
     can choose a different lethality policy in their own specs.
-  - **Owner's choice**: pending.
+  - **Owner's choice**: Allow Binding Thorn poison to kill through the existing damage, death
+    and reward paths. This exercises lethal periodic damage with a single death and reward
+    resolution.
 
 ## Acceptance criteria
 
@@ -331,45 +365,43 @@ uses the following rules and is separate from the proposed fixture here.
   Invalid combinations, references, values, durations and caps give actionable source
   diagnostics. Shared passive ranks, melee and the approved Ground Burst regression
   keep their authoritative behavior. [check: table, startup and handshake tests]
-- Life, target type, range, cooldown and any approved resource cost are authoritative.
-  Exercise the chosen self and actor filters, including a second living player if the
-  heal supports it. Test unsuitable or unavailable targets, motion during wind-up,
-  capped healing and the chosen full-health policy. Assert exact denial, cooldown,
-  lifecycle and any resource events for success, rejection, cancellation and failed
-  resolution. [check: domain command and lifecycle tests]
+- Life, target type, range, cooldown and mana cost are authoritative. Exercise self
+  and another living player, hostile monster targets and fixed ground. Test unsuitable
+  or unavailable targets, motion during wind-up, capped and zero-applied healing,
+  readiness at both cooldown deadlines and recovery after due casts. Assert exact
+  denials, mana, cooldown and lifecycle events for success, rejection, cancellation
+  and failed resolution. [check: domain command and lifecycle tests]
 - Timed effects start, refresh, pulse and expire on the selected tick boundaries.
-  Assert exact damage, source, output events and contribution through the selected
-  lethal outcome or 1 HP floor in D11. Test
-  overlapping applications and alternating refreshes under D10, cancellation and
-  resource recovery boundaries, death, evade,
-  teleport and departure under the approved rules. If poison persists after its source
-  dies, check pulse attribution, XP eligibility and loot reservation separately.
-  Exercise source departure. If a pulse can kill, check a due cast and lethal pulse in
-  the same tick and assert a single death and reward resolution.
+  Assert exact damage, source, output events and contribution through a lethal pulse.
+  Test overlapping effects and alternating refreshes that preserve the pulse schedule.
+  Exercise target death, evade, teleport and departure and verify that a source's
+  departure removes its poison. After source death, check pulse attribution, XP
+  eligibility and loot reservation separately. When a lethal pulse and a cast are due
+  on the same tick, assert a single death and reward resolution.
   [check: deterministic effect and replay tests]
-- Effective values use the approved composition for every supported origin, hand and
+- Effective values use the D6 composition for every supported origin, hand and
   effect combination. Observe the first stride at the new and restored speeds, check
   the same walk on the direct and conditioned clients, and exercise the steep-corner
-  check at the highest buffed speed. If the fixture slows monsters, test wandering,
-  chasing and the first restored step when a monster enters evade. Test magic damage and the selected
-  resistance and harmful-success policies. [check: profile, combat and walk replay tests]
+  check at the highest buffed speed. Test slowed wandering and chasing and the first
+  restored step on evade. Verify that Binding Thorn deals 8 and 6 direct damage to the
+  two monster kinds and applies slow and poison to surviving eligible monsters.
+  [check: profile, combat and walk replay tests]
 - Round-trip the versioned intents and views, pin the changed bytes and retain the
   bounded decoder and fuzzing. Two real TCP clients see matching authoritative heal,
-  damage, movement and status results. Check the chosen audience with an observer
+  damage, movement and status results. Check the D9 audience with an observer
   outside the caster's area of interest who can see the target. Exercise entry on the
   tick of application or removal, recovery of the current effect state, rejection of
-  expired cues, owner-only denials and privacy for any chosen resource. Extend the
+  expired cues, owner-only denials and mana privacy. Extend the
   20-second 100-client trace, compare direct and conditioned outcomes at 150 ms round trip,
   20 ms jitter and 2% loss, and report the maximum average length-prefixed B/s per
   client against 10,000 B/s.
   [check: protocol and conditioned end-to-end tests]
-- Both languages show the approved resource, targeting, cooldown, healing and status
-  cues from the server. Exercise the approved input, private named denial, late or
-  expired status, and shared readiness if the owner chooses a global cooldown, in a
-  windowless scripted client.
+- Both languages show mana, targeting, individual and shared skill readiness,
+  healing and status cues from the server. Exercise the four keys, a private named
+  denial, a late or expired status and the shared cooldown in a windowless scripted client.
   [check: client input, presentation and localization tests]
 - A fixed offscreen encounter visibly shows a heal, active and expired timed state,
-  and the approved resource or readiness change. Sample the affected HUD or world cues
+  and a change in mana or skill readiness. Sample the affected HUD or world cues
   from known positions. [accept: acceptance_timed_skills_show_authoritative_effects]
 - In two clients, judge how clearly targeting, healing, cancellation and temporary
   effects read during a fight. Inspect the current machine's stress report and the
@@ -385,8 +417,8 @@ uses the following rules and is separate from the proposed fixture here.
   `cast_crowd_trace_reports_traffic_and_matching_authoritative_results` for new cases.
   Update the preamble version expectation in `messages_encode_to_their_recorded_bytes`
   and update fixtures in `cast_phases_owner_inventory_and_appearance_round_trip_within_bounds`
-  for approved wire changes. Preserve the legacy timing and combat regressions for
-  behavior the owner keeps.
+  for the wire changes. Preserve the Ground Burst, melee and passive regressions that
+  cover behavior retained in this milestone.
 - `cargo xtask accept` runs `acceptance_timed_skills_show_authoritative_effects`
   alongside the existing casts, equipment and passives cases.
 - `cargo xtask stress` reports both crowd zooms and the scripted combat view with the
@@ -412,8 +444,10 @@ uses the following rules and is separate from the proposed fixture here.
 
 - Milestone 24 decides ranged delivery and line of sight once active target validation
   and the magical path are known. Keep cast execution separate from projectile identity.
-- Milestone 25 chooses consumable targeting, recovery and cooldowns using the resource
-  and timed effect rules approved here.
+- Milestone 25 chooses consumable targeting, recovery, cooldown lengths and sharing
+  among consumables, and use during casts. Keep item-use cooldowns separate from active
+  skill cooldowns. Reuse the resource and timed effect rules for the results of using
+  an item. Its use deadline, effect expiry and any pulse cadence are separate.
 - Milestone 26 composes refining, gems and wear with the permanent and timed profiles.
 - Milestone 27 uses cast and outcome timing for audio.
 - Milestones 29 and 30 decide which resource values, cooldowns and effects survive a

@@ -30,15 +30,12 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
 
 ## Workflow with several agents
 
-- A milestone starts only from an **approved spec** in `docs/milestones/`. Use the `start-milestone` skill to
-  begin (it never starts from a draft: it records the owner's answers to the open decisions first) and the
-  `finish-milestone` skill to end (see it working, the stress scene's numbers on the computer currently in use,
-  plan update, pull request, `reviewer` agent; `main` merged in
-  and the check passing before every push). Finishing milestone N launches the draft of N+1 (`draft-spec`
-  skill, reviewed by the `planner` agent, with an independent expert view from the `game-architect` agent on
-  every open decision), so specs stay one milestone ahead (`docs/CONVENTIONS.md`, 13a). Agents never decide
-  design or dependencies in a spec: they are `[open]` decisions for the owner, who chooses among the drafter's
-  recommendation, the expert view and the synthesis of the agent working with them, or answers otherwise.
+- Use `start-milestone` to draft, approve and implement a milestone in the same chat and worktree.
+  The `game-architect` gives an independent expert view on each open decision and the `planner` reviews
+  the draft. The owner chooses the design and dependencies and approves the resulting spec before any
+  implementation. Commit the approved spec on the milestone branch. Use `finish-milestone` to verify the
+  result, record stress measurements on the current machine, update the plan, run the `reviewer` and hand
+  over the single pull request. Merge the latest `main` into the branch and pass the check before publishing.
 - **One task = one branch = one pull request.** Commit and push only on your task branch; never commit or push
   to `main`, never merge. The owner reviews and merges. GitHub enforces this on `main` (a ruleset with no
   bypass: no direct push, no force push, pull requests only, squash merge).
@@ -46,10 +43,9 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
   main copy's checkout. Run each parallel agent as its own Claude Code session started inside its worktree.
   A subagent's shell returns to the project root after every command, so a subagent given a worktree prefixes
   every command with `cd <worktree> &&`. Details in `docs/CONVENTIONS.md`, section 13.
-- **One Claude Code session per milestone.** The session that finishes milestone N ends once the draft of N+1
-  has its pull request: `finish-milestone` tells the owner to open a new session (or `/clear`) and run
-  `/start-milestone N+1` there, which answers the draft's decisions and builds the milestone. Everything that
-  matters is in the repository (spec, plan, pull requests), so nothing is lost.
+- **One chat per milestone.** Use it from the first draft through handoff. Publish the spec and implementation
+  together, reusing an existing milestone spec pull request when present. Start the next milestone in a
+  new chat in the main copy when ready.
 - **Worktrees of merged pull requests are pruned** by `cargo xtask worktree --prune`, which `start-milestone`
   and `draft-spec` run first: it removes a worktree and its local branch only when clean and at exactly the
   merged commit, and keeps anything else. Files ignored by git go with the worktree, and a session still open in

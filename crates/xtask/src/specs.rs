@@ -454,6 +454,7 @@ mod tests {
     fn statuses_need_a_date_except_draft() {
         for good in [
             "Approved (2026-12-20)",
+            "Done (2026-12-20)",
             "Done (2026-12-20, PR #7)",
             "Approved (2026-12-20; amended)",
         ] {
