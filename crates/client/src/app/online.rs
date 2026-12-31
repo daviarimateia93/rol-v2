@@ -21,6 +21,7 @@ use glam::{Vec2, Vec3};
 use rol_sim::{ServerClock, Tick, Walk, check_goal};
 use rol_world::Ground;
 
+use super::click::InventoryClick;
 use crate::debug::stats::NetworkOverlay;
 use crate::net::{
     ClientMessage, CommandOutcome, GameMasterOrder, Link, NetEvent, Position, ServerMessage,
@@ -40,8 +41,9 @@ use crate::scene::{
 use crate::scene::{Mirrors, MonsterLook};
 use crate::ui::{Catalogs, Language, PlayerStatus, Target};
 use rol_protocol::{
-    Action, ActorKind, CastOutcome, CommandRefusal, EffectKind, EffectState, InventoryState,
-    MeleeOutcome, Point, ProjectileEnd, ProjectileLaunch, ProjectileResult, SkillState,
+    Action, ActorKind, AmmoCategory, BagEntry, BagEntryIdentity, CastOutcome, CommandRefusal,
+    EffectKind, EffectState, InventoryState, MeleeOutcome, Point, ProjectileEnd, ProjectileLaunch,
+    ProjectileResult, SkillState,
 };
 
 fn vec3(position: Position) -> Vec3 {
@@ -133,6 +135,7 @@ enum FightEvent {
         id: u64,
         position: Vec3,
         equipment: Option<u16>,
+        stack: Option<(u16, u16)>,
     },
     Equipment {
         actor: u64,
@@ -146,6 +149,11 @@ struct SkillDisplay {
     name: String,
     target: SkillTarget,
     cooldown_ticks: u64,
+}
+
+struct SupplyDisplay {
+    kind: rol_data::SupplyKind,
+    details: String,
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +187,7 @@ pub struct Online {
     monster_visuals: BTreeMap<u16, MonsterVisual>,
     drops: BTreeMap<u64, Vec3>,
     equipment_drops: BTreeMap<u64, u16>,
+    stack_drops: BTreeMap<u64, String>,
     equipment: BTreeMap<u64, u16>,
     inventory: InventoryState,
     character_labels: Option<crate::ui::CharacterLabels>,
@@ -192,6 +201,9 @@ pub struct Online {
     hand_stats: String,
     item_names: BTreeMap<u16, String>,
     item_icons: BTreeMap<u16, u16>,
+    supplies: BTreeMap<u16, SupplyDisplay>,
+    ammo_for_weapon: BTreeMap<u16, AmmoCategory>,
+    discard: Option<Action>,
     loot_names: BTreeMap<u16, String>,
     skills: BTreeMap<u16, SkillDisplay>,
     timeline: CastTimeline,
@@ -299,6 +311,7 @@ impl Online {
             monster_visuals: BTreeMap::new(),
             drops: BTreeMap::new(),
             equipment_drops: BTreeMap::new(),
+            stack_drops: BTreeMap::new(),
             equipment: welcomed
                 .actors
                 .iter()
@@ -316,6 +329,9 @@ impl Online {
             hand_stats: String::new(),
             item_names: BTreeMap::new(),
             item_icons: BTreeMap::new(),
+            supplies: BTreeMap::new(),
+            ammo_for_weapon: BTreeMap::new(),
+            discard: None,
             loot_names: BTreeMap::new(),
             skills: BTreeMap::new(),
             timeline: CastTimeline::default(),
@@ -395,6 +411,13 @@ impl Online {
             self.loot_names.insert(item.visual_id, name.clone());
             self.item_names.insert(item.id, name);
             self.item_icons.insert(item.id, item.visual_id);
+            if let Some(category) = item.weapon.ammunition {
+                let category = match category {
+                    rol_data::AmmoCategory::Arrow => AmmoCategory::Arrow,
+                    rol_data::AmmoCategory::Shell => AmmoCategory::Shell,
+                };
+                self.ammo_for_weapon.insert(item.id, category);
+            }
             let projectile = match item.weapon.family {
                 rol_data::WeaponFamily::Bow => Some(ProjectileVisual::Arrow),
                 rol_data::WeaponFamily::Crossbow => Some(ProjectileVisual::Bolt),
@@ -412,6 +435,85 @@ impl Online {
                     item.visual_id
                 ));
             }
+        }
+        let text = |key| catalogs.text(language, key, &[]);
+        let resource_label = |resource| {
+            text(match resource {
+                rol_data::Resource::Health => "hud-health",
+                rol_data::Resource::Mana => "hud-mana",
+            })
+        };
+        let seconds = |milliseconds: u64| milliseconds as f64 / 1000.0;
+        for supply in tables.supplies() {
+            use rol_data::{ItemCooldown, RecoveryEffect, SupplyKind};
+            self.item_names.insert(supply.id, text(&supply.name)?);
+            let details = match supply.kind {
+                SupplyKind::Material => String::new(),
+                SupplyKind::Ammunition { quality, .. } => {
+                    format!("{} {quality}", text("inventory-quality")?)
+                }
+                SupplyKind::Consumable {
+                    effect,
+                    cooldown,
+                    minimum_level,
+                } => {
+                    let mut detail = match effect {
+                        RecoveryEffect::Restore { resource, amount } => {
+                            format!("+{amount} {}", resource_label(resource)?)
+                        }
+                        RecoveryEffect::Recover {
+                            resource,
+                            amount,
+                            interval_ms,
+                            duration_ms,
+                        } => format!(
+                            "+{amount} {} / {}s, {}s",
+                            resource_label(resource)?,
+                            seconds(interval_ms),
+                            seconds(duration_ms)
+                        ),
+                        RecoveryEffect::Haste {
+                            percent,
+                            duration_ms,
+                        } => format!(
+                            "+{percent}% {} {}s",
+                            text("inventory-speed-effect")?,
+                            seconds(duration_ms)
+                        ),
+                    };
+                    use std::fmt::Write as _;
+                    if minimum_level > 0 {
+                        let _ = write!(detail, " {}{minimum_level}", text("inventory-level")?);
+                    }
+                    match cooldown {
+                        ItemCooldown::None => {}
+                        ItemCooldown::Group { duration_ms, .. } => {
+                            let _ = write!(
+                                detail,
+                                " {} {}s",
+                                text("inventory-shared-item-cooldown")?,
+                                seconds(duration_ms)
+                            );
+                        }
+                        ItemCooldown::Individual { duration_ms } => {
+                            let _ = write!(
+                                detail,
+                                " {} {}s",
+                                text("inventory-individual-item-cooldown")?,
+                                seconds(duration_ms)
+                            );
+                        }
+                    }
+                    detail
+                }
+            };
+            self.supplies.insert(
+                supply.id,
+                SupplyDisplay {
+                    kind: supply.kind,
+                    details,
+                },
+            );
         }
         for skill in tables.skills() {
             self.skills.insert(
@@ -536,6 +638,7 @@ impl Online {
                     .equipment_drops
                     .get(&id)
                     .and_then(|visual| self.loot_names.get(visual))
+                    .or_else(|| self.stack_drops.get(&id))
                     .map_or(self.loot_label.as_str(), String::as_str),
                 health: 0,
                 maximum: 0,
@@ -786,6 +889,23 @@ impl Online {
                     self.inventory = *inventory;
                 }
             }
+            ServerMessage::AmmunitionSpent {
+                revision,
+                category,
+                quantity,
+                attack,
+            } => {
+                if self
+                    .inventory
+                    .ammunition_spent(revision, category, quantity, attack)
+                    && let Some(labels) = &self.skill_labels
+                {
+                    self.hand_stats = labels.hand_stats(self.inventory.hand);
+                }
+            }
+            ServerMessage::RangedAttackEmpty { .. } => {
+                self.refusal = Some((CommandRefusal::NoAmmunition, self.local));
+            }
             ServerMessage::ProgressionCue { level, class, .. } => {
                 if let Some(labels) = &self.character_labels {
                     let notice = level
@@ -864,7 +984,10 @@ impl Online {
                 {
                     if shot.attacker == self.own_id()
                         && self.refusal.is_some_and(|(reason, _)| {
-                            reason == CommandRefusal::RangedTerrainBlocked
+                            matches!(
+                                reason,
+                                CommandRefusal::RangedTerrainBlocked | CommandRefusal::NoAmmunition
+                            )
                         })
                     {
                         self.refusal = None;
@@ -947,6 +1070,24 @@ impl Online {
                         id,
                         position: vec3(position),
                         equipment,
+                        stack: None,
+                    },
+                );
+            }
+            ServerMessage::StackAppeared {
+                id,
+                position,
+                tick,
+                definition,
+                quantity,
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::DropAppeared {
+                        id,
+                        position: vec3(position),
+                        equipment: None,
+                        stack: Some((definition, quantity)),
                     },
                 );
             }
@@ -1199,10 +1340,16 @@ impl Online {
                     id,
                     position,
                     equipment,
+                    stack,
                 } => {
                     self.drops.insert(id, position);
                     if let Some(visual) = equipment {
                         self.equipment_drops.insert(id, visual);
+                    }
+                    if let Some((definition, quantity)) = stack
+                        && let Some(name) = self.item_names.get(&definition)
+                    {
+                        self.stack_drops.insert(id, format!("{name} ×{quantity}"));
                     }
                 }
                 FightEvent::Equipment { actor, visual } => {
@@ -1217,6 +1364,7 @@ impl Online {
                 FightEvent::DropDisappeared(id) => {
                     self.drops.remove(&id);
                     self.equipment_drops.remove(&id);
+                    self.stack_drops.remove(&id);
                     if self.selected == Some(id) {
                         self.select(None);
                     }
@@ -1760,23 +1908,86 @@ impl Online {
         })
     }
 
-    pub fn equipment_action(&mut self, slot: crate::ui::EquipmentSlot) {
-        match slot {
-            crate::ui::EquipmentSlot::Bag(index) => {
-                if let Some(item) = self.inventory.bag.get(index).copied().flatten() {
-                    self.queue_action(Action::Equip {
-                        item: item.instance,
-                    });
+    pub fn inventory_click(&self, slot: crate::ui::EquipmentSlot) -> Option<InventoryClick> {
+        use crate::ui::EquipmentSlot;
+        let entry = |index: usize| self.inventory.bag.get(index).copied().flatten();
+        let action = match slot {
+            EquipmentSlot::Bag(index) => match entry(index)? {
+                BagEntry::Equipment(item) => Action::Equip {
+                    item: item.instance,
+                },
+                BagEntry::Stack(stack) => {
+                    let slot = u8::try_from(index).ok()?;
+                    let definition = stack.definition;
+                    match self.supplies.get(&definition)?.kind {
+                        rol_data::SupplyKind::Ammunition { .. } => {
+                            Action::LoadAmmunition { slot, definition }
+                        }
+                        rol_data::SupplyKind::Consumable { .. } => {
+                            Action::UseConsumable { slot, definition }
+                        }
+                        rol_data::SupplyKind::Material => return None,
+                    }
+                }
+            },
+            EquipmentSlot::MainHand => Action::Unequip {
+                item: self.inventory.main_hand?.instance,
+            },
+            EquipmentSlot::Loaded(category) => Action::UnloadAmmunition {
+                category,
+                definition: self.inventory.loaded[category.index()]?.definition,
+            },
+            EquipmentSlot::Discard(index) => {
+                return Some(InventoryClick::AskDiscard(Action::Discard {
+                    slot: u8::try_from(index).ok()?,
+                    entry: entry(index)?.identity(),
+                }));
+            }
+            EquipmentSlot::ConfirmDiscard => {
+                return self.discard.map(InventoryClick::ConfirmDiscard);
+            }
+            EquipmentSlot::CancelDiscard => {
+                return self.discard.map(|_| InventoryClick::CancelDiscard);
+            }
+        };
+        Some(InventoryClick::Action(action))
+    }
+
+    pub fn apply_inventory_click(&mut self, click: InventoryClick) {
+        match click {
+            InventoryClick::Action(action) => {
+                self.discard = None;
+                self.queue_action(action);
+            }
+            InventoryClick::AskDiscard(action) => self.discard = Some(action),
+            InventoryClick::ConfirmDiscard(action) => {
+                if self.discard.take() == Some(action) {
+                    self.queue_action(action);
                 }
             }
-            crate::ui::EquipmentSlot::MainHand => {
-                if let Some(item) = self.inventory.main_hand {
-                    self.queue_action(Action::Unequip {
-                        item: item.instance,
-                    });
-                }
-            }
+            InventoryClick::CancelDiscard => self.discard = None,
         }
+    }
+
+    fn hand_ammunition(&self) -> Option<AmmoCategory> {
+        self.inventory
+            .main_hand
+            .and_then(|item| self.ammo_for_weapon.get(&item.definition).copied())
+    }
+
+    pub fn ammunition_view(&self) -> Option<(&str, Option<u16>)> {
+        let labels = self.skill_labels.as_ref()?;
+        let category = self.hand_ammunition()?;
+        let Some(stack) = self.inventory.loaded[category.index()] else {
+            return Some((&labels.ammo_empty, None));
+        };
+        let name = self.item_names.get(&stack.definition)?;
+        Some((name, Some(stack.quantity)))
+    }
+
+    #[cfg(test)]
+    pub fn inventory_snapshot(&self) -> InventoryState {
+        self.inventory
     }
 
     pub fn skill_view(&self, aiming: bool) -> Option<crate::ui::SkillView<'_>> {
@@ -1881,7 +2092,7 @@ impl Online {
         catalog: &'a crate::scene::effects::EffectCatalog,
     ) -> Option<crate::ui::InventoryView<'a>> {
         let labels = self.skill_labels.as_ref()?;
-        let row = |item: Option<rol_protocol::ItemState>| {
+        let row = |item: Option<rol_protocol::ItemState>, action: Option<&'a str>| {
             let name = item
                 .and_then(|item| self.item_names.get(&item.definition))
                 .map_or(labels.empty.as_str(), String::as_str);
@@ -1889,14 +2100,75 @@ impl Online {
                 .and_then(|item| self.item_icons.get(&item.definition))
                 .and_then(|id| catalog.equipment.get(id))
                 .map(|entry| entry.icon);
-            crate::ui::InventoryRow { name, icon }
+            crate::ui::InventoryRow {
+                name,
+                icon,
+                action: item.and(action),
+                quantity: None,
+                details: "",
+                remaining_ticks: 0,
+            }
         };
+        let stack_row = |stack: rol_protocol::StackState, loaded| {
+            let display = self.supplies.get(&stack.definition);
+            let action = match display.map(|item| item.kind) {
+                Some(rol_data::SupplyKind::Ammunition { .. }) => Some(if loaded {
+                    labels.unload.as_str()
+                } else {
+                    labels.load.as_str()
+                }),
+                Some(rol_data::SupplyKind::Consumable { .. }) => Some(labels.use_item.as_str()),
+                _ => None,
+            };
+            crate::ui::InventoryRow {
+                name: self
+                    .item_names
+                    .get(&stack.definition)
+                    .map_or(labels.empty.as_str(), String::as_str),
+                icon: None,
+                quantity: Some(stack.quantity),
+                action,
+                details: display.map_or("", |item| item.details.as_str()),
+                remaining_ticks: stack.ready.saturating_sub(self.server_tick()),
+            }
+        };
+        let discard_name = self.discard.and_then(|action| {
+            let Action::Discard { slot, entry } = action else {
+                return None;
+            };
+            let definition = match entry {
+                BagEntryIdentity::Equipment(_) => {
+                    self.inventory.bag[usize::from(slot)]
+                        .filter(|current| current.identity() == entry)?
+                        .equipment()?
+                        .definition
+                }
+                BagEntryIdentity::Stack { definition, .. } => definition,
+            };
+            self.item_names.get(&definition).map(String::as_str)
+        });
         Some(crate::ui::InventoryView {
+            labels,
             title: &labels.inventory,
             hand_label: &labels.hand,
-            hand: row(self.inventory.main_hand),
-            bag: self.inventory.bag.map(row),
-            hand_stats: &self.hand_stats,
+            hand: row(self.inventory.main_hand, Some(&labels.unload)),
+            bag: self.inventory.bag.map(|entry| match entry {
+                Some(BagEntry::Stack(stack)) => stack_row(stack, false),
+                _ => row(entry.and_then(BagEntry::equipment), Some(&labels.equip)),
+            }),
+            loaded: self
+                .inventory
+                .loaded
+                .map(|entry| entry.map_or_else(|| row(None, None), |stack| stack_row(stack, true))),
+            hand_stats: if self
+                .hand_ammunition()
+                .is_some_and(|category| self.inventory.loaded[category.index()].is_none())
+            {
+                &labels.ammo_empty
+            } else {
+                &self.hand_stats
+            },
+            discard_name,
         })
     }
 

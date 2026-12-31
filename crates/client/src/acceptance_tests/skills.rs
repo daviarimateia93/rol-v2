@@ -147,7 +147,14 @@ fn acceptance_passive_skill_book_shows_authoritative_ranks() {
         22,
     );
     assert!(changed(&learned, &armed, Vec2::new(291.0, 159.0), 37) > 5);
-    assert!(changed(&learned, &armed, Vec2::new(SIZE.x - 204.0, 305.0), 16) > 5);
+    assert!(
+        changed(
+            &learned,
+            &armed,
+            crate::ui::inventory_attack_point(SIZE),
+            16
+        ) > 5
+    );
 }
 
 struct Encounter {
@@ -410,7 +417,7 @@ fn acceptance_equipment_updates_inventory_and_socket() {
         revision: 1,
         ..InventoryState::default()
     };
-    inventory.bag[0] = Some(item);
+    inventory.bag[0] = Some(rol_protocol::BagEntry::Equipment(item));
     encounter
         .script
         .push(ServerMessage::Inventory(Box::new(inventory)));
@@ -421,7 +428,8 @@ fn acceptance_equipment_updates_inventory_and_socket() {
     });
     encounter.session.update(Duration::ZERO);
     let equipped = encounter.render();
-    let row = Vec2::new(SIZE.x - 190.0, 130.0);
+    let row =
+        crate::ui::inventory_slot_center(crate::ui::EquipmentSlot::Bag(0), SIZE) + Vec2::X * 48.0;
     assert!(changed(&empty, &equipped, row, 25) > 10);
     assert!(changed(&empty, &equipped, hand, 26) > 5);
 
@@ -525,7 +533,7 @@ fn acceptance_equipped_weapons_present_authoritative_melee() {
         changed(
             &staff_image,
             &blade_image,
-            Vec2::new(SIZE.x - 132.0, 305.0),
+            crate::ui::inventory_attack_point(SIZE),
             14
         ) > 8
     );
@@ -570,7 +578,7 @@ fn acceptance_equipped_weapons_present_authoritative_melee() {
         "the delayed strike keeps its pose during unequip"
     );
 
-    let over_stats = Vec2::new(SIZE.x - 140.0, 300.0);
+    let over_stats = crate::ui::inventory_attack_point(SIZE) - Vec2::Y * 6.0;
     let ray = view.ray_through_pixel(over_stats, SIZE);
     let depth = (world - view.eye).dot(view.forward);
     encounter.session.cameras.main.target +=
@@ -605,6 +613,101 @@ fn acceptance_equipped_weapons_present_authoritative_melee() {
         0,
         "floating combat text must stay behind the hand stats"
     );
+}
+
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_inventory_shows_stack_quantities_and_ammunition() {
+    use crate::ui::EquipmentSlot;
+    use rol_protocol::{Action, BagEntry, BagEntryIdentity, ClientMessage, StackState};
+    let mut encounter = Encounter::new();
+    let arrow = |definition, quantity| StackState {
+        definition,
+        quantity,
+        ready: 0,
+    };
+    let inventory = |revision, definition, quantity| {
+        let mut state = InventoryState {
+            revision,
+            main_hand: Some(ItemState {
+                instance: 3,
+                definition: 3,
+            }),
+            loaded: [Some(arrow(definition, quantity)), None],
+            ..InventoryState::default()
+        };
+        state.bag[0] = Some(BagEntry::Stack(arrow(definition, quantity)));
+        ServerMessage::Inventory(Box::new(state))
+    };
+    encounter.session.toggle_bag();
+    encounter.script.push(inventory(1, 12, 4));
+    encounter.session.update(Duration::ZERO);
+    let before = encounter.render();
+    encounter.script.push(inventory(2, 12, 27));
+    encounter.session.update(Duration::ZERO);
+    let after = encounter.render();
+    for slot in [
+        EquipmentSlot::Bag(0),
+        EquipmentSlot::Loaded(rol_protocol::AmmoCategory::Arrow),
+    ] {
+        let at = crate::ui::inventory_quantity_point(slot, SIZE);
+        assert!(
+            changed(&before, &after, at, 12) > 4,
+            "{slot:?} shows quantity"
+        );
+    }
+    let click = |encounter: &Encounter, slot| {
+        let point = crate::ui::inventory_slot_center(slot, SIZE);
+        encounter
+            .session
+            .click_target(point)
+            .expect("the bag captures the press")
+    };
+    let ask = click(&encounter, EquipmentSlot::Discard(0));
+    encounter.session.click(ask);
+    let confirmation = encounter.render();
+    for slot in [EquipmentSlot::ConfirmDiscard, EquipmentSlot::CancelDiscard] {
+        let at = crate::ui::inventory_slot_center(slot, SIZE);
+        assert!(
+            changed(&after, &confirmation, at, 12) > 4,
+            "{slot:?} is visible"
+        );
+    }
+    let confirm = click(&encounter, EquipmentSlot::ConfirmDiscard);
+    encounter.script.push(inventory(3, 11, 27));
+    encounter.session.update(Duration::ZERO);
+    encounter.session.click(confirm);
+    encounter.session.update(Duration::from_millis(50));
+    let sent = encounter.script.sent();
+    let gestures: Vec<_> = sent
+        .iter()
+        .filter(|message| {
+            matches!(
+                message,
+                ClientMessage::Action { .. } | ClientMessage::WalkTo { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(
+        gestures.as_slice(),
+        [ClientMessage::Action {
+            action: Action::Discard {
+                slot: 0,
+                entry: BagEntryIdentity::Stack {
+                    definition: 12,
+                    quantity: 27
+                },
+            },
+            ..
+        }]
+    ));
+    encounter.session.toggle_bag();
+    encounter.session.update(Duration::ZERO);
+    let loaded = encounter.render();
+    encounter.script.push(inventory(4, 11, 2));
+    encounter.session.update(Duration::ZERO);
+    let spent = encounter.render();
+    assert!(changed(&loaded, &spent, SIZE - Vec2::new(145.0, 22.0), 40) > 4);
 }
 
 #[test]
@@ -828,7 +931,14 @@ fn acceptance_progression_updates_owner_panel() {
     stage.attribute_points = 1;
     let allocated = capture(&mut encounter, 4, stage, 17);
     assert!(changed(&promoted, &allocated, Vec2::new(69.0, 192.0), 15) > 8);
-    assert!(changed(&promoted, &allocated, Vec2::new(SIZE.x - 204.0, 305.0), 16) > 5);
+    assert!(
+        changed(
+            &promoted,
+            &allocated,
+            crate::ui::inventory_attack_point(SIZE),
+            16
+        ) > 5
+    );
     let view = encounter
         .session
         .online()
@@ -860,7 +970,7 @@ fn acceptance_progression_updates_owner_panel() {
         .next()
         .unwrap();
     let camera = encounter.session.cameras.active().viewpoint();
-    let over_stats = Vec2::new(SIZE.x - 140.0, 300.0);
+    let over_stats = crate::ui::inventory_attack_point(SIZE) - Vec2::Y * 6.0;
     let ray = camera.ray_through_pixel(over_stats, SIZE);
     let depth = (world - camera.eye).dot(camera.forward);
     encounter.session.cameras.main.target +=

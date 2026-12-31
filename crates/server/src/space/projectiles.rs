@@ -111,14 +111,28 @@ impl<G: Ground> Space<G> {
         ) else {
             return;
         };
-        let Some(attack) = self
+        let player = self
             .players
             .get_mut(&attacker)
-            .expect("the attacker exists through release")
-            .release(tick, distance_squared, radius)
-        else {
-            return;
+            .expect("the attacker exists through release");
+        let (attack, category) = match player.release(tick, distance_squared, radius) {
+            Ok(Some(release)) => release,
+            Ok(None) => return,
+            Err(_) => {
+                self.end_approach(attacker, tick);
+                self.events
+                    .push(DomainEvent::RangedAttackEmpty { attacker, tick });
+                return;
+            }
         };
+        let (revision, quantity, attack_after_release) = player.ammunition_status(category);
+        self.events.push(DomainEvent::AmmunitionSpent {
+            player: attacker,
+            revision,
+            category,
+            quantity,
+            attack: attack_after_release,
+        });
         let launch = ProjectileLaunch {
             id: ProjectileId(self.next_projectile),
             attacker,

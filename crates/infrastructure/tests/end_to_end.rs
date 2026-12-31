@@ -97,6 +97,17 @@ impl TestServer {
         with_monsters: bool,
         configure: impl FnOnce(&mut Config),
     ) -> Self {
+        Self::start_on_with_tables(name, region, ground, with_monsters, configure, None)
+    }
+
+    fn start_on_with_tables(
+        name: &str,
+        region: TestRegion,
+        ground: impl Fn(f32, f32) -> f32,
+        with_monsters: bool,
+        configure: impl FnOnce(&mut Config),
+        tables: Option<rol_data::Tables>,
+    ) -> Self {
         test_logs();
         let root = std::env::temp_dir()
             .join(format!("rol-end-to-end-{}", std::process::id()))
@@ -109,7 +120,9 @@ impl TestServer {
         configure(&mut config);
         let clock = ManualClock::new();
         let loaded = load_region(&root).expect("the region loads");
-        let tables = if with_monsters {
+        let tables = if let Some(tables) = tables {
+            Ok(tables)
+        } else if with_monsters {
             load_tables()
         } else {
             // The player-only network fixtures have no monster spawns. Keep their timing and
@@ -1994,7 +2007,10 @@ fn clocked_fight(
                 && matches!(result, CommandOutcome::Applied { tick } if tick >= pickup))
     );
     assert!((1..=5).contains(&seen.money));
-    assert_eq!(seen.drops.len(), seen.equipment_drops.len());
+    assert_eq!(
+        seen.drops.len(),
+        seen.equipment_drops.len() + seen.stack_drops.len()
+    );
     assert!(!seen.fight_lateness.is_empty());
     let late = seen
         .fight_lateness

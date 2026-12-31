@@ -1,10 +1,15 @@
 (
-    version: 1,
+    version: 2,
     data: [
-        (id: 1, coins_min: 1, coins_max: 5, item: Some(2)),
-        (id: 2, coins_min: 1, coins_max: 5, item: Some(1)),
-        (id: 3, coins_min: 1, coins_max: 5, item: Some(3)),
-        (id: 4, coins_min: 1, coins_max: 5, item: Some(4)),
-        (id: 5, coins_min: 1, coins_max: 5, item: Some(5)),
+        (id: 1, coins_min: 1, coins_max: 5, item: Some(2),
+            supplies: [(definition: 7, quantity: 2), (definition: 9, quantity: 1)]),
+        (id: 2, coins_min: 1, coins_max: 5, item: Some(1),
+            supplies: [(definition: 6, quantity: 2), (definition: 8, quantity: 1)]),
+        (id: 3, coins_min: 1, coins_max: 5, item: Some(3),
+            supplies: [(definition: 11, quantity: 24), (definition: 14, quantity: 3)]),
+        (id: 4, coins_min: 1, coins_max: 5, item: Some(4),
+            supplies: [(definition: 12, quantity: 24)]),
+        (id: 5, coins_min: 1, coins_max: 5, item: Some(5),
+            supplies: [(definition: 13, quantity: 24), (definition: 10, quantity: 1)]),
     ],
 )

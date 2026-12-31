@@ -12,7 +12,7 @@ use super::{AttackDenial, DomainEvent, PickupDenial, Space, horizontal};
 use super::{DropContents, GroundDrop};
 use crate::combat::{MeleeOutcome, Strike};
 use crate::id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId};
-use crate::item::{EquipmentDenial, ItemInstance, ItemLocation};
+use crate::item::{EquipmentDenial, InventoryDenial, ItemInstance, ItemLocation};
 use crate::monster::MonsterFactory;
 use crate::random::inclusive;
 
@@ -425,23 +425,33 @@ impl<G: Ground> Space<G> {
             max,
         );
         self.place_drop(owner, source, position, DropContents::Coins(coins), tick);
+        let center = horizontal(position);
+        let points = [
+            Vec2::X,
+            -Vec2::X,
+            Vec2::Y,
+            -Vec2::Y,
+            Vec2::ONE,
+            -Vec2::ONE,
+            Vec2::new(1.0, -1.0),
+            Vec2::new(-1.0, 1.0),
+        ]
+        .map(|direction| {
+            let point = center + direction * 0.8;
+            self.region
+                .contains(point)
+                .then(|| self.ground.height(point.x, point.y))
+                .flatten()
+                .map(|height| Vec3::new(point.x, height, point.y))
+        });
+        let mut offsets = points.into_iter().flatten();
         if let Some(equipment) = home.equipment {
             let item = ItemInstance {
                 id: ItemInstanceId::new(self.next_id),
                 equipment,
             };
             self.next_id += 1;
-            let center = horizontal(position);
-            let at = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
-                .into_iter()
-                .map(|direction| center + direction * 0.8)
-                .filter(|&point| self.region.contains(point))
-                .find_map(|point| {
-                    self.ground
-                        .height(point.x, point.y)
-                        .map(|height| Vec3::new(point.x, height, point.y))
-                })
-                .unwrap_or(position);
+            let at = offsets.next().unwrap_or(position);
             let drop = self.place_drop(owner, source, at, DropContents::Equipment(item), tick);
             self.events.push(DomainEvent::ItemMoved {
                 item,
@@ -449,6 +459,10 @@ impl<G: Ground> Space<G> {
                 to: ItemLocation::Ground(drop),
                 tick,
             });
+        }
+        for stack in home.supplies.into_iter().flatten() {
+            let at = offsets.next().unwrap_or(position);
+            self.place_drop(owner, source, at, DropContents::Stack(stack), tick);
         }
     }
 
@@ -591,6 +605,24 @@ impl<G: Ground> Space<G> {
                             item,
                             from: ItemLocation::Ground(target),
                             to: ItemLocation::Bag(id),
+                            tick,
+                        });
+                        self.inventory_changed(id, false, tick);
+                    }),
+                DropContents::Stack(stack) => player
+                    .collect_stack(stack)
+                    .map_err(|denial| match denial {
+                        InventoryDenial::BagFull => PickupDenial::BagFull,
+                        InventoryDenial::Dead => PickupDenial::Dead,
+                        InventoryDenial::Casting => PickupDenial::Casting,
+                        _ => unreachable!("stack collection checks only eligibility and capacity"),
+                    })
+                    .map(|()| {
+                        self.events.push(DomainEvent::StackPickedUp {
+                            drop: target,
+                            source: loot.source,
+                            player: id,
+                            stack,
                             tick,
                         });
                         self.inventory_changed(id, false, tick);

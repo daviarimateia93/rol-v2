@@ -1,5 +1,5 @@
 (
-    version: 4,
+    version: 5,
     data: [
         (
             id: 1,
@@ -27,7 +27,7 @@
             icon_id: 3,
             weapon: (family: Bow, base_attack: 10, attack_bonus: 1,
                      base_period_ms: 900, speed_index: 100, edge_reach: 10.0,
-                     projectile_speed: Some(24.0)),
+                     projectile_speed: Some(24.0), ammunition: Some(Arrow)),
         ),
         (
             id: 4,
@@ -37,7 +37,7 @@
             icon_id: 4,
             weapon: (family: Crossbow, base_attack: 10, attack_bonus: 3,
                      base_period_ms: 1300, speed_index: 100, edge_reach: 12.0,
-                     projectile_speed: Some(32.0)),
+                     projectile_speed: Some(32.0), ammunition: Some(Arrow)),
         ),
         (
             id: 5,
@@ -47,7 +47,7 @@
             icon_id: 5,
             weapon: (family: Launcher, base_attack: 10, attack_bonus: 6,
                      base_period_ms: 1600, speed_index: 100, edge_reach: 8.0,
-                     projectile_speed: Some(16.0)),
+                     projectile_speed: Some(16.0), ammunition: Some(Shell)),
         ),
     ],
 )

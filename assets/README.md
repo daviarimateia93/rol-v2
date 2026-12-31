@@ -14,9 +14,10 @@ file system paths.
 | `tables/player.ron` | Original player combat values from milestone 15, D2 | the project's |
 | `tables/monsters.ron` | Original test monster kinds from milestone 15, D2 and D3 | the project's |
 | `tables/spawns.ron` | Original test encounter layout from milestone 15, D3 | the project's |
-| `tables/drops.ron` | Original coin and equipment rewards for the test encounter | the project's |
+| `tables/drops.ron` | Original coin, equipment and stack rewards for the test encounter | the project's |
 | `tables/skills.ron` | Original Ground Burst fixture and timings from milestone 18 | the project's |
 | `tables/items.ron` | Original waystaff, light blade and ranged weapon definitions and combat values | the project's |
+| `tables/supplies.ron` | Original consumable, material and ammunition definitions for milestone 25 | the project's |
 | `tables/progression.ron` | Milestone 21 playtest curve and approved class catalog | the project's |
 | `tables/passives.ron` | Original milestone 22 passive skills, learned ranks and bonuses | the project's |
 | `characters/trail-scout.glb` | Original scout rig exported by `tools/blender/character_rest_study.py` in Blender 4.5.2 | the project's |

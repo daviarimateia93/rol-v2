@@ -12,8 +12,12 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 
 mod passive;
 mod progression;
+mod supplies;
 pub use passive::{Passive, PassiveEffect, PassiveRank, ScalingPrimary};
 pub use progression::{Class, EquipmentRequirements, MinimumPrimaries, Progression, RequiredClass};
+pub use supplies::{
+    AmmoCategory, ItemCooldown, RecoveryEffect, Resource, Supply, SupplyDrop, SupplyKind,
+};
 
 const PROGRESSION_FILE: &str = "progression.ron";
 const PLAYER_FILE: &str = "player.ron";
@@ -23,12 +27,13 @@ const DROPS_FILE: &str = "drops.ron";
 const SKILLS_FILE: &str = "skills.ron";
 const ITEMS_FILE: &str = "items.ron";
 const PASSIVES_FILE: &str = "passives.ron";
+const SUPPLIES_FILE: &str = "supplies.ron";
 
 fn schema_version(file: &str) -> u16 {
     match file {
         PLAYER_FILE | MONSTERS_FILE => 4,
-        ITEMS_FILE => 4,
-        SKILLS_FILE => 2,
+        ITEMS_FILE => 5,
+        SKILLS_FILE | DROPS_FILE => 2,
         _ => 1,
     }
 }
@@ -44,6 +49,7 @@ pub struct TableBytes<'a> {
     pub items: &'a [u8],
     pub progression: &'a [u8],
     pub passives: &'a [u8],
+    pub supplies: &'a [u8],
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,6 +163,8 @@ pub struct DropTable {
     pub coins_max: u64,
     #[serde(default)]
     pub item: Option<u16>,
+    #[serde(default)]
+    pub supplies: Vec<SupplyDrop>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +238,8 @@ pub struct Weapon {
     pub edge_reach: f32,
     #[serde(default)]
     pub projectile_speed: Option<f32>,
+    #[serde(default)]
+    pub ammunition: Option<AmmoCategory>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -285,6 +295,7 @@ pub struct Tables {
     items: Vec<Item>,
     progression: Progression,
     passives: Vec<Passive>,
+    supplies: Vec<Supply>,
     hash: u64,
 }
 
@@ -305,6 +316,7 @@ impl Tables {
                 items: &required(ITEMS_FILE)?,
                 progression: &required(PROGRESSION_FILE)?,
                 passives: &required(PASSIVES_FILE)?,
+                supplies: &required(SUPPLIES_FILE)?,
             },
             tick,
         )
@@ -366,6 +378,28 @@ impl Tables {
         for item in &items {
             validate_item(item)?;
             progression.validate_equipment(item)?;
+            let expected = match item.weapon.family {
+                WeaponFamily::Bow | WeaponFamily::Crossbow => Some(AmmoCategory::Arrow),
+                WeaponFamily::Launcher => Some(AmmoCategory::Shell),
+                _ => None,
+            };
+            require(
+                ITEMS_FILE,
+                &format!("{}.weapon.ammunition", item.id),
+                item.weapon.ammunition == expected,
+                "ammunition category disagrees with weapon family",
+            )?;
+        }
+        let supplies: Vec<Supply> = parse_file(SUPPLIES_FILE, bytes.supplies)?;
+        let supply_ids = validate_ids(SUPPLIES_FILE, supplies.iter().map(|supply| supply.id))?;
+        require(
+            SUPPLIES_FILE,
+            "data",
+            item_ids.is_disjoint(&supply_ids),
+            "definition id also used by equipment",
+        )?;
+        for supply in &supplies {
+            supply.validate(tick, progression.thresholds.len() + 1)?;
         }
         let passives = parse_file::<Vec<Passive>>(PASSIVES_FILE, bytes.passives)?;
         passive::validate(&passives, &skills, &progression, &items)?;
@@ -383,6 +417,19 @@ impl Tables {
                 &drop.id.to_string(),
                 drop.item.is_none_or(|item| item_ids.contains(&item)),
                 "unknown item definition id",
+            )?;
+            require(
+                DROPS_FILE,
+                &format!("{}.supplies", drop.id),
+                drop.supplies.len() <= 2
+                    && drop.supplies.iter().all(|stack| {
+                        supplies.iter().any(|definition| {
+                            definition.id == stack.definition
+                                && stack.quantity > 0
+                                && u32::from(stack.quantity) <= u32::from(definition.limit) * 16
+                        })
+                    }),
+                "expected at most two positive drops with known stack definitions",
             )?;
         }
         let monsters: Vec<MonsterKind> = parse_file(MONSTERS_FILE, bytes.monsters)?;
@@ -404,6 +451,7 @@ impl Tables {
             items,
             progression,
             passives,
+            supplies,
             hash: tables_hash(bytes),
         })
     }
@@ -438,6 +486,10 @@ impl Tables {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    pub fn supplies(&self) -> &[Supply] {
+        &self.supplies
     }
 
     pub fn hash(&self) -> u64 {
@@ -830,6 +882,7 @@ fn tables_hash(bytes: TableBytes<'_>) -> u64 {
         bytes.items,
         bytes.progression,
         bytes.passives,
+        bytes.supplies,
     ] {
         for byte in (file.len() as u64)
             .to_le_bytes()

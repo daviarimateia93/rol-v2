@@ -232,6 +232,33 @@ fn equipment_refusal(denial: EquipmentDenial) -> Option<CommandRefusal> {
     })
 }
 
+fn inventory_refusal(denial: rol_server::InventoryDenial) -> Option<CommandRefusal> {
+    use rol_server::InventoryDenial as Denial;
+    Some(match denial {
+        Denial::UnknownPlayer => return None,
+        Denial::Dead => CommandRefusal::Dead,
+        Denial::Casting => CommandRefusal::Casting,
+        Denial::BagFull => CommandRefusal::BagFull,
+        Denial::StaleEntry => CommandRefusal::StaleBagEntry,
+        Denial::NotAmmunition => CommandRefusal::NotAmmunition,
+        Denial::NoAmmunition => CommandRefusal::NoAmmunition,
+        Denial::AmmunitionFull => CommandRefusal::AmmunitionFull,
+        Denial::NotConsumable => CommandRefusal::NotConsumable,
+        Denial::Cooldown => CommandRefusal::ItemCoolingDown,
+        Denial::LevelTooLow => CommandRefusal::LevelRequired,
+        Denial::ResourceFull => CommandRefusal::ResourceFull,
+        Denial::AlreadyRecovering => CommandRefusal::AlreadyRecovering,
+    })
+}
+
+fn stack_state(stack: rol_server::ItemStack, ready: u64) -> rol_protocol::StackState {
+    rol_protocol::StackState {
+        definition: stack.definition.id,
+        quantity: stack.quantity(),
+        ready,
+    }
+}
+
 fn progression_refusal(denial: rol_server::ProgressionDenial) -> Option<CommandRefusal> {
     use rol_server::ProgressionDenial;
     Some(match denial {
@@ -264,8 +291,20 @@ fn inventory(
     };
     ServerMessage::Inventory(Box::new(rol_protocol::InventoryState {
         revision: state.revision,
-        bag: state.bag.map(|entry| entry.map(item)),
+        bag: std::array::from_fn(|index| {
+            state.bag[index].map(|entry| match entry {
+                rol_server::BagEntry::Equipment(equipment) => {
+                    rol_protocol::BagEntry::Equipment(item(equipment))
+                }
+                rol_server::BagEntry::Stack(stack) => {
+                    rol_protocol::BagEntry::Stack(stack_state(stack, state.ready[index]))
+                }
+            })
+        }),
         main_hand: state.main_hand.map(item),
+        loaded: state
+            .loaded
+            .map(|entry| entry.map(|stack| stack_state(stack, 0))),
         progression: progression.map(|view| rol_protocol::ProgressionState {
             level: view.state.level,
             class: view.state.class,
@@ -802,6 +841,43 @@ impl<C: Clock> TickLoop<C> {
                 .space
                 .unequip(player, ItemInstanceId::new(item))
                 .map_err(equipment_refusal),
+            Action::UseConsumable { slot, definition } => self
+                .space
+                .use_consumable(player, usize::from(slot), definition)
+                .map_err(inventory_refusal),
+            Action::LoadAmmunition { slot, definition } => self
+                .space
+                .load_ammunition(player, usize::from(slot), definition)
+                .map_err(inventory_refusal),
+            Action::UnloadAmmunition {
+                category,
+                definition,
+            } => {
+                let category = match category {
+                    rol_protocol::AmmoCategory::Arrow => rol_server::AmmoCategory::Arrow,
+                    rol_protocol::AmmoCategory::Shell => rol_server::AmmoCategory::Shell,
+                };
+                self.space
+                    .unload_ammunition(player, category, definition)
+                    .map_err(inventory_refusal)
+            }
+            Action::Discard { slot, entry } => {
+                let entry = match entry {
+                    rol_protocol::BagEntryIdentity::Equipment(instance) => {
+                        rol_server::BagEntryIdentity::Equipment(ItemInstanceId::new(instance))
+                    }
+                    rol_protocol::BagEntryIdentity::Stack {
+                        definition,
+                        quantity,
+                    } => rol_server::BagEntryIdentity::Stack {
+                        definition,
+                        quantity,
+                    },
+                };
+                self.space
+                    .discard_bag_entry(player, usize::from(slot), entry)
+                    .map_err(inventory_refusal)
+            }
             Action::Allocate { attribute } => {
                 let attribute = match attribute {
                     rol_protocol::Attribute::Strength => rol_server::Attribute::Strength,
@@ -858,10 +934,7 @@ impl<C: Clock> TickLoop<C> {
                 health: player.health(),
                 maximum_health: player.maximum_health(),
                 facing: player.facing().to_array(),
-                equipment: player
-                    .inventory()
-                    .main_hand
-                    .map(|item| item.equipment.visual),
+                equipment: player.equipment_visual(),
             });
         }
         let monster = self.space.monster(rol_server::MonsterId::new(id))?;
@@ -1070,6 +1143,18 @@ impl<C: Clock> TickLoop<C> {
                     }
                     Some((Audience::Owner(actor), bytes(&inventory(**state, *hand, *progression))))
                 }
+                DomainEvent::AmmunitionSpent { player, revision, category, quantity, attack } => Some((
+                    Audience::Owner(player.number()),
+                    bytes(&ServerMessage::AmmunitionSpent { revision: *revision,
+                        category: match category {
+                            rol_server::AmmoCategory::Arrow => rol_protocol::AmmoCategory::Arrow,
+                            rol_server::AmmoCategory::Shell => rol_protocol::AmmoCategory::Shell,
+                        }, quantity: *quantity, attack: *attack }),
+                )),
+                DomainEvent::RangedAttackEmpty { attacker, tick } => Some((
+                    Audience::Owner(attacker.number()),
+                    bytes(&ServerMessage::RangedAttackEmpty { tick: tick.number() }),
+                )),
                 DomainEvent::ProgressionChanged { player, state, change, tick } => {
                     use rol_server::ProgressionChange;
                     let (level, class) = match change {
@@ -1087,6 +1172,17 @@ impl<C: Clock> TickLoop<C> {
                 DomainEvent::ItemMoved { item, from, to, tick } => {
                     info!(item = item.id.number(), definition = item.equipment.definition, tick = tick.number();
                         "item moved {from:?} -> {to:?}");
+                    None
+                }
+                DomainEvent::StackPickedUp { drop, source, player, stack, tick } => {
+                    info!(drop = drop.number(), source = source.number(), player = player.number(),
+                        definition = stack.definition.id, quantity = stack.quantity(), tick = tick.number();
+                        "stack picked up");
+                    None
+                }
+                DomainEvent::StackDiscarded { player, stack, tick } => {
+                    info!(player = player.number(), definition = stack.definition.id,
+                        quantity = stack.quantity(), tick = tick.number(); "stack discarded");
                     None
                 }
                 DomainEvent::PickupFinished { player, drop, result, tick } => {
@@ -1315,6 +1411,16 @@ impl<C: Clock> TickLoop<C> {
         }
         for &id in view.difference(old) {
             if let Some(drop) = self.space.drop(id) {
+                if let DropContents::Stack(stack) = drop.contents {
+                    outbox.send_event(bytes(&ServerMessage::StackAppeared {
+                        id: id.number(),
+                        position: position(drop.position),
+                        tick,
+                        definition: stack.definition.id,
+                        quantity: stack.quantity(),
+                    }))?;
+                    continue;
+                }
                 outbox.send_event(bytes(&ServerMessage::DropAppeared {
                     id: id.number(),
                     position: position(drop.position),
@@ -1322,6 +1428,7 @@ impl<C: Clock> TickLoop<C> {
                     equipment: match drop.contents {
                         DropContents::Coins(_) => None,
                         DropContents::Equipment(item) => Some(item.equipment.visual),
+                        DropContents::Stack(_) => unreachable!("stacks use a stack appearance"),
                     },
                 }))?;
             }

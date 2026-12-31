@@ -86,17 +86,54 @@ pub enum ClientMessage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Action {
-    Attack { target: ActorId },
+    Attack {
+        target: ActorId,
+    },
     CancelApproach,
-    PickUp { drop: DropId },
-    Cast { skill: u16, at: Point },
+    PickUp {
+        drop: DropId,
+    },
+    Cast {
+        skill: u16,
+        at: Point,
+    },
     CancelCast,
-    Equip { item: u64 },
-    Unequip { item: u64 },
-    Allocate { attribute: Attribute },
-    Promote { class: u16 },
-    LearnPassive { skill: u16, rank: u8 },
-    CastOn { skill: u16, target: Option<ActorId> },
+    Equip {
+        item: u64,
+    },
+    Unequip {
+        item: u64,
+    },
+    Allocate {
+        attribute: Attribute,
+    },
+    Promote {
+        class: u16,
+    },
+    LearnPassive {
+        skill: u16,
+        rank: u8,
+    },
+    CastOn {
+        skill: u16,
+        target: Option<ActorId>,
+    },
+    UseConsumable {
+        slot: u8,
+        definition: u16,
+    },
+    LoadAmmunition {
+        slot: u8,
+        definition: u16,
+    },
+    UnloadAmmunition {
+        category: AmmoCategory,
+        definition: u16,
+    },
+    Discard {
+        slot: u8,
+        entry: BagEntryIdentity,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,12 +202,62 @@ pub struct EffectState {
     pub expiry: u64,
 }
 
-pub const BAG_SLOTS: usize = 8;
+pub const BAG_SLOTS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemState {
     pub instance: u64,
     pub definition: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AmmoCategory {
+    Arrow,
+    Shell,
+}
+
+impl AmmoCategory {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackState {
+    pub definition: u16,
+    pub quantity: u16,
+    pub ready: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BagEntry {
+    Equipment(ItemState),
+    Stack(StackState),
+}
+
+impl BagEntry {
+    pub fn equipment(self) -> Option<ItemState> {
+        match self {
+            Self::Equipment(item) => Some(item),
+            Self::Stack(_) => None,
+        }
+    }
+
+    pub fn identity(self) -> BagEntryIdentity {
+        match self {
+            Self::Equipment(item) => BagEntryIdentity::Equipment(item.instance),
+            Self::Stack(stack) => BagEntryIdentity::Stack {
+                definition: stack.definition,
+                quantity: stack.quantity,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BagEntryIdentity {
+    Equipment(u64),
+    Stack { definition: u16, quantity: u16 },
 }
 
 /// The comparison values of the equipped hand in one owner revision.
@@ -215,10 +302,34 @@ pub struct ProgressionState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct InventoryState {
     pub revision: u64,
-    pub bag: [Option<ItemState>; BAG_SLOTS],
+    pub bag: [Option<BagEntry>; BAG_SLOTS],
     pub main_hand: Option<ItemState>,
     pub hand: HandStats,
     pub progression: Option<ProgressionState>,
+    pub loaded: [Option<StackState>; 2],
+}
+
+impl InventoryState {
+    /// Applies a private, ordered decrement without resending the bag on every shot.
+    pub fn ammunition_spent(
+        &mut self,
+        revision: u64,
+        category: AmmoCategory,
+        quantity: u16,
+        attack: u32,
+    ) -> bool {
+        let loaded = &mut self.loaded[category.index()];
+        let Some(stack) = *loaded else { return false };
+        if self.revision.checked_add(1) != Some(revision)
+            || stack.quantity.checked_sub(1) != Some(quantity)
+        {
+            return false;
+        }
+        *loaded = (quantity != 0).then_some(StackState { quantity, ..stack });
+        self.revision = revision;
+        self.hand.attack = attack;
+        true
+    }
 }
 
 /// What a game master may order from the game (milestone 13, D9); the console has more.
@@ -463,6 +574,22 @@ pub enum ServerMessage {
         defender: ActorId,
         tick: u64,
     },
+    StackAppeared {
+        id: DropId,
+        position: Position,
+        tick: u64,
+        definition: u16,
+        quantity: u16,
+    },
+    AmmunitionSpent {
+        revision: u64,
+        category: AmmoCategory,
+        quantity: u16,
+        attack: u32,
+    },
+    RangedAttackEmpty {
+        tick: u64,
+    },
 }
 
 /// What became of a `WalkTo`.
@@ -525,6 +652,14 @@ pub enum CommandRefusal {
     InvalidSkillTarget,
     TargetInvulnerable,
     RangedTerrainBlocked,
+    StaleBagEntry,
+    NotAmmunition,
+    NoAmmunition,
+    AmmunitionFull,
+    NotConsumable,
+    ItemCoolingDown,
+    ResourceFull,
+    AlreadyRecovering,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

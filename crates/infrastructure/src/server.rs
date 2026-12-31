@@ -194,6 +194,21 @@ fn validate_passive_profiles(
     tables: &rol_data::Tables,
     items: &BTreeMap<u16, rol_server::Equipment>,
 ) -> Result<(), StartError> {
+    let quality = |family| {
+        let category = rol_server::AmmoCategory::for_family(family);
+        tables
+            .supplies()
+            .iter()
+            .filter_map(|supply| match supply.kind {
+                rol_data::SupplyKind::Ammunition {
+                    category: authored,
+                    quality,
+                } if Some(ammo_category(authored)) == category => Some(quality),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    };
     let data = tables.progression();
     let levels = data.thresholds.len() as u8;
     let budget = data.attribute_points_per_level * u16::from(levels);
@@ -252,10 +267,11 @@ fn validate_passive_profiles(
                         .map(Some),
                 );
                 for item in hands {
-                    grown.validate_passives(&rules, level, class.id, item.map(|item| item.weapon)).map_err(|error| {
+                    grown.validate_passives(&rules, level, class.id, item.map(|item| item.weapon),
+                        item.map_or(0, |item| quality(item.weapon.family))).map_err(|error| {
                         let ranks: Vec<_> = error.ranks.into_iter().flatten().collect();
                         StartError::CombatContent(format!(
-                            "passives.ron: ranks {ranks:?}.effect for {origin}, class {}, hand {:?}: {:?}",
+                            "passives.ron: ranks {ranks:?}.effect for {origin}, class {}, hand {:?}, compatible supplies.ron quality: {:?}",
                             class.id, item.map(|item| item.definition), error.reason,
                         ))
                     })?;
@@ -264,6 +280,83 @@ fn validate_passive_profiles(
         }
     }
     Ok(())
+}
+
+fn ammo_category(category: rol_data::AmmoCategory) -> rol_server::AmmoCategory {
+    match category {
+        rol_data::AmmoCategory::Arrow => rol_server::AmmoCategory::Arrow,
+        rol_data::AmmoCategory::Shell => rol_server::AmmoCategory::Shell,
+    }
+}
+
+fn supply_definition(supply: &rol_data::Supply) -> rol_server::StackDefinition {
+    use rol_data::{ItemCooldown as Cooldown, RecoveryEffect as Effect, SupplyKind as Kind};
+    use rol_server::{Consumable, ConsumableEffect, ItemCooldown, StackKind};
+    let resource = |resource| match resource {
+        rol_data::Resource::Health => rol_server::Resource::Health,
+        rol_data::Resource::Mana => rol_server::Resource::Mana,
+    };
+    let ticks = |milliseconds| milliseconds / rol_sim::TICK.as_millis() as u64;
+    let kind = match supply.kind {
+        Kind::Material => StackKind::Material,
+        Kind::Ammunition { category, quality } => StackKind::Ammunition {
+            category: ammo_category(category),
+            quality,
+        },
+        Kind::Consumable {
+            minimum_level,
+            effect,
+            cooldown,
+        } => {
+            let effect = match effect {
+                Effect::Restore {
+                    resource: to,
+                    amount,
+                } => ConsumableEffect::Restore {
+                    resource: resource(to),
+                    amount,
+                },
+                Effect::Recover {
+                    resource: to,
+                    amount,
+                    interval_ms,
+                    duration_ms,
+                } => ConsumableEffect::Recover {
+                    resource: resource(to),
+                    amount,
+                    interval: ticks(interval_ms),
+                    duration: ticks(duration_ms),
+                },
+                Effect::Haste {
+                    percent,
+                    duration_ms,
+                } => ConsumableEffect::Haste {
+                    percent,
+                    duration: ticks(duration_ms),
+                },
+            };
+            let cooldown = match cooldown {
+                Cooldown::None => ItemCooldown::None,
+                Cooldown::Individual { duration_ms } => ItemCooldown::Individual {
+                    ticks: ticks(duration_ms),
+                },
+                Cooldown::Group { group, duration_ms } => ItemCooldown::Group {
+                    group,
+                    ticks: ticks(duration_ms),
+                },
+            };
+            StackKind::Consumable(Consumable {
+                minimum_level,
+                effect,
+                cooldown,
+            })
+        }
+    };
+    rol_server::StackDefinition {
+        id: supply.id,
+        limit: supply.limit,
+        kind,
+    }
 }
 
 fn validate_progressed_hands(
@@ -516,6 +609,11 @@ impl Server {
                 effect,
             }
         }));
+        let supplies: BTreeMap<_, _> = tables
+            .supplies()
+            .iter()
+            .map(|supply| (supply.id, supply_definition(supply)))
+            .collect();
         let kinds: BTreeMap<_, _> = tables
             .monsters()
             .iter()
@@ -551,6 +649,13 @@ impl Server {
                     coins: [drop.coins_min, drop.coins_max],
                     experience: kind.experience,
                     equipment,
+                    supplies: std::array::from_fn(|index| {
+                        let authored = drop.supplies.get(index)?;
+                        rol_server::ItemStack::new(
+                            supplies[&authored.definition],
+                            authored.quantity,
+                        )
+                    }),
                     center: glam::Vec2::ZERO,
                     radius: kind.leash_distance,
                 };
@@ -730,6 +835,26 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reachable_ammunition_quality_above_the_attack_limit_is_refused() {
+        let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
+            if file == "supplies.ron" {
+                return std::fs::read_to_string(path.join(file)).map(|source| {
+                    source
+                        .replace("category: Shell, quality: 1", "category: Shell, quality: 2")
+                        .into_bytes()
+                });
+            }
+            std::fs::read(path.join(file))
+        })
+        .unwrap();
+        assert!(
+            matches!(equipment_definitions(&tables), Err(StartError::CombatContent(message))
+            if message.contains("supplies.ron") && message.contains("hand Some(5)") && message.contains("Attack"))
+        );
+    }
 
     #[test]
     fn unsupported_effective_equipment_reports_the_source_profile_and_item() {

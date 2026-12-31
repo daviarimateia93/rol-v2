@@ -7,92 +7,304 @@ use super::localization::{Catalogs, Language};
 use super::target::{line, rectangle};
 use crate::render::text::GlyphInstance;
 
-const WIDTH: f32 = 244.0;
-pub(super) const INVENTORY_RESERVED_WIDTH: f32 = WIDTH + 12.0;
+const WIDTH: f32 = 324.0;
 const HEADER: f32 = 28.0;
 const ROW: f32 = 22.0;
+const QUANTITY_X: f32 = 170.0;
+const ACTION_X: f32 = 222.0;
+const DISCARD_X: f32 = 269.0;
 const PANEL: [f32; 3] = [0.025, 0.034, 0.047];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EquipmentSlot {
     MainHand,
     Bag(usize),
+    Loaded(rol_protocol::AmmoCategory),
+    Discard(usize),
+    ConfirmDiscard,
+    CancelDiscard,
 }
 
 #[derive(Clone, Copy)]
 pub struct InventoryRow<'a> {
     pub name: &'a str,
     pub icon: Option<char>,
+    pub quantity: Option<u16>,
+    pub action: Option<&'a str>,
+    pub details: &'a str,
+    pub remaining_ticks: u64,
 }
 
 pub struct InventoryView<'a> {
+    pub labels: &'a SkillLabels,
     pub title: &'a str,
     pub hand_label: &'a str,
     pub hand: InventoryRow<'a>,
     pub bag: [InventoryRow<'a>; BAG_SLOTS],
+    pub loaded: [InventoryRow<'a>; 2],
     pub hand_stats: &'a str,
+    pub discard_name: Option<&'a str>,
+}
+
+const STACK_ROWS: usize = BAG_SLOTS + 3;
+
+fn inventory_width(size: Vec2) -> f32 {
+    if size.x < 900.0 { 244.0 } else { WIDTH }
+}
+
+pub(super) fn inventory_reserved_width(size: Vec2) -> f32 {
+    inventory_width(size) + 12.0
 }
 
 fn inventory_origin(size: Vec2) -> Vec2 {
-    Vec2::new((size.x - INVENTORY_RESERVED_WIDTH).max(0.0), 70.0)
+    Vec2::new(
+        (size.x - inventory_reserved_width(size)).max(0.0),
+        (size.y - inventory_height(size) - 8.0).clamp(0.0, 70.0),
+    )
 }
 
-fn inventory_height() -> f32 {
-    HEADER + ROW * (BAG_SLOTS + 2) as f32 + 6.0
+fn row_height(size: Vec2) -> f32 {
+    ((size.y - HEADER - 14.0) / (STACK_ROWS + 3) as f32).clamp(16.0, ROW)
+}
+
+fn inventory_height(size: Vec2) -> f32 {
+    HEADER + row_height(size) * (STACK_ROWS + 3) as f32 + 6.0
 }
 
 /// Outer Some captures the gesture even on an inactive region of the panel.
 pub fn inventory_hit(cursor: Vec2, size: Vec2) -> Option<Option<EquipmentSlot>> {
     let local = cursor - inventory_origin(size);
-    if !local.cmpge(Vec2::ZERO).all() || local.x >= WIDTH || local.y >= inventory_height() {
+    let width = inventory_width(size);
+    if !local.cmpge(Vec2::ZERO).all() || local.x >= width || local.y >= inventory_height(size) {
         return None;
     }
-    let row = (local.y - HEADER) / ROW;
-    Some(if row < 0.0 || row >= (BAG_SLOTS + 1) as f32 {
-        None
-    } else if row < 1.0 {
-        Some(EquipmentSlot::MainHand)
-    } else {
-        Some(EquipmentSlot::Bag(row as usize - 1))
-    })
+    let x = local.x * WIDTH / width;
+    let row = (local.y - HEADER) / row_height(size);
+    if row < 0.0 {
+        return Some(None);
+    }
+    let row = row as usize;
+    let slot = match row {
+        0 => Some(EquipmentSlot::MainHand),
+        row if row <= BAG_SLOTS => Some(if x >= DISCARD_X {
+            EquipmentSlot::Discard(row - 1)
+        } else {
+            EquipmentSlot::Bag(row - 1)
+        }),
+        row if row == BAG_SLOTS + 1 => {
+            Some(EquipmentSlot::Loaded(rol_protocol::AmmoCategory::Arrow))
+        }
+        row if row == BAG_SLOTS + 2 => {
+            Some(EquipmentSlot::Loaded(rol_protocol::AmmoCategory::Shell))
+        }
+        row if row == STACK_ROWS + 2 => Some(if x < WIDTH / 2.0 {
+            EquipmentSlot::ConfirmDiscard
+        } else {
+            EquipmentSlot::CancelDiscard
+        }),
+        _ => None,
+    };
+    Some(slot)
+}
+
+#[cfg(test)]
+pub fn inventory_slot_center(slot: EquipmentSlot, size: Vec2) -> Vec2 {
+    let (x, row) = match slot {
+        EquipmentSlot::MainHand => (24.0, 0),
+        EquipmentSlot::Bag(index) => (24.0, index + 1),
+        EquipmentSlot::Loaded(category) => (24.0, BAG_SLOTS + 1 + category.index()),
+        EquipmentSlot::Discard(index) => (DISCARD_X + 12.0, index + 1),
+        EquipmentSlot::ConfirmDiscard => (24.0, STACK_ROWS + 2),
+        EquipmentSlot::CancelDiscard => (WIDTH / 2.0 + 24.0, STACK_ROWS + 2),
+    };
+    inventory_origin(size)
+        + Vec2::new(
+            x * inventory_width(size) / WIDTH,
+            HEADER + row_height(size) * (row as f32 + 0.5),
+        )
+}
+
+#[cfg(test)]
+pub fn inventory_quantity_point(slot: EquipmentSlot, size: Vec2) -> Vec2 {
+    let width = inventory_width(size);
+    inventory_slot_center(slot, size) + Vec2::new(5.0 + (QUANTITY_X - 16.0) * width / WIDTH, 0.0)
+}
+
+#[cfg(test)]
+pub fn inventory_attack_point(size: Vec2) -> Vec2 {
+    inventory_origin(size) + Vec2::new(58.0, HEADER + row_height(size) * STACK_ROWS as f32 + 9.0)
+}
+
+#[test]
+fn inventory_input_matches_displayed_entries() {
+    for size in [Vec2::new(768.0, 480.0), Vec2::new(1920.0, 1080.0)] {
+        for slot in [
+            EquipmentSlot::MainHand,
+            EquipmentSlot::Bag(0),
+            EquipmentSlot::Bag(BAG_SLOTS - 1),
+            EquipmentSlot::Loaded(rol_protocol::AmmoCategory::Arrow),
+            EquipmentSlot::Loaded(rol_protocol::AmmoCategory::Shell),
+            EquipmentSlot::Discard(BAG_SLOTS - 1),
+            EquipmentSlot::ConfirmDiscard,
+            EquipmentSlot::CancelDiscard,
+        ] {
+            let point = inventory_slot_center(slot, size);
+            assert!(point.cmplt(size).all());
+            assert_eq!(inventory_hit(point, size), Some(Some(slot)));
+        }
+        assert_eq!(
+            inventory_hit(inventory_origin(size) + Vec2::ONE, size),
+            Some(None)
+        );
+        assert_eq!(inventory_hit(Vec2::ZERO, size), None);
+    }
 }
 
 pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphInstance>) {
     let origin = inventory_origin(size);
-    rectangle(out, origin, Vec2::new(WIDTH, inventory_height()), PANEL);
-    line(origin + Vec2::new(8.0, 9.0), view.title.chars(), 28, out);
-    let rows = std::iter::once(view.hand).chain(view.bag);
+    let row_height = row_height(size);
+    let width = inventory_width(size);
+    let x = |at| at * width / WIDTH;
+    rectangle(out, origin, Vec2::new(width, inventory_height(size)), PANEL);
+    line(origin + Vec2::new(8.0, 9.0), view.title.chars(), 38, out);
+    let rows = std::iter::once(view.hand)
+        .chain(view.bag)
+        .chain(view.loaded);
     for (index, row) in rows.enumerate() {
-        let at = origin + Vec2::new(5.0, HEADER + ROW * index as f32);
+        let at = origin + Vec2::new(5.0, HEADER + row_height * index as f32);
         rectangle(
             out,
             at,
-            Vec2::new(WIDTH - 10.0, ROW - 2.0),
+            Vec2::new(width - 10.0, row_height - 2.0),
             [0.067, 0.084, 0.11],
         );
-        let label = if index == 0 { view.hand_label } else { "" };
+        let label = match index {
+            0 => view.hand_label,
+            index if index == BAG_SLOTS + 1 && row.quantity.is_none() => &view.labels.arrow_slot,
+            index if index == BAG_SLOTS + 2 && row.quantity.is_none() => &view.labels.shell_slot,
+            _ => "",
+        };
         let prefix = (!label.is_empty())
             .then_some([' ', ' '])
             .into_iter()
             .flatten();
+        let name = label
+            .chars()
+            .chain(prefix)
+            .chain(row.icon)
+            .chain(row.name.chars());
+        let second_line = !row.details.is_empty() || row.remaining_ticks > 0;
         line(
-            at + Vec2::new(5.0, 6.0),
-            label
-                .chars()
-                .chain(prefix)
-                .chain(row.icon)
-                .chain([' '])
-                .chain(row.name.chars()),
-            28,
+            at + Vec2::new(5.0, if second_line { 2.0 } else { 6.0 }),
+            name,
+            (x(162.0) / 8.0) as usize,
             out,
         );
+        if let Some(quantity) = row.quantity {
+            line(
+                at + Vec2::new(x(QUANTITY_X), 3.0),
+                std::iter::once('×').chain(decimal_digits(u64::from(quantity))),
+                5,
+                out,
+            );
+        }
+        if row.remaining_ticks > 0 {
+            let remaining = row.remaining_ticks / u64::from(rol_sim::TICKS_PER_SECOND);
+            line(
+                at + Vec2::new(x(ACTION_X), 3.0),
+                (remaining == 0)
+                    .then_some('<')
+                    .into_iter()
+                    .chain(decimal_digits(remaining.max(1)))
+                    .chain(['s']),
+                4,
+                out,
+            );
+        } else if let Some(action) = row.action {
+            line(at + Vec2::new(x(ACTION_X), 3.0), action.chars(), 4, out);
+        }
+        if (1..=BAG_SLOTS).contains(&index) && (row.action.is_some() || row.quantity.is_some()) {
+            line(
+                at + Vec2::new(x(268.0), 3.0),
+                view.labels.discard.chars(),
+                6,
+                out,
+            );
+        }
+        if second_line {
+            line(
+                at + Vec2::new(5.0, 12.0),
+                row.details.chars(),
+                ((width - 14.0) / 8.0) as usize,
+                out,
+            );
+        }
     }
+    let footer = origin + Vec2::new(10.0, HEADER + row_height * STACK_ROWS as f32 + 6.0);
+    let footer_columns = ((width - 20.0) / 8.0) as usize;
+    if let Some(name) = view.discard_name {
+        line(
+            footer,
+            view.labels.discard_prompt.chars(),
+            footer_columns,
+            out,
+        );
+        line(
+            footer + Vec2::new(0.0, row_height),
+            name.chars(),
+            footer_columns,
+            out,
+        );
+        let button_columns = ((width / 2.0 - 10.0) / 8.0) as usize;
+        line(
+            footer + Vec2::new(0.0, row_height * 2.0),
+            view.labels.confirm.chars(),
+            button_columns,
+            out,
+        );
+        line(
+            footer + Vec2::new(width / 2.0, row_height * 2.0),
+            view.labels.cancel.chars(),
+            button_columns,
+            out,
+        );
+    } else {
+        line(footer, view.hand_stats.chars(), footer_columns, out);
+    }
+}
+
+pub fn draw_ammunition(
+    label: &str,
+    quantity: Option<u16>,
+    size: Vec2,
+    out: &mut Vec<GlyphInstance>,
+) {
+    let origin = Vec2::new((size.x - 240.0).max(0.0), (size.y - 32.0).max(0.0));
+    rectangle(out, origin, Vec2::new(228.0, 20.0), PANEL);
+    let suffix = quantity.into_iter().flat_map(|value| {
+        [' ', ' ', '×']
+            .into_iter()
+            .chain(decimal_digits(u64::from(value)))
+    });
     line(
-        origin + Vec2::new(10.0, HEADER + ROW * (BAG_SLOTS + 1) as f32 + 6.0),
-        view.hand_stats.chars(),
-        28,
+        origin + Vec2::new(6.0, 6.0),
+        label.chars().chain(suffix),
+        27,
         out,
     );
+}
+
+fn decimal_digits(mut value: u64) -> impl Iterator<Item = char> {
+    let mut digits = ['0'; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = char::from(b'0' + (value % 10) as u8);
+        value /= 10;
+        if value == 0 {
+            return digits.into_iter().skip(start);
+        }
+    }
 }
 
 pub struct SkillSlot<'a> {
@@ -278,6 +490,17 @@ pub struct SkillLabels {
     pub inventory: String,
     pub hand: String,
     pub empty: String,
+    pub arrow_slot: String,
+    pub shell_slot: String,
+    pub ammo_empty: String,
+    pub use_item: String,
+    pub load: String,
+    pub unload: String,
+    pub equip: String,
+    pub discard: String,
+    pub discard_prompt: String,
+    pub confirm: String,
+    pub cancel: String,
     attack: String,
     interval: String,
     reach: String,
@@ -285,7 +508,7 @@ pub struct SkillLabels {
     refusals: Vec<(&'static str, String)>,
 }
 
-const REFUSAL_KEYS: [&str; 29] = [
+const REFUSAL_KEYS: &[&str] = &[
     "denial-dead",
     "denial-busy",
     "denial-cooldown",
@@ -315,6 +538,10 @@ const REFUSAL_KEYS: [&str; 29] = [
     "denial-target-dead",
     "denial-target-invulnerable",
     "denial-ranged-terrain",
+    "denial-no-ammunition",
+    "denial-ammunition-full",
+    "denial-resource-full",
+    "denial-already-recovering",
 ];
 
 impl SkillLabels {
@@ -337,12 +564,24 @@ impl SkillLabels {
             inventory: text("inventory-title")?,
             hand: text("inventory-hand")?,
             empty: text("inventory-empty")?,
+            arrow_slot: text("inventory-arrows")?,
+            shell_slot: text("inventory-shells")?,
+            ammo_empty: text("denial-no-ammunition")?,
+            use_item: text("inventory-use")?,
+            load: text("inventory-load")?,
+            unload: text("inventory-unload")?,
+            equip: text("inventory-equip")?,
+            discard: text("inventory-discard")?,
+            discard_prompt: text("inventory-discard-prompt")?,
+            confirm: text("inventory-confirm")?,
+            cancel: text("inventory-cancel")?,
             attack: text("inventory-attack")?,
             interval: text("inventory-interval")?,
             reach: text("inventory-reach")?,
             language,
             refusals: REFUSAL_KEYS
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|key| text(key).map(|value| (key, value)))
                 .collect::<Result<_, _>>()?,
         })
@@ -376,13 +615,17 @@ impl SkillLabels {
         let key = match reason {
             CommandRefusal::Dead => "denial-dead",
             CommandRefusal::Casting | CommandRefusal::PickupPending => "denial-busy",
-            CommandRefusal::CoolingDown => "denial-cooldown",
+            CommandRefusal::CoolingDown | CommandRefusal::ItemCoolingDown => "denial-cooldown",
             CommandRefusal::GlobalCooldown => "denial-global-cooldown",
             CommandRefusal::InsufficientMana => "denial-mana",
             CommandRefusal::InvalidSkillTarget => "denial-skill-target",
             CommandRefusal::TargetDead => "denial-target-dead",
             CommandRefusal::TargetInvulnerable => "denial-target-invulnerable",
             CommandRefusal::RangedTerrainBlocked => "denial-ranged-terrain",
+            CommandRefusal::NoAmmunition => "denial-no-ammunition",
+            CommandRefusal::AmmunitionFull => "denial-ammunition-full",
+            CommandRefusal::ResourceFull => "denial-resource-full",
+            CommandRefusal::AlreadyRecovering => "denial-already-recovering",
             CommandRefusal::InvalidGround
             | CommandRefusal::GoalWithoutGround
             | CommandRefusal::GoalOutsideRegion => "denial-ground",
@@ -390,7 +633,9 @@ impl SkillLabels {
             | CommandRefusal::TargetTooFar
             | CommandRefusal::GoalTooFar => "denial-range",
             CommandRefusal::BagFull | CommandRefusal::MoneyLimit => "denial-full",
-            CommandRefusal::ItemNotInBag | CommandRefusal::ItemNotInHand => "denial-stale-item",
+            CommandRefusal::ItemNotInBag
+            | CommandRefusal::ItemNotInHand
+            | CommandRefusal::StaleBagEntry => "denial-stale-item",
             CommandRefusal::NotDropOwner => "denial-drop-owner",
             CommandRefusal::PickupInterrupted => "denial-interrupted",
             CommandRefusal::ActionQueueFull | CommandRefusal::TickTooFarAhead => "denial-queue",

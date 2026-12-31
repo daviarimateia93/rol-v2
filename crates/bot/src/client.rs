@@ -132,6 +132,7 @@ impl Client {
                 | ServerMessage::HealthRestored { actor, tick, .. } => Some((*tick, *actor == own)),
                 ServerMessage::ApproachChanged { tick, .. }
                 | ServerMessage::DropAppeared { tick, .. }
+                | ServerMessage::StackAppeared { tick, .. }
                 | ServerMessage::DropDisappeared { tick, .. }
                 | ServerMessage::MoneyChanged { tick, .. }
                 | ServerMessage::PlayerRespawned { tick, .. } => Some((*tick, false)),

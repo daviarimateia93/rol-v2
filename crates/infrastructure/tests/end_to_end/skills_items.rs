@@ -127,8 +127,12 @@ fn same_tick_swaps_keep_private_comparison_revisions_and_public_strike_binding()
         assert!(console(&test, "heal owner").starts_with("healed"));
     }
     let collected = *owner.observed().inventory.last().unwrap();
-    let staff = collected.bag[0].unwrap();
-    let blade = collected.bag[1].unwrap();
+    let staff = collected.bag[0]
+        .and_then(rol_protocol::BagEntry::equipment)
+        .unwrap();
+    let blade = collected.bag[1]
+        .and_then(rol_protocol::BagEntry::equipment)
+        .unwrap();
     assert_eq!((staff.definition, blade.definition), (1, 2));
     teleport(&test, &owner, &peers, SPAWN.x, SPAWN.y);
     teleport(&test, &observer, &peers, 205.0, 205.0);
@@ -203,7 +207,10 @@ fn same_tick_swaps_keep_private_comparison_revisions_and_public_strike_binding()
     );
     assert_eq!(with_blade.revision, collected.revision + 2);
     assert_eq!(with_blade.main_hand, Some(blade));
-    assert_eq!(with_blade.bag[1], Some(staff));
+    assert_eq!(
+        with_blade.bag[1].and_then(rol_protocol::BagEntry::equipment),
+        Some(staff)
+    );
     assert_eq!(
         with_blade.hand,
         HandStats {
@@ -321,7 +328,9 @@ fn skill_and_equipment_follow_authoritative_state() {
         CommandOutcome::Applied { tick } if tick >= requested)
     );
     let inventory = *owner.observed().inventory.last().unwrap();
-    let staff = inventory.bag[0].unwrap();
+    let staff = inventory.bag[0]
+        .and_then(rol_protocol::BagEntry::equipment)
+        .unwrap();
     assert_eq!(staff.definition, 1);
     assert_ne!(staff.instance, drop);
     assert!(matches!(
@@ -358,7 +367,8 @@ fn skill_and_equipment_follow_authoritative_state() {
         CommandOutcome::Applied { .. }
     ));
     assert_eq!(
-        owner.observed().inventory.last().unwrap().bag[0],
+        owner.observed().inventory.last().unwrap().bag[0]
+            .and_then(rol_protocol::BagEntry::equipment),
         Some(staff)
     );
     assert!(!observer.observed().equipment.contains_key(&owner.id()));
@@ -681,6 +691,7 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
             315 if index % 2 == 1 => Action::LearnPassive { skill: 5, rank: 1 },
             325 => Action::Equip {
                 item: bot.observed().inventory.last().unwrap().bag[0]
+                    .and_then(rol_protocol::BagEntry::equipment)
                     .unwrap()
                     .instance,
             },
@@ -1164,7 +1175,9 @@ fn progression_and_hand_share_revisions_and_only_vitality_is_public() {
         CommandOutcome::Applied { .. }
     ));
     let picked_up = *owner.observed().inventory.last().unwrap();
-    let blade = picked_up.bag[0].unwrap();
+    let blade = picked_up.bag[0]
+        .and_then(rol_protocol::BagEntry::equipment)
+        .unwrap();
     let tick = test.server.tick() + 2;
     send_action(
         &test,
@@ -1275,7 +1288,9 @@ fn passive_and_hand_updates_share_every_revision_with_a_conditioned_observer() {
     act(&mut request, Action::Promote { class: 5 });
     let drop = *owner.observed().equipment_drops.keys().next().unwrap();
     act(&mut request, Action::PickUp { drop });
-    let blade = latest().bag[0].unwrap();
+    let blade = latest().bag[0]
+        .and_then(rol_protocol::BagEntry::equipment)
+        .unwrap();
     let equip = Action::Equip {
         item: blade.instance,
     };
@@ -1464,9 +1479,8 @@ fn equip_dropped_ranged_weapons(test: &TestServer, bots: &[Bot]) {
             .unwrap()
             .bag
             .iter()
-            .flatten()
+            .filter_map(|entry| entry.and_then(rol_protocol::BagEntry::equipment))
             .find(|item| item.definition == kinds(index))
-            .copied()
             .unwrap_or_else(|| panic!("{} collected their earned weapon", bot.name()));
         send_action(
             test,
@@ -1488,6 +1502,135 @@ fn equip_dropped_ranged_weapons(test: &TestServer, bots: &[Bot]) {
     }
 }
 
+fn stack_slot(seen: &rol_bot::Observed, definition: u16) -> Option<u8> {
+    seen.inventory
+        .last()?
+        .bag
+        .iter()
+        .position(|slot| {
+            matches!(
+                slot, Some(rol_protocol::BagEntry::Stack(stack)) if stack.definition == definition
+            )
+        })
+        .map(|slot| slot as u8)
+}
+
+#[test]
+fn stacked_inventory_and_consumable_results_over_tcp() {
+    let test = TestServer::start_wide("stacked-inventory", |_| {});
+    let bots = [test.join("drinker"), test.join("witness")];
+    let [owner, observer] = &bots;
+    let peers = [owner, observer];
+    let player = owner.id();
+    let target = positioned_monster(&test, 1, 11.0, 13.0);
+    assert!(matches!(
+        wait_action(&test, owner, &peers, 1, Action::Attack { target }),
+        CommandOutcome::Applied { .. }
+    ));
+    run_crowd(&test, &bots, 220);
+    for (request, definition) in [(2, 6), (3, 8)] {
+        let drop = nearby_stack(&owner.observed(), definition, Point { x: 9.0, z: 13.0 });
+        assert_eq!(
+            wait_action(&test, observer, &peers, request, Action::PickUp { drop }),
+            CommandOutcome::Refused(CommandRefusal::NotDropOwner),
+        );
+        assert!(matches!(
+            wait_action(&test, owner, &peers, request, Action::PickUp { drop }),
+            CommandOutcome::Applied { .. }
+        ));
+    }
+    let old_health = owner.observed().health[&player];
+    let medicine = stack_slot(&owner.observed(), 6).unwrap();
+    assert!(matches!(
+        wait_action(
+            &test,
+            owner,
+            &peers,
+            4,
+            Action::UseConsumable {
+                slot: medicine,
+                definition: 6
+            }
+        ),
+        CommandOutcome::Applied { .. },
+    ));
+    let recovered_health = owner.observed().health[&player];
+    assert!(recovered_health > old_health);
+    let state = *owner.observed().inventory.last().unwrap();
+    let Some(rol_protocol::BagEntry::Stack(stack)) = state.bag[usize::from(medicine)] else {
+        panic!("one medicine remains")
+    };
+    assert_eq!(stack.quantity, 1);
+    assert!(stack.ready > test.server.tick());
+    assert_eq!(observer.observed().health[&player], recovered_health);
+    assert_eq!(observer.observed().inventory.len(), 1);
+    assert!(matches!(
+        wait_action(
+            &test,
+            owner,
+            &peers,
+            5,
+            Action::UseConsumable {
+                slot: 250,
+                definition: 6
+            }
+        ),
+        CommandOutcome::Refused(CommandRefusal::StaleBagEntry),
+    ));
+    assert_eq!(*owner.observed().inventory.last().unwrap(), state);
+}
+
+fn nearby_stack(seen: &rol_bot::Observed, definition: u16, center: Point) -> u64 {
+    seen.stack_drops
+        .iter()
+        .find_map(|(&drop, &(id, _))| {
+            let at = seen.drops[&drop];
+            (id == definition && (at.x - center.x).abs() <= 3.0 && (at.z - center.z).abs() <= 2.0)
+                .then_some(drop)
+        })
+        .expect("the monster dropped the expected stack")
+}
+
+fn load_dropped_ammunition(test: &TestServer, bots: &[Bot]) {
+    let tick = test.server.tick() + 9;
+    for (index, bot) in bots.iter().enumerate() {
+        let drop = nearby_stack(&bot.observed(), 11 + (index % 3) as u16, station(index));
+        send_action(test, bot, tick, 5, Action::PickUp { drop });
+    }
+    run_crowd(test, bots, 30);
+    let tick = test.server.tick() + 9;
+    for (index, bot) in bots.iter().enumerate() {
+        let definition = 11 + (index % 3) as u16;
+        let slot = stack_slot(&bot.observed(), definition).unwrap();
+        send_action(
+            test,
+            bot,
+            tick,
+            6,
+            Action::LoadAmmunition { slot, definition },
+        );
+    }
+    run_crowd(test, bots, 16);
+}
+
+fn fill_ranged_trace_bags(test: &TestServer, bots: &[Bot]) {
+    let tick = test.server.tick() + 9;
+    for (index, bot) in bots.iter().enumerate() {
+        let drop = nearby_stack(&bot.observed(), 14, station(index));
+        send_action(test, bot, tick, 7, Action::PickUp { drop });
+    }
+    run_crowd(test, bots, 30);
+    for (index, bot) in bots.iter().enumerate() {
+        let seen = bot.observed();
+        let state = seen.inventory.last().unwrap();
+        assert!(state.bag.iter().all(Option::is_some));
+        assert_eq!(
+            state.loaded[usize::from(index % 3 == 2)].unwrap().quantity,
+            24
+        );
+    }
+}
+
 #[test]
 fn both_origins_can_pick_up_and_equip_every_ranged_weapon() {
     let test = TestServer::start_wide("ranged-pickup", |config| {
@@ -1498,6 +1641,10 @@ fn both_origins_can_pick_up_and_equip_every_ranged_weapon() {
         .collect();
     equip_dropped_ranged_weapons(&test, &bots);
     for (bot, attack) in bots.iter().zip([15, 17, 21, 16, 18, 20]) {
+        assert_eq!(bot.observed().inventory.last().unwrap().hand.attack, attack);
+    }
+    load_dropped_ammunition(&test, &bots);
+    for (bot, attack) in bots.iter().zip([15, 19, 22, 16, 21, 22]) {
         assert_eq!(bot.observed().inventory.last().unwrap().hand.attack, attack);
     }
 }
@@ -1537,7 +1684,9 @@ fn projectile_protocol_round_trips_and_respects_viewers() {
         .unwrap();
     wait_action(&test, shooter, &peers, 2, Action::PickUp { drop });
     run_crowd(&test, &bots, 20);
-    let item = shooter.observed().inventory.last().unwrap().bag[0].unwrap();
+    let item = shooter.observed().inventory.last().unwrap().bag[0]
+        .and_then(rol_protocol::BagEntry::equipment)
+        .unwrap();
     wait_action(
         &test,
         shooter,
@@ -1547,6 +1696,22 @@ fn projectile_protocol_round_trips_and_respects_viewers() {
             item: item.instance,
         },
     );
+    let drop = nearby_stack(&shooter.observed(), 11, Point { x: 9.0, z: 13.0 });
+    wait_action(&test, shooter, &peers, 9, Action::PickUp { drop });
+    let slot = stack_slot(&shooter.observed(), 11).unwrap();
+    assert!(matches!(
+        wait_action(
+            &test,
+            shooter,
+            &peers,
+            10,
+            Action::LoadAmmunition {
+                slot,
+                definition: 11
+            }
+        ),
+        CommandOutcome::Applied { .. },
+    ));
     assert!(console(&test, "teleport shooter 28 13").starts_with("teleported"));
     let blocked = positioned_monster(&test, 1, 35.0, 13.0);
     wait_action(
@@ -1664,6 +1829,9 @@ fn projectile_protocol_round_trips_and_respects_viewers() {
             .iter()
             .any(|shot| shot.id == id)
     );
+    assert!(shooter.observed().bytes_by_kind["ammunition"] > 0);
+    assert!(!observer.observed().bytes_by_kind.contains_key("ammunition"));
+    assert!(!outside.observed().bytes_by_kind.contains_key("ammunition"));
 }
 
 #[derive(Debug, PartialEq)]
@@ -1671,6 +1839,7 @@ struct RangedTrace {
     launches: Vec<rol_protocol::ProjectileLaunch>,
     ends: Vec<rol_protocol::ProjectileEnd>,
     actions: Vec<Vec<(u64, CommandOutcome)>>,
+    inventory: Vec<InventoryState>,
 }
 
 fn heal_ranged_bots(test: &TestServer, bots: &[Bot]) {
@@ -1692,16 +1861,50 @@ fn run_ranged_trace(
     name: &str,
     conditions: Option<rol_protocol::Conditions>,
 ) -> (RangedTrace, String) {
-    let test = TestServer::start_wide(name, |config| {
-        config.limits.messages_per_second = 100_000;
-        config.limits.message_burst = 100_000;
-    });
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
+    let tables = rol_data::Tables::read_with(TICK, |file| {
+        let fixture = match file {
+            "spawns.ron" => "(version: 1, data: [])",
+            "drops.ron" => "(version: 2, data: [
+                (id:1, coins_min:1, coins_max:5, item:Some(2)),
+                (id:2, coins_min:1, coins_max:5, item:Some(1)),
+                (id:3, coins_min:1, coins_max:5, item:Some(3), supplies:[(definition:11, quantity:24),(definition:14, quantity:16)]),
+                (id:4, coins_min:1, coins_max:5, item:Some(4), supplies:[(definition:12, quantity:24),(definition:14, quantity:16)]),
+                (id:5, coins_min:1, coins_max:5, item:Some(5), supplies:[(definition:13, quantity:24),(definition:14, quantity:16)]),
+            ])",
+            "supplies.ron" => "(version: 1, data: [
+                (id:11, name:\"item-reed-arrow\", limit:999, kind:Ammunition(category:Arrow, quality:0)),
+                (id:12, name:\"item-iron-tip-arrow\", limit:999, kind:Ammunition(category:Arrow, quality:0)),
+                (id:13, name:\"item-clay-shell\", limit:999, kind:Ammunition(category:Shell, quality:0)),
+                (id:14, name:\"item-resin\", limit:1, kind:Material),
+            ])",
+            _ => return std::fs::read(root.join(file)),
+        };
+        Ok(fixture.as_bytes().to_vec())
+    }).unwrap();
+    let test = TestServer::start_on_with_tables(
+        name,
+        TestRegion::wide(),
+        |_, _| 0.0,
+        false,
+        |config| {
+            config.limits.messages_per_second = 100_000;
+            config.limits.message_burst = 100_000;
+        },
+        Some(tables),
+    );
     let bots = trace_bots(&test, conditions);
     equip_dropped_ranged_weapons(&test, &bots);
+    load_dropped_ammunition(&test, &bots);
+    fill_ranged_trace_bags(&test, &bots);
     heal_ranged_bots(&test, &bots);
     let mut targets = place_trace_actors(&test, &bots, |_| 1);
     let start = test.server.tick();
     let baseline: Vec<_> = bots.iter().map(|bot| bot.traffic().1).collect();
+    let rounds_before: Vec<_> = bots
+        .iter()
+        .map(|bot| loaded_rounds(bot.observed().inventory.last().unwrap()))
+        .collect();
     for wave in 0..4 {
         if wave != 0 {
             heal_ranged_bots(&test, &bots);
@@ -1723,7 +1926,29 @@ fn run_ranged_trace(
         .unwrap();
     let per_second = peak as f64 / (TRACE_TICKS as f64 * TICK.as_secs_f64());
     assert!(per_second <= 10_000.0, "{name} reached {per_second:.0} B/s");
+    // Stop auto-attacks on the first tick after measurement so draining the link
+    // delivers the final inventory without spending more rounds.
+    let stops: Vec<_> = bots
+        .iter()
+        .enumerate()
+        .map(|(index, bot)| {
+            let Point { x, z } = station(index);
+            test.server
+                .console(rol_infrastructure::console::ConsoleCommand::Teleport {
+                    name: bot.name().to_owned(),
+                    x,
+                    z,
+                })
+        })
+        .collect();
     run_crowd(&test, &bots, 16);
+    for stop in stops {
+        assert!(
+            stop.recv_timeout(DEADLINE)
+                .unwrap()
+                .starts_with("teleported")
+        );
+    }
     let seen = bots[0].observed().clone();
     let launches: Vec<_> = seen
         .projectile_launches
@@ -1737,8 +1962,30 @@ fn run_ranged_trace(
         .copied()
         .filter(|shot| shot.tick <= start + TRACE_TICKS)
         .collect();
-    assert!(launches.len() >= 600, "only {} launches", launches.len());
-    assert!(ends.len() >= 600, "only {} ends", ends.len());
+    assert_eq!(launches.len(), 1_539);
+    assert_eq!(ends.len(), launches.len());
+    let inventory = bots
+        .iter()
+        .zip(rounds_before)
+        .map(|(bot, before)| {
+            let seen = bot.observed();
+            let releases = seen
+                .projectile_launches
+                .iter()
+                .filter(|shot| shot.attacker == seen.player)
+                .count();
+            let state = *seen.inventory.last().unwrap();
+            let remaining = loaded_rounds(&state);
+            assert!(remaining > 0, "{} ran out of ammunition", bot.name());
+            assert_eq!(
+                usize::from(before),
+                usize::from(remaining) + releases,
+                "{}",
+                bot.name()
+            );
+            state
+        })
+        .collect();
     let actions = bots
         .iter()
         .map(|bot| {
@@ -1760,9 +2007,19 @@ fn run_ranged_trace(
             launches,
             ends,
             actions,
+            inventory,
         },
         report,
     )
+}
+
+fn loaded_rounds(inventory: &InventoryState) -> u16 {
+    inventory
+        .loaded
+        .iter()
+        .flatten()
+        .map(|stack| stack.quantity)
+        .sum()
 }
 
 #[test]

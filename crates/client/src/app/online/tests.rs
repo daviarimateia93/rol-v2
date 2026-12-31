@@ -1648,7 +1648,7 @@ fn passive_book_clicks_keep_the_accepted_revision_through_private_denials() {
         Some(None)
     );
     assert_eq!(
-        crate::ui::skill_book_hit(Vec2::new(50.0, 168.0), size, state),
+        crate::ui::skill_book_hit(Vec2::new(size.x - 20.0, 168.0), size, state),
         None
     );
     let action = crate::ui::skill_book_hit(Vec2::new(200.0, 110.0), size, state)

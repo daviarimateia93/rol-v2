@@ -33,8 +33,10 @@ pub use id::{
     ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId, ProjectileId, WeaponFamily,
 };
 pub use item::{
-    BAG_SLOTS, Equipment, EquipmentDenial, EquipmentRequirements, InventoryState, ItemInstance,
-    ItemLocation, RequiredClass, Weapon,
+    AmmoCategory, BAG_SLOTS, BagEntry, BagEntryIdentity, Consumable, ConsumableEffect, Equipment,
+    EquipmentDenial, EquipmentRequirements, InventoryDenial, InventoryState, ItemCooldown,
+    ItemInstance, ItemLocation, ItemStack, RequiredClass, Resource, StackDefinition, StackKind,
+    Weapon,
 };
 pub use monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};

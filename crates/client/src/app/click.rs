@@ -33,9 +33,17 @@ pub struct ClickOrDrag<T = Vec3> {
 pub enum ClickTarget {
     Ground(Vec3),
     Entity(u64),
-    Interface(Option<crate::ui::EquipmentSlot>),
+    Interface(Option<InventoryClick>),
     Character(Option<rol_protocol::Action>),
     SkillBook(Option<rol_protocol::Action>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InventoryClick {
+    Action(rol_protocol::Action),
+    AskDiscard(rol_protocol::Action),
+    ConfirmDiscard(rol_protocol::Action),
+    CancelDiscard,
 }
 
 pub(super) fn pick_target(
@@ -68,7 +76,9 @@ fn picking_prefers_the_interface_then_actors_then_the_ground() {
 #[test]
 fn a_panel_drag_stays_captured_through_release_outside() {
     let mut input = ClickOrDrag::default();
-    let item = ClickTarget::Interface(Some(crate::ui::EquipmentSlot::Bag(0)));
+    let item = ClickTarget::Interface(Some(InventoryClick::Action(rol_protocol::Action::Equip {
+        item: 1,
+    })));
     input.press_captured(Vec2::new(600.0, 140.0), Some(item));
     assert_eq!(input.moved(Vec2::new(200.0, 145.0), 1.0), None);
     assert_eq!(input.moved(Vec2::new(80.0, 180.0), 1.0), None);

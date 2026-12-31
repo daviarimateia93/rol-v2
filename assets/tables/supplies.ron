@@ -1,0 +1,26 @@
+(
+    version: 1,
+    data: [
+        (id: 6, name: "item-health-draught", limit: 10, kind: Consumable(
+            minimum_level: 0, effect: Restore(resource: Health, amount: 20),
+            cooldown: Group(group: 1, duration_ms: 4000))),
+        (id: 7, name: "item-mana-draught", limit: 10, kind: Consumable(
+            minimum_level: 0, effect: Restore(resource: Mana, amount: 8),
+            cooldown: Group(group: 1, duration_ms: 4000))),
+        (id: 8, name: "item-oat-cake", limit: 10, kind: Consumable(
+            minimum_level: 0,
+            effect: Recover(resource: Health, amount: 4, interval_ms: 1000, duration_ms: 5000),
+            cooldown: None)),
+        (id: 9, name: "item-blue-fruit", limit: 10, kind: Consumable(
+            minimum_level: 0,
+            effect: Recover(resource: Mana, amount: 2, interval_ms: 1000, duration_ms: 5000),
+            cooldown: None)),
+        (id: 10, name: "item-trail-tonic", limit: 10, kind: Consumable(
+            minimum_level: 2, effect: Haste(percent: 10, duration_ms: 3000),
+            cooldown: Individual(duration_ms: 10000))),
+        (id: 11, name: "item-reed-arrow", limit: 999, kind: Ammunition(category: Arrow, quality: 0)),
+        (id: 12, name: "item-iron-tip-arrow", limit: 999, kind: Ammunition(category: Arrow, quality: 2)),
+        (id: 13, name: "item-clay-shell", limit: 999, kind: Ammunition(category: Shell, quality: 1)),
+        (id: 14, name: "item-resin", limit: 50, kind: Material),
+    ],
+)

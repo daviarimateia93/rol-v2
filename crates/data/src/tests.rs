@@ -21,7 +21,7 @@ const SPAWNS: &[u8] = br#"(
     data: [(id: 2, center: (50.0, 13.0), radius: 20.0, groups: [(kind: 7, count: 5)])],
 )"#;
 const DROPS: &[u8] = br#"(
-    version: 1,
+    version: 2,
     data: [(id: 11, coins_min: 4, coins_max: 7)],
 )"#;
 const BYTES: TableBytes<'_> = TableBytes {
@@ -33,6 +33,7 @@ const BYTES: TableBytes<'_> = TableBytes {
     items: include_bytes!("../../../assets/tables/items.ron"),
     progression: include_bytes!("../../../assets/tables/progression.ron"),
     passives: include_bytes!("../../../assets/tables/passives.ron"),
+    supplies: include_bytes!("../../../assets/tables/supplies.ron"),
 };
 
 #[test]
@@ -77,6 +78,46 @@ fn the_initial_combat_tables_load() {
         (tables.drops()[0].coins_min, tables.drops()[0].coins_max),
         (1, 5)
     );
+}
+
+#[test]
+fn consumable_definitions_are_validated_and_hashed() {
+    let original = std::str::from_utf8(BYTES.supplies).unwrap();
+    for (from, to) in [
+        ("interval_ms: 1000", "interval_ms: 0"),
+        ("interval_ms: 1000", "interval_ms: 5000"),
+        ("minimum_level: 2", "minimum_level: 9"),
+        ("percent: 10", "percent: 11"),
+        ("Group(group: 1", "Group(group: 0"),
+        ("resource: Health", "resource: Stamina"),
+    ] {
+        let supplies = original.replacen(from, to, 1);
+        assert!(
+            Tables::parse(
+                TableBytes {
+                    supplies: supplies.as_bytes(),
+                    ..BYTES
+                },
+                TICK
+            )
+            .is_err()
+        );
+    }
+    let edited = original.replacen(
+        "amount: 4, interval_ms: 1000",
+        "amount: 3, interval_ms: 500",
+        1,
+    );
+    let a = Tables::parse(BYTES, TICK).unwrap();
+    let b = Tables::parse(
+        TableBytes {
+            supplies: edited.as_bytes(),
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_ne!(a.hash(), b.hash());
 }
 
 #[test]
@@ -160,7 +201,7 @@ fn a_bad_table_is_refused_naming_where() {
         matches!(error, TableError::Decode { file: PLAYER_FILE, source } if source.span.start.line == 2 && source.span.start.col > 1)
     );
 
-    let drops = br#"(version: 1, data: [(id: 12, coins_min: 1, coins_max: 1)])"#;
+    let drops = br#"(version: 2, data: [(id: 12, coins_min: 1, coins_max: 1)])"#;
     let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
     assert!(
         matches!(error, TableError::Invalid { file: MONSTERS_FILE, key, reason: "unknown drop table id" } if key == "7")
@@ -169,11 +210,11 @@ fn a_bad_table_is_refused_naming_where() {
 
 #[test]
 fn unsupported_versions_and_duplicate_ids_are_refused() {
-    let drops = br#"(version: 2, data: [])"#;
+    let drops = br#"(version: 1, data: [])"#;
     let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
     assert!(matches!(error, TableError::Invalid { file: DROPS_FILE, key, .. } if key == "version"));
 
-    let drops = br#"(version: 1, data: [(id: 11, coins_min: 4, coins_max: 7), (id: 11, coins_min: 2, coins_max: 3)])"#;
+    let drops = br#"(version: 2, data: [(id: 11, coins_min: 4, coins_max: 7), (id: 11, coins_min: 2, coins_max: 3)])"#;
     let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
     assert!(
         matches!(error, TableError::Invalid { file: DROPS_FILE, key, reason: "duplicate id" } if key == "11")
@@ -279,7 +320,7 @@ fn casts_items_and_loot_references_are_validated_and_hashed() {
             ..
         })
     ));
-    let drops = br#"(version: 1, data: [(id: 11, coins_min: 1, coins_max: 5, item: Some(999))])"#;
+    let drops = br#"(version: 2, data: [(id: 11, coins_min: 1, coins_max: 5, item: Some(999))])"#;
     assert!(matches!(
         Tables::parse(TableBytes { drops, ..BYTES }, TICK),
         Err(TableError::Invalid {
