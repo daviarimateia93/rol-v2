@@ -1,0 +1,286 @@
+# Milestone 23: Active skills, buffs, debuffs and statuses
+
+Status: Draft
+
+## Goal
+
+In the existing encounter, cast a heal on yourself or another player, use a temporary
+movement buff and slow and poison a living monster. Watch mana, cast and cooldown cues,
+the health changes and the start and end of each timed effect. A second client should
+see the effects that matter to the encounter, including after entering the area of interest.
+
+## Scope
+
+The [roadmap entry](../PLAN.md#phase-4-looking-like-a-game) covers active skills,
+target filters, buffs, debuffs and heals. D1–D9 are proposals for a small playtest
+catalog. The owner selects the final fixture and rules. Milestones
+[18](18-skills-and-items.md) and [22](22-passive-skills.md) supply the existing cast,
+equipment, progression and permanent passive profiles.
+
+1. **Active definitions and targets.** Extend the versioned gameplay tables in
+   `rol-data` and include the added data in the gameplay hash. Validate stable ids,
+   target and effect combinations, reachable resource and profile values, timing and
+   caps. The adapter builds pure domain values. Extend the current ticked cast intent
+   to support the selected self, actor and ground targets. The server validates
+   eligibility and range at authorization and resolution. Ground Burst is the
+   regression case for fixed ground, ordered victims and the existing cap.
+2. **Resource, heal and cast lifecycle.** The `Player` owns the approved resource and
+   cast deadlines. The `Space` coordinates casts between actors. Record each accepted
+   cast, completion or cancellation through the existing lifecycle. Apply resource
+   changes, cooldowns, damage and healing at the phases chosen in D2–D4. Healing uses
+   the target's actual missing health and the approved eligibility rules. A refusal
+   carries a named reason and leaves state and any existing cast intact.
+3. **Timed effects and effective values.** An actor owns its current timed effects.
+   A pure rule context evaluates composition, expiry and pulses on server ticks.
+   `Space` coordinates applications and periodic damage, uses the existing combat
+   contribution path and publishes any effective speed change from the tick of its
+   first step. Recompose from the milestone 22 profile after application, expiry and
+   progression or equipment changes. Keep effect timing independent of rendering.
+   Validate health, resource, queue, profile and active effect bounds at the appropriate
+   boundary. Define one deterministic order for expiry, commands, movement, melee,
+   pulses and due casts.
+4. **Wire, HUD and verification.** Version the wire change, retain private request
+   correlation and use ticked events for public execution, outcomes and effect state.
+   Re-entry should recover the current timed effects and deadlines from the authoritative
+   view. `app` owns input and dispatches messages, `ui` presents localized controls and
+   status, `scene` presents timed world cues, and the renderer draws extracted data.
+   Use the existing animation and effects catalog. Exercise the accepted fixture with
+   two clients, the fixed 100-client trace and the current machine's release stress scene.
+
+## Out of scope
+
+- Ranged basic attacks, projectiles and ammunition (24), consumables (25), equipment
+  wear and refinements (26), and sound (27).
+- Accounts, persistence and transfers between spaces (29–30), and party, clan,
+  trainer, quest and item acquisition systems (31).
+- Production skill catalog, new dependencies, new render pipelines and general UI
+  tooling. D1 and D8 decide which additional skill types, monster casts and states
+  belong to the approved first encounter.
+
+## Reference behavior verified during drafting
+
+The local `roseonline-like` Java project is a design reference. Its implementation
+uses the following rules and is separate from the proposed fixture here.
+
+- `AnimateSkillCasting` validates the caller, target, states, range and requirements.
+  `Animate` debits `SkillCost` at accepted start. The application path filters victims
+  again in `AnimateSkillEffectApplier`. The reference supports optional global and
+  shared cooldowns and has an approach and queued-cast lifecycle.
+- `AnimateSkillEffectApplier` separates healing, timed modifiers and timed combat
+  states. Its harmful status success calculation can use resistance and avoid. The
+  reference represents slow as a timed speed modifier. Some control states stop new
+  intents, with different policies for movement and intents already underway.
+- `AnimateBuffs` accumulates full one-second poison and burn intervals and preserves
+  individual source contributions. Its periodic calculation includes a full interval
+  due exactly at expiry. Refresh and overlap are explicit choices for this milestone.
+
+## Decisions needed before starting
+
+- **D1. Active skill roster, fixture values and rank availability** [open]. Compare a
+  small shared catalog with class-specific unlocks or ranked active purchases. Decide
+  which skill types are represented now and which need future rules or content.
+  - **Recommendation**. Start every playtest player with the same four available
+    skills. Keep Ground Burst's 12 damage, 12-tick wind-up, 50-tick individual cooldown,
+    8 m range, 2.5 m radius and eight-target cap. Add Field Mend (heal 16 HP, 8 m, 8
+    ticks to cast, 50-tick cooldown), Wind Step (self speed buff for 60 ticks, 4 ticks
+    to cast, 90-tick cooldown), and Binding Thorn (one monster, 8 m, 8 ticks to cast,
+    45-tick cooldown, 9 raw magical damage, 60 ticks of slow and 70 ticks of poison).
+    The values are provisional playtest inputs. Use the existing active cast lifecycle,
+    retain skill points for the milestone 22 passives, and revisit shared acquisition
+    and rank purchases when active rank differences are authored. Defer summons,
+    resurrection, stealth, projectiles and other specialty types to their own rules.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D2. Mana, cost and recovery** [open]. Choose mana, stamina or free use, whether
+  capacity is fixed or derived, when to pay, how regeneration works and what happens
+  on cancellation, late denial and respawn.
+  - **Recommendation**. Use 24 maximum mana on both origins. Start at full mana and
+    restore it on respawn. Regain 2 per 20 ticks while alive, capped at maximum, in a
+    phase after due casts. Ground Burst stays free; Field Mend costs 6, Wind Step 5 and
+    Binding Thorn 8. Check at start, recheck at resolution and debit on a valid
+    completion. Cancelling, dying or losing the target before completion spends
+    nothing. Treat capacity, costs and recovery as authored encounter values. Leave
+    Intelligence scaling, mana consumables and persistent restoration to the milestones
+    that design them. The alternative is payment at start without refunds, as in the
+    reference, which makes interrupted casts a resource risk.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D3. Target filters and healing** [open]. Choose the first relationship categories,
+  whether an actor target follows the actor through the wind-up and whether a heal on
+  a full target completes. Decide whether range is measured from centers or body edges
+  and whether terrain can block a cast.
+  - **Recommendation**. Wind Step targets self. Field Mend targets self or another
+    living player in the same space. Binding Thorn targets a living, vulnerable monster.
+    Ground Burst keeps its fixed point. Keep actor targets by id, recheck current life,
+    eligibility and horizontal center distance at completion, and use the actor's
+    current position as the impact anchor. An unknown, departed, dead, invulnerable or
+    out-of-range target is refused at authorization or fails revalidation at completion.
+    In-range healing restores up to the missing health. A legal full-health heal completes with
+    zero applied healing. Use the existing range and ground checks for Ground Burst.
+    Keep line of sight, PvP, party-only targeting and resurrection for their own rules.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D4. Global cooldown, cast interruption and failed completion** [open]. Choose no
+  global cooldown or a shared delay, its start phase and the effect of taking damage.
+  Decide how control, failed revalidation and a cast still due later in the same tick
+  affect a new request.
+  - **Recommendation**. A valid completion starts the authored individual cooldown and
+    a five-tick global cooldown across the four active skills, including Ground Burst.
+    Use exclusive end ticks, with readiness at the end tick. A still-active cast
+    blocks a new cast during the command phase. Keep explicit cancel, accepted walk,
+    death, teleport and departure as interruptions. Keep ordinary damage from
+    interrupting a cast and let D8 decide any hard control. Failed revalidation reports
+    a private reason and a public cancellation, without starting cooldowns. Preserve
+    the existing individual cooldown lifetime through death and respawn. Retain an
+    individual's scheduled melee deadline across profile recomposition.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D5. Effect identity, stacking, expiry and damage attribution** [open]. Compare
+  per-caster stacks with one effect per definition on a target. Decide refresh policy,
+  pulse timing, source death or departure, and whether effects survive target death,
+  home return or same-space teleport.
+  - **Recommendation**. Store one instance per effect definition on a target and
+    permit different definitions to coexist. Reapplying the same effect refreshes its
+    duration and replaces its source for future pulses. Use an exclusive expiry tick.
+    Binding Thorn poison pulses for 2 damage at 20, 40 and 60 ticks after application.
+    Check expiry before movement, run due pulses after melee and before due casts,
+    and handle targets and concurrent applications in stable order. A pulse due on
+    a refresh tick uses its existing source. Pulses use the existing damage ledger;
+    source death retains the poison, and source departure cancels that source's poison.
+    Clear a target's effects on death or a monster's return to evade. Keep effects
+    through a same-space teleport and clear them on departure. Publish the accepted
+    application, refresh and removal at their ticks. Preserve the existing XP and loot
+    eligibility rules when periodic damage kills.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D6. Profile composition and movement handoffs** [open]. Choose the first timed
+  stat targets, whether a percentage reads the unmodified base or the profile with
+  passives, how to combine multiple rates and which hands activate or suppress an effect.
+  - **Recommendation**. Use movement speed as the only timed profile modifier in the
+    opening catalog: Wind Step adds 10% and Binding Thorn subtracts 20%. Rebuild the
+    permanent profile and active hand passives first. Sum compatible timed speed rates
+    and apply the resulting rate once to that speed. The modifiers have no hand gate.
+    A change after movement becomes the next tick's first step; an expiry before movement
+    affects the step of its expiry tick. Re-evaluate when rank, class, permanent primary
+    or hand changes. Preserve target and strike deadlines. Validate the proposed maximum
+    player speed of 8.36 m/s from 7.6 m/s and exercise the existing slope check along the
+    longer stride. Later catalogs can propose cadence, attack and further target values.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D7. Magical mitigation and harmful effect success** [open]. Choose fixed damage,
+  defence reuse or a distinct magical resistance. Decide whether harmful statuses have
+  a success roll against resistance or avoid, and how direct and periodic damage relate.
+  - **Recommendation**. Give Binding Thorn's direct magical hit a flat resistance
+    deduction, with a minimum of 1 before the remaining-health cap. Author resistance 1
+    for the retaliating kind and 3 for the aggressive kind, giving 8 and 6 damage in the
+    worked cases. Keep physical melee and the existing Ground Burst formula on their
+    own paths. Apply the slow and poison to a living, vulnerable target after the direct
+    hit. Poison pulses are fixed and do not repeat the magical deduction. Defer a harmful
+    success roll until combat needs build-driven resistance or avoidance; this makes
+    expiry and refresh directly observable in the first encounter.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D8. Monster casts, hard control and further statuses** [open]. Choose player-only
+  casting with monsters as effect recipients, or give a monster a telegraphed cast to
+  exercise negative effects on players. Decide whether the first control state includes
+  stun and what it would cancel or suspend.
+  - **Recommendation**. Let the two existing monster kinds receive the same timed
+    effects and retain their current melee AI. Ship player casting, speed increase,
+    slow and poison first. Defer stun, sleep, silence, monster casts and enemy targeting
+    priorities until a telegraphed encounter can exercise them. If a monster cast enters
+    scope, pick one ability, its trigger, timing, cooldown, interruption, player effect
+    and display before approval. A stun choice needs an explicit rule for interrupted
+    casts, walks, attacks and recovery at expiry.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+- **D9. Input, feedback and public audience** [open]. Choose how the small active
+  catalog is invoked and how to show individual and global readiness, healing, timed
+  effects and private resource information. Compare fixed slots with a configurable
+  action bar and effect markers on actors with effects shown only when selected.
+  - **Recommendation**. Retain `1` aiming for Ground Burst. Use fixed `2` for Field
+    Mend (self when no other actor is selected), `3` for Wind Step and `4` for Binding
+    Thorn on the selected monster. Show the four localized slots, mana and cooldown
+    readiness to the owner, named denials, and active effects with remaining time on
+    the own and selected actor. Show cast and outcome cues to the existing relevant
+    audience and publish active effect identity and expiry to current and entering
+    observers. Keep mana and private action results owner-only. Use phase and effect
+    identities so late delivery can recover or skip an already-expired cue. Use fixed
+    HUD slots for the fixture and leave rebinds and general hotbar setup to wider UI work.
+  - **Expert view**: pending.
+  - **Owner's choice**: pending.
+
+## Acceptance criteria
+
+- Authored active definitions and target types load and change the gameplay hash.
+  Invalid combinations, references, values, durations and caps give actionable source
+  diagnostics. Shared passive ranks, melee and the approved Ground Burst regression
+  keep their authoritative behavior. [check: table, startup and handshake tests]
+- Life, resource, target type, range and cooldown are authoritative. Test self, another
+  living player, unsuitable or unavailable targets, motion during wind-up, capped
+  healing and the chosen full-health policy. Assert exact cost, denial, resource,
+  cooldown and lifecycle events for success, rejection, cancellation and failed
+  resolution. [check: domain command and lifecycle tests]
+- Timed effects start, refresh, pulse and expire on the selected tick boundaries.
+  Assert exact damage, source, output events and contribution at periodic death. Test
+  overlapping applications, cancellation and resource recovery boundaries, death, evade,
+  teleport and departure under the approved rules. [check: deterministic effect and replay tests]
+- Effective values use the approved composition for every supported origin, hand and
+  effect combination. Observe the first stride at the new and restored speeds, check
+  the same walk on the direct and conditioned clients, and exercise the steep-corner
+  check at the highest buffed speed. Test authored magic damage and the selected
+  resistance and harmful-success policies. [check: profile, combat and walk replay tests]
+- Round-trip the versioned intents and views, pin the changed bytes and retain the
+  bounded decoder and fuzzing. Two real TCP clients see matching authoritative heal,
+  damage, movement and status results. Check public effect recovery on re-entry,
+  rejection of expired cues, and owner-only mana and denials. Extend the 20-second
+  100-client trace, compare direct and conditioned outcomes, and report the maximum
+  average length-prefixed B/s per client against 10,000 B/s.
+  [check: protocol and conditioned end-to-end tests]
+- Both languages show the approved mana, targeting, individual and shared readiness,
+  healing and status labels from the server. Exercise slot input, the named denial and
+  late or expired status state in a windowless scripted client.
+  [check: client input, presentation and localization tests]
+- A fixed offscreen encounter visibly shows a heal, active and expired timed state,
+  and the approved mana or readiness change. Sample the affected HUD or world cues
+  from known positions. [accept: acceptance_timed_skills_show_authoritative_effects]
+- In two clients, judge how clearly targeting, healing, cancellation and temporary
+  effects read during a fight. Inspect the current machine's stress report and the
+  near and far effect scenes using the [live review procedure](../CONVENTIONS.md#live-two-client-review).
+  [owner]
+
+## Tests
+
+- `cargo xtask check` covers authored inputs and typed denials, phase and tick ordering,
+  deterministic composition and source attribution, wire bounds, the scripted client
+  and direct and conditioned TCP play. Extend the existing replay and cast trace rather
+  than adding a parallel network harness.
+- `cargo xtask accept` runs `acceptance_timed_skills_show_authoritative_effects`
+  alongside the existing casts, equipment and passives cases.
+- `cargo xtask stress` reports both crowd zooms and the scripted combat view with the
+  new HUD and timed cues. Keep the 200-character, 50-effect load and record the adapter,
+  CPU and GPU medians and valid sample counts next to milestone 22.
+
+## New concepts
+
+- **Target filter.** The server's rule for which actor or ground point a skill may
+  affect. Authorization and resolution check the target at their own ticks.
+- **Global cooldown.** A common readiness deadline for multiple active skills,
+  independent of when each individual skill becomes available again.
+- **Timed effect.** A modifier or status with an authoritative start and expiry tick.
+  Some effects schedule pulses, which are separate applications with their own source.
+- **Magical resistance.** A defensive value for the approved magical damage path.
+- **Effect refresh.** A legal reapplication updates timing and attribution according
+  to the stacking rule. The client presents the resulting state and deadlines.
+
+## Notes for the plan
+
+- Milestone 24 decides ranged delivery and line of sight once active target validation
+  and the magical path are known. Keep cast execution separate from projectile identity.
+- Milestone 25 chooses consumable targeting, recovery and cooldowns using the resource
+  and timed effect rules approved here.
+- Milestone 26 composes refining, gems and wear with the permanent and timed profiles.
+- Milestone 27 uses cast and outcome timing for audio.
+- Milestones 29 and 30 decide which resource values, cooldowns and effects survive a
+  transfer or restart. Milestone 31 reviews active skill acquisition with trainers,
+  quests and group targeting. Schedule any deferred hard control and monster casts
+  with the encounter they require.
