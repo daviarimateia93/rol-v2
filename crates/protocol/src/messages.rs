@@ -1,4 +1,4 @@
-//! The messages, version 11. Plain data with primitives and ids only: the server
+//! The messages, version 12. Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 pub type ActorId = u64;
 /// A ground drop's id from the same space counter as actor ids.
 pub type DropId = u64;
+/// A ranged shot's identity, independent of other wire ids.
+pub type ProjectileId = u64;
 
 /// A point in the region, in meters: the server's `f32` exactly, never rounded (D5 (a)), so a
 /// client replays from the very numbers the server has.
@@ -261,6 +263,37 @@ pub struct MeleePresentation {
     pub interval_ticks: u64,
 }
 
+/// Two fallback positions and the release binding for a flight on the server clock.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ProjectileLaunch {
+    pub id: ProjectileId,
+    pub attacker: ActorId,
+    pub defender: ActorId,
+    pub origin: Position,
+    pub aim: Position,
+    pub release: u64,
+    pub due: u64,
+    pub visual: u16,
+    pub interval_ticks: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectileResult {
+    Attack(MeleeOutcome),
+    Blocked,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ProjectileEnd {
+    pub id: ProjectileId,
+    pub attacker: ActorId,
+    pub defender: ActorId,
+    pub position: Position,
+    pub tick: u64,
+    pub result: ProjectileResult,
+}
+
 /// Messages sent by the server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
@@ -424,6 +457,12 @@ pub enum ServerMessage {
         active: bool,
         tick: u64,
     },
+    ProjectileLaunched(ProjectileLaunch),
+    ProjectileEnded(ProjectileEnd),
+    RangedAttackBlocked {
+        defender: ActorId,
+        tick: u64,
+    },
 }
 
 /// What became of a `WalkTo`.
@@ -485,6 +524,7 @@ pub enum CommandRefusal {
     InsufficientMana,
     InvalidSkillTarget,
     TargetInvulnerable,
+    RangedTerrainBlocked,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

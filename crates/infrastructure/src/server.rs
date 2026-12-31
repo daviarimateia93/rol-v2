@@ -60,6 +60,9 @@ fn weapon_family(family: rol_data::WeaponFamily) -> rol_server::WeaponFamily {
     match family {
         rol_data::WeaponFamily::Waystaff => rol_server::WeaponFamily::Waystaff,
         rol_data::WeaponFamily::LightBlade => rol_server::WeaponFamily::LightBlade,
+        rol_data::WeaponFamily::Bow => rol_server::WeaponFamily::Bow,
+        rol_data::WeaponFamily::Crossbow => rol_server::WeaponFamily::Crossbow,
+        rol_data::WeaponFamily::Launcher => rol_server::WeaponFamily::Launcher,
     }
 }
 
@@ -156,6 +159,7 @@ fn equipment_definitions(
                     base_period: std::time::Duration::from_millis(weapon.base_period_ms),
                     speed_index: weapon.speed_index,
                     edge_reach: weapon.edge_reach,
+                    projectile_speed: weapon.projectile_speed,
                 },
             };
             (item.id, definition)
@@ -295,8 +299,10 @@ fn validate_progressed_hands(
         }
         for item in items.values() {
             let index = match item.weapon.family {
-                rol_server::WeaponFamily::Waystaff => 0,
-                rol_server::WeaponFamily::LightBlade => 1,
+                rol_server::WeaponFamily::Waystaff | rol_server::WeaponFamily::Launcher => 0,
+                rol_server::WeaponFamily::LightBlade
+                | rol_server::WeaponFamily::Bow
+                | rol_server::WeaponFamily::Crossbow => 1,
             };
             // Minimum primaries reserve their necessary investment before the remainder
             // can raise a weapon's attack. A read-only minimum may rule a profile out.

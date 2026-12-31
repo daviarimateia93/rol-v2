@@ -23,7 +23,6 @@ pub use rol_protocol::{
     ActorPresent, ClientMessage, CommandOutcome, GameMasterOrder, Point, Position, ServerMessage,
     WalkState,
 };
-#[cfg(test)]
 pub use scripted::Script;
 pub use scripted::ScriptedLink;
 pub use tcp::TcpLink;

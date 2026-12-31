@@ -721,6 +721,32 @@ fn passive_builds_reach_the_worked_primary_breakpoints_and_fixture_maxima() {
         space.equip(actor, item).unwrap();
         (space, actor, item)
     };
+    use WeaponFamily::{Bow, Crossbow, Launcher};
+    for (mobility, entry, maxima) in [
+        (false, [15, 17, 21], [21, 23, 27]),
+        (true, [16, 18, 20], [23, 25, 26]),
+    ] {
+        for (index, weapon) in [Bow, Crossbow, Launcher].into_iter().enumerate() {
+            let (mut ranged, actor, _) = build(3, 4, weapon, mobility);
+            assert_eq!(ranged.players[&actor].hand_stats().attack, entry[index] + 2);
+            if index == 2 {
+                for _ in 0..8 {
+                    ranged.allocate(actor, Attribute::Concentration).unwrap();
+                }
+            } else {
+                if mobility {
+                    ranged.allocate(actor, Attribute::Concentration).unwrap();
+                }
+                for _ in 0..(8 - usize::from(mobility)) {
+                    ranged.allocate(actor, Attribute::Dexterity).unwrap();
+                }
+            }
+            assert_eq!(ranged.players[&actor].hand_stats().attack, maxima[index]);
+        }
+    }
+    let (soldier_with_bow, actor, _) = build(2, 3, Bow, false);
+    assert_eq!(soldier_with_bow.players[&actor].hand_stats().attack, 15);
+
     let (mut soldier, actor, _) = build(2, 3, Waystaff, false);
     for _ in 0..8 {
         soldier.allocate(actor, Attribute::Strength).unwrap();

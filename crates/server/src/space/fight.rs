@@ -7,6 +7,7 @@ use rol_sim::{TICKS_PER_SECOND, Tick};
 use rol_world::Ground;
 
 use super::casting::effect_change;
+use super::projectiles::{ProjectileLaunch, ProjectileResult, impact_position};
 use super::{AttackDenial, DomainEvent, PickupDenial, Space, horizontal};
 use super::{DropContents, GroundDrop};
 use crate::combat::{MeleeOutcome, Strike};
@@ -22,13 +23,19 @@ const CORPSE_TICKS: u64 = 3 * TICKS_PER_SECOND as u64;
 const DROP_ROLL: u64 = 0x4200_0000_0000_0000;
 
 pub(super) enum HitKind {
-    Melee { critical: bool },
+    Melee {
+        critical: bool,
+    },
+    Projectile {
+        launch: ProjectileLaunch,
+        critical: bool,
+    },
     Skill(CastId),
     Poison,
 }
 
 impl<G: Ground> Space<G> {
-    /// Set the player's melee target. Strikes and movement run on the next tick.
+    /// Set the player's basic attack target. Strikes and movement run on the next tick.
     pub fn attack(&mut self, attacker: PlayerId, target: ActorId) -> Result<(), AttackDenial> {
         let player = self
             .players
@@ -194,7 +201,7 @@ impl<G: Ground> Space<G> {
 
     pub(super) fn prepare_player_approaches(&mut self, tick: Tick) {
         for (id, player) in &mut self.players {
-            let changed = if let Some(target) = player.melee_target() {
+            let changed = if let Some(target) = player.attack_target() {
                 if let Some(defender) = self
                     .monsters
                     .get(&target)
@@ -245,7 +252,7 @@ impl<G: Ground> Space<G> {
         for id in order {
             let player = PlayerId::new(id);
             if let Some(actor) = self.players.get(&player) {
-                if let Some(target) = actor.melee_target() {
+                if let Some(target) = actor.attack_target() {
                     self.player_strikes(player, target, tick);
                 } else if let Some(drop) = actor.pickup_target() {
                     self.collect(player, drop, tick);
@@ -270,12 +277,16 @@ impl<G: Ground> Space<G> {
             .expect("the player is in the action order");
         let distance =
             horizontal(player.position()).distance_squared(horizontal(defender.position()));
-        if let Some(facing) = player.face_melee_target(defender.position(), defender.radius()) {
+        if let Some(facing) = player.face_attack_target(defender.position(), defender.radius()) {
             self.events.push(DomainEvent::ActorTurned {
                 actor: ActorId::new(id.number()),
                 facing,
                 tick,
             });
+        }
+        if let Some(speed) = player.projectile_speed() {
+            self.release_projectile(id, target, tick, speed);
+            return;
         }
         match player.strike(self.seed, tick, target, distance, defender.melee_defence()) {
             Some(Strike::Landed { damage, critical }) => {
@@ -322,6 +333,11 @@ impl<G: Ground> Space<G> {
                 presentation: self.players[&caster].melee_presentation(),
                 tick,
             },
+            HitKind::Projectile { launch, critical } => launch.end(
+                impact_position(defender),
+                tick,
+                ProjectileResult::Attack(MeleeOutcome::landed(damage, health, critical)),
+            ),
             HitKind::Poison => DomainEvent::PoisonPulse {
                 source: caster,
                 target,
@@ -361,6 +377,7 @@ impl<G: Ground> Space<G> {
         } else {
             Vec::new()
         };
+        self.cancel_projectiles_to(target, position, tick);
         self.events.push(DomainEvent::Death {
             actor: ActorId::new(target.number()),
             position,
@@ -370,7 +387,7 @@ impl<G: Ground> Space<G> {
             self.award_experience(player, amount, tick);
         }
         for (player_id, player) in &mut self.players {
-            if player.melee_target() == Some(target)
+            if player.attack_target() == Some(target)
                 && cancel(
                     player,
                     tick,
@@ -518,6 +535,7 @@ impl<G: Ground> Space<G> {
                 position: player.position(),
                 tick,
             });
+            self.cancel_projectiles_from(target, tick);
             let _ = self.interrupt_cast(target, tick);
             self.finish_approach(target, tick, Err(PickupDenial::Dead));
             for monster in self.monsters.values_mut() {

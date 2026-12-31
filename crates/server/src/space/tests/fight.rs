@@ -241,7 +241,7 @@ fn two_players_kill_a_monster() -> (Space<Heightmap>, PlayerId, PlayerId, Ground
         space.attack(finisher, target),
         Err(AttackDenial::TargetDead)
     );
-    assert_eq!(space.player(finisher).unwrap().melee_target(), None);
+    assert_eq!(space.player(finisher).unwrap().attack_target(), None);
     let drop = *space.drops.values().next().expect("the kill dropped coins");
     assert_eq!(drop.owner, owner);
     assert_eq!(drop.source, monster);
@@ -437,7 +437,7 @@ fn attacking_a_target_too_far_is_denied() {
         space.attack(player, ActorId::new(monster.number())),
         Err(AttackDenial::TargetTooFar)
     );
-    assert_eq!(space.player(player).unwrap().melee_target(), None);
+    assert_eq!(space.player(player).unwrap().attack_target(), None);
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn a_chase_stopped_by_the_ground_ends() {
         }
     }
     assert!(stopped.is_some());
-    assert_eq!(space.player(player).unwrap().melee_target(), None);
+    assert_eq!(space.player(player).unwrap().attack_target(), None);
     assert_eq!(space.player(player).unwrap().move_goal(), None);
     for _ in 0..8 {
         space.step();
@@ -621,7 +621,7 @@ fn switching_targets_and_walking_preserve_the_next_strike_tick() {
     assert!(strikes(&mut space).is_empty());
     space.walk_to(fighter, SPAWN + Vec2::X).unwrap();
     space.step();
-    assert_eq!(space.player(fighter).unwrap().melee_target(), None);
+    assert_eq!(space.player(fighter).unwrap().attack_target(), None);
     for _ in 4..=20 {
         space.attack(fighter, second).unwrap();
         space.step();
@@ -639,7 +639,7 @@ fn switching_targets_and_walking_preserve_the_next_strike_tick() {
         .unwrap();
     space.equip(fighter, id).unwrap();
     assert_eq!(
-        space.player(fighter).unwrap().melee_target(),
+        space.player(fighter).unwrap().attack_target(),
         Some(MonsterId::new(second.number()))
     );
     space.step();
@@ -688,5 +688,5 @@ fn a_changed_reach_replans_a_stationary_melee_target_in_either_direction() {
     let blade_goal = player.move_goal().unwrap();
     assert!(staff_goal.x < unarmed_goal.x);
     assert!(blade_goal.x > unarmed_goal.x);
-    assert_eq!(player.melee_target(), Some(monster));
+    assert_eq!(player.attack_target(), Some(monster));
 }

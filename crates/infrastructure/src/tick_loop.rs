@@ -134,6 +134,18 @@ fn position(at: Vec3) -> Position {
     }
 }
 
+fn physical_outcome(outcome: rol_server::MeleeOutcome) -> rol_protocol::MeleeOutcome {
+    match outcome {
+        rol_server::MeleeOutcome::Miss => rol_protocol::MeleeOutcome::Miss,
+        rol_server::MeleeOutcome::Hit { damage, health } => {
+            rol_protocol::MeleeOutcome::Hit { damage, health }
+        }
+        rol_server::MeleeOutcome::Critical { damage, health } => {
+            rol_protocol::MeleeOutcome::Critical { damage, health }
+        }
+    }
+}
+
 fn bytes(message: &ServerMessage) -> Bytes {
     encode_to_vec(message).into()
 }
@@ -950,19 +962,54 @@ impl<C: Clock> TickLoop<C> {
                     bytes(&ServerMessage::Strike {
                         attacker: attacker.number(),
                         defender: defender.number(),
-                        outcome: match *outcome {
-                            rol_server::MeleeOutcome::Miss => rol_protocol::MeleeOutcome::Miss,
-                            rol_server::MeleeOutcome::Hit { damage, health } => {
-                                rol_protocol::MeleeOutcome::Hit { damage, health }
-                            }
-                            rol_server::MeleeOutcome::Critical { damage, health } => {
-                                rol_protocol::MeleeOutcome::Critical { damage, health }
-                            }
-                        },
+                        outcome: physical_outcome(*outcome),
                         presentation: rol_protocol::MeleePresentation {
                             visual: presentation.visual,
                             interval_ticks: presentation.interval_ticks,
                         },
+                        tick: tick.number(),
+                    }),
+                )),
+                DomainEvent::ProjectileLaunched(shot) => {
+                    let attacker = shot.attacker.number();
+                    let defender = shot.defender.number();
+                    Some((Audience::Fight(attacker, defender), bytes(&ServerMessage::ProjectileLaunched(
+                        rol_protocol::ProjectileLaunch {
+                            id: shot.id.number(),
+                            attacker,
+                            defender,
+                            origin: position(shot.origin),
+                            aim: position(shot.aim),
+                            release: shot.release.number(),
+                            due: shot.due.number(),
+                            visual: shot.visual,
+                            interval_ticks: shot.interval_ticks,
+                        },
+                    ))))
+                }
+                DomainEvent::ProjectileEnded(shot) => {
+                    let attacker = shot.attacker.number();
+                    let defender = shot.defender.number();
+                    let result = match shot.result {
+                        rol_server::ProjectileResult::Attack(outcome) => rol_protocol::ProjectileResult::Attack(physical_outcome(outcome)),
+                        rol_server::ProjectileResult::Blocked => rol_protocol::ProjectileResult::Blocked,
+                        rol_server::ProjectileResult::Cancelled => rol_protocol::ProjectileResult::Cancelled,
+                    };
+                    Some((Audience::Fight(attacker, defender), bytes(&ServerMessage::ProjectileEnded(
+                        rol_protocol::ProjectileEnd {
+                            id: shot.id.number(),
+                            attacker,
+                            defender,
+                            position: position(shot.position),
+                            tick: shot.tick.number(),
+                            result,
+                        },
+                    ))))
+                }
+                DomainEvent::RangedAttackBlocked { attacker, defender, tick } => Some((
+                    Audience::Owner(attacker.number()),
+                    bytes(&ServerMessage::RangedAttackBlocked {
+                        defender: defender.number(),
                         tick: tick.number(),
                     }),
                 )),
@@ -1194,7 +1241,10 @@ impl<C: Clock> TickLoop<C> {
                 let visible = match audience {
                     Audience::Actor(actor) => view.contains(actor) && !came.contains(actor),
                     Audience::Fight(attacker, defender) => {
-                        view.contains(attacker) || view.contains(defender)
+                        *attacker == own
+                            || *defender == own
+                            || view.contains(attacker)
+                            || view.contains(defender)
                     }
                     Audience::Owner(player) => *player == own,
                     Audience::Cast(actor, CastPhase::Started) => {

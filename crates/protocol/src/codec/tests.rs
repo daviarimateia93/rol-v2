@@ -121,6 +121,7 @@ fn client_messages() -> Vec<ClientMessage> {
 }
 
 fn server_messages() -> Vec<ServerMessage> {
+    let (release, end) = projectile_example();
     let standing = walk(0, position(9.0, 0.0, 13.0), None, 5.0);
     let walking = walk(
         u64::MAX,
@@ -337,6 +338,12 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerMessage::Disconnected {
             reason: DisconnectReason::AbsurdTick,
         },
+        ServerMessage::ProjectileLaunched(release),
+        ServerMessage::ProjectileEnded(end),
+        ServerMessage::RangedAttackBlocked {
+            defender: 3,
+            tick: 4,
+        },
     ]
 }
 
@@ -365,7 +372,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 11, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 12, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 11] = [
         (
@@ -936,4 +943,73 @@ fn a_passive_purchase_encodes_to_its_recorded_bytes() {
     let mut reader = MessageReader::new(1024);
     reader.push(&bytes);
     assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(message)));
+}
+
+fn projectile_example() -> (crate::ProjectileLaunch, crate::ProjectileEnd) {
+    let point = Position {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    let release = crate::ProjectileLaunch {
+        id: 1,
+        attacker: 2,
+        defender: 3,
+        origin: point,
+        aim: point,
+        release: 4,
+        due: 10,
+        visual: 3,
+        interval_ticks: 18,
+    };
+    let end = crate::ProjectileEnd {
+        id: 1,
+        attacker: 2,
+        defender: 3,
+        position: point,
+        tick: 10,
+        result: crate::ProjectileResult::Attack(MeleeOutcome::Hit {
+            damage: 5,
+            health: 55,
+        }),
+    };
+    (release, end)
+}
+
+#[test]
+fn projectile_messages_pin_the_wire_and_round_trip() {
+    let (release, end) = projectile_example();
+    assert_eq!(
+        encode_to_vec(&ServerMessage::ProjectileLaunched(release)),
+        [
+            32, 0, 0, 0, 30, 1, 2, 3, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128,
+            63, 0, 0, 0, 0, 4, 10, 3, 18
+        ],
+    );
+    assert_eq!(
+        encode_to_vec(&ServerMessage::ProjectileEnded(end)),
+        [
+            21, 0, 0, 0, 31, 1, 2, 3, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0, 10, 0, 1, 5, 55
+        ],
+    );
+    let mut reader = MessageReader::new(u32::MAX);
+    for message in [
+        ServerMessage::ProjectileLaunched(release),
+        ServerMessage::ProjectileEnded(end),
+        ServerMessage::ProjectileEnded(crate::ProjectileEnd {
+            result: crate::ProjectileResult::Blocked,
+            ..end
+        }),
+        ServerMessage::ProjectileEnded(crate::ProjectileEnd {
+            result: crate::ProjectileResult::Cancelled,
+            ..end
+        }),
+        ServerMessage::RangedAttackBlocked {
+            defender: 3,
+            tick: 4,
+        },
+    ] {
+        reader.push(&encode_to_vec(&message));
+        assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+    }
 }

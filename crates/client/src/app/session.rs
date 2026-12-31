@@ -182,6 +182,8 @@ pub struct Session {
     /// The frame's copies of meshes grouped into instanced draws: the scene's objects, the
     /// character and the props, rebuilt every frame in the same memory.
     meshes: MeshBatchBuilder,
+    projectile_instances: Vec<crate::render::MeshInstance>,
+    projectile_counts: crate::scene::projectiles::ProjectileCounts,
     /// What the props' selection did last frame, shown in the overlay (the statistics shown
     /// are the latest known).
     prop_stats: PropStats,
@@ -454,6 +456,8 @@ impl Session {
             fixed_step: FixedStep::default(),
             elapsed: Duration::ZERO,
             meshes: MeshBatchBuilder::default(),
+            projectile_instances: Vec::new(),
+            projectile_counts: Default::default(),
             fixed_props: Vec::new(),
             prop_stats: PropStats::default(),
             far_kinds,
@@ -900,6 +904,11 @@ impl Session {
             }
             self.animation_time = start.elapsed();
         }
+        if let (Some(online), Some(actors)) = (&mut self.online, &self.animated) {
+            let viewpoint = self.cameras.active().viewpoint();
+            let frustum = Frustum::of_view(&viewpoint, self.image_size.x / self.image_size.y);
+            online.place_projectile_origins(|id| actors.effect_hand(id, &frustum));
+        }
         self.present_effects();
         if let Some(online) = &mut self.online {
             online.clear_motion_events();
@@ -938,6 +947,17 @@ impl Session {
                 },
                 |attacker| animated.and_then(|actors| actors.effect_hand(attacker, &frustum)),
             );
+        }
+        if let Some(online) = &self.online {
+            for impact in online.projectile_impacts() {
+                self.effects.burst(
+                    &self.catalog.melee,
+                    crate::scene::projectiles::point(impact.position),
+                    now,
+                    [Some(impact.attacker), Some(impact.defender)],
+                    impact.id as u32,
+                );
+            }
         }
         if let Some(ref sites) = self.effect_crowd {
             let cycle = (now / CROWD_EFFECT_PERIOD).floor() as u64;
@@ -1032,6 +1052,15 @@ impl Session {
                     })
             })
             .count()
+    }
+
+    #[cfg(test)]
+    pub fn projectile_draws(&self) -> &[crate::render::MeshInstance] {
+        &self.projectile_instances
+    }
+
+    pub fn projectile_counts(&self) -> crate::scene::projectiles::ProjectileCounts {
+        self.projectile_counts
     }
 
     pub fn effect_stats(&self) -> EffectStats {
@@ -1358,6 +1387,16 @@ impl Session {
             self.meshes.push_instance(object);
         }
         self.meshes.push_instance(&self.scene.leaf_card);
+        self.projectile_counts = self
+            .online
+            .as_ref()
+            .map_or_else(Default::default, |online| {
+                let counts = online.projectile_instances(&frustum, &mut self.projectile_instances);
+                for projectile in &self.projectile_instances {
+                    self.meshes.push_instance(projectile);
+                }
+                counts
+            });
         for capsule in &self.capsules {
             self.meshes.push_instance(capsule);
         }

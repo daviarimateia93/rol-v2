@@ -7,6 +7,9 @@ use std::fmt;
 pub enum WeaponFamily {
     Waystaff,
     LightBlade,
+    Bow,
+    Crossbow,
+    Launcher,
 }
 
 /// The number shared across the space's actor kinds, for operations on a picked target.
@@ -58,6 +61,16 @@ pub struct DropId(u64);
 pub struct CastId(pub(crate) u64);
 
 impl CastId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
+/// The identity of one projectile, independent of the cast and actor counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProjectileId(pub(crate) u64);
+
+impl ProjectileId {
     pub fn number(self) -> u64 {
         self.0
     }

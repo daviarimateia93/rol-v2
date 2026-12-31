@@ -283,13 +283,17 @@ def export_character(actor, key, output, humanoid):
     desired = {"Idle", "Walk", "Attack", "Death"}
     if names != desired:
         raise RuntimeError(f"{path.name}: expected clips {desired}, exported {names}")
+    contact_time = (9 - 1) / bpy.context.scene.render.fps
+    attack_markers = [{"name": "impact", "time": contact_time}]
+    if humanoid:
+        attack_markers.append({"name": "release", "time": contact_time})
     annotations = {
         "version": 1,
         "camera": "HeadAim",
         "hand": "HandSocket",
         "walk_stride": 2.0 if humanoid else 1.15,
         "roles": {name.lower(): name for name in sorted(names)},
-        "markers": {"Attack": [{"name": "impact", "time": (9 - 1) / bpy.context.scene.render.fps}]},
+        "markers": {"Attack": attack_markers},
     }
     (output / f"{key}.character.json").write_text(json.dumps(annotations, indent=2) + "\n", encoding="utf-8")
 

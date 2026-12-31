@@ -36,7 +36,8 @@ pub use messages::{
     CastOutcome, CastPhase, CastState, ClientMessage, CommandOutcome, CommandRefusal,
     DisconnectReason, DropId, EffectKind, EffectState, GameMasterOrder, HandStats, InventoryState,
     ItemState, MeleeOutcome, MeleePresentation, PASSIVE_SLOTS, PassiveState, Point, Position,
-    ProgressionState, RejectReason, ServerMessage, SkillCooldown, SkillState, WalkState,
+    ProgressionState, ProjectileEnd, ProjectileId, ProjectileLaunch, ProjectileResult,
+    RejectReason, ServerMessage, SkillCooldown, SkillState, WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 
@@ -49,4 +50,5 @@ pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 /// allocation and promotion intents, and public vitality changes.
 /// 10 adds passive purchases and private passive rank and activation state.
 /// 11 adds actor and self casts, private readiness and outcomes, and public timed effects.
-pub const PROTOCOL_VERSION: u32 = 11;
+/// 12 adds ranged attack release, flight resolution and a private terrain denial.
+pub const PROTOCOL_VERSION: u32 = 12;

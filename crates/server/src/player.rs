@@ -514,17 +514,17 @@ impl Player {
         self.facing.direction()
     }
 
-    pub(crate) fn face_melee_target(&mut self, target: Vec3, radius: f32) -> Option<Vec2> {
+    pub(crate) fn face_attack_target(&mut self, target: Vec3, radius: f32) -> Option<Vec2> {
         self.facing
             .at_melee_range(self.movement, target, self.combat.reach(radius))
     }
 
-    pub(crate) fn melee_target(&self) -> Option<MonsterId> {
+    pub(crate) fn attack_target(&self) -> Option<MonsterId> {
         self.attack.map(|(id, _)| id)
     }
 
     pub(crate) fn attack(&mut self, target: MonsterId) -> bool {
-        if self.melee_target() == Some(target) {
+        if self.attack_target() == Some(target) {
             return false;
         }
         self.attack = Some((target, Chase::default()));
@@ -581,6 +581,27 @@ impl Player {
         let before = self.movement.move_goal();
         self.movement = self.movement.walk_to(goal);
         before != self.movement.move_goal()
+    }
+
+    pub(crate) fn projectile_speed(&self) -> Option<f32> {
+        self.inventory
+            .main_hand()?
+            .equipment
+            .weapon
+            .projectile_speed
+    }
+
+    pub(crate) fn can_release(&self, tick: Tick, distance_squared: f32, radius: f32) -> bool {
+        self.combat.can_begin_strike(tick, distance_squared, radius)
+    }
+
+    pub(crate) fn release(
+        &mut self,
+        tick: Tick,
+        distance_squared: f32,
+        radius: f32,
+    ) -> Option<MeleeStats> {
+        self.combat.begin_strike(tick, distance_squared, radius)
     }
 
     pub(crate) fn strike(
@@ -725,18 +746,29 @@ impl PlayerProfile {
     }
 
     pub fn hand_with(self, weapon: Weapon) -> Result<HandStats, HandStatError> {
-        let primary = match weapon.family {
-            WeaponFamily::Waystaff => self.attributes.strength,
-            WeaponFamily::LightBlade => self.attributes.dexterity,
+        let stats = self.attributes;
+        let (primary_attack, ranged) = match weapon.family {
+            WeaponFamily::Waystaff => (u32::from(stats.strength) / 2, false),
+            WeaponFamily::LightBlade => (u32::from(stats.dexterity) / 2, false),
+            WeaponFamily::Bow | WeaponFamily::Crossbow => (u32::from(stats.dexterity) / 2, true),
+            WeaponFamily::Launcher => (
+                (u32::from(stats.strength) + u32::from(stats.concentration)) / 4,
+                true,
+            ),
         };
-        HandStats::compose(
-            primary,
+        let hand = HandStats::compose(
+            primary_attack,
             weapon.base_attack,
             weapon.attack_bonus,
             weapon.base_period,
             weapon.speed_index,
             weapon.edge_reach,
-        )
+        )?;
+        match (ranged, weapon.projectile_speed) {
+            (false, None) => hand.validated(),
+            (true, Some(speed)) if (16.0..=32.0).contains(&speed) => hand.validated_ranged(),
+            _ => Err(HandStatError::Delivery),
+        }
     }
 
     fn effective_hand(

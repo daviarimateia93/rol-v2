@@ -3,5 +3,8 @@
     data: [
         (id: 1, coins_min: 1, coins_max: 5, item: Some(2)),
         (id: 2, coins_min: 1, coins_max: 5, item: Some(1)),
+        (id: 3, coins_min: 1, coins_max: 5, item: Some(3)),
+        (id: 4, coins_min: 1, coins_max: 5, item: Some(4)),
+        (id: 5, coins_min: 1, coins_max: 5, item: Some(5)),
     ],
 )

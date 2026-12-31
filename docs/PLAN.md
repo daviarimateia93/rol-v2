@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 23 closure and local milestone workflow).
+Last updated: 2026-12-31 (milestone 24 closure).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -109,6 +109,9 @@ offscreen captures and the current machine's stress report.
 
 **Milestone 23** is done (PR #51). The owner accepted the offscreen two-client encounter,
 the near and far effect scenes and the current machine's stress report.
+
+**Milestone 24** is done. The owner accepted the two-client captures and the current-machine
+stress report.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -1071,36 +1074,41 @@ and gets networking in phase 3.
       *Owner acceptance.* On 2026-12-31, the owner accepted Codex's two-client playthrough,
       the near and far captures and the current machine's stress results.
       *Depends on*: 22.
-- [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
+- [x] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
       to the target.
-      *Note from milestone 23*. Decide ranged delivery and line of sight with the existing
-      active target validation and magical damage path. Give any projectile its own identity,
-      separate from the cast execution.
-      *Note from milestone 22*. Decide how passive activation applies to ranged families and
-      which public values their attacks need.
-      *Starting point*. Every basic strike is physical melee at the current hand's edge reach,
-      with both body radii added. The server judges it at the present tick and closes to range by
-      walking. The client presents the result on its combat clock using the resolved visual and
-      interval (milestones 15 and 20).
-      *Reference*. Bow, crossbow and launcher weapon types; ammunition for ranged weapons (DESIGN 7). In the
-      reference's ranged attack the result is already computed and the client shows it when the projectile arrives
-      (`docs/plans/monster-ranged-attacks.md`). Ammunition is a slot with a quantity: one is consumed per shot,
-      taking the weapon off returns the rest to the bag, and so does a weapon that cannot use it
-      (`docs/plans/ammo-slot-quantity-unification.md`). Some monsters shoot with native projectiles (DESIGN 8).
-      *Open for the spec*: whether the projectile is a server entity (travel time, can be dodged) or the
-      presentation of a result resolved at the shot; ammunition and where it is carried; lag compensation, which
-      milestone 15's expert view reopened for ranged attacks and skills; line of sight (`rol-world`'s raycast
-      exists); the range and the chase of a ranged attacker; whether monsters shoot.
+      *Implemented*. Three original main-hand weapons drop from their own encounter monsters.
+      Bow and crossbow scale from Dexterity, and the launcher combines Strength and Concentration.
+      They share the existing physical hit, critical and defence calculation, with Focused
+      Strike contributing to eligible hands. The space assigns each projectile an identity,
+      snapshots its attack and visual at release and schedules damage at arrival. It
+      raycasts over the terrain at release and arrival. Protocol 12 carries launch and terminal
+      results. The client presents them on its combat clock. No dependencies changed.
+      See the [approved spec](milestones/24-ranged-combat-and-projectiles.md).
+      *Network*. A 20-second TCP trace with 100 clients produced the same 1,539 launches and
+      1,539 terminal results on the direct and conditioned paths (150 ms RTT, 20 ms jitter and 2%
+      loss). The highest average length-prefixed payload was 9,787 B/s per client in each run,
+      below the 10,000 B/s target.
+      *Current-machine stress*. MacBook Pro (Mac16,1), macOS 26.7.4 (25G429), Apple M4 GPU
+      using Metal. Release at 1920 x 1080 with 4x MSAA, 120 warm-up and 300 measured frames per
+      view. Both zooms showed 200 characters, 50 requested spell effects and 32 drawn. The added
+      projectile run requested and drew 50 shots in each view. Near and far scenes measured
+      3.06 ms each with all shots versus 3.04 and 3.05 ms without them, with 300 valid GPU scene
+      samples in each run. The GPU whole-frame medians with shots were 4.98 ms near (1 valid
+      sample) and 4.63 ms far (2). Both paired views without shots had zero valid whole-frame
+      samples. Those counts do not support a whole-frame comparison. CPU medians were 0.92 and
+      0.97 ms with shots, and 0.98 and 0.92 ms without them.
+      *Owner acceptance*. On 2026-12-31, the owner accepted the direct and conditioned offscreen captures,
+      including the three weapons' flight and impact, the private terrain denial and a shot from a clear
+      position, and the launcher shot that arrived after the bow swap. The owner also accepted the
+      near and far captures and the current-machine stress report. Codex ran and inspected the captures.
       *Depends on*: 20 and 23.
-      *Note from milestone 19*: compare the reference's projectile-arrival presentation for normal
-      player and monster shots. Review pistols, dual guns and magical wand shots with ammunition,
-      and coordinate magical weapon eligibility and mitigation with milestone 23.
-      *Note from milestone 20*: decide ranged families, ammo, delivery and hand occupancy as
-      separate rules where needed, including pistols, dual guns and wand projectiles.
-      *Note from milestone 15*: evaluate predicting an approach and lag compensation for skills and ranged combat
-      when those rules exist.
+      *Follow-up*. Decide ammunition in milestone 25. Future encounter scopes can address ranged
+      monster AI and obstacle-aware positioning, additional physical and magical deliveries,
+      approach prediction and lag compensation.
 - [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
       limit.
+      *Note from milestone 24*. Decide the ammunition categories, renewable sources, stacks,
+      equipment-slot transfers and shot spending rules together with the inventory changes.
       *Note from milestone 23*. Reuse the resource and timed effect rules for item outcomes.
       Decide consumable targeting, recovery, cooldown lengths and shared groups, and use during
       casts. Keep the item-use cooldown independent of active skills, its effect expiry and

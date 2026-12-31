@@ -357,6 +357,7 @@ pub struct EffectNumbers {
     pub label: &'static str,
     pub actors: CharacterCounts,
     pub stats: EffectStats,
+    pub projectiles: crate::scene::projectiles::ProjectileCounts,
     pub cpu: Timing,
     pub animation: Timing,
     pub frame: Option<Timing>,
@@ -594,7 +595,7 @@ impl StressReport {
             let _ = writeln!(out, "\n## Effects crowd\n");
             let _ = writeln!(
                 out,
-                "The same 200 actors and camera play in all three scripted runs. The 900 ms sample shows 50 sites requesting a completed cast effect before budgeting. Positions use five rows, starting 17 m ahead and spaced 2 m apart, with lanes 1.55 m apart. The replay uses the authored cast and cooldown durations and draws the active-skill HUD. Caps are 64 emitters, 4,096 particles and 96 px per sprite.\n",
+                "The same 200 actors and camera play in all scripted runs. The fourth adds 50 concurrent projectile flights. The 900 ms sample shows 50 sites requesting a completed cast effect before budgeting. Positions use five rows, starting 17 m ahead and spaced 2 m apart, with lanes 1.55 m apart. The replay uses the authored cast and cooldown durations and draws the active-skill HUD. Caps are 64 emitters, 4,096 particles and 96 px per sprite.\n",
             );
             let _ = writeln!(
                 out,
@@ -628,7 +629,9 @@ impl StressReport {
                     );
                     let _ = writeln!(
                         out,
-                        "  - Particles requested/selected {}/{}. Estimated projected sprite area {:.0} px². Particle draws / triangles {}. Post draws / triangles {}.",
+                        "  - Projectiles requested/drawn {}/{}. Particles requested/selected {}/{}. Estimated projected sprite area {:.0} px². Particle draws / triangles {}. Post draws / triangles {}.",
+                        run.projectiles.requested,
+                        run.projectiles.drawn,
                         stats.requested_particles,
                         stats.selected_particles,
                         stats.projected_pixels,
@@ -712,22 +715,29 @@ impl StressReport {
 }
 
 /// Renders every view of `views` at `width` x `height`, `warmup` frames then `measured`
-/// frames each, and reports what they cost. `commit` names the code measured.
+/// frames each, reports their costs and captures the two projectile views.
 pub fn measure(
     views: &[StressView],
-    width: u32,
-    height: u32,
+    resolution: (u32, u32),
     warmup: u32,
     measured: u32,
     commit: &str,
+    report_path: Option<&Path>,
 ) -> Result<StressReport, String> {
+    let (width, height) = resolution;
     let context = GpuContext::headless()?;
     let target = OffscreenTarget::new(&context, width, height);
     let mut numbers = Vec::with_capacity(views.len());
     for view in views {
         log::info!("measuring the view \"{}\"", view.name);
         numbers.push(measure_view(
-            &context, &target, view, width, height, warmup, measured,
+            &context,
+            &target,
+            view,
+            resolution,
+            warmup,
+            measured,
+            report_path,
         )?);
     }
     let adapter = &context.adapter;
@@ -930,11 +940,34 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     Ok(())
 }
 
+struct ProjectileReplay {
+    script: crate::net::Script,
+    templates: Vec<rol_protocol::ProjectileLaunch>,
+}
+
+impl ProjectileReplay {
+    fn feed(&self, wave: u64) {
+        for template in &self.templates {
+            let offset = wave * 9;
+            self.script
+                .push(rol_protocol::ServerMessage::ProjectileLaunched(
+                    rol_protocol::ProjectileLaunch {
+                        id: template.id + wave * CROWD_EFFECT_COUNT as u64,
+                        release: template.release + offset,
+                        due: template.due + offset,
+                        ..*template
+                    },
+                ));
+        }
+    }
+}
+
 fn show_cast_replay(
     session: &mut Session,
     crowd: Crowd,
     frames: u32,
-) -> Result<[Vec3; CROWD_EFFECT_COUNT], String> {
+    projectiles: bool,
+) -> Result<([Vec3; CROWD_EFFECT_COUNT], Option<ProjectileReplay>), String> {
     use crate::net::{ScriptedLink, Welcomed};
     use crate::scene::animated_actors::Look;
     use rol_protocol::{
@@ -1069,20 +1102,43 @@ fn show_cast_replay(
             });
         }
     }
+    let projectile_replay = projectiles.then(|| {
+        let direction = Vec3::new(crowd.forward.x, 0.0, crowd.forward.y);
+        let templates = sites
+            .iter()
+            .zip(casters)
+            .enumerate()
+            .map(|(index, (&at, caster))| rol_protocol::ProjectileLaunch {
+                id: index as u64 + 1,
+                attacker: caster + 2,
+                defender: 0,
+                origin: protocol_position(at + Vec3::Y - direction * 3.0),
+                aim: protocol_position(at + Vec3::Y + direction * 3.0),
+                release: WELCOME + 13,
+                due: WELCOME + 22,
+                visual: 3 + (index % 3) as u16,
+                interval_ticks: [18, 26, 32][index % 3],
+            })
+            .collect();
+        let replay = ProjectileReplay { script, templates };
+        replay.feed(0);
+        replay
+    });
     session.go_online(online);
     session.toggle_skill_book();
-    Ok(sites)
+    Ok((sites, projectile_replay))
 }
 
 fn measure_view(
     context: &GpuContext,
     target: &OffscreenTarget,
     view: &StressView,
-    width: u32,
-    height: u32,
+    resolution: (u32, u32),
     warmup: u32,
     measured: u32,
+    report_path: Option<&Path>,
 ) -> Result<ViewNumbers, String> {
+    let (width, height) = resolution;
     let mut session = Session::new_at(
         context,
         OffscreenTarget::FORMAT,
@@ -1144,7 +1200,15 @@ fn measure_view(
     let (cpu, gpu, gpu_shadows, crowd_shadowed) = series(&mut session, true);
     let viewpoint = session.cameras.active().viewpoint();
     let effects = if view.crowd {
-        measure_effects(context, target, view, width, height, warmup, measured)?
+        measure_effects(
+            context,
+            target,
+            view,
+            resolution,
+            warmup,
+            measured,
+            report_path,
+        )?
     } else {
         Vec::new()
     };
@@ -1187,16 +1251,18 @@ fn measure_effects(
     context: &GpuContext,
     target: &OffscreenTarget,
     view: &StressView,
-    width: u32,
-    height: u32,
+    resolution: (u32, u32),
     warmup: u32,
     measured: u32,
+    report_path: Option<&Path>,
 ) -> Result<Vec<EffectNumbers>, String> {
-    let mut numbers = Vec::with_capacity(3);
-    for (label, particles, bloom) in [
-        ("HDR", false, false),
-        ("HDR and particles", true, false),
-        ("HDR, particles and bloom", true, true),
+    let (width, height) = resolution;
+    let mut numbers = Vec::with_capacity(4);
+    for (label, particles, bloom, projectiles) in [
+        ("HDR", false, false, false),
+        ("HDR and particles", true, false, false),
+        ("HDR, particles and bloom", true, true, false),
+        ("HDR, particles, bloom and projectiles", true, true, true),
     ] {
         let mut session = Session::new_at(
             context,
@@ -1210,7 +1276,8 @@ fn measure_effects(
         if !bloom {
             session.post.bloom_strength = 0.0;
         }
-        let sites = show_cast_replay(&mut session, view.crowd(), warmup + measured)?;
+        let (sites, replay) =
+            show_cast_replay(&mut session, view.crowd(), warmup + measured, projectiles)?;
         session.set_cast_particles(particles);
         view.configure(&mut session.cameras);
         session.make_reproducible();
@@ -1238,7 +1305,34 @@ fn measure_effects(
         }
         let draws = session.draw_counts();
         let memory = session.memory();
-        for _ in 0..warmup {
+        let projectile_counts = session.projectile_counts();
+        if projectiles && projectile_counts.requested != CROWD_EFFECT_COUNT {
+            return Err(format!(
+                "{}: expected {CROWD_EFFECT_COUNT} flights at the effect sample, got {}",
+                view.name, projectile_counts.requested
+            ));
+        }
+        if projectiles && let Some(report_path) = report_path {
+            let suffix = if view.distance == CHASE_MIN_DISTANCE {
+                "-projectiles-near.bmp"
+            } else {
+                "-projectiles-far.bmp"
+            };
+            let mut name = report_path.file_stem().unwrap_or_default().to_os_string();
+            name.push(suffix);
+            let capture = report_path.with_file_name(name);
+            std::fs::write(&capture, target.read(context)?.to_bmp())
+                .map_err(|error| format!("cannot write {}: {error}", capture.display()))?;
+        }
+        let feed = |frame: u32| {
+            if frame.is_multiple_of(27)
+                && let Some(replay) = &replay
+            {
+                replay.feed(u64::from(frame / 27) + 1);
+            }
+        };
+        for frame in 0..warmup {
+            feed(frame);
             render_sample(&mut session, context, target, FRAME_STEP);
         }
         let (mut cpu, mut animation, mut frame, mut scene, mut bloom, mut composition) = (
@@ -1249,7 +1343,8 @@ fn measure_effects(
             Vec::new(),
             Vec::new(),
         );
-        for _ in 0..measured {
+        for frame_index in warmup..warmup + measured {
+            feed(frame_index);
             let (time, gpu) = render_sample(&mut session, context, target, FRAME_STEP);
             cpu.push(time);
             animation.push(session.animation_time());
@@ -1264,6 +1359,7 @@ fn measure_effects(
             label,
             actors,
             stats,
+            projectiles: projectile_counts,
             draws,
             memory,
             cpu: Timing::of(&cpu).unwrap_or_default(),
@@ -1279,14 +1375,20 @@ fn measure_effects(
 
 /// The stress mode: finds the views, measures them, writes the report and prints it.
 pub fn run_stress(options: &StressOptions) -> ExitCode {
+    if let Some(parent) = options.path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        log::error!("cannot create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
+    }
     let report = stress_views(&cooked_root()).and_then(|views| {
         measure(
             &views,
-            STRESS_WIDTH,
-            STRESS_HEIGHT,
+            (STRESS_WIDTH, STRESS_HEIGHT),
             WARMUP_FRAMES,
             MEASURED_FRAMES,
             &options.commit,
+            Some(&options.path),
         )
     });
     let report = match report {
@@ -1296,12 +1398,6 @@ pub fn run_stress(options: &StressOptions) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(parent) = options.path.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        log::error!("cannot create {}: {error}", parent.display());
-        return ExitCode::FAILURE;
-    }
     match std::fs::write(&options.path, &report) {
         Ok(()) => {
             log::info!("wrote {}\n{report}", options.path.display());
@@ -1397,6 +1493,7 @@ mod tests {
                         ..CharacterCounts::default()
                     },
                     stats: EffectStats::default(),
+                    projectiles: Default::default(),
                     cpu: Timing::default(),
                     animation: Timing::default(),
                     frame: None,

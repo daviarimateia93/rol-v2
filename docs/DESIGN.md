@@ -94,6 +94,16 @@ world and art are our own.
   strike tick. A change in reach refreshes the approach, and the next eligible attempt schedules
   another with the current interval. See [milestone 20](milestones/20-equipment-stats-and-weapon-types.md)
   for the authored inputs and worked cases.
+- **Decided for the milestone 24 encounter:** the bow and crossbow add half of Dexterity
+  rounded down. The stone launcher adds a quarter of Strength plus Concentration rounded
+  down. The three weapons use the existing physical hit, critical and defence rules.
+  Focused Strike adds its separately rounded bonus to ranged basic attacks. Shots use
+  horizontal edge reach plus both body radii. Terrain can block a shot at release or before
+  its scheduled arrival. The player can move, retarget, cast or swap after release without
+  changing its offensive inputs. The shot ends when its shooter dies, leaves or teleports,
+  or when its monster target dies, leaves play or evades. These prototypes use free shots
+  until the inventory and ammunition rules of milestone 25. See [milestone 24](milestones/24-ranged-combat-and-projectiles.md)
+  for timings and worked examples.
 - **ROSE reference:** hit, attack, range and attack speed formulas in the reference's
   `docs/reference/combat-units.md`; a 250 ms global cooldown; elements on weapons, armor and monsters.
 - **Open:** accuracy with weapon and level modifiers; elemental and magical mitigation; status effects

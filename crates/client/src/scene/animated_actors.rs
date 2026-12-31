@@ -46,6 +46,11 @@ pub enum MotionEvent {
         tick: u64,
         presentation: rol_protocol::MeleePresentation,
     },
+    Release {
+        attacker: u64,
+        tick: u64,
+        presentation: rol_protocol::MeleePresentation,
+    },
     Miss {
         attacker: u64,
         tick: u64,
@@ -162,6 +167,11 @@ impl Actor {
                 presentation,
             }),
             MotionEvent::Miss {
+                attacker,
+                tick,
+                presentation,
+            }
+            | MotionEvent::Release {
                 attacker,
                 tick,
                 presentation,
@@ -518,6 +528,7 @@ impl AnimatedActors {
                 MotionEvent::Reset(id) => id,
                 MotionEvent::Swing { attacker, .. }
                 | MotionEvent::Miss { attacker, .. }
+                | MotionEvent::Release { attacker, .. }
                 | MotionEvent::Contact { attacker, .. } => attacker,
             };
             if let Some(actor) = self.actors.get_mut(&id) {

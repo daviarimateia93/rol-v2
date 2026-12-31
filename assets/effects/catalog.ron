@@ -35,6 +35,12 @@
          attack: (clip: "Attack", marker: "impact")),
         (id: 2, icon_id: 2, icon: '|', asset: "light-blade",
          attack: (clip: "Attack", marker: "impact")),
+        (id: 3, icon_id: 3, icon: '}', asset: "trail-bow",
+         attack: (clip: "Attack", marker: "release")),
+        (id: 4, icon_id: 4, icon: '+', asset: "field-crossbow",
+         attack: (clip: "Attack", marker: "release")),
+        (id: 5, icon_id: 5, icon: 'O', asset: "stone-launcher",
+         attack: (clip: "Attack", marker: "release")),
     ],
     empty_hand: (clip: "Attack", marker: "impact"),
     effects: [

@@ -4,7 +4,7 @@ use crate::item::EquipmentDenial;
 use crate::skill::CastDenial;
 use crate::space::fight::HitKind;
 
-const BURST: Skill = Skill {
+pub(super) const BURST: Skill = Skill {
     id: 1,
     reach: 8.0,
     cast_ticks: 12,
@@ -421,11 +421,15 @@ fn each_hand_revision_captures_its_own_stats_and_wounded_health_is_preserved() {
 
 #[test]
 fn both_starting_profiles_compose_the_fixture_weapon_stats() {
-    use crate::WeaponFamily::{LightBlade, Waystaff};
-    for (strength, dexterity, attack) in [(12, 9, [16, 20, 15]), (8, 11, [14, 18, 16])] {
+    use crate::WeaponFamily::{Bow, Crossbow, Launcher, LightBlade, Waystaff};
+    for (strength, dexterity, attack) in [
+        (12, 9, [16, 20, 15, 15, 17, 21]),
+        (8, 11, [14, 18, 16, 16, 18, 20]),
+    ] {
         let attributes = PrimaryAttributes {
             strength,
             dexterity,
+            concentration: dexterity,
             ..PrimaryAttributes::default()
         };
         let profile = PlayerProfile {
@@ -442,11 +446,20 @@ fn both_starting_profiles_compose_the_fixture_weapon_stats() {
             profile.combat.hand(),
             profile.hand_with(staff).unwrap(),
             profile.hand_with(blade).unwrap(),
+            profile.hand_with(test_weapon(Bow).weapon).unwrap(),
+            profile.hand_with(test_weapon(Crossbow).weapon).unwrap(),
+            profile.hand_with(test_weapon(Launcher).weapon).unwrap(),
         ]
         .into_iter()
         .zip(attack)
-        .zip([(20, 2.0), (24, 2.4), (16, 1.6)])
-        {
+        .zip([
+            (20, 2.0),
+            (24, 2.4),
+            (16, 1.6),
+            (18, 10.0),
+            (26, 12.0),
+            (32, 8.0),
+        ]) {
             assert_eq!(
                 (hand.attack, hand.interval_ticks, hand.edge_reach),
                 (attack, period, reach)

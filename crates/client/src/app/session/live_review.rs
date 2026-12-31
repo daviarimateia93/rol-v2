@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use rol_protocol::{
     Action, ActorKind, Attribute, CommandOutcome, CommandRefusal, Conditions, InventoryState,
     ProgressionState, ServerMessage,
@@ -994,5 +994,368 @@ fn live_review_active_skills() {
     play.capture(0, "strength-expired");
     play.capture(1, "mobility-expired");
     writeln!(play.notes, "The direct client used Field Mend on the conditioned player, who had taken monster damage. Both displayed the heal. The conditioned client saw Wind Step cancellation and both clients saw the resulting 5.28 m/s walk after a successful cast. Both displayed Binding Thorn slow and poison and observed pulse damage before expiry. Staging used teleports and an aggressive monster.").unwrap();
+    std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
+}
+
+fn ranged_review_spawn(play: &mut Playthrough, kind: u16, at: Vec2) -> u64 {
+    let start = play.peers[0].messages.borrow().received.len();
+    play.console(&format!("spawn {kind} {} {}", at.x, at.y));
+    let find = |play: &Playthrough| {
+        play.peers[0].messages.borrow().received[start..]
+            .iter()
+            .find_map(|message| match message {
+                ServerMessage::ActorAppeared(actor)
+                    if actor.what == (ActorKind::Monster { kind }) =>
+                {
+                    Some(actor.id)
+                }
+                _ => None,
+            })
+    };
+    play.wait(
+        "both clients see the ranged encounter monster",
+        RESPONSE_TIMEOUT,
+        |play| {
+            find(play).is_some_and(|id| {
+                play.peers
+                    .iter()
+                    .all(|peer| peer.online().mirrors.get(id).is_some())
+            })
+        },
+    );
+    find(play).unwrap()
+}
+
+fn look_at_range(play: &mut Playthrough, center: Vec3, distance: f32, pitch: f32) {
+    for peer in &mut play.peers {
+        peer.session.cameras.main.target = center;
+        peer.session.cameras.main.distance = distance;
+        peer.session.cameras.main.pitch = pitch;
+    }
+    play.wait("the encounter cameras", RESPONSE_TIMEOUT, |_| true);
+}
+
+fn ranged_review_shot(
+    play: &mut Playthrough,
+    active: usize,
+    target: u64,
+    visual: u16,
+    label: &str,
+) {
+    use rol_protocol::{MeleeOutcome, ProjectileResult};
+    let feet = play.peers[active].position(target);
+    play.peers[active].click_entity_twice(target, feet);
+    let observer = &mut play.peers[1 - active];
+    let pixel = observer
+        .entity_pixel(target, observer.position(target))
+        .unwrap();
+    observer.click(pixel, ClickTarget::Entity(target));
+    let attacker = play.peers[active].id;
+    for viewer in [active, 1 - active] {
+        play.wait("a projectile in flight", RESPONSE_TIMEOUT, |play| {
+            play.peers[viewer]
+                .online()
+                .flight_progress(attacker, target)
+                .is_some_and(|progress| progress >= 0.25)
+        });
+        play.capture(
+            viewer,
+            &format!("{label}-flight-{}", play.peers[viewer].name),
+        );
+        assert!(play.peers[viewer].session.projectile_counts().drawn > 0);
+    }
+    let hit = |play: &Playthrough, index: usize| {
+        play.peers[index]
+            .messages
+            .borrow()
+            .received
+            .iter()
+            .find_map(|message| match message {
+                ServerMessage::ProjectileEnded(shot)
+                    if shot.attacker == attacker
+                        && shot.defender == target
+                        && matches!(
+                            shot.result,
+                            ProjectileResult::Attack(
+                                MeleeOutcome::Hit { .. } | MeleeOutcome::Critical { .. }
+                            )
+                        ) =>
+                {
+                    Some(*shot)
+                }
+                _ => None,
+            })
+    };
+    play.wait(
+        "the same authorized ranged impact on both links",
+        FIGHT_TIMEOUT,
+        |play| hit(play, 0).is_some_and(|shot| hit(play, 1) == Some(shot)),
+    );
+    let impact = hit(play, active).unwrap();
+    let release = play.peers[active]
+        .messages
+        .borrow()
+        .received
+        .iter()
+        .find_map(|message| match message {
+            ServerMessage::ProjectileLaunched(shot) if shot.id == impact.id => Some(*shot),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(release.visual, visual);
+    assert_eq!(impact.tick, release.due);
+    let ProjectileResult::Attack(
+        MeleeOutcome::Hit { damage, .. } | MeleeOutcome::Critical { damage, .. },
+    ) = impact.result
+    else {
+        unreachable!("the agreed result is a landed attack");
+    };
+    play.wait(
+        "the impact feedback is drawn on both clients",
+        RESPONSE_TIMEOUT,
+        |play| {
+            play.peers.iter().all(|peer| {
+                let feet = peer.position(target);
+                peer.online().damage_numbers().any(|(anchor, shown, _)| {
+                    shown == damage && anchor.xz().distance(feet.xz()) < 0.2
+                })
+            })
+        },
+    );
+    for viewer in 0..play.peers.len() {
+        play.capture(
+            viewer,
+            &format!("{label}-impact-{}", play.peers[viewer].name),
+        );
+    }
+    writeln!(
+        play.notes,
+        "{label}: visual {visual}, projectile {}, release {}, arrival {}, {:?}",
+        release.id, release.release, impact.tick, impact.result
+    )
+    .unwrap();
+}
+
+fn ranged_review_swap_in_flight(play: &mut Playthrough, target: u64) {
+    let attacker = play.peers[0].id;
+    let feet = play.peers[0].position(target);
+    play.peers[0].click_entity_twice(target, feet);
+    let launch = |play: &Playthrough| {
+        play.peers[0]
+            .messages
+            .borrow()
+            .received
+            .iter()
+            .find_map(|message| match message {
+                ServerMessage::ProjectileLaunched(shot)
+                    if shot.attacker == attacker && shot.defender == target =>
+                {
+                    Some(*shot)
+                }
+                _ => None,
+            })
+    };
+    play.wait(
+        "a launcher release before the swap",
+        RESPONSE_TIMEOUT,
+        |play| launch(play).is_some(),
+    );
+    let shot = launch(play).unwrap();
+    assert_eq!(shot.visual, 5);
+    play.peers[0].equip(3);
+    play.wait(
+        "the bow appears while the stone is in flight",
+        RESPONSE_TIMEOUT,
+        |play| {
+            play.peers[0].online().actor_equipment(attacker) == Some(3)
+                && play.peers[0]
+                    .online()
+                    .flight_progress(attacker, target)
+                    .is_some()
+        },
+    );
+    play.capture(0, "launcher-flight-after-bow-swap");
+
+    let end = |peer: &Peer| {
+        peer.messages
+            .borrow()
+            .received
+            .iter()
+            .find_map(|message| match message {
+                ServerMessage::ProjectileEnded(arrival) if arrival.id == shot.id => Some(*arrival),
+                _ => None,
+            })
+    };
+    play.wait(
+        "the original shot arrives on both links",
+        RESPONSE_TIMEOUT,
+        |play| end(&play.peers[0]).is_some_and(|arrival| end(&play.peers[1]) == Some(arrival)),
+    );
+    let arrival = end(&play.peers[0]).unwrap();
+    assert_eq!(arrival.tick, shot.due);
+    assert!(matches!(
+        arrival.result,
+        rol_protocol::ProjectileResult::Attack(_)
+    ));
+    writeln!(play.notes, "Launcher shot {} continued after equipping the bow and arrived at tick {} on both links: {:?}.", shot.id, arrival.tick, arrival.result).unwrap();
+}
+
+fn terrain_cover_fixture(ground: &impl rol_world::Ground) -> Option<(Vec2, Vec2, Vec2)> {
+    let point = |at: Vec2| {
+        let gradient = ground.gradient(at.x, at.y)?;
+        rol_sim::is_walkable(gradient).then_some(())?;
+        Some(Vec3::new(at.x, ground.height(at.x, at.y)? + 1.0, at.y))
+    };
+    let blocked = |a: Vec3, b: Vec3| ground.raycast(a, b - a, 0.0, a.distance(b)).is_some();
+    for x in (-405..405).step_by(2) {
+        for z in (-405..405).step_by(2) {
+            let origin = Vec2::new(x as f32, z as f32);
+            let Some(a) = point(origin) else { continue };
+            for offset in [
+                Vec2::new(12.0, 0.0),
+                Vec2::new(0.0, 12.0),
+                Vec2::new(9.0, 8.0),
+                Vec2::new(9.0, -8.0),
+                Vec2::new(6.0, 11.0),
+                Vec2::new(6.0, -11.0),
+                Vec2::new(11.0, 6.0),
+                Vec2::new(11.0, -6.0),
+            ] {
+                let target = origin + offset;
+                let Some(b) = point(target) else { continue };
+                let middle = (a + b) * 0.5;
+                if ground
+                    .height(middle.x, middle.z)
+                    .is_none_or(|height| height < middle.y)
+                    || !blocked(a, b)
+                {
+                    continue;
+                }
+                let direction = offset.normalize();
+                for length in [6.0, 4.0, 3.0] {
+                    let corrected = (target + direction * length).round();
+                    if point(corrected).is_some_and(|c| !blocked(c, b)) {
+                        return Some((origin, target, corrected));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+#[ignore = "needs a built server, cooked assets, loopback and a GPU"]
+fn live_review_ranged_projectiles() {
+    let mut play = Playthrough::start("ranged-projectiles");
+    for peer in &mut play.peers {
+        peer.session.toggle_character();
+    }
+    for (weapon, active, label) in [(3, 0, "bow"), (4, 1, "crossbow"), (5, 0, "launcher")] {
+        play.fight(active, weapon, true, true);
+        play.peers[active].equip(weapon);
+        play.wait(
+            "the earned main hand and its public visual",
+            RESPONSE_TIMEOUT,
+            |play| {
+                play.peers[active]
+                    .inventory()
+                    .unwrap()
+                    .main_hand
+                    .is_some_and(|item| item.definition == weapon)
+                    && play.peers[1 - active]
+                        .online()
+                        .actor_equipment(play.peers[active].id)
+                        == Some(weapon)
+            },
+        );
+        play.capture(active, &format!("{label}-hand"));
+        let z = play.stage(active);
+        let target = ranged_review_spawn(&mut play, 1, Vec2::new(16.0, z));
+        let ground = play.peers[active]
+            .session
+            .scene
+            .ground
+            .height(12.0, z)
+            .unwrap();
+        look_at_range(
+            &mut play,
+            Vec3::new(12.0, ground + 0.7, z - 1.0),
+            11.0,
+            0.60,
+        );
+        ranged_review_shot(&mut play, active, target, weapon, label);
+    }
+
+    let z = play.stage(0);
+    let swap_target = ranged_review_spawn(&mut play, 1, Vec2::new(17.0, z));
+    let ground = play.peers[0].session.scene.ground.height(13.0, z).unwrap();
+    look_at_range(
+        &mut play,
+        Vec3::new(13.0, ground + 0.7, z - 1.0),
+        12.0,
+        0.60,
+    );
+    ranged_review_swap_in_flight(&mut play, swap_target);
+
+    let (origin, target, corrected) = terrain_cover_fixture(&play.peers[1].session.scene.ground)
+        .expect("the authored region has a ridge between nearby walkable points");
+    for (index, at) in [(1, origin), (0, corrected)] {
+        play.console(&format!(
+            "teleport {} {} {}",
+            play.peers[index].name, at.x, at.y
+        ));
+    }
+    play.wait("both cover review positions", RESPONSE_TIMEOUT, |play| {
+        play.peers[1].online().own_now().distance(origin) < 0.2
+            && play.peers[0].online().own_now().distance(corrected) < 0.2
+    });
+    let cover = ranged_review_spawn(&mut play, 1, target);
+    let target_y = play.peers[1]
+        .session
+        .scene
+        .ground
+        .height(target.x, target.y)
+        .unwrap();
+    look_at_range(
+        &mut play,
+        Vec3::new(target.x, target_y + 0.8, target.y),
+        14.0,
+        1.02,
+    );
+    let feet = play.peers[1].position(cover);
+    play.peers[1].click_entity_twice(cover, feet);
+    play.wait("private terrain cover feedback", RESPONSE_TIMEOUT, |play| {
+        play.peers[1]
+            .online()
+            .skill_view(false)
+            .is_some_and(|skills| skills.refusal == Some("Terrain blocks the shot"))
+    });
+    assert!(
+        !play.peers[0]
+            .messages
+            .borrow()
+            .received
+            .iter()
+            .any(|message| matches!(message,
+                ServerMessage::RangedAttackBlocked { defender, .. } if *defender == cover
+            ))
+    );
+    play.capture(1, "crossbow-cover");
+    play.console(&format!(
+        "teleport Mobility {} {}",
+        corrected.x, corrected.y
+    ));
+    play.wait(
+        "the shooter reaches a clear position",
+        RESPONSE_TIMEOUT,
+        |play| play.peers[1].online().own_now().distance(corrected) < 0.2,
+    );
+    ranged_review_shot(&mut play, 1, cover, 4, "crossbow-corrected");
+    assert_eq!(
+        play.peers[1].online().skill_view(false).unwrap().refusal,
+        None
+    );
+    writeln!(play.notes, "Terrain cover from {origin:?} to {target:?}; a clear release from {corrected:?}. Cover feedback was private.").unwrap();
     std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
 }
