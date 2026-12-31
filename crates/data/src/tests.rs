@@ -21,7 +21,7 @@ const SPAWNS: &[u8] = br#"(
     data: [(id: 2, center: (50.0, 13.0), radius: 20.0, groups: [(kind: 7, count: 5)])],
 )"#;
 const DROPS: &[u8] = br#"(
-    version: 2,
+    version: 3,
     data: [(id: 11, coins_min: 4, coins_max: 7)],
 )"#;
 const BYTES: TableBytes<'_> = TableBytes {
@@ -201,7 +201,7 @@ fn a_bad_table_is_refused_naming_where() {
         matches!(error, TableError::Decode { file: PLAYER_FILE, source } if source.span.start.line == 2 && source.span.start.col > 1)
     );
 
-    let drops = br#"(version: 2, data: [(id: 12, coins_min: 1, coins_max: 1)])"#;
+    let drops = br#"(version: 3, data: [(id: 12, coins_min: 1, coins_max: 1)])"#;
     let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
     assert!(
         matches!(error, TableError::Invalid { file: MONSTERS_FILE, key, reason: "unknown drop table id" } if key == "7")
@@ -214,7 +214,7 @@ fn unsupported_versions_and_duplicate_ids_are_refused() {
     let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
     assert!(matches!(error, TableError::Invalid { file: DROPS_FILE, key, .. } if key == "version"));
 
-    let drops = br#"(version: 2, data: [(id: 11, coins_min: 4, coins_max: 7), (id: 11, coins_min: 2, coins_max: 3)])"#;
+    let drops = br#"(version: 3, data: [(id: 11, coins_min: 4, coins_max: 7), (id: 11, coins_min: 2, coins_max: 3)])"#;
     let error = Tables::parse(TableBytes { drops, ..BYTES }, TICK).unwrap_err();
     assert!(
         matches!(error, TableError::Invalid { file: DROPS_FILE, key, reason: "duplicate id" } if key == "11")
@@ -320,7 +320,7 @@ fn casts_items_and_loot_references_are_validated_and_hashed() {
             ..
         })
     ));
-    let drops = br#"(version: 2, data: [(id: 11, coins_min: 1, coins_max: 5, item: Some(999))])"#;
+    let drops = br#"(version: 3, data: [(id: 11, coins_min: 1, coins_max: 5, item: Some(999))])"#;
     assert!(matches!(
         Tables::parse(TableBytes { drops, ..BYTES }, TICK),
         Err(TableError::Invalid {
@@ -571,4 +571,72 @@ fn ranged_rows_bound_timing_speed_and_reach_independently_of_melee() {
             Err(TableError::Invalid { file: ITEMS_FILE, key, .. }) if key == format!("3.weapon.{field}")
         ));
     }
+}
+
+#[test]
+fn equipment_degree_tables_change_behavior_without_code_changes() {
+    let mut bytes = BYTES;
+    bytes.monsters = include_bytes!("../../../assets/tables/monsters.ron");
+    bytes.spawns = include_bytes!("../../../assets/tables/spawns.ron");
+    bytes.drops = include_bytes!("../../../assets/tables/drops.ron");
+    let base = Tables::parse(bytes, TICK).unwrap();
+    let items = std::str::from_utf8(bytes.items).unwrap();
+    let drops = std::str::from_utf8(bytes.drops).unwrap();
+    let supplies = std::str::from_utf8(bytes.supplies).unwrap();
+    let changed_items = items
+        .replace("wear_chance: 5000", "wear_chance: 1750")
+        .replace("repair_rate: (1, 6)", "repair_rate: (2, 6)")
+        .replace("chance: 8500, downgrade: 1", "chance: 6700, downgrade: 0");
+    let changed_drops = drops.replace("(18, 24)", "(15, 20)");
+    let changed_supplies = supplies.replace("hit: 2, families:", "hit: 4, families:");
+    let changed = Tables::parse(
+        TableBytes {
+            items: changed_items.as_bytes(),
+            drops: changed_drops.as_bytes(),
+            supplies: changed_supplies.as_bytes(),
+            ..bytes
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_ne!(base.hash(), changed.hash());
+    assert_eq!(changed.items()[0].degree.unwrap().wear_chance, 1750);
+    assert_eq!(changed.items()[0].degree.unwrap().repair_rate, [2, 6]);
+    assert_eq!(changed.drops()[0].equipment.condition, Some([15, 20]));
+    assert_eq!(changed.refinement()[0].steps[1].chance, 6700);
+    assert!(matches!(
+        changed.supplies().last().unwrap().kind,
+        SupplyKind::Gem { hit: 4, .. }
+    ));
+    for (old, new) in [
+        ("repair_rate: (1, 6)", "repair_rate: (1, 0)"),
+        ("sockets: 1", "sockets: 2"),
+        ("chance: 8500, downgrade: 1", "chance: 8500, downgrade: 2"),
+        ("chance: 6500", "chance: 10001"),
+        ("definition: 14, quantity: 1", "definition: 15, quantity: 1"),
+    ] {
+        let changed = items.replacen(old, new, 1);
+        assert!(
+            Tables::parse(
+                TableBytes {
+                    items: changed.as_bytes(),
+                    ..bytes
+                },
+                TICK
+            )
+            .is_err(),
+            "{new}"
+        );
+    }
+    let changed = drops.replacen("(18, 24)", "(18, 25)", 1);
+    assert!(
+        Tables::parse(
+            TableBytes {
+                drops: changed.as_bytes(),
+                ..bytes
+            },
+            TICK
+        )
+        .is_err()
+    );
 }

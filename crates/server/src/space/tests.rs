@@ -5,6 +5,7 @@ use rol_world::Heightmap;
 use super::*;
 use crate::combat::{CombatProfile, MeleeStats, PrimaryAttributes};
 
+mod degree;
 mod inventory;
 
 fn combat(health: u32) -> CombatProfile {
@@ -46,6 +47,7 @@ fn test_weapon(family: crate::WeaponFamily) -> crate::Equipment {
         definition: id,
         visual: id,
         requirements: crate::EquipmentRequirements::default(),
+        degree: crate::EquipmentDegree::default(),
         weapon: crate::Weapon {
             family,
             base_attack,
@@ -70,6 +72,7 @@ fn test_monster() -> MonsterFactory {
         respawn_ticks: Some(300),
         coins: [1, 5],
         supplies: [None; 2],
+        equipment_drop: Default::default(),
         experience: 0,
         equipment: None,
         center: Vec2::new(24.0, 20.0),
@@ -790,3 +793,13 @@ fn the_spatial_index_finds_what_a_full_scan_finds() {
 }
 
 mod projectiles;
+
+fn test_melee_hit() -> super::fight::HitKind {
+    super::fight::HitKind::Melee {
+        critical: false,
+        presentation: crate::MeleePresentation {
+            visual: None,
+            interval_ticks: 20,
+        },
+    }
+}

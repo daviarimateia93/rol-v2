@@ -6,11 +6,83 @@ use rol_world::Ground;
 use super::{DomainEvent, Space, effect_change};
 use crate::id::{ActorId, ItemInstanceId, PlayerId};
 use crate::item::{
-    AmmoCategory, BagEntry, BagEntryIdentity, EquipmentDenial, InventoryDenial, InventoryState,
-    ItemLocation,
+    AmmoCategory, BagEntry, BagEntryIdentity, EquipmentAction, EquipmentDenial, EquipmentOutcome,
+    InventoryDenial, InventoryState, ItemInstance, ItemLocation,
 };
 
+const REFINEMENT_ROLL: u64 = 0x4445_4704;
+
 impl<G: Ground> Space<G> {
+    pub fn modify_equipment(
+        &mut self,
+        player: PlayerId,
+        id: ItemInstanceId,
+        action: EquipmentAction,
+    ) -> Result<EquipmentOutcome, EquipmentDenial> {
+        let tick = self.tick.next();
+        let actor = self
+            .players
+            .get_mut(&player)
+            .ok_or(EquipmentDenial::UnknownPlayer)?;
+        let item = actor
+            .owned_equipment(id)
+            .ok_or(EquipmentDenial::StaleEquipment)?;
+        let steps = self
+            .refinement
+            .get(&item.equipment.degree.schedule)
+            .map_or(&[][..], Vec::as_slice);
+        let speed = actor.speed();
+        let change =
+            actor.modify_equipment(item, action, steps, self.progression.as_ref(), || {
+                crate::random::inclusive(
+                    self.seed,
+                    id.number(),
+                    tick.number(),
+                    REFINEMENT_ROLL ^ self.next_refinement,
+                    0,
+                    9_999,
+                ) as u16
+            })?;
+        if matches!(action, EquipmentAction::Refine { .. }) {
+            self.next_refinement += 1;
+        }
+        if actor.speed() != speed {
+            self.walked.insert(player);
+        }
+        let money = actor.money();
+        let outcome = change.outcome;
+        self.inventory_changed_with_wallet(player, false, tick, Some(money));
+        self.events.push(DomainEvent::EquipmentModified {
+            player,
+            change: Box::new(change),
+            money,
+            tick,
+        });
+        Ok(outcome)
+    }
+
+    pub(super) fn apply_weapon_wear(
+        &mut self,
+        player: PlayerId,
+        tick: Tick,
+        spent_round: bool,
+    ) -> Option<ItemInstance> {
+        let actor = self.players.get_mut(&player).expect("attacker exists");
+        let item = actor.wear_main_hand(self.seed, tick, self.progression.as_ref(), spent_round)?;
+        if item.broken() {
+            self.end_approach(player, tick);
+            self.inventory_changed(player, false, tick);
+        } else if !spent_round {
+            self.events.push(DomainEvent::EquipmentWorn {
+                player,
+                revision: actor.inventory().revision,
+                condition: item.condition(),
+                repair_quote: item.repair_quote(),
+            });
+        }
+        Some(item)
+    }
+
     pub fn load_ammunition(
         &mut self,
         player: PlayerId,
@@ -162,6 +234,16 @@ impl<G: Ground> Space<G> {
         appearance_changed: bool,
         tick: Tick,
     ) {
+        self.inventory_changed_with_wallet(player, appearance_changed, tick, None);
+    }
+
+    fn inventory_changed_with_wallet(
+        &mut self,
+        player: PlayerId,
+        appearance_changed: bool,
+        tick: Tick,
+        wallet: Option<u64>,
+    ) {
         let actor = &self.players[&player];
         self.events.push(DomainEvent::InventoryChanged {
             player,
@@ -172,6 +254,7 @@ impl<G: Ground> Space<G> {
                 .as_ref()
                 .map(|rules| actor.progression_view(rules)),
             appearance_changed,
+            wallet,
             tick,
         });
     }

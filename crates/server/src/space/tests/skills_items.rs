@@ -2,7 +2,6 @@ use super::*;
 use crate::id::ItemInstanceId;
 use crate::item::EquipmentDenial;
 use crate::skill::CastDenial;
-use crate::space::fight::HitKind;
 
 pub(super) const BURST: Skill = Skill {
     id: 1,
@@ -32,13 +31,7 @@ fn casting_resolves_once_on_its_due_tick() {
         // A dead center must be removed before the cap. Spawn the boundary first so equal
         // distances must be broken by id, independently of the order candidates are visited.
         let dead = space.spawn_monster(test_monster(), epicenter).unwrap();
-        space.hit_monster(
-            caster,
-            dead,
-            60,
-            HitKind::Melee { critical: false },
-            Tick::ZERO,
-        );
+        space.hit_monster(caster, dead, 60, super::test_melee_hit(), Tick::ZERO);
         let targets: Vec<_> = (0..9)
             .map(|index| {
                 let offset = if index % 2 == 0 { 2.5 } else { -2.5 };
@@ -237,7 +230,7 @@ fn staff_drop(space: &mut Space<Heightmap>, owner: PlayerId) -> (DropId, ItemIns
         owner,
         source,
         60,
-        HitKind::Melee { critical: false },
+        super::test_melee_hit(),
         space.tick().next(),
     );
     space
@@ -339,10 +332,7 @@ fn each_hand_revision_captures_its_own_stats_and_wounded_health_is_preserved() {
     let actor = space.players.get_mut(&owner).unwrap();
     let collect = |actor: &mut Player, id, family| {
         let id = ItemInstanceId::new(id);
-        let item = ItemInstance {
-            id,
-            equipment: test_weapon(family),
-        };
+        let item = ItemInstance::new(id, test_weapon(family));
         actor.collect_item(item).unwrap();
         item
     };
@@ -402,10 +392,7 @@ fn each_hand_revision_captures_its_own_stats_and_wounded_health_is_preserved() {
 
     let mut invalid = test_weapon(WeaponFamily::Waystaff);
     invalid.weapon.attack_bonus = 99;
-    let invalid = ItemInstance {
-        id: ItemInstanceId::new(100),
-        equipment: invalid,
-    };
+    let invalid = ItemInstance::new(ItemInstanceId::new(100), invalid);
     actor.collect_item(invalid).unwrap();
     let before = actor.clone();
     assert_eq!(

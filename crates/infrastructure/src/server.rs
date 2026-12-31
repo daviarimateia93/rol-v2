@@ -137,6 +137,15 @@ fn equipment_definitions(
             let definition = rol_server::Equipment {
                 definition: item.id,
                 visual: item.visual_id,
+                degree: item.degree.map_or_else(Default::default, |degree| {
+                    rol_server::EquipmentDegree {
+                        maximum: degree.maximum,
+                        wear_chance: degree.wear_chance,
+                        wear_loss: degree.wear_loss,
+                        schedule: degree.schedule,
+                        repair_rate: degree.repair_rate,
+                    }
+                }),
                 requirements: rol_server::EquipmentRequirements {
                     level: item.requirements.level,
                     class: item.requirements.class.map(|class| match class {
@@ -209,6 +218,41 @@ fn validate_passive_profiles(
             .max()
             .unwrap_or(0)
     };
+    let upgrades: BTreeMap<_, _> = tables
+        .items()
+        .iter()
+        .map(|item| {
+            let mut bonus = rol_server::GradeBonus::default();
+            if let Some(degree) = item.degree {
+                if let Some(schedule) = tables
+                    .refinement()
+                    .iter()
+                    .find(|rule| rule.id == degree.schedule)
+                {
+                    for step in &schedule.steps {
+                        bonus.attack = bonus.attack.max(step.attack);
+                        bonus.hit = bonus.hit.max(step.hit);
+                    }
+                }
+                if degree.sockets > 0 {
+                    bonus.hit += tables
+                        .supplies()
+                        .iter()
+                        .filter_map(|supply| match supply.kind {
+                            rol_data::SupplyKind::Gem { hit, families }
+                                if families.allows(item.weapon.family) =>
+                            {
+                                Some(hit as u8)
+                            }
+                            _ => None,
+                        })
+                        .max()
+                        .unwrap_or(0);
+                }
+            }
+            (item.id, bonus)
+        })
+        .collect();
     let data = tables.progression();
     let levels = data.thresholds.len() as u8;
     let budget = data.attribute_points_per_level * u16::from(levels);
@@ -268,7 +312,8 @@ fn validate_passive_profiles(
                 );
                 for item in hands {
                     grown.validate_passives(&rules, level, class.id, item.map(|item| item.weapon),
-                        item.map_or(0, |item| quality(item.weapon.family))).map_err(|error| {
+                        item.map_or(0, |item| quality(item.weapon.family)),
+                        item.map_or_else(Default::default, |item| upgrades[&item.definition])).map_err(|error| {
                         let ranks: Vec<_> = error.ranks.into_iter().flatten().collect();
                         StartError::CombatContent(format!(
                             "passives.ron: ranks {ranks:?}.effect for {origin}, class {}, hand {:?}, compatible supplies.ron quality: {:?}",
@@ -299,6 +344,16 @@ fn supply_definition(supply: &rol_data::Supply) -> rol_server::StackDefinition {
     let ticks = |milliseconds| milliseconds / rol_sim::TICK.as_millis() as u64;
     let kind = match supply.kind {
         Kind::Material => StackKind::Material,
+        Kind::Gem { hit, families } => StackKind::Gem(rol_server::Gem {
+            hit,
+            families: [
+                families.waystaff,
+                families.light_blade,
+                families.bow,
+                families.crossbow,
+                families.launcher,
+            ],
+        }),
         Kind::Ammunition { category, quality } => StackKind::Ammunition {
             category: ammo_category(category),
             quality,
@@ -563,6 +618,27 @@ impl Server {
         )
         .map_err(StartError::Space)?
         .with_progression(progression_rules(tables))
+        .with_refinement(tables.refinement().iter().map(|schedule| {
+            (
+                schedule.id,
+                schedule
+                    .steps
+                    .iter()
+                    .map(|step| rol_server::RefinementStep {
+                        bonus: rol_server::GradeBonus {
+                            attack: step.attack,
+                            hit: step.hit,
+                        },
+                        material: step
+                            .material
+                            .map(|material| (material.definition, material.quantity)),
+                        coins: step.coins,
+                        chance: step.chance,
+                        downgrade: step.downgrade,
+                    })
+                    .collect(),
+            )
+        }))
         .with_skills(tables.skills().iter().map(|skill| {
             use rol_data::SkillEffect as Authored;
             use rol_server::SkillEffect;
@@ -649,6 +725,10 @@ impl Server {
                     coins: [drop.coins_min, drop.coins_max],
                     experience: kind.experience,
                     equipment,
+                    equipment_drop: rol_server::EquipmentDrop {
+                        condition: drop.equipment.condition,
+                        socket_chance: drop.equipment.socket_chance,
+                    },
                     supplies: std::array::from_fn(|index| {
                         let authored = drop.supplies.get(index)?;
                         rol_server::ItemStack::new(

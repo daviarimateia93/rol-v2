@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 25 closure).
+Last updated: 2026-12-31 (milestone 26 implementation).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -115,6 +115,9 @@ stress report.
 
 **Milestone 25** is done. The owner accepted the two-client captures and the
 current-machine stress report.
+
+**Milestone 26** is implemented on its milestone branch. The owner review of the two-client
+equipment loop and the current-machine stress report gates closure.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -343,7 +346,7 @@ a loading screen, connected to the world through portals.
 
 | Crate | Role | Status |
 |---|---|---|
-| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 23 (version 11) |
+| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 26 (version 14) |
 | `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`), the mirrors and the predicted character; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 14 (prediction) |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, `cargo-deny` offline, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask deny`, `cook`, `run`, `server` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
@@ -1165,6 +1168,19 @@ and gets networking in phase 3.
       *Depends on*: 23 for buffs from consumables.
 - [ ] 26. **Equipment degree: durability, refining and gems**: the persistent state of an equipped item promised by
       DESIGN 7.
+      [Spec and owner decisions](milestones/26-equipment-degree.md).
+      *Implementation*. Versioned item, drop and supply tables author weapon condition, wear
+      chance, grade transitions and bonuses, socket availability, gem compatibility and repair
+      rates. The server keeps equipment identity and upgrades through inventory moves, charges a
+      refine attempt atomically and applies any authored downgrade on failure. The last attack
+      uses its captured stats. The broken weapon stays held and suppresses its weapon bonuses
+      and basic attacks. Protocol 14 sends private wear and ammo as one revision, and sends the
+      updated balance with the item for paid actions. The localized bag handles inspection,
+      confirmation and feedback. No dependencies added.
+      *Network verification*. The same 100-client, 20 s ranged workload produced 1,539 releases
+      and 1,539 results on both links, at 9,846 length-prefixed B/s peak average per client
+      (milestone 25: 9,843 B/s). The isolated measurement fixture has enough condition to wear
+      on every shot and preserves the milestone 25 combat workload.
       *Note from milestone 23*. Apply the temporary modifiers after composing the permanent
       and eligible hand values from refining, gems and wear.
       *Note from milestone 21*. Compose refining, gems and wear with equipment eligibility. Decide how
@@ -1178,9 +1194,8 @@ and gets networking in phase 3.
       no stats, a broken weapon cannot attack and it cannot be equipped again. An NPC repairs it to full life for a
       price that grows with the wear; dropped items start partly worn; only players wear their equipment
       (`docs/plans/item-durability.md`, still partly pending in the reference).
-      *Open for the spec* (DESIGN 7 and 11): whether refining can fail or break the item; money sinks (the plan's
-      "money sources and sinks"); how an item wears (per strike, per hit taken, at death) and whether dropped items
-      start worn; gem types and sockets; where repair happens (it needs the NPCs of milestone 31).
+      *Follow-ups*. Revisit armor wear, production risk, socket creation and gem removal with their
+      own scopes. Add NPC access to repair in milestone 31 using the same domain rule.
       *Note from milestone 19*: revisit the reference's grade and durability contributions to hit and dodge.
       *Note from milestone 20*: compose refining, gems, grade and wear with the item definition
       and effective hand stats. Schedule remaining slots, armour, off-hand restrictions and

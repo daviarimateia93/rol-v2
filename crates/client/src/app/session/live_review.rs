@@ -1666,3 +1666,226 @@ fn live_review_consumables_inventory() {
     writeln!(play.notes, "Collected all four distinct drops from one kill using mouse hit tests. Confirmed full-health denial, food pulses, instant recovery, two independent loaded slots, private empty-slot denial and a shot after reloading.").unwrap();
     std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
 }
+
+#[test]
+#[ignore = "requires the built server, cooked assets, TCP and a GPU"]
+fn live_review_equipment_degree() {
+    use crate::ui::UpgradeButton;
+    use rol_protocol::{EquipmentAction, EquipmentOutcome, SocketState};
+
+    fn inspect(
+        play: &mut Playthrough,
+        active: usize,
+        button: UpgradeButton,
+        action: EquipmentAction,
+    ) -> CommandOutcome {
+        let item = play.peers[active]
+            .online()
+            .inventory_snapshot()
+            .main_hand
+            .unwrap()
+            .instance;
+        let sent = play.peers[active].messages.borrow().sent.len();
+        play.peers[active].click_bag(EquipmentSlot::Upgrade(button));
+        play.capture(
+            active,
+            match button {
+                UpgradeButton::Refine => "refine-quote",
+                UpgradeButton::Socket => "gem-confirmation",
+                UpgradeButton::Repair => "repair-quote",
+            },
+        );
+        play.peers[active].click_bag(EquipmentSlot::Confirm);
+        play.action_result(active, sent, Action::ModifyEquipment { item, action })
+    }
+
+    fn supply(play: &mut Playthrough, active: usize, since: usize, definition: u16) -> u16 {
+        let shipment = |play: &Playthrough| {
+            play.peers[active].messages.borrow().received[since..]
+                .iter()
+                .find_map(|message| match message {
+                    ServerMessage::StackAppeared {
+                        id,
+                        position,
+                        quantity,
+                        definition: actual,
+                        ..
+                    } if *actual == definition => Some((
+                        *id,
+                        Vec3::new(position.x, position.y, position.z),
+                        *quantity,
+                    )),
+                    _ => None,
+                })
+        };
+        play.wait("the upgrade supply drop", RESPONSE_TIMEOUT, |play| {
+            shipment(play).is_some()
+        });
+        let (drop, position, quantity) = shipment(play).unwrap();
+        let previous = play.peers[active].session.cameras.main;
+        let camera = &mut play.peers[active].session.cameras.main;
+        camera.target = position + Vec3::Y * 0.3;
+        camera.distance = 6.0;
+        camera.pitch = 1.2;
+        play.wait("the framed supply is visible", RESPONSE_TIMEOUT, |play| {
+            play.peers[active].entity_pixel(drop, position).is_some()
+        });
+        play.collect_drop(active, drop, position);
+        play.peers[active].session.cameras.main = previous;
+        quantity
+    }
+
+    let mut play = Playthrough::start("equipment-degree");
+    for peer in &mut play.peers {
+        peer.session.toggle_character();
+    }
+    let active = 0;
+    play.peers[active].session.toggle_bag();
+    for kind in [1, 3, 4] {
+        let since = play.peers[active].messages.borrow().received.len();
+        play.fight(active, kind, true, true);
+        play.collect_coins(active, since);
+        if kind == 3 {
+            assert_eq!(supply(&mut play, active, since, 14), 3);
+        } else if kind == 4 {
+            assert_eq!(supply(&mut play, active, since, 15), 1);
+        }
+    }
+    play.peers[active].session.toggle_bag();
+    play.peers[active].equip(1);
+    play.wait("the Waystaff is equipped", RESPONSE_TIMEOUT, |play| {
+        play.peers[active]
+            .online()
+            .inventory_snapshot()
+            .main_hand
+            .is_some()
+    });
+    play.peers[active].click_bag(EquipmentSlot::InspectHand);
+    let item = play.peers[active]
+        .online()
+        .inventory_snapshot()
+        .main_hand
+        .unwrap();
+    assert_eq!(item.socket, SocketState::Empty);
+    let gem_slot = play.peers[active].stack_slot(15).unwrap() as u8;
+    assert!(matches!(
+        inspect(
+            &mut play,
+            active,
+            UpgradeButton::Socket,
+            EquipmentAction::Socket {
+                slot: gem_slot,
+                definition: 15
+            }
+        ),
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::Socketed,
+            ..
+        }
+    ));
+    assert!(matches!(
+        inspect(
+            &mut play,
+            active,
+            UpgradeButton::Refine,
+            EquipmentAction::Refine { grade: 0 }
+        ),
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::Refined,
+            ..
+        }
+    ));
+    play.capture(active, "refined-and-socketed");
+
+    let result = inspect(
+        &mut play,
+        active,
+        UpgradeButton::Refine,
+        EquipmentAction::Refine { grade: 1 },
+    );
+    assert!(matches!(
+        result,
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::Refined | EquipmentOutcome::RefinementFailed,
+            ..
+        }
+    ));
+    writeln!(play.notes, "Attempt at +2 over production TCP: {result:?}.").unwrap();
+    play.capture(active, "refine-result");
+    let equipped = |play: &Playthrough| {
+        play.peers[active]
+            .online()
+            .inventory_snapshot()
+            .main_hand
+            .unwrap()
+    };
+
+    play.peers[active].session.toggle_bag();
+    for _ in 0..20 {
+        if equipped(&play).condition == 0 {
+            break;
+        }
+        let z = play.stage(active);
+        let monster = ranged_review_spawn(&mut play, 1, Vec2::new(12.0, z));
+        let position = play.peers[active].position(monster);
+        play.peers[active].click_entity_twice(monster, position);
+        play.wait("a defeated monster or a broken hand", FIGHT_TIMEOUT, |play| {
+            equipped(play).condition == 0 || play.peers[active].messages.borrow().received.iter()
+                .any(|message| matches!(message, ServerMessage::Death { actor, .. } if *actor == monster))
+        });
+    }
+    play.peers[active].session.toggle_bag();
+    assert_eq!(equipped(&play).condition, 0);
+    play.capture(active, "broken-main-hand");
+    play.capture(1, "observer-broken-weapon-still-visible");
+
+    let z = play.stage(active);
+    let target = ranged_review_spawn(&mut play, 1, Vec2::new(12.0, z));
+    let position = play.peers[active].position(target);
+    let sent = play.peers[active].messages.borrow().sent.len();
+    play.peers[active].click_entity_twice(target, position);
+    assert_eq!(
+        play.action_result(active, sent, Action::Attack { target }),
+        CommandOutcome::Refused(CommandRefusal::BrokenWeapon)
+    );
+    play.capture(active, "broken-attack-refused");
+    let quote = equipped(&play).repair_quote;
+    assert!(matches!(
+        inspect(
+            &mut play,
+            active,
+            UpgradeButton::Repair,
+            EquipmentAction::Repair { quote }
+        ),
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::Repaired,
+            ..
+        }
+    ));
+    let repaired = equipped(&play);
+    assert_eq!(
+        (repaired.instance, repaired.condition, repaired.socket),
+        (item.instance, 24, SocketState::Filled(15))
+    );
+    play.capture(active, "repaired-same-item");
+
+    play.peers[1].session.toggle_bag();
+    play.fight(1, 1, true, true);
+    play.peers[1].session.toggle_bag();
+    play.peers[1].equip(1);
+    play.wait(
+        "the conditioned client's Waystaff",
+        RESPONSE_TIMEOUT,
+        |play| {
+            play.peers[1]
+                .online()
+                .inventory_snapshot()
+                .main_hand
+                .is_some()
+        },
+    );
+    play.peers[1].click_bag(EquipmentSlot::InspectHand);
+    play.capture(1, "equipment-detail-en");
+    writeln!(play.notes, "Verified authored condition through basic combat, the broken-attack refusal, a repair costing {quote} coins, and visibility on the English conditioned client.").unwrap();
+    std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
+}

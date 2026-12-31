@@ -1,4 +1,5 @@
 use super::*;
+use crate::space::fight::HitKind;
 use crate::{
     Attribute, Class, EquipmentRequirements, ProgressionChange, ProgressionDenial, RequiredClass,
 };
@@ -63,7 +64,6 @@ pub(super) fn advancing_space() -> Space<Heightmap> {
 
 #[test]
 fn a_lethal_skill_hit_distributes_xp_once_and_reserves_loot_independently() {
-    use crate::space::fight::HitKind;
     let mut space = advancing_space();
     let first = entered(&mut space, "one");
     let second = entered(&mut space, "two");
@@ -77,7 +77,7 @@ fn a_lethal_skill_hit_distributes_xp_once_and_reserves_loot_independently() {
         )
         .unwrap();
     let tick = Tick::new(4);
-    space.hit_monster(first, monster, 40, HitKind::Melee { critical: false }, tick);
+    space.hit_monster(first, monster, 40, super::test_melee_hit(), tick);
     space.hit_monster(second, monster, 100, HitKind::Skill(CastId(90)), tick);
     space.hit_monster(second, monster, 100, HitKind::Skill(CastId(91)), tick);
     let awards: Vec<_> = space
@@ -182,9 +182,9 @@ fn allocation_changes_the_next_walk_and_promotion_preserves_health_deficit() {
 fn a_class_restricted_hand_is_checked_before_a_promotion_commits() {
     let mut space = advancing_space();
     let player = entered(&mut space, "player");
-    let item = ItemInstance {
-        id: crate::ItemInstanceId::new(90),
-        equipment: crate::Equipment {
+    let item = ItemInstance::new(
+        crate::ItemInstanceId::new(90),
+        crate::Equipment {
             requirements: EquipmentRequirements {
                 level: Some(2),
                 class: Some(RequiredClass::Exact(2)),
@@ -192,7 +192,7 @@ fn a_class_restricted_hand_is_checked_before_a_promotion_commits() {
             },
             ..test_weapon(crate::WeaponFamily::Waystaff)
         },
-    };
+    );
     space
         .players
         .get_mut(&player)
@@ -246,7 +246,6 @@ fn death_preserves_advancement_and_respawns_with_the_effective_maximum() {
 
 #[test]
 fn death_followed_by_respawn_does_not_restore_contribution() {
-    use crate::space::fight::HitKind;
     let mut space = advancing_space();
     let wounded = entered(&mut space, "wounded");
     let survivor = entered(&mut space, "survivor");
@@ -264,20 +263,8 @@ fn death_followed_by_respawn_does_not_restore_contribution() {
         .get_mut(&wounded)
         .unwrap()
         .take_damage(99, Tick::ZERO);
-    space.hit_monster(
-        wounded,
-        monster,
-        25,
-        HitKind::Melee { critical: false },
-        Tick::ZERO,
-    );
-    space.hit_monster(
-        survivor,
-        monster,
-        5,
-        HitKind::Melee { critical: false },
-        Tick::ZERO,
-    );
+    space.hit_monster(wounded, monster, 25, super::test_melee_hit(), Tick::ZERO);
+    space.hit_monster(survivor, monster, 5, super::test_melee_hit(), Tick::ZERO);
     for _ in 0..120 {
         space.step();
     }
@@ -289,20 +276,13 @@ fn death_followed_by_respawn_does_not_restore_contribution() {
         space.monsters[&monster].contributors().collect::<Vec<_>>(),
         [(survivor, 5)]
     );
-    space.hit_monster(
-        survivor,
-        monster,
-        30,
-        HitKind::Melee { critical: false },
-        space.tick(),
-    );
+    space.hit_monster(survivor, monster, 30, super::test_melee_hit(), space.tick());
     assert_eq!(space.progression_view(wounded).unwrap().state.level, 1);
     assert_eq!(space.progression_view(survivor).unwrap().state.level, 2);
 }
 
 #[test]
 fn leaving_or_resetting_the_fight_clears_contribution_before_the_next_kill() {
-    use crate::space::fight::HitKind;
     let mut space = advancing_space();
     let old = entered(&mut space, "old");
     let new = entered(&mut space, "new");
@@ -315,7 +295,7 @@ fn leaving_or_resetting_the_fight_clears_contribution_before_the_next_kill() {
             SPAWN + Vec2::X,
         )
         .unwrap();
-    let hit = || HitKind::Melee { critical: false };
+    let hit = || super::test_melee_hit();
     space.hit_monster(old, monster, 25, hit(), Tick::ZERO);
     space.teleport(old, Vec2::splat(59.0)).unwrap();
     for _ in 0..20 {
@@ -342,12 +322,7 @@ fn growing_the_hand_preserves_the_strike_deadline_and_supports_the_reachable_ext
     let base = actor.attributes();
     let staff = test_weapon(crate::WeaponFamily::Waystaff);
     let id = crate::ItemInstanceId::new(99);
-    actor
-        .collect_item(ItemInstance {
-            id,
-            equipment: staff,
-        })
-        .unwrap();
+    actor.collect_item(ItemInstance::new(id, staff)).unwrap();
     space.equip(player, id).unwrap();
     assert!(
         space
@@ -545,10 +520,10 @@ fn learning_changes_the_next_melee_attempt_and_ground_burst_keeps_its_own_damage
     let actor = entered(&mut space, "player");
     let epicenter = SPAWN + Vec2::X;
     let monster = space.spawn_monster(test_monster(), epicenter).unwrap();
-    let equipment = ItemInstance {
-        id: crate::ItemInstanceId::new(99),
-        equipment: test_weapon(WeaponFamily::Waystaff),
-    };
+    let equipment = ItemInstance::new(
+        crate::ItemInstanceId::new(99),
+        test_weapon(WeaponFamily::Waystaff),
+    );
     space
         .players
         .get_mut(&actor)
@@ -713,10 +688,7 @@ fn passive_builds_reach_the_worked_primary_breakpoints_and_fixture_maxima() {
             .players
             .get_mut(&actor)
             .unwrap()
-            .collect_item(ItemInstance {
-                id: item,
-                equipment: test_weapon(hand),
-            })
+            .collect_item(ItemInstance::new(item, test_weapon(hand)))
             .unwrap();
         space.equip(actor, item).unwrap();
         (space, actor, item)

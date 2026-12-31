@@ -12,9 +12,9 @@ pub use character::{
 pub use localization::{Catalogs, Language, WINDOW_TITLE};
 pub use passives::{SkillBook, SkillBookView, draw_skill_book, skill_book_hit};
 pub use skills::{
-    EffectView, EquipmentSlot, InventoryRow, InventoryView, SkillLabels, SkillSlot, SkillView,
-    draw_ammunition, draw_inventory, draw_skill, draw_target_effects, inventory_hit,
-    skill_panel_contains, target_effects_contain,
+    EffectView, EquipmentDetail, EquipmentSlot, InventoryRow, InventoryView, SkillLabels,
+    SkillSlot, SkillView, UpgradeButton, draw_ammunition, draw_inventory, draw_skill,
+    draw_target_effects, inventory_hit, skill_panel_contains, target_effects_contain,
 };
 #[cfg(test)]
 pub use skills::{inventory_attack_point, inventory_quantity_point, inventory_slot_center};

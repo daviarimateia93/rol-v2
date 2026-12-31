@@ -26,7 +26,10 @@ pub use self::projectiles::{ProjectileEnd, ProjectileLaunch, ProjectileResult};
 use crate::area::Area;
 use crate::combat::{HandStats, MeleeOutcome, MeleePresentation};
 use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId, ProjectileId};
-use crate::item::{AmmoCategory, InventoryState, ItemInstance, ItemLocation, ItemStack};
+use crate::item::{
+    AmmoCategory, EquipmentChange, InventoryState, ItemInstance, ItemLocation, ItemStack,
+    RefinementStep,
+};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
 use crate::player::{
@@ -98,6 +101,19 @@ pub enum DomainEvent {
         category: AmmoCategory,
         quantity: u16,
         attack: u32,
+        wear: Option<(u16, u64)>,
+    },
+    EquipmentWorn {
+        player: PlayerId,
+        revision: u64,
+        condition: u16,
+        repair_quote: u64,
+    },
+    EquipmentModified {
+        player: PlayerId,
+        change: Box<EquipmentChange>,
+        money: u64,
+        tick: Tick,
     },
     CastChanged {
         caster: PlayerId,
@@ -204,6 +220,7 @@ pub enum DomainEvent {
         hand: HandStats,
         progression: Option<ProgressionView>,
         appearance_changed: bool,
+        wallet: Option<u64>,
         tick: Tick,
     },
     ProgressionChanged {
@@ -262,6 +279,7 @@ pub enum WalkToDenial {
 pub enum AttackDenial {
     UnknownAttacker,
     Dead,
+    BrokenWeapon,
     Casting,
     UnknownTarget,
     TargetDead,
@@ -327,6 +345,8 @@ pub struct Space<G> {
     factory: PlayerFactory,
     skills: BTreeMap<u16, Skill>,
     progression: Option<ProgressionRules>,
+    refinement: BTreeMap<u16, Vec<RefinementStep>>,
+    next_refinement: u64,
     /// By id: a `BTreeMap`, so every walk over them has one order (docs/CONVENTIONS.md,
     /// section 6).
     players: BTreeMap<PlayerId, Player>,
@@ -378,6 +398,8 @@ impl<G: Ground> Space<G> {
             factory,
             skills: BTreeMap::new(),
             progression: None,
+            refinement: BTreeMap::new(),
+            next_refinement: 0,
             players: BTreeMap::new(),
             monsters: BTreeMap::new(),
             respawns: BTreeMap::new(),
@@ -399,6 +421,14 @@ impl<G: Ground> Space<G> {
     /// The authored skills available to the players in this space.
     pub fn with_skills(mut self, skills: impl IntoIterator<Item = Skill>) -> Self {
         self.skills = skills.into_iter().map(|skill| (skill.id, skill)).collect();
+        self
+    }
+
+    pub fn with_refinement(
+        mut self,
+        rules: impl IntoIterator<Item = (u16, Vec<RefinementStep>)>,
+    ) -> Self {
+        self.refinement = rules.into_iter().collect();
         self
     }
 

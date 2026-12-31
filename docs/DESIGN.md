@@ -157,9 +157,19 @@ world and art are our own.
   attribute contribution. A release blocked by terrain spends nothing. See the
   [milestone spec](milestones/25-consumables-stacking-and-inventory-breadth.md) for the fixture
   quantities, formulas and the behavior-based path to the full original catalog.
+- **Decided for the milestone 26 encounter:** the five main-hand weapons drop with 18 to 24
+  condition out of 24. An accepted basic attack has a 50% chance to spend one point. At zero the
+  weapon remains held and loses its combat benefits, and basic attacks stop until repair, swap
+  or unequip. Death preserves condition. Refining targets +1, +2 and +3 at 100%, 85% and 65%,
+  spending 1, 2 and 3 resin respectively. A failed +2 or +3 attempt lowers the current grade by
+  one and preserves the item and gem. The original Clearstone gem adds 2 hit to a usable
+  weapon in a compatible socket. Repair through the bag costs one coin per six missing points,
+  rounded up, and restores the same item. The equipment and drop tables carry these fixture
+  parameters. See the [milestone spec](milestones/26-equipment-degree.md) for the composition and
+  authored socket chances.
 - **ROSE reference:** equipment refining, gems in sockets, durability, ammunition for ranged weapons, NPC shops,
   player trading, personal shops.
-- **Open:** rarities; equipment slots; can refining fail or break the item?; **money sources and sinks** (where
+- **Open:** rarities; additional equipment slots; production refinement risk and item destruction; **money sources and sinks** (where
   money enters the world and where it leaves, to avoid inflation); inventory limits; a player market.
 
 ## 8. Monsters and AI

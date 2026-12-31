@@ -117,6 +117,14 @@ fn client_messages() -> Vec<ClientMessage> {
             request: 15,
             action: crate::Action::Unequip { item: u64::MAX },
         },
+        ClientMessage::Action {
+            tick: 8,
+            request: 87,
+            action: crate::Action::ModifyEquipment {
+                item: u64::MAX,
+                action: crate::EquipmentAction::Repair { quote: u64::MAX },
+            },
+        },
     ]
 }
 
@@ -344,6 +352,30 @@ fn server_messages() -> Vec<ServerMessage> {
             defender: 3,
             tick: 4,
         },
+        ServerMessage::EquipmentWorn {
+            revision: u64::MAX,
+            wear: crate::EquipmentWear {
+                condition: 2,
+                repair_quote: u64::MAX,
+            },
+        },
+        ServerMessage::AmmunitionSpent {
+            revision: 17,
+            category: crate::AmmoCategory::Arrow,
+            quantity: 0,
+            attack: 14,
+            wear: Some(crate::EquipmentWear {
+                condition: 1,
+                repair_quote: 4,
+            }),
+        },
+        ServerMessage::ActionResult {
+            request: 87,
+            outcome: CommandOutcome::Equipment {
+                tick: 8,
+                outcome: crate::EquipmentOutcome::RefinementFailed,
+            },
+        },
     ]
 }
 
@@ -372,7 +404,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 13, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 14, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 11] = [
         (
@@ -713,8 +745,11 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
     let item = Some(crate::ItemState {
         instance: u64::MAX,
         definition: u16::MAX,
+        condition: 24,
+        ..Default::default()
     });
     let inventory = crate::InventoryState {
+        wallet: None,
         revision: u64::MAX,
         bag: [item.map(crate::BagEntry::Equipment); crate::BAG_SLOTS],
         loaded: [Some(crate::StackState {
@@ -883,6 +918,8 @@ fn an_equipped_owner_snapshot_encodes_to_its_recorded_bytes() {
         main_hand: Some(crate::ItemState {
             instance: 123,
             definition: 2,
+            condition: 24,
+            ..Default::default()
         }),
         hand: crate::HandStats {
             attack: 15,
@@ -892,8 +929,8 @@ fn an_equipped_owner_snapshot_encodes_to_its_recorded_bytes() {
         ..Default::default()
     }));
     let bytes = [
-        30, 0, 0, 0, 21, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 123, 2, 15, 16, 205,
-        204, 204, 63, 0, 0, 0,
+        35, 0, 0, 0, 21, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 123, 2, 24, 0, 0, 0,
+        15, 16, 205, 204, 204, 63, 0, 0, 0, 0,
     ];
     assert_eq!(encode_to_vec(&message), bytes);
     let mut reader = MessageReader::new(1024);
@@ -935,6 +972,7 @@ fn stack_commands_and_ammunition_delta_round_trip() {
         assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(message)));
     }
     let delta = ServerMessage::AmmunitionSpent {
+        wear: None,
         revision: 5,
         category: AmmoCategory::Arrow,
         quantity: 0,
@@ -955,8 +993,8 @@ fn stack_commands_and_ammunition_delta_round_trip() {
         ],
         ..InventoryState::default()
     };
-    assert!(!snapshot.ammunition_spent(6, AmmoCategory::Arrow, 0, 16));
-    assert!(snapshot.ammunition_spent(5, AmmoCategory::Arrow, 0, 16));
+    assert!(!snapshot.ammunition_spent(6, AmmoCategory::Arrow, 0, 16, None));
+    assert!(snapshot.ammunition_spent(5, AmmoCategory::Arrow, 0, 16, None));
     assert_eq!(
         (snapshot.loaded, snapshot.revision, snapshot.hand.attack),
         ([None; 2], 5, 16)
@@ -974,9 +1012,14 @@ fn inventory_messages_fit_the_wire_limit() {
     let equipment = ItemState {
         instance: u64::MAX,
         definition: u16::MAX,
+        condition: u16::MAX,
+        repair_quote: u64::MAX,
+        grade: u8::MAX,
+        socket: crate::SocketState::Filled(u16::MAX),
     };
     for entry in [BagEntry::Stack(stack), BagEntry::Equipment(equipment)] {
         let message = ServerMessage::Inventory(Box::new(InventoryState {
+            wallet: Some(u64::MAX),
             revision: u64::MAX,
             bag: [Some(entry); crate::BAG_SLOTS],
             main_hand: Some(equipment),
@@ -1134,4 +1177,97 @@ fn projectile_messages_pin_the_wire_and_round_trip() {
         reader.push(&encode_to_vec(&message));
         assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
     }
+}
+
+#[test]
+fn equipment_state_round_trips_with_one_owner_revision() {
+    use crate::{
+        Action, AmmoCategory, EquipmentAction, EquipmentOutcome, EquipmentWear, InventoryState,
+        ItemState, StackState,
+    };
+
+    for action in [
+        EquipmentAction::Refine { grade: 2 },
+        EquipmentAction::Socket {
+            slot: 8,
+            definition: 15,
+        },
+        EquipmentAction::Repair { quote: 4 },
+    ] {
+        let message = ClientMessage::Action {
+            tick: 200,
+            request: 54,
+            action: Action::ModifyEquipment { item: 702, action },
+        };
+        let mut reader = MessageReader::new(1024);
+        reader.push(&encode_to_vec(&message));
+        assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(message)));
+    }
+    let wear = EquipmentWear {
+        condition: 5,
+        repair_quote: 3,
+    };
+    for message in [
+        ServerMessage::ActionResult {
+            request: 54,
+            outcome: CommandOutcome::Equipment {
+                tick: 200,
+                outcome: EquipmentOutcome::RefinementFailed,
+            },
+        },
+        ServerMessage::EquipmentWorn { revision: 96, wear },
+        ServerMessage::AmmunitionSpent {
+            revision: 96,
+            category: AmmoCategory::Arrow,
+            quantity: 0,
+            attack: 21,
+            wear: Some(wear),
+        },
+        ServerMessage::ActionResult {
+            request: 54,
+            outcome: CommandOutcome::Refused(CommandRefusal::StaleEquipment),
+        },
+    ] {
+        let mut reader = MessageReader::new(1024);
+        reader.push(&encode_to_vec(&message));
+        assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+    }
+
+    let mut state = InventoryState {
+        revision: 95,
+        main_hand: Some(ItemState {
+            instance: 702,
+            condition: 6,
+            repair_quote: 3,
+            ..Default::default()
+        }),
+        loaded: [
+            Some(StackState {
+                definition: 11,
+                quantity: 1,
+                ready: 0,
+            }),
+            None,
+        ],
+        ..Default::default()
+    };
+    let before = state;
+    let invalid = EquipmentWear {
+        condition: 0,
+        repair_quote: 4,
+    };
+    assert!(!state.ammunition_spent(96, AmmoCategory::Arrow, 0, 21, Some(invalid)));
+    assert_eq!(state, before);
+    assert!(state.ammunition_spent(96, AmmoCategory::Arrow, 0, 21, Some(wear)));
+    assert_eq!(state.loaded, [None; 2]);
+    assert_eq!(state.main_hand.unwrap().condition, 5);
+    assert_eq!(state.revision, 96);
+    assert!(!state.equipment_worn(
+        96,
+        EquipmentWear {
+            condition: 3,
+            repair_quote: 4
+        }
+    ));
+    assert_eq!(state.main_hand.unwrap().condition, 5);
 }

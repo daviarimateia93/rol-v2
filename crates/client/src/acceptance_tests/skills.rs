@@ -143,6 +143,8 @@ fn acceptance_passive_skill_book_shows_authoritative_ranks() {
         Some(ItemState {
             instance: 32,
             definition: 1,
+            condition: 24,
+            ..Default::default()
         }),
         22,
     );
@@ -412,6 +414,8 @@ fn acceptance_equipment_updates_inventory_and_socket() {
     let item = ItemState {
         instance: 123,
         definition: 1,
+        condition: 24,
+        ..Default::default()
     };
     let mut inventory = InventoryState {
         revision: 1,
@@ -477,6 +481,8 @@ fn acceptance_equipped_weapons_present_authoritative_melee() {
                 main_hand: visual.map(|definition| ItemState {
                     instance: u64::from(definition) + 100,
                     definition,
+                    condition: 24,
+                    ..Default::default()
                 }),
                 hand,
                 ..InventoryState::default()
@@ -632,6 +638,8 @@ fn acceptance_inventory_shows_stack_quantities_and_ammunition() {
             main_hand: Some(ItemState {
                 instance: 3,
                 definition: 3,
+                condition: 24,
+                ..Default::default()
             }),
             loaded: [Some(arrow(definition, quantity)), None],
             ..InventoryState::default()
@@ -666,14 +674,14 @@ fn acceptance_inventory_shows_stack_quantities_and_ammunition() {
     let ask = click(&encounter, EquipmentSlot::Discard(0));
     encounter.session.click(ask);
     let confirmation = encounter.render();
-    for slot in [EquipmentSlot::ConfirmDiscard, EquipmentSlot::CancelDiscard] {
+    for slot in [EquipmentSlot::Confirm, EquipmentSlot::Cancel] {
         let at = crate::ui::inventory_slot_center(slot, SIZE);
         assert!(
             changed(&after, &confirmation, at, 12) > 4,
             "{slot:?} is visible"
         );
     }
-    let confirm = click(&encounter, EquipmentSlot::ConfirmDiscard);
+    let confirm = click(&encounter, EquipmentSlot::Confirm);
     encounter.script.push(inventory(3, 11, 27));
     encounter.session.update(Duration::ZERO);
     encounter.session.click(confirm);

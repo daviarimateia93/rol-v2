@@ -44,6 +44,10 @@ pub enum InventoryClick {
     AskDiscard(rol_protocol::Action),
     ConfirmDiscard(rol_protocol::Action),
     CancelDiscard,
+    InspectEquipment(u64),
+    AskEquipment(rol_protocol::Action),
+    ConfirmEquipment(rol_protocol::Action),
+    CancelEquipment,
 }
 
 pub(super) fn pick_target(

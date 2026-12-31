@@ -784,6 +784,8 @@ fn skill_book_stress_inventory(tables: &rol_data::Tables) -> rol_protocol::Inven
     let blade = rol_protocol::ItemState {
         instance: 1,
         definition: 2,
+        condition: 24,
+        ..Default::default()
     };
     let hand = rol_protocol::HandStats {
         attack: 17,
@@ -1046,6 +1048,10 @@ fn show_cast_replay(
         inventory.main_hand = Some(ItemState {
             instance: 3,
             definition: 3,
+            condition: 19,
+            repair_quote: 1,
+            grade: 2,
+            socket: rol_protocol::SocketState::Filled(15),
         });
         inventory.hand = rol_protocol::HandStats {
             attack: 19,
@@ -1329,6 +1335,13 @@ fn measure_effects(
         view.configure(&mut session.cameras);
         session.make_reproducible();
         render_sample(&mut session, context, target, Duration::from_millis(900));
+        if bag
+            && let Some(click) = session
+                .online()
+                .and_then(|online| online.inventory_click(crate::ui::EquipmentSlot::InspectHand))
+        {
+            session.click(super::click::ClickTarget::Interface(Some(click)));
+        }
         let actors = session.character_counts();
         if actors.posed != Crowd::COUNT {
             return Err(format!(

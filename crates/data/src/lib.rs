@@ -10,7 +10,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
+mod equipment;
 mod passive;
+pub use equipment::{
+    EquipmentDegree, EquipmentDrop, GemFamilies, RefinementSchedule, RefinementStep,
+};
 mod progression;
 mod supplies;
 pub use passive::{Passive, PassiveEffect, PassiveRank, ScalingPrimary};
@@ -32,8 +36,9 @@ const SUPPLIES_FILE: &str = "supplies.ron";
 fn schema_version(file: &str) -> u16 {
     match file {
         PLAYER_FILE | MONSTERS_FILE => 4,
-        ITEMS_FILE => 5,
-        SKILLS_FILE | DROPS_FILE => 2,
+        ITEMS_FILE => 6,
+        DROPS_FILE => 3,
+        SKILLS_FILE | SUPPLIES_FILE => 2,
         _ => 1,
     }
 }
@@ -164,6 +169,8 @@ pub struct DropTable {
     #[serde(default)]
     pub item: Option<u16>,
     #[serde(default)]
+    pub equipment: EquipmentDrop,
+    #[serde(default)]
     pub supplies: Vec<SupplyDrop>,
 }
 
@@ -253,6 +260,7 @@ pub struct Item {
     pub weapon: Weapon,
     #[serde(default)]
     pub requirements: EquipmentRequirements,
+    pub degree: Option<EquipmentDegree>,
 }
 
 #[derive(Debug)]
@@ -293,6 +301,7 @@ pub struct Tables {
     drops: Vec<DropTable>,
     skills: Vec<Skill>,
     items: Vec<Item>,
+    refinement: Vec<RefinementSchedule>,
     progression: Progression,
     passives: Vec<Passive>,
     supplies: Vec<Supply>,
@@ -373,7 +382,20 @@ impl Tables {
         }
         let progression: Progression = parse_file(PROGRESSION_FILE, bytes.progression)?;
         progression.validate(&player)?;
-        let items: Vec<Item> = parse_file(ITEMS_FILE, bytes.items)?;
+        let equipment::ItemTable {
+            version,
+            data: items,
+            refinement,
+        } = ron::de::from_bytes(bytes.items).map_err(|source| TableError::Decode {
+            file: ITEMS_FILE,
+            source,
+        })?;
+        require(
+            ITEMS_FILE,
+            "version",
+            version == schema_version(ITEMS_FILE),
+            "unsupported table version",
+        )?;
         let item_ids = validate_ids(ITEMS_FILE, items.iter().map(|item| item.id))?;
         for item in &items {
             validate_item(item)?;
@@ -401,11 +423,13 @@ impl Tables {
         for supply in &supplies {
             supply.validate(tick, progression.thresholds.len() + 1)?;
         }
+        equipment::validate(&items, &refinement, &supplies)?;
         let passives = parse_file::<Vec<Passive>>(PASSIVES_FILE, bytes.passives)?;
         passive::validate(&passives, &skills, &progression, &items)?;
         let drops: Vec<DropTable> = parse_file(DROPS_FILE, bytes.drops)?;
         let drop_ids = validate_ids(DROPS_FILE, drops.iter().map(|drop| drop.id))?;
         for drop in &drops {
+            equipment::validate_drop(drop, &items)?;
             require(
                 DROPS_FILE,
                 &drop.id.to_string(),
@@ -449,6 +473,7 @@ impl Tables {
             drops,
             skills,
             items,
+            refinement,
             progression,
             passives,
             supplies,
@@ -486,6 +511,10 @@ impl Tables {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    pub fn refinement(&self) -> &[RefinementSchedule] {
+        &self.refinement
     }
 
     pub fn supplies(&self) -> &[Supply] {

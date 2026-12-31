@@ -192,9 +192,21 @@ fn same_tick_swaps_keep_private_comparison_revisions_and_public_strike_binding()
         }
     );
     let after = owner.observed().inventory.clone();
-    let [with_staff, with_blade] = after[after.len() - 2..] else {
-        unreachable!()
-    };
+    let with_staff = after
+        .iter()
+        .find(|state| state.revision == collected.revision + 1)
+        .unwrap();
+    let with_blade = after
+        .iter()
+        .find(|state| state.revision == collected.revision + 2)
+        .unwrap();
+    let last = after.last().unwrap();
+    if last.revision > with_blade.revision {
+        assert_eq!(last.revision, with_blade.revision + 1);
+        let worn = last.main_hand.unwrap();
+        assert_eq!(worn.instance, blade.instance);
+        assert_eq!(worn.condition, blade.condition - 1);
+    }
     assert_eq!(with_staff.revision, collected.revision + 1);
     assert_eq!(with_staff.main_hand, Some(staff));
     assert_eq!(
@@ -1376,6 +1388,9 @@ fn passive_and_hand_updates_share_every_revision_with_a_conditioned_observer() {
     for _ in 0..4 {
         kill(&mut request);
     }
+    let worn = latest().main_hand.unwrap();
+    assert_eq!(worn.instance, blade.instance);
+    assert!(worn.condition <= blade.condition);
     act(
         &mut request,
         Action::Unequip {
@@ -1390,7 +1405,7 @@ fn passive_and_hand_updates_share_every_revision_with_a_conditioned_observer() {
     assert_eq!((quick_step(equipped).rank, quick_step(ranked).rank), (1, 2));
     assert_eq!(
         (equipped.main_hand, ranked.main_hand),
-        (Some(blade), Some(blade))
+        (Some(worn), Some(worn))
     );
     assert_eq!(
         (
@@ -1863,16 +1878,22 @@ fn run_ranged_trace(
 ) -> (RangedTrace, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
     let tables = rol_data::Tables::read_with(TICK, |file| {
+        if file == "items.ron" {
+            return std::fs::read_to_string(root.join(file)).map(|items| {
+                items.replace("maximum: 24, wear_chance: 5000", "maximum: 100, wear_chance: 10000")
+                    .into_bytes()
+            });
+        }
         let fixture = match file {
             "spawns.ron" => "(version: 1, data: [])",
-            "drops.ron" => "(version: 2, data: [
+            "drops.ron" => "(version: 3, data: [
                 (id:1, coins_min:1, coins_max:5, item:Some(2)),
                 (id:2, coins_min:1, coins_max:5, item:Some(1)),
                 (id:3, coins_min:1, coins_max:5, item:Some(3), supplies:[(definition:11, quantity:24),(definition:14, quantity:16)]),
                 (id:4, coins_min:1, coins_max:5, item:Some(4), supplies:[(definition:12, quantity:24),(definition:14, quantity:16)]),
                 (id:5, coins_min:1, coins_max:5, item:Some(5), supplies:[(definition:13, quantity:24),(definition:14, quantity:16)]),
             ])",
-            "supplies.ron" => "(version: 1, data: [
+            "supplies.ron" => "(version: 2, data: [
                 (id:11, name:\"item-reed-arrow\", limit:999, kind:Ammunition(category:Arrow, quality:0)),
                 (id:12, name:\"item-iron-tip-arrow\", limit:999, kind:Ammunition(category:Arrow, quality:0)),
                 (id:13, name:\"item-clay-shell\", limit:999, kind:Ammunition(category:Shell, quality:0)),
@@ -2035,4 +2056,196 @@ fn ranged_encounter_matches_direct_and_conditioned_authority() {
         format!("{report}\n{conditioned_report}\n"),
     )
     .unwrap();
+}
+
+fn run_equipment_degree_loop(name: &str) -> InventoryState {
+    use rol_protocol::{EquipmentAction, EquipmentOutcome, SocketState};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
+    let tables = rol_data::Tables::read_with(TICK, |file| {
+        if file == "spawns.ron" {
+            return Ok(b"(version: 1, data: [])".to_vec());
+        }
+        std::fs::read_to_string(root.join(file)).map(|data| {
+            match file {
+                "items.ron" => data
+                    .replace("wear_chance: 5000", "wear_chance: 10000")
+                    .replace("chance: 8500", "chance: 0"),
+                "drops.ron" => data
+                    .replace("Some((18, 24))", "Some((1, 1))")
+                    .replace("coins_min: 1", "coins_min: 5"),
+                _ => data,
+            }
+            .into_bytes()
+        })
+    })
+    .unwrap();
+    let test = TestServer::start_on_with_tables(
+        name,
+        TestRegion::wide(),
+        |_, _| 0.0,
+        false,
+        |_| {},
+        Some(tables),
+    );
+    let owner = test.join("crafter");
+    let observer = test.join("witness");
+    let peers = [&owner, &observer];
+    test.settle(&peers);
+    let mut request = 0;
+    let mut act = |action| {
+        request += 1;
+        wait_action(&test, &owner, &peers, request, action)
+    };
+
+    for kind in [1, 3, 4] {
+        let target = positioned_monster(&test, kind, 11.0, 13.0);
+        assert!(matches!(
+            act(Action::Attack { target }),
+            CommandOutcome::Applied { .. }
+        ));
+        test.step_until_seen(&owner, "equipment encounter kill", |seen| {
+            seen.deaths.iter().any(|(id, _)| *id == target)
+        });
+        test.settle(&peers);
+        let loot = {
+            let seen = owner.observed();
+            match kind {
+                1 => seen
+                    .equipment_drops
+                    .iter()
+                    .find_map(|(id, visual)| (*visual == 1).then_some(*id))
+                    .unwrap(),
+                3 => nearby_stack(&seen, 14, Point { x: 11.0, z: 13.0 }),
+                _ => nearby_stack(&seen, 15, Point { x: 11.0, z: 13.0 }),
+            }
+        };
+        assert!(matches!(
+            act(Action::PickUp { drop: loot }),
+            CommandOutcome::Applied { .. }
+        ));
+        assert!(console(&test, "heal crafter").starts_with("healed"));
+    }
+    let coin_drop = {
+        let seen = owner.observed();
+        *seen
+            .drops
+            .keys()
+            .find(|id| !seen.equipment_drops.contains_key(id) && !seen.stack_drops.contains_key(id))
+            .unwrap()
+    };
+    assert!(matches!(
+        act(Action::PickUp { drop: coin_drop }),
+        CommandOutcome::Applied { .. }
+    ));
+
+    let item = owner
+        .observed()
+        .inventory
+        .last()
+        .unwrap()
+        .bag
+        .iter()
+        .flatten()
+        .find_map(|entry| entry.equipment())
+        .unwrap()
+        .instance;
+    let gem = stack_slot(&owner.observed(), 15).unwrap();
+    let socket = Action::ModifyEquipment {
+        item,
+        action: EquipmentAction::Socket {
+            slot: gem,
+            definition: 15,
+        },
+    };
+    assert!(matches!(
+        act(socket),
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::Socketed,
+            ..
+        }
+    ));
+    assert!(matches!(
+        act(Action::ModifyEquipment {
+            item,
+            action: EquipmentAction::Refine { grade: 0 }
+        }),
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::Refined,
+            ..
+        }
+    ));
+    assert!(matches!(
+        act(Action::ModifyEquipment {
+            item,
+            action: EquipmentAction::Refine { grade: 1 }
+        }),
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::RefinementFailed,
+            ..
+        }
+    ));
+    assert!(matches!(
+        act(Action::Equip { item }),
+        CommandOutcome::Applied { .. }
+    ));
+    let equipped = owner
+        .observed()
+        .inventory
+        .last()
+        .unwrap()
+        .main_hand
+        .unwrap();
+    assert_eq!(
+        (equipped.condition, equipped.grade, equipped.socket),
+        (1, 0, SocketState::Filled(15))
+    );
+
+    let target = positioned_monster(&test, 1, 11.0, 13.0);
+    assert!(matches!(
+        act(Action::Attack { target }),
+        CommandOutcome::Applied { .. }
+    ));
+    test.step_until_seen(&owner, "the last strike breaks the weapon", |seen| {
+        seen.inventory
+            .last()
+            .and_then(|state| state.main_hand)
+            .is_some_and(|item| item.condition == 0)
+    });
+    test.settle(&peers);
+    assert!(observer.observed().melee_attempts.iter().any(|attempt| {
+        attempt.attacker == owner.id()
+            && attempt.defender == target
+            && attempt.presentation.visual == Some(1)
+    }));
+    assert_eq!(observer.observed().inventory.len(), 1);
+    assert_eq!(
+        act(Action::Attack { target }),
+        CommandOutcome::Refused(CommandRefusal::BrokenWeapon)
+    );
+    assert!(matches!(
+        act(Action::ModifyEquipment {
+            item,
+            action: EquipmentAction::Repair { quote: 4 }
+        }),
+        CommandOutcome::Equipment {
+            outcome: EquipmentOutcome::Repaired,
+            ..
+        }
+    ));
+    let result = *owner.observed().inventory.last().unwrap();
+    let restored = result.main_hand.unwrap();
+    assert_eq!(
+        (restored.instance, restored.condition, restored.socket),
+        (item, 24, SocketState::Filled(15))
+    );
+    assert_eq!(result.wallet, Some(1));
+    result
+}
+
+#[test]
+fn equipment_degree_loop_over_tcp() {
+    assert_eq!(
+        run_equipment_degree_loop("degree-tcp"),
+        run_equipment_degree_loop("degree-replay")
+    );
 }
