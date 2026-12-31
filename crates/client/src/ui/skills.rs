@@ -8,6 +8,7 @@ use super::target::{line, rectangle};
 use crate::render::text::GlyphInstance;
 
 const WIDTH: f32 = 244.0;
+pub(super) const INVENTORY_RESERVED_WIDTH: f32 = WIDTH + 12.0;
 const HEADER: f32 = 28.0;
 const ROW: f32 = 22.0;
 const PANEL: [f32; 3] = [0.025, 0.034, 0.047];
@@ -33,7 +34,7 @@ pub struct InventoryView<'a> {
 }
 
 fn inventory_origin(size: Vec2) -> Vec2 {
-    Vec2::new((size.x - WIDTH - 12.0).max(0.0), 70.0)
+    Vec2::new((size.x - INVENTORY_RESERVED_WIDTH).max(0.0), 70.0)
 }
 
 fn inventory_height() -> f32 {
@@ -142,7 +143,7 @@ pub struct SkillLabels {
     refusals: Vec<(&'static str, String)>,
 }
 
-const REFUSAL_KEYS: [&str; 18] = [
+const REFUSAL_KEYS: [&str; 23] = [
     "denial-dead",
     "denial-busy",
     "denial-cooldown",
@@ -161,6 +162,11 @@ const REFUSAL_KEYS: [&str; 18] = [
     "denial-read-only-attribute",
     "denial-no-attribute-points",
     "denial-ineligible-hand",
+    "denial-unknown-passive",
+    "denial-passive-rank",
+    "denial-passive-learned",
+    "denial-passive-class",
+    "denial-no-skill-points",
 ];
 
 impl SkillLabels {
@@ -231,6 +237,11 @@ impl SkillLabels {
             CommandRefusal::ReadOnlyAttribute => "denial-read-only-attribute",
             CommandRefusal::NoAttributePoints => "denial-no-attribute-points",
             CommandRefusal::IneligibleHand => "denial-ineligible-hand",
+            CommandRefusal::UnknownPassive => "denial-unknown-passive",
+            CommandRefusal::InvalidPassiveRank => "denial-passive-rank",
+            CommandRefusal::PassiveAlreadyLearned => "denial-passive-learned",
+            CommandRefusal::PassiveClassRequired => "denial-passive-class",
+            CommandRefusal::NoSkillPoints => "denial-no-skill-points",
             _ => "denial-unavailable",
         };
         self.refusals

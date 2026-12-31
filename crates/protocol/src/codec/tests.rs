@@ -365,7 +365,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 9, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 10, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
@@ -701,6 +701,12 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
             dodge: 9,
             critical_chance: 7,
             speed: 4.8,
+            passives: [Some(crate::PassiveState {
+                skill: u16::MAX,
+                rank: 2,
+                active: true,
+                can_buy: false,
+            }); crate::PASSIVE_SLOTS],
         }),
         hand: crate::HandStats {
             attack: 20,
@@ -850,4 +856,18 @@ fn progression_intents_and_vitality_encode_to_recorded_bytes() {
     let mut reader = MessageReader::new(1024);
     reader.push(&bytes);
     assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+}
+
+#[test]
+fn a_passive_purchase_encodes_to_its_recorded_bytes() {
+    let message = ClientMessage::Action {
+        tick: 7,
+        request: 8,
+        action: crate::Action::LearnPassive { skill: 6, rank: 2 },
+    };
+    let bytes = [6, 0, 0, 0, 5, 7, 8, 9, 6, 2];
+    assert_eq!(encode_to_vec(&message), bytes);
+    let mut reader = MessageReader::new(1024);
+    reader.push(&bytes);
+    assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(message)));
 }

@@ -225,6 +225,11 @@ fn progression_refusal(denial: rol_server::ProgressionDenial) -> Option<CommandR
         ProgressionDenial::NoAttributePoints => CommandRefusal::NoAttributePoints,
         ProgressionDenial::IneligibleHand => CommandRefusal::IneligibleHand,
         ProgressionDenial::InvalidCombatProfile => CommandRefusal::InvalidProgressionProfile,
+        ProgressionDenial::UnknownPassive => CommandRefusal::UnknownPassive,
+        ProgressionDenial::InvalidPassiveRank => CommandRefusal::InvalidPassiveRank,
+        ProgressionDenial::PassiveAlreadyLearned => CommandRefusal::PassiveAlreadyLearned,
+        ProgressionDenial::PassiveClassRequired => CommandRefusal::PassiveClassRequired,
+        ProgressionDenial::NoSkillPoints => CommandRefusal::NoSkillPoints,
     })
 }
 
@@ -256,6 +261,14 @@ fn inventory(
             dodge: view.melee.dodge,
             critical_chance: view.melee.critical_chance,
             speed: view.speed,
+            passives: view.passives.map(|passive| {
+                passive.map(|state| rol_protocol::PassiveState {
+                    skill: state.skill,
+                    rank: state.rank,
+                    active: state.active,
+                    can_buy: state.can_buy,
+                })
+            }),
         }),
         hand: rol_protocol::HandStats {
             attack: hand.attack,
@@ -723,6 +736,10 @@ impl<C: Clock> TickLoop<C> {
             Action::Promote { class } => self
                 .space
                 .promote(player, class)
+                .map_err(progression_refusal),
+            Action::LearnPassive { skill, rank } => self
+                .space
+                .learn_passive(player, skill, rank)
                 .map_err(progression_refusal),
             Action::PickUp { .. } => unreachable!("pickup results follow the approach"),
         }

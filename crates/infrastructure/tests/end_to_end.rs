@@ -406,8 +406,10 @@ fn a_client_with_other_tables_is_refused() {
     let test = TestServer::start("other-tables", |_| {});
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
     let modified = rol_data::Tables::read_with(TICK, |file| match file {
-        "player.ron" => std::fs::read_to_string(root.join(file))
-            .map(|data| data.replace("strength: 12", "strength: 13").into_bytes()),
+        "passives.ron" => std::fs::read_to_string(root.join(file)).map(|data| {
+            data.replacen("SpeedTenths(2)", "SpeedTenths(1)", 1)
+                .into_bytes()
+        }),
         "spawns.ron" => Ok(b"(version: 1, data: [])".to_vec()),
         _ => std::fs::read(root.join(file)),
     })

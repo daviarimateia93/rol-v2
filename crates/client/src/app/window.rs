@@ -237,6 +237,7 @@ impl Running {
             KeyCode::Escape => self.session.cancel_skill(),
             KeyCode::KeyB => self.session.toggle_bag(),
             KeyCode::KeyP => self.session.toggle_character(),
+            KeyCode::KeyU => self.session.toggle_skill_book(),
             KeyCode::KeyF => {
                 self.session.cameras.cycle();
                 log::info!("view: {:?}", self.session.cameras.view);
@@ -293,6 +294,7 @@ impl Running {
                         Some(
                             super::click::ClickTarget::Interface(_)
                                 | super::click::ClickTarget::Character(_)
+                                | super::click::ClickTarget::SkillBook(_)
                         )
                     ) {
                         self.click.press_captured(cursor, target);

@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestone 21 progression closure).
+Last updated: 2026-12-31 (milestone 22 passive skills closure).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -103,6 +103,9 @@ captures on the current machine.
 
 **Milestone 21** is done (PR #48). Codex performed the owner's requested two-client
 progression review and inspected captures from both clients.
+
+**Milestone 22** is done (PR #50). The owner accepted the two-client playthrough with
+offscreen captures and the current machine's stress report.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -331,7 +334,7 @@ a loading screen, connected to the world through portals.
 
 | Crate | Role | Status |
 |---|---|---|
-| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 20 (version 8) |
+| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 22 (version 10) |
 | `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`), the mirrors and the predicted character; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 14 (prediction) |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, `cargo-deny` offline, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask deny`, `cook`, `run`, `server` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
@@ -984,27 +987,51 @@ and gets networking in phase 3.
       a Scout with 117. Both cameras confirmed the changes in hand and public vitality. This review
       used staged fights and healing between fights. The reusable procedure lives in
       [Live two-client review](CONVENTIONS.md#live-two-client-review).
-- [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
-      *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
-      times, damage and a target cap, one skill, no learning and no ranks.
-      *Reference* (`docs/plans/skill-system.md`). Passives that add a flat or a percentage amount to an attribute or
-      a derived value (hit, attack speed, move speed, critical); ranks that cost skill points; learning from the
-      points and the requirements (the roseonline-like project dropped skill books for points). A skill's learn
-      prerequisites are the job class, other skills, required ability scores, skill points and weapon types; a full
-      equipment-class requirement and a money cost to learn are not finished there. Skills are grouped in pages. Its
-      own composition rule sums the fixed and the percentage terms per attribute, applies the percentage once to
-      the base, truncates once and adds the fixed part.
-      *Open for the spec* (DESIGN 6): how many skills per class; a tree with prerequisites or a linear list; which
-      prerequisites a skill may have; how the skill book is organised; how a skill ranks up; the passives'
-      composition rule; whether a passive needs a weapon type.
-      *Depends on*: 19 and 21.
-      *Note from milestone 19*: decide how passive ranks recalculate the effective profile, including critical chance.
-      *Note from milestone 20*: choose the order of passive bonuses and their weapon-family scope.
-      *Note from milestone 18*: decide skill learning and its requirements here.
-      *Note from milestone 21*: use the earned skill point balance and class eligibility. Decide
-      stacking and the order of recomposition with learned changes.
+- [x] 22. **Passive skills** ([spec](milestones/22-passive-skills.md)).
+      *Data and learning (D1–D4, D6).* The versioned `passives.ron` table supplies one shared
+      passive and one for each of the Soldier, Muse, Hawker and Dealer lines. The current
+      roster is Trail Rhythm, Firm Grip, Focused Strike, Keen Edge and Quick Step. The
+      server checks level, points, exact next rank and class line in the command phase.
+      Rank 1 costs one point from level 2. Rank 2 costs two points from level 3 and first
+      fits the encounter's budget at level 4. Death and a cast block a purchase. A matching
+      main hand activates weapon-dependent effects. Ranks and points survive death and
+      promotion. The new table contributes to the gameplay hash. No dependencies added.
+      *Composition (D5).* Fixed attack and speed benefits add to the milestone 21 profile.
+      The server sums permanent-primary-scaled attack contributions before rounding down
+      once. It validates weapon inputs, base hand values and reachable passive-adjusted
+      builds. The encounter reaches 28 waystaff attack, 23 light-blade attack and 7.6 m/s.
+      Rank and hand changes preserve the scheduled strike. A speed change publishes its
+      first walk step. Ground Burst retains its own cast, damage and cooldown.
+      *Presentation (D7).* Protocol 10 puts rank, activation and purchase eligibility in
+      the same private revision as the hand and progression. `U` opens the localized skill
+      book. The client captures its mouse gestures and displays correlated purchase results.
+      *Network measurement.* Over 20 seconds with 100 clients and 100 opening monsters,
+      the cast and equipment trace with passive purchases peaked at 4,079 length-prefixed
+      B/s per client in both runs. The conditioned run used 150 ms round trip, 20 ms jitter
+      and 2% loss. Both runs produced matching authoritative results and three equipped
+      attempts. The milestone 21 trace peaked at 4,005 B/s.
+      *Two-client playthrough.* Codex ran the production TCP sessions offscreen on Apple M4
+      Metal, with Mobility on the conditioned link. In both origins, a player bought rank 1
+      empty-handed at level 2, activated it by equipping the earned weapon and bought rank 2
+      at level 4. Rank 2 raised the Strength waystaff from 23 to 25 attack and the Mobility
+      light blade from 18 to 19. Captures showed rank and activation alongside the effective
+      attack in the character panel and bag. Game master commands staged and healed the fights.
+      *Render measurement.* Apple M4 Metal, release at 1920 x 1080 with 120 warm-up and
+      300 measured frames. Both crowd zooms drew 200 characters with the book open and
+      requested 50 effects. With HDR, particles and bloom, near and far CPU medians were
+      1.63 and 1.45 ms, beside 0.97 ms at both zooms in the prior replay. The book adds UI
+      work to this comparison. Scene medians were 3.12 and 3.16 ms, beside 3.06 and 3.08 ms.
+      Bloom medians were 1.74 and 2.08 ms, beside 1.67 and 2.00 ms. Each scene and bloom
+      series had 300 valid samples. Whole-frame GPU medians were 4.87 and 4.96 ms from four
+      and one valid samples. The combat view with the book had a 0.58 ms CPU median and
+      2.28 ms GPU median from two valid whole-frame samples. The small whole-frame sample
+      counts limit comparison of that measurement across milestones.
+      *Owner acceptance.* The owner accepted Codex's two-client playthrough for purchase,
+      rank-up and weapon activation, and the current machine's stress report, on 2026-12-31.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
       debuffs and heals.
+      *Note from milestone 22*. Decide whether active ranks share the learning lifecycle and
+      how timed and destination-relative modifiers compose with permanent passives.
       *Note from milestone 21*. Define mana capacity, spending and recovery, magical mitigation and recomposition under timed effects.
       *Starting point*. Milestone 18's cast: a fixed ground point, 12 ticks of wind-up, a 50-tick cooldown that
       survives respawn, a bounded queue of actions and execution ids that join the public phases; the client's
@@ -1035,6 +1062,8 @@ and gets networking in phase 3.
       *Note from milestone 18*: decide target filters and resources here.
 - [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
       to the target.
+      *Note from milestone 22*. Decide how passive activation applies to ranged families and
+      which public values their attacks need.
       *Starting point*. Every basic strike is physical melee at the current hand's edge reach,
       with both body radii added. The server judges it at the present tick and closes to range by
       walking. The client presents the result on its combat clock using the resolved visual and
@@ -1135,6 +1164,8 @@ and gets networking in phase 3.
       same as the client's offline `SPAWN`)
 - [ ] 29. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
       service and player transfer between spaces.
+      *Note from milestone 22*. Carry learned passive ranks and unspent points through the
+      transfer policy and rebuild the effective profile in the destination.
       *Note from milestone 21*. Decide how in-memory progression moves between spaces before persistence.
       *Note from milestone 18*: agree how item identity stays stable through a space transfer
       before carrying equipment and inventory across spaces.
@@ -1145,6 +1176,9 @@ and gets networking in phase 3.
       around players through `rol_world::Ground`)
 - [ ] 30. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
       transactions and the audit log
+      *Note from milestone 22*. Restore learned ranks by stable skill id and rebuild effects
+      from the class, permanent attributes and current hand. Decide the catalog migration
+      and refund policy with persistent characters.
       *Note from milestone 21*. Persist level, XP remainder, class, both balances and purchased primaries.
       Keep loopback fixture setup independent of account entry and restoration.
       *Note from milestone 19*: load persistent attributes from the chosen character. Keep the
@@ -1165,6 +1199,11 @@ and gets networking in phase 3.
       ask for one (`renet` with `renet_netcode`'s connect tokens fit a login service); TCP stays until then
 - [ ] 31. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
       elements, clan; the social service across spaces (classes moved to milestone 21, refining and gems to 26)
+      *Dedicated passive catalog milestone (owner decision, 2026-12-31).* Once the relevant
+      combat and acquisition rules are known, author the complete original passive catalog.
+      Its spec enumerates shared skills and those for all first and second classes, with their
+      ranks, acquisition and activation conditions. Verify each entry in game. Keep learned
+      identities stable through catalog growth and define the acquisition and reset rules.
       *Note from milestone 21*. Connect promotion to NPCs or quests and decide party credit and remote
       progression visibility.
       *Note from milestone 15*: decide party drop sharing, PvP, regeneration and what health each observer sees

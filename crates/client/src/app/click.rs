@@ -35,6 +35,7 @@ pub enum ClickTarget {
     Entity(u64),
     Interface(Option<crate::ui::EquipmentSlot>),
     Character(Option<rol_protocol::Action>),
+    SkillBook(Option<rol_protocol::Action>),
 }
 
 pub(super) fn pick_target(

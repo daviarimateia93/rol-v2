@@ -35,6 +35,17 @@ impl<G: Ground> Space<G> {
         self.advance_player(player, |actor, rules| actor.promote(rules, class))
     }
 
+    pub fn learn_passive(
+        &mut self,
+        player: PlayerId,
+        skill: u16,
+        rank: u8,
+    ) -> Result<(), ProgressionDenial> {
+        self.advance_player(player, |actor, rules| {
+            actor.learn_passive(rules, skill, rank)
+        })
+    }
+
     fn advance_player(
         &mut self,
         player: PlayerId,

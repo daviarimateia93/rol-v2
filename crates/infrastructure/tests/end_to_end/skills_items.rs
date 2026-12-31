@@ -52,7 +52,23 @@ const STARTING_PROGRESSION: rol_protocol::ProgressionState = rol_protocol::Progr
     dodge: 9,
     critical_chance: 7,
     speed: 4.8,
+    passives: [
+        starting_passive(2),
+        starting_passive(3),
+        starting_passive(4),
+        starting_passive(5),
+        starting_passive(6),
+    ],
 };
+
+const fn starting_passive(skill: u16) -> Option<rol_protocol::PassiveState> {
+    Some(rol_protocol::PassiveState {
+        skill,
+        rank: 0,
+        active: false,
+        can_buy: false,
+    })
+}
 
 const STRENGTH_UNARMED: HandStats = HandStats {
     attack: 16,
@@ -501,8 +517,9 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
             }
             300 if index % 2 == 1 => Action::Promote { class: 4 },
             310 if index % 2 == 1 => Action::Allocate {
-                attribute: rol_protocol::Attribute::Strength,
+                attribute: rol_protocol::Attribute::Dexterity,
             },
+            315 if index % 2 == 1 => Action::LearnPassive { skill: 5, rank: 1 },
             325 => Action::Equip {
                 item: bot.observed().inventory.last().unwrap().bag[0]
                     .unwrap()
@@ -651,7 +668,7 @@ fn run_cast_trace(
         }
         assert_eq!(
             seen.actions.len(),
-            8 + usize::from(index < 2) + 2 * usize::from(index % 2 == 1),
+            8 + usize::from(index < 2) + 3 * usize::from(index % 2 == 1),
             "{} action results",
             bot.name()
         );
@@ -679,7 +696,7 @@ fn run_cast_trace(
             (
                 2,
                 HandStats {
-                    attack: 15,
+                    attack: 17,
                     interval_ticks: 16,
                     edge_reach: 1.6,
                 },
@@ -687,6 +704,10 @@ fn run_cast_trace(
         };
         assert_eq!(equipped.main_hand.unwrap().definition, definition);
         assert_eq!(equipped.hand, hand);
+        if index % 2 == 1 {
+            let learned = equipped.progression.unwrap().passives[3].unwrap();
+            assert_eq!((learned.skill, learned.rank, learned.active), (5, 1, true));
+        }
         if let Some(&target) = weapon_targets.get(index) {
             let attempts: Vec<_> = seen
                 .melee_attempts
@@ -726,6 +747,10 @@ fn run_cast_trace(
         result.armed_attempts.len()
     )
     .unwrap();
+    assert!(
+        maximum < 10_000.0,
+        "length-prefixed payload reached {maximum} B/s"
+    );
     (result, report)
 }
 
@@ -997,4 +1022,181 @@ fn progression_and_hand_share_revisions_and_only_vitality_is_public() {
     teleport(&test, &observer, &peers, 205.0, 205.0);
     teleport(&test, &observer, &peers, SPAWN.x, SPAWN.y);
     assert_eq!(observer.observed().maximum_health[&id], 125);
+}
+
+#[test]
+fn passive_and_hand_updates_share_every_revision_with_a_conditioned_observer() {
+    let test = TestServer::start_wide("passive-book", |config| {
+        config.test_profiles = vec!["owner=Mobility".into()];
+        config.game_masters = vec!["owner".into(), "fighter".into()];
+    });
+    let owner = test.join("owner");
+    let observer = join_fighter(&test, Some(fight_conditions()));
+    let peers = [&owner, &observer];
+    test.settle(&peers);
+    let observe = |what, condition: &dyn Fn(&Observed) -> bool| {
+        test.step_until(what, || {
+            test.settle(&peers);
+            test.runtime.block_on(observer.pump()).unwrap();
+            condition(&observer.observed())
+        });
+    };
+    let id = owner.id();
+    let latest = || *owner.observed().inventory.last().unwrap();
+    let quick_step = |view: InventoryState| view.progression.unwrap().passives[4].unwrap();
+    let mut request = 1;
+    let act = |request: &mut u64, action| {
+        let result = wait_action(&test, &owner, &peers, *request, action);
+        *request += 1;
+        assert!(
+            matches!(result, CommandOutcome::Applied { .. }),
+            "{action:?}: {result:?}"
+        );
+    };
+    let kill = |request: &mut u64| {
+        let answer = console(&test, "spawn 2 10 13");
+        let target = answer.split_whitespace().nth(2).unwrap().parse().unwrap();
+        act(request, Action::Attack { target });
+        test.step_until_seen(&owner, "a passive playtest monster death", |seen| {
+            seen.deaths.iter().any(|&(actor, _)| actor == target)
+        });
+        test.settle(&peers);
+        assert!(console(&test, "heal owner").starts_with("healed"));
+    };
+    kill(&mut request);
+    act(&mut request, Action::Promote { class: 5 });
+    let drop = *owner.observed().equipment_drops.keys().next().unwrap();
+    act(&mut request, Action::PickUp { drop });
+    let blade = latest().bag[0].unwrap();
+    let equip = Action::Equip {
+        item: blade.instance,
+    };
+    let pair = |request: &mut u64, first, second| {
+        let before = latest().revision;
+        let tick = test.server.tick() + 2;
+        let here = owner.observed().walk(id).unwrap().horizontal_at(tick - 1);
+        for action in [first, second] {
+            send_action(&test, &owner, tick, *request, action);
+            *request += 1;
+        }
+        test.send(
+            &owner,
+            ClientMessage::WalkTo {
+                tick,
+                x: here.x + 3.0,
+                z: here.y,
+            },
+        );
+        test.settle(&peers);
+        test.step_until_seen(&owner, "both passive and equipment results", |seen| {
+            seen.actions
+                .contains(&(*request - 1, CommandOutcome::Applied { tick }))
+        });
+        let seen = owner.observed();
+        assert!(
+            seen.actions
+                .contains(&(*request - 2, CommandOutcome::Applied { tick }))
+        );
+        let revisions = &seen.inventory[seen.inventory.len() - 2..];
+        assert_eq!(
+            (revisions[0].revision, revisions[1].revision),
+            (before + 1, before + 2)
+        );
+        (tick, revisions[0], revisions[1])
+    };
+    let (tick, bought, armed) = pair(
+        &mut request,
+        Action::LearnPassive { skill: 6, rank: 1 },
+        equip,
+    );
+    assert_eq!(
+        (
+            bought.main_hand,
+            quick_step(bought).rank,
+            quick_step(bought).active
+        ),
+        (None, 1, false)
+    );
+    assert_eq!(
+        (
+            armed.main_hand,
+            quick_step(armed).rank,
+            quick_step(armed).active
+        ),
+        (Some(blade), 1, true)
+    );
+    assert_eq!(bought.progression.unwrap().speed, 5.2);
+    assert_eq!(armed.progression.unwrap().speed, 5.5);
+    observe("the faster public walk", &|seen| {
+        seen.walk(id)
+            .is_some_and(|walk| walk.start.number() == tick && walk.speed == 5.5)
+    });
+    assert_eq!(owner.observed().walk(id), observer.observed().walk(id));
+    let first_walk = observer.observed().walk(id).unwrap();
+    let stride = first_walk.horizontal_at(tick).x - first_walk.from.x;
+    assert!((stride - 5.5 / 20.0).abs() < 1.0e-5);
+    let before = latest();
+    assert_eq!(
+        wait_action(
+            &test,
+            &owner,
+            &peers,
+            request,
+            Action::LearnPassive { skill: 6, rank: 1 }
+        ),
+        CommandOutcome::Refused(CommandRefusal::PassiveAlreadyLearned)
+    );
+    request += 1;
+    assert_eq!(latest(), before);
+
+    teleport(&test, &owner, &peers, SPAWN.x, SPAWN.y);
+    for _ in 0..4 {
+        kill(&mut request);
+    }
+    act(
+        &mut request,
+        Action::Unequip {
+            item: blade.instance,
+        },
+    );
+    let (tick, equipped, ranked) = pair(
+        &mut request,
+        equip,
+        Action::LearnPassive { skill: 6, rank: 2 },
+    );
+    assert_eq!((quick_step(equipped).rank, quick_step(ranked).rank), (1, 2));
+    assert_eq!(
+        (equipped.main_hand, ranked.main_hand),
+        (Some(blade), Some(blade))
+    );
+    assert_eq!(
+        (
+            equipped.progression.unwrap().speed,
+            ranked.progression.unwrap().speed
+        ),
+        (5.5, 5.8)
+    );
+    observe("the ranked public walk", &|seen| {
+        seen.walk(id)
+            .is_some_and(|walk| walk.start.number() == tick && walk.speed == 5.8)
+    });
+    act(
+        &mut request,
+        Action::Allocate {
+            attribute: rol_protocol::Attribute::Dexterity,
+        },
+    );
+    assert_eq!(latest().progression.unwrap().speed, 6.0);
+    assert!(console(&test, "teleport fighter 205 205").starts_with("teleported"));
+    observe("owner leaves the observer's area", &|seen| {
+        !seen.names.contains_key(&id)
+    });
+    assert!(console(&test, "teleport fighter 9 13").starts_with("teleported"));
+    observe("the current public speed on re-entry", &|seen| {
+        seen.walk(id).is_some_and(|walk| walk.speed == 6.0)
+    });
+    let observer_view = observer.observed();
+    assert_eq!(observer_view.inventory.len(), 1);
+    assert!(observer_view.actions.is_empty());
+    assert!(observer_view.progression_cues.is_empty());
 }

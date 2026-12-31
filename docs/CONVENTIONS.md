@@ -330,6 +330,9 @@ tools/offline-rust.sh cargo build -p rol-infrastructure
 tools/offline-rust.sh cargo test -p rol-client live_review_progression -- --ignored --nocapture
 ```
 
+For the same two origins and conditions with passive purchases and equipment activation, run
+`tools/offline-rust.sh cargo test -p rol-client live_review_passives -- --ignored --nocapture`.
+
 Inspect both clients' captures, report any readability or pacing issues and link to the evidence in
 the pull request. Record who performed the review. The playthrough complements `cargo xtask check`,
 `cargo xtask accept` and the current-machine stress report.
@@ -495,6 +498,9 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | hand stats | `HandStats` | effective attack, strike interval and edge reach of the current hand, captured with each private inventory revision |
 | experience threshold | `threshold` | the amount of XP needed to advance out of the current level |
 | point balance | `attribute_points`, `skill_points` | unspent points granted on level gain |
+| passive skill | `Passive` | a learned effect that contributes to an effective value when its activation conditions hold |
+| passive rank | `PassiveRank` | the current purchased tier of a passive skill, with its own cost and effect total |
+| passive activation | `active` | whether the current class and hand allow a learned passive to contribute |
 | class line | `class_line` | a first class and the second classes it promotes to |
 | progression snapshot | `ProgressionState` | the owner's level, XP, class and effective values paired with the inventory revision |
 | melee presentation | `MeleePresentation` | the visual binding id and effective interval captured when a melee attempt resolves, used to time the client animation |

@@ -770,6 +770,51 @@ fn stress_presentation() -> Result<(rol_data::Tables, crate::ui::Catalogs), Stri
     Ok((tables, texts))
 }
 
+fn skill_book_stress_inventory(tables: &rol_data::Tables) -> rol_protocol::InventoryState {
+    let blade = rol_protocol::ItemState {
+        instance: 1,
+        definition: 2,
+    };
+    let hand = rol_protocol::HandStats {
+        attack: 17,
+        interval_ticks: 16,
+        edge_reach: 1.6,
+    };
+    rol_protocol::InventoryState {
+        revision: 1,
+        main_hand: Some(blade),
+        hand,
+        progression: Some(rol_protocol::ProgressionState {
+            level: 2,
+            class: 4,
+            experience: 22,
+            threshold: Some(45),
+            attribute_points: 1,
+            skill_points: 0,
+            attributes: [12, 10, 10, 9, 10, 10],
+            destinations: [Some(10), Some(11), None, None],
+            maximum_health: 107,
+            defence: 6,
+            hit: 10,
+            dodge: 9,
+            critical_chance: 7,
+            speed: 5.0,
+            passives: std::array::from_fn(|index| {
+                tables.passives().get(index).map(|passive| {
+                    let active = passive.id == 5;
+                    rol_protocol::PassiveState {
+                        skill: passive.id,
+                        rank: u8::from(active),
+                        active,
+                        can_buy: false,
+                    }
+                })
+            }),
+        }),
+        ..Default::default()
+    }
+}
+
 /// Add the online HUD to its own view so the previous views remain comparable.
 fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     use super::capture::{
@@ -796,39 +841,9 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     let mut online = super::online::Online::new(Box::new(link), "stress".into(), &welcome);
     online.set_combat_presentation(&tables, &texts, Language::English)?;
     online.select(Some(SCRIPTED_REMOTE));
-    let blade = rol_protocol::ItemState {
-        instance: 1,
-        definition: 2,
-    };
-    let hand = rol_protocol::HandStats {
-        attack: 15,
-        interval_ticks: 16,
-        edge_reach: 1.6,
-    };
-    script.push(rol_protocol::ServerMessage::Inventory(Box::new(
-        rol_protocol::InventoryState {
-            revision: 1,
-            main_hand: Some(blade),
-            hand,
-            progression: Some(rol_protocol::ProgressionState {
-                level: 2,
-                class: 4,
-                experience: 22,
-                threshold: Some(45),
-                attribute_points: 2,
-                skill_points: 1,
-                attributes: [12, 9, 10, 9, 10, 10],
-                destinations: [Some(10), Some(11), None, None],
-                maximum_health: 107,
-                defence: 6,
-                hit: 10,
-                dodge: 9,
-                critical_chance: 7,
-                speed: 4.8,
-            }),
-            ..Default::default()
-        },
-    )));
+    let inventory = skill_book_stress_inventory(&tables);
+    let hand = inventory.hand;
+    script.push(rol_protocol::ServerMessage::Inventory(Box::new(inventory)));
     script.push(rol_protocol::ServerMessage::EquipmentChanged {
         actor: SCRIPTED_OWN,
         visual: Some(2),
@@ -852,7 +867,7 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     }
     session.go_online(online);
     session.toggle_bag();
-    session.toggle_character();
+    session.toggle_skill_book();
     Ok(())
 }
 
@@ -933,6 +948,9 @@ fn show_cast_replay(
     let mut online = super::online::Online::new(Box::new(link), "cast replay".into(), &welcome);
     online.set_combat_presentation(&tables, &texts, crate::ui::Language::English)?;
     online.omit_viewer_model();
+    script.push(ServerMessage::Inventory(Box::new(
+        skill_book_stress_inventory(&tables),
+    )));
     let period = (skill.cast_ms + skill.cooldown_ms) / rol_sim::TICK.as_millis() as u64 + 2;
     let windup = skill.cast_ms / rol_sim::TICK.as_millis() as u64;
     let ticks =
@@ -974,6 +992,7 @@ fn show_cast_replay(
         }
     }
     session.go_online(online);
+    session.toggle_skill_book();
     Ok(sites)
 }
 

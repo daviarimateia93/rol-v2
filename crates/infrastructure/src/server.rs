@@ -56,7 +56,53 @@ fn player_profile(data: &rol_data::Player, primary: rol_data::PrimaryAttributes)
     }
 }
 
-fn progression_rules(data: &rol_data::Progression) -> rol_server::ProgressionRules {
+fn weapon_family(family: rol_data::WeaponFamily) -> rol_server::WeaponFamily {
+    match family {
+        rol_data::WeaponFamily::Waystaff => rol_server::WeaponFamily::Waystaff,
+        rol_data::WeaponFamily::LightBlade => rol_server::WeaponFamily::LightBlade,
+    }
+}
+
+fn passive_definition(data: &rol_data::Passive) -> rol_server::Passive {
+    use rol_data::{PassiveEffect, ScalingPrimary};
+    use rol_server::Attribute;
+    rol_server::Passive {
+        id: data.id,
+        class_line: data.class_line,
+        weapon: data.weapon.map(weapon_family),
+        ranks: std::array::from_fn(|index| {
+            let rank = data.ranks[index];
+            rol_server::PassiveRank {
+                minimum_level: rank.minimum_level,
+                cost: rank.cost,
+                effect: match rank.effect {
+                    PassiveEffect::FlatAttack(value) => {
+                        rol_server::PassiveEffect::FlatAttack(value)
+                    }
+                    PassiveEffect::SpeedTenths(value) => {
+                        rol_server::PassiveEffect::SpeedTenths(value)
+                    }
+                    PassiveEffect::ScaledAttack(primary, percent) => {
+                        rol_server::PassiveEffect::ScaledAttack(
+                            match primary {
+                                ScalingPrimary::Strength => Attribute::Strength,
+                                ScalingPrimary::Dexterity => Attribute::Dexterity,
+                                ScalingPrimary::Intelligence => Attribute::Intelligence,
+                                ScalingPrimary::Concentration => Attribute::Concentration,
+                                ScalingPrimary::Charm => Attribute::Charm,
+                                ScalingPrimary::Sense => Attribute::Sense,
+                            },
+                            percent,
+                        )
+                    }
+                },
+            }
+        }),
+    }
+}
+
+fn progression_rules(tables: &rol_data::Tables) -> rol_server::ProgressionRules {
+    let data = tables.progression();
     rol_server::ProgressionRules::new(
         data.starting_class,
         data.thresholds.clone(),
@@ -71,6 +117,9 @@ fn progression_rules(data: &rol_data::Progression) -> rol_server::ProgressionRul
             hit_bonus: class.hit_bonus,
         }),
     )
+    .with_passives(std::array::from_fn(|index| {
+        tables.passives().get(index).map(passive_definition)
+    }))
 }
 
 fn equipment_definitions(
@@ -101,10 +150,7 @@ fn equipment_definitions(
                     ],
                 },
                 weapon: rol_server::Weapon {
-                    family: match weapon.family {
-                        rol_data::WeaponFamily::Waystaff => rol_server::WeaponFamily::Waystaff,
-                        rol_data::WeaponFamily::LightBlade => rol_server::WeaponFamily::LightBlade,
-                    },
+                    family: weapon_family(weapon.family),
                     base_attack: weapon.base_attack,
                     attack_bonus: weapon.attack_bonus,
                     base_period: std::time::Duration::from_millis(weapon.base_period_ms),
@@ -136,7 +182,84 @@ fn equipment_definitions(
         }
     }
     validate_progressed_hands(tables, &items)?;
+    validate_passive_profiles(tables, &items)?;
     Ok(items)
+}
+
+fn validate_passive_profiles(
+    tables: &rol_data::Tables,
+    items: &BTreeMap<u16, rol_server::Equipment>,
+) -> Result<(), StartError> {
+    let data = tables.progression();
+    let levels = data.thresholds.len() as u8;
+    let budget = data.attribute_points_per_level * u16::from(levels);
+    let level = levels + 1;
+    let rules = progression_rules(tables);
+    // Bonuses are nonnegative. At the cap, each line and all reachable rank
+    // selections remain available. Spending the remaining attribute points also
+    // keeps any lower-level equipment requirements satisfied.
+    let purchases = (0..=budget).flat_map(|strength| {
+        (0..=budget - strength).flat_map(move |dexterity| {
+            let remaining = budget - strength - dexterity;
+            (0..=remaining).map(move |concentration| {
+                [
+                    strength,
+                    dexterity,
+                    0,
+                    concentration,
+                    0,
+                    remaining - concentration,
+                ]
+            })
+        })
+    });
+    for (origin, base) in [
+        ("strength", tables.player().strength),
+        ("mobility", tables.player().mobility),
+    ] {
+        let profile = player_profile(tables.player(), base);
+        for purchases in purchases.clone() {
+            for class in &data.classes {
+                let grown = profile
+                    .progressed(purchases, (0, class.hit_bonus))
+                    .map_err(|reason| {
+                        StartError::CombatContent(format!(
+                            "player.ron: {origin}, primaries {purchases:?}: {reason:?}"
+                        ))
+                    })?;
+                let line = class.parent.map(|parent| {
+                    if parent == data.starting_class {
+                        class.id
+                    } else {
+                        parent
+                    }
+                });
+                let hands = std::iter::once(None).chain(
+                    items
+                        .values()
+                        .filter(|item| {
+                            item.requirements.allows(
+                                level,
+                                class.id,
+                                line,
+                                grown.attributes.values(),
+                            )
+                        })
+                        .map(Some),
+                );
+                for item in hands {
+                    grown.validate_passives(&rules, level, class.id, item.map(|item| item.weapon)).map_err(|error| {
+                        let ranks: Vec<_> = error.ranks.into_iter().flatten().collect();
+                        StartError::CombatContent(format!(
+                            "passives.ron: ranks {ranks:?}.effect for {origin}, class {}, hand {:?}: {:?}",
+                            class.id, item.map(|item| item.definition), error.reason,
+                        ))
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_progressed_hands(
@@ -332,7 +455,7 @@ impl Server {
             ),
         )
         .map_err(StartError::Space)?
-        .with_progression(progression_rules(tables.progression()))
+        .with_progression(progression_rules(tables))
         .with_skills(tables.skills().iter().map(|skill| rol_server::Skill {
             id: skill.id,
             reach: skill.range,
@@ -573,5 +696,26 @@ mod tests {
             equipment_definitions(&tables),
             Err(StartError::CombatContent(message)) if message == "items.ron: strength, item 1: Attack"
         ));
+    }
+
+    #[test]
+    fn reachable_out_of_bounds_passive_effect_reports_its_row() {
+        let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
+            if file == "passives.ron" {
+                std::fs::read_to_string(path.join(file)).map(|source| {
+                    source
+                        .replace("FlatAttack(4)", "FlatAttack(40)")
+                        .into_bytes()
+                })
+            } else {
+                std::fs::read(path.join(file))
+            }
+        })
+        .unwrap();
+        assert!(
+            matches!(equipment_definitions(&tables), Err(StartError::CombatContent(message))
+            if message.contains("passives.ron: ranks [(3, 2)].effect") && message.contains("Attack"))
+        );
     }
 }

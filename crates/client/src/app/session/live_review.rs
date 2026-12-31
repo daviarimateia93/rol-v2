@@ -191,6 +191,15 @@ impl Peer {
         );
     }
 
+    fn passive(&self, skill: u16) -> rol_protocol::PassiveState {
+        self.progression()
+            .passives
+            .into_iter()
+            .flatten()
+            .find(|state| state.skill == skill)
+            .unwrap()
+    }
+
     fn capture(&mut self, gpu: &GpuContext, output: &Path, tag: &str) {
         gpu.queue
             .submit(Some(self.session.render(gpu, self.screen.view())));
@@ -575,11 +584,54 @@ impl Playthrough {
         assert_eq!(hand, expected);
         writeln!(self.notes, "{} hand comparison: {hand}", peer.name).unwrap();
     }
+
+    fn buy_passive(&mut self, active: usize, skill: u16, rank: u8, enabled: bool) {
+        let sent = self.peers[active].messages.borrow().sent.len();
+        let action = Action::LearnPassive { skill, rank };
+        let pixel = Vec2::new(
+            (WIDTH as f32 - 384.0) * 0.5 + 18.0,
+            112.0 + 55.0 * f32::from(skill - 2),
+        );
+        self.peers[active].click(pixel, ClickTarget::SkillBook(Some(action)));
+        assert!(matches!(
+            self.action_result(active, sent, action),
+            CommandOutcome::Applied { .. }
+        ));
+        self.wait(
+            "the purchased rank and its activation",
+            RESPONSE_TIMEOUT,
+            |play| {
+                let passive = play.peers[active].passive(skill);
+                passive.rank == rank
+                    && passive.active == enabled
+                    && play.peers[active]
+                        .online()
+                        .skill_book_view()
+                        .is_some_and(|view| {
+                            view.state
+                                .passives
+                                .into_iter()
+                                .flatten()
+                                .any(|entry| entry == passive)
+                        })
+            },
+        );
+    }
 }
 
 #[test]
 #[ignore = "manual two-client progression review, needs local TCP, the built server and a GPU"]
 fn live_review_progression() {
+    run_live_progression(false);
+}
+
+#[test]
+#[ignore = "manual two-client passive review, needs local TCP, the built server and a GPU"]
+fn live_review_passives() {
+    run_live_progression(true);
+}
+
+fn run_live_progression(review_passives: bool) {
     let _ = env_logger::Builder::from_env(
         env_logger::Env::default()
             .default_filter_or("warn,rol_client::app::session::live_review=info"),
@@ -698,6 +750,37 @@ fn live_review_progression() {
             .unwrap();
         }
 
+        let passive = if active == 0 { 3 } else { 5 };
+        if review_passives {
+            let item = play.peers[active].inventory().unwrap().main_hand.unwrap();
+            let sent = play.peers[active].messages.borrow().sent.len();
+            play.peers[active].click(
+                Vec2::new(WIDTH as f32 - 220.0, 106.0),
+                ClickTarget::Interface(Some(EquipmentSlot::MainHand)),
+            );
+            assert!(matches!(
+                play.action_result(
+                    active,
+                    sent,
+                    Action::Unequip {
+                        item: item.instance
+                    }
+                ),
+                CommandOutcome::Applied { .. }
+            ));
+            play.peers[active].session.toggle_skill_book();
+            play.capture(active, &format!("{prefix}-passive-entry"));
+            play.buy_passive(active, passive, 1, false);
+            assert_eq!(play.state(active).skill_points, 0);
+            play.capture(active, &format!("{prefix}-passive-inactive"));
+            play.peers[active].equip(weapon);
+            play.wait("the weapon activates rank one", RESPONSE_TIMEOUT, |play| {
+                play.peers[active].passive(passive).active
+            });
+            play.capture(active, &format!("{prefix}-passive-equipped"));
+            play.peers[active].session.toggle_skill_book();
+        }
+
         for _ in 0..if active == 0 { 3 } else { 4 } {
             play.fight(active, 2, false, false);
         }
@@ -708,7 +791,7 @@ fn live_review_progression() {
                 level_four.attribute_points,
                 level_four.skill_points
             ),
-            (4, 4, 3)
+            (4, 4, if review_passives { 2 } else { 3 })
         );
         assert_eq!(level_four.experience, if active == 0 { 0 } else { 15 });
         play.peers[active].promote(usize::from(active == 1), 0, second_class);
@@ -730,6 +813,17 @@ fn live_review_progression() {
         );
         play.capture(active, &format!("{prefix}-second-class"));
         play.inspect_remote(active, final_health, &format!("{prefix}-observer"));
+        if review_passives {
+            let before = play.peers[active].inventory().unwrap().hand.attack;
+            play.peers[active].session.toggle_skill_book();
+            play.buy_passive(active, passive, 2, true);
+            let after = play.peers[active].inventory().unwrap().hand.attack;
+            assert_eq!(after - before, if active == 0 { 2 } else { 1 });
+            assert_eq!(play.state(active).skill_points, 0);
+            play.capture(active, &format!("{prefix}-passive-rank-two"));
+            play.peers[active].session.toggle_skill_book();
+            writeln!(play.notes, "{prefix}: rank one was learned with an empty hand, equipping activated it, and rank two raised attack from {before} to {after}").unwrap();
+        }
         assert_eq!(
             play.peers[1 - active].inventory().unwrap(),
             observer_initial

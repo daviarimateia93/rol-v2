@@ -1,6 +1,6 @@
 //! An instance changes location without changing identity. The inventory owns its bag and hand.
 
-use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId};
+use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId, WeaponFamily};
 
 pub const BAG_SLOTS: usize = 8;
 
@@ -44,12 +44,6 @@ impl EquipmentRequirements {
                 .zip(self.primaries)
                 .all(|(value, minimum)| value >= minimum)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WeaponFamily {
-    Waystaff,
-    LightBlade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

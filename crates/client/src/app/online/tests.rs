@@ -1563,6 +1563,111 @@ fn teleport_cancels_an_unsent_progression_request_without_blocking_the_next() {
 }
 
 #[test]
+fn passive_book_clicks_keep_the_accepted_revision_through_private_denials() {
+    let (mut online, script) = joined();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(crate::app::assets::asset_root().join("tables").join(file))
+    })
+    .unwrap();
+    let catalogs = Catalogs::parse(
+        include_str!("../../../../../assets/text/en.ftl"),
+        include_str!("../../../../../assets/text/pt-BR.ftl"),
+    )
+    .unwrap();
+    let state = rol_protocol::ProgressionState {
+        level: 2,
+        class: 1,
+        experience: 0,
+        threshold: Some(45),
+        attribute_points: 2,
+        skill_points: 1,
+        attributes: [12, 9, 10, 9, 10, 10],
+        destinations: [Some(2), Some(3), Some(4), Some(5)],
+        maximum_health: 103,
+        defence: 6,
+        hit: 9,
+        dodge: 9,
+        critical_chance: 7,
+        speed: 4.8,
+        passives: std::array::from_fn(|slot| {
+            Some(rol_protocol::PassiveState {
+                skill: slot as u16 + 2,
+                rank: 0,
+                active: false,
+                can_buy: slot == 0,
+            })
+        }),
+    };
+    let snapshot = InventoryState {
+        revision: 3,
+        progression: Some(state),
+        ..InventoryState::default()
+    };
+    online.apply(ServerMessage::Inventory(Box::new(snapshot)));
+    let size = Vec2::new(768.0, 480.0);
+    assert_eq!(
+        crate::ui::skill_book_hit(Vec2::new(200.0, 74.0), size, state),
+        Some(None)
+    );
+    assert_eq!(
+        crate::ui::skill_book_hit(Vec2::new(200.0, 168.0), size, state),
+        Some(None)
+    );
+    assert_eq!(
+        crate::ui::skill_book_hit(Vec2::new(50.0, 168.0), size, state),
+        None
+    );
+    let action = crate::ui::skill_book_hit(Vec2::new(200.0, 110.0), size, state)
+        .unwrap()
+        .unwrap();
+    assert_eq!(action, Action::LearnPassive { skill: 2, rank: 1 });
+    for (language, reason, explanation) in [
+        (
+            Language::English,
+            CommandRefusal::Casting,
+            "Finish or cancel your cast first",
+        ),
+        (
+            Language::BrazilianPortuguese,
+            CommandRefusal::Dead,
+            "Aprenda depois de ressurgir",
+        ),
+    ] {
+        online
+            .set_combat_presentation(&tables, &catalogs, language)
+            .unwrap();
+        online.passive_action(action);
+        frame(&mut online, MS * 50);
+        let request = script
+            .sent()
+            .into_iter()
+            .rev()
+            .find_map(|message| match message {
+                ClientMessage::Action {
+                    request,
+                    action: actual,
+                    ..
+                } if actual == action => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        online.apply(ServerMessage::ActionResult {
+            request: request + 1,
+            outcome: CommandOutcome::Refused(reason),
+        });
+        assert_eq!(online.skill_book_view().unwrap().feedback, None);
+        online.apply(ServerMessage::ActionResult {
+            request,
+            outcome: CommandOutcome::Refused(reason),
+        });
+        let view = online.skill_book_view().unwrap();
+        assert_eq!(view.denial, Some(explanation));
+        assert_eq!(view.state, state);
+        assert_eq!(online.inventory, snapshot);
+    }
+}
+
+#[test]
 fn a_promotion_and_level_gain_in_one_tick_both_display_their_cues() {
     let (mut online, _) = joined();
     let catalogs = Catalogs::parse(

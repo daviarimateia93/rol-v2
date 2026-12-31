@@ -34,8 +34,8 @@ pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
     Action, ActorId, ActorKind, ActorPresent, Attribute, BAG_SLOTS, CastPhase, CastState,
     ClientMessage, CommandOutcome, CommandRefusal, DisconnectReason, DropId, GameMasterOrder,
-    HandStats, InventoryState, ItemState, MeleeOutcome, MeleePresentation, Point, Position,
-    ProgressionState, RejectReason, ServerMessage, WalkState,
+    HandStats, InventoryState, ItemState, MeleeOutcome, MeleePresentation, PASSIVE_SLOTS,
+    PassiveState, Point, Position, ProgressionState, RejectReason, ServerMessage, WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 
@@ -46,4 +46,5 @@ pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 /// executions, explicit actions and equipment; 7 adds explicit melee outcomes and maximum health;
 /// 8 adds resolved strike presentation and revisioned hand stats; 9 adds owner progression,
 /// allocation and promotion intents, and public vitality changes.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// 10 adds passive purchases and private passive rank and activation state.
+pub const PROTOCOL_VERSION: u32 = 10;

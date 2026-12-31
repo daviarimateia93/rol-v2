@@ -14,12 +14,12 @@ use crate::combat::{
     PrimaryAttributes, Strike,
 };
 use crate::facing::Facing;
-use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId};
-use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance, Weapon, WeaponFamily};
+use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId, WeaponFamily};
+use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance, Weapon};
 use crate::name::PlayerName;
 use crate::progression::{
-    Attribute, Progression, ProgressionChange, ProgressionDenial, ProgressionRules,
-    ProgressionState,
+    Attribute, PASSIVE_SLOTS, PassiveView, Progression, ProgressionChange, ProgressionDenial,
+    ProgressionRules, ProgressionState,
 };
 use crate::skill::{Cast, CastDenial};
 
@@ -148,6 +148,10 @@ impl Player {
         self.combat.hand()
     }
 
+    pub(crate) fn speed(&self) -> f32 {
+        self.movement.speed()
+    }
+
     pub(crate) fn melee_presentation(&self) -> MeleePresentation {
         MeleePresentation {
             visual: self
@@ -175,23 +179,35 @@ impl Player {
         if !self.hand_eligible(item, self.progression, self.attributes(), rules) {
             return Err(EquipmentDenial::Requirements);
         }
-        let hand = self
-            .profile
-            .hand_with(item.equipment.weapon)
-            .map_err(|_| EquipmentDenial::InvalidCombatProfile)?;
-        self.commit_equipment(inventory, hand);
+        self.commit_equipment(inventory, rules)?;
         Ok((item, previous))
     }
 
-    pub(crate) fn unequip(&mut self, id: ItemInstanceId) -> Result<ItemInstance, EquipmentDenial> {
+    pub(crate) fn unequip(
+        &mut self,
+        id: ItemInstanceId,
+        rules: Option<&ProgressionRules>,
+    ) -> Result<ItemInstance, EquipmentDenial> {
         self.can_change_equipment()?;
         let mut inventory = self.inventory;
         let item = inventory.unequip(id)?;
-        self.commit_equipment(inventory, self.profile.combat.hand());
+        self.commit_equipment(inventory, rules)?;
         Ok(item)
     }
 
-    fn commit_equipment(&mut self, inventory: Inventory, hand: HandStats) {
+    fn commit_equipment(
+        &mut self,
+        inventory: Inventory,
+        rules: Option<&ProgressionRules>,
+    ) -> Result<(), EquipmentDenial> {
+        let weapon = inventory
+            .state()
+            .main_hand
+            .map(|item| item.equipment.weapon);
+        let (hand, speed) = self
+            .profile
+            .effective_hand(weapon, rules.map(|rules| (rules, self.progression)))
+            .map_err(|_| EquipmentDenial::InvalidCombatProfile)?;
         if self.combat.hand().edge_reach != hand.edge_reach
             && let Some((_, chase)) = &mut self.attack
         {
@@ -199,6 +215,8 @@ impl Player {
         }
         self.inventory = inventory;
         self.combat.equip_hand(hand);
+        self.movement = Movement::described(self.position(), self.move_goal(), speed);
+        Ok(())
     }
 
     fn can_change_equipment(&self) -> Result<(), EquipmentDenial> {
@@ -219,6 +237,12 @@ impl Player {
             maximum_health: self.maximum_health(),
             melee: self.combat.profile().melee,
             speed: self.movement.speed(),
+            passives: self.progression.passive_view(
+                rules,
+                self.inventory()
+                    .main_hand
+                    .map(|item| item.equipment.weapon.family),
+            ),
         }
     }
 
@@ -258,6 +282,19 @@ impl Player {
         Ok(ProgressionChange::Promoted)
     }
 
+    pub(crate) fn learn_passive(
+        &mut self,
+        rules: &ProgressionRules,
+        skill: u16,
+        rank: u8,
+    ) -> Result<ProgressionChange, ProgressionDenial> {
+        self.can_advance()?;
+        let mut state = self.progression;
+        state.buy_passive(rules, skill, rank)?;
+        self.commit_progression(rules, state)?;
+        Ok(ProgressionChange::LearnedPassive { skill, rank })
+    }
+
     fn can_advance(&self) -> Result<(), ProgressionDenial> {
         if !self.combat.alive() {
             return Err(ProgressionDenial::Dead);
@@ -294,26 +331,20 @@ impl Player {
             .base
             .progressed(state.purchases(), modifiers)
             .map_err(|_| invalid)?;
-        let mut combat = profile.combat;
-        if let Some(item) = self.inventory().main_hand {
-            if !self.hand_eligible(item, state, profile.attributes, Some(rules)) {
-                return Err(ProgressionDenial::IneligibleHand);
-            }
-            let hand = profile
-                .hand_with(item.equipment.weapon)
-                .map_err(|_| invalid)?;
-            combat.melee.attack = hand.attack;
-            combat.interval_ticks = hand.interval_ticks;
-            combat.range = hand.edge_reach;
+        let hand = self.inventory().main_hand;
+        if hand
+            .is_some_and(|item| !self.hand_eligible(item, state, profile.attributes, Some(rules)))
+        {
+            return Err(ProgressionDenial::IneligibleHand);
         }
+        let (effective_hand, speed) = profile
+            .effective_hand(hand.map(|item| item.equipment.weapon), Some((rules, state)))
+            .map_err(|_| invalid)?;
         self.progression = state;
         self.profile = profile;
-        self.combat.recompose(combat);
-        self.movement = Movement::described(
-            self.position(),
-            self.move_goal(),
-            profile.attributes.movement_speed(),
-        );
+        self.combat.recompose(profile.combat);
+        self.combat.equip_hand(effective_hand);
+        self.movement = Movement::described(self.position(), self.move_goal(), speed);
         self.inventory.advance_revision();
         Ok(())
     }
@@ -544,6 +575,13 @@ pub struct ProgressionView {
     pub maximum_health: u32,
     pub melee: MeleeStats,
     pub speed: f32,
+    pub passives: [Option<PassiveView>; PASSIVE_SLOTS],
+}
+
+#[derive(Debug)]
+pub struct PassiveProfileError {
+    pub ranks: [Option<(u16, u8)>; PASSIVE_SLOTS],
+    pub reason: HandStatError,
 }
 
 /// The starting authored attributes and effective combat values assigned at entry.
@@ -597,6 +635,63 @@ impl PlayerProfile {
             weapon.speed_index,
             weapon.edge_reach,
         )
+    }
+
+    fn effective_hand(
+        self,
+        weapon: Option<Weapon>,
+        progression: Option<(&ProgressionRules, Progression)>,
+    ) -> Result<(HandStats, f32), HandStatError> {
+        let mut hand =
+            weapon.map_or_else(|| Ok(self.combat.hand()), |weapon| self.hand_with(weapon))?;
+        let (attack, speed_tenths) = progression.map_or((0, 0), |(rules, state)| {
+            rules.passive_bonuses(
+                state,
+                self.attributes.values(),
+                weapon.map(|weapon| weapon.family),
+            )
+        });
+        if attack != 0 {
+            hand.attack = hand
+                .attack
+                .checked_add(attack)
+                .filter(|&value| value <= 28)
+                .ok_or(HandStatError::Attack)?;
+        }
+        let speed = if speed_tenths == 0 {
+            self.attributes.movement_speed()
+        } else {
+            let tenths =
+                50 + 2 * (i32::from(self.attributes.dexterity) - 10) + i32::from(speed_tenths);
+            if !(1..=76).contains(&tenths) {
+                return Err(HandStatError::Speed);
+            }
+            tenths as f32 / 10.0
+        };
+        Ok((hand, speed))
+    }
+
+    pub fn validate_passives(
+        self,
+        rules: &ProgressionRules,
+        level: u8,
+        class: u16,
+        weapon: Option<Weapon>,
+    ) -> Result<(), PassiveProfileError> {
+        for state in rules.reachable_passive_states(level, class) {
+            self.effective_hand(weapon, Some((rules, state)))
+                .map_err(|reason| PassiveProfileError {
+                    ranks: state
+                        .passive_view(rules, weapon.map(|weapon| weapon.family))
+                        .map(|entry| {
+                            entry
+                                .filter(|passive| passive.active)
+                                .map(|passive| (passive.skill, passive.rank))
+                        }),
+                    reason,
+                })?;
+        }
+        Ok(())
     }
 }
 

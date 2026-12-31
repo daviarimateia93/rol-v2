@@ -13,7 +13,11 @@ impl<G: Ground> Space<G> {
             .players
             .get_mut(&player)
             .ok_or(EquipmentDenial::UnknownPlayer)?;
+        let speed = actor.speed();
         let (item, previous) = actor.equip(id, self.progression.as_ref())?;
+        if speed != actor.speed() {
+            self.walked.insert(player);
+        }
         let tick = self.tick.next();
         let hand = ItemLocation::MainHand(player);
         let bag = ItemLocation::Bag(player);
@@ -42,7 +46,11 @@ impl<G: Ground> Space<G> {
             .players
             .get_mut(&player)
             .ok_or(EquipmentDenial::UnknownPlayer)?;
-        let item = actor.unequip(id)?;
+        let speed = actor.speed();
+        let item = actor.unequip(id, self.progression.as_ref())?;
+        if speed != actor.speed() {
+            self.walked.insert(player);
+        }
         let tick = self.tick.next();
         self.events.push(DomainEvent::ItemMoved {
             item,
