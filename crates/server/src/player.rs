@@ -21,7 +21,7 @@ use crate::progression::{
     Attribute, PASSIVE_SLOTS, PassiveView, Progression, ProgressionChange, ProgressionDenial,
     ProgressionRules, ProgressionState,
 };
-use crate::skill::{Cast, CastDenial};
+use crate::skill::{Cast, CastDenial, CastingRules, TimedEffect, TimedEffects, after};
 
 /// Where players enter the space (milestone 13, D8 (α)): every player at the same point, on the
 /// flat area of the test region, until regions describe their spawn points (milestone 28).
@@ -45,6 +45,12 @@ pub struct Player {
     money: u64,
     cast: Option<Cast>,
     cooldown_until: BTreeMap<u16, Tick>,
+    global_cooldown: Tick,
+    casting: CastingRules,
+    mana: u16,
+    recovery_at: Tick,
+    effects: TimedEffects,
+    permanent_speed: f32,
     inventory: Inventory,
 }
 
@@ -107,7 +113,33 @@ impl Player {
         self.cooldown_until.get(&skill).copied()
     }
 
-    pub(crate) fn start_cast(&mut self, cast: Cast) -> Result<(), CastDenial> {
+    pub fn skill_cooldowns(&self) -> impl Iterator<Item = (u16, Tick)> + '_ {
+        self.cooldown_until
+            .iter()
+            .map(|(&skill, &tick)| (skill, tick))
+    }
+
+    pub fn global_cooldown(&self) -> Tick {
+        self.global_cooldown
+    }
+
+    pub fn mana(&self) -> u16 {
+        self.mana
+    }
+
+    pub fn maximum_mana(&self) -> u16 {
+        self.casting.maximum_mana
+    }
+
+    pub fn active_effects(&self) -> impl Iterator<Item = TimedEffect> {
+        self.effects.iter()
+    }
+
+    pub(crate) fn can_start_cast(
+        &self,
+        skill: crate::skill::Skill,
+        tick: Tick,
+    ) -> Result<(), CastDenial> {
         if self.health() == 0 {
             return Err(CastDenial::Dead);
         }
@@ -115,11 +147,22 @@ impl Player {
             return Err(CastDenial::AlreadyCasting);
         }
         if self
-            .cooldown_until(cast.skill.id)
-            .is_some_and(|until| cast.start < until)
+            .cooldown_until(skill.id)
+            .is_some_and(|until| tick < until)
         {
             return Err(CastDenial::CoolingDown);
         }
+        if tick < self.global_cooldown {
+            return Err(CastDenial::GlobalCooldown);
+        }
+        if self.mana < skill.mana_cost {
+            return Err(CastDenial::InsufficientMana);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_cast(&mut self, cast: Cast) -> Result<(), CastDenial> {
+        self.can_start_cast(cast.skill, cast.start)?;
         let feet = self.position();
         self.walk_to(Vec2::new(feet.x, feet.z));
         self.cast = Some(cast);
@@ -130,14 +173,66 @@ impl Player {
         self.cast.take()
     }
 
-    pub(crate) fn complete_cast(&mut self, tick: Tick) -> Option<Cast> {
-        let cast = self.cast.filter(|cast| cast.due <= tick)?;
+    pub(crate) fn complete_cast(
+        &mut self,
+        epicenter: Vec3,
+        tick: Tick,
+    ) -> Result<Cast, CastDenial> {
+        let mut cast = self
+            .cast
+            .filter(|cast| cast.due <= tick)
+            .ok_or(CastDenial::NoCast)?;
+        let mana = self
+            .mana
+            .checked_sub(cast.skill.mana_cost)
+            .ok_or(CastDenial::InsufficientMana)?;
         self.cast = None;
-        self.cooldown_until.insert(
-            cast.skill.id,
-            Tick::new(tick.number().saturating_add(cast.skill.cooldown_ticks)),
-        );
-        Some(cast)
+        self.mana = mana;
+        self.cooldown_until
+            .insert(cast.skill.id, after(tick, cast.skill.cooldown_ticks));
+        self.global_cooldown = after(tick, self.casting.global_cooldown_ticks);
+        cast.epicenter = epicenter;
+        Ok(cast)
+    }
+
+    pub(crate) fn reset_mana(&mut self, tick: Tick) {
+        self.mana = self.casting.maximum_mana;
+        self.recovery_at = after(tick, self.casting.recovery_ticks);
+    }
+
+    pub(crate) fn recover_mana(&mut self, tick: Tick) -> bool {
+        if !self.combat.alive() || tick < self.recovery_at {
+            return false;
+        }
+        self.recovery_at = after(tick, self.casting.recovery_ticks);
+        let before = self.mana;
+        self.mana = self
+            .mana
+            .saturating_add(self.casting.mana_recovery)
+            .min(self.casting.maximum_mana);
+        before != self.mana
+    }
+
+    pub(crate) fn apply_effect(&mut self, effect: TimedEffect) -> TimedEffect {
+        let effect = self.effects.apply(effect);
+        self.update_movement_speed();
+        effect
+    }
+
+    pub(crate) fn retain_effects(
+        &mut self,
+        keep: impl Fn(TimedEffect) -> bool,
+    ) -> [Option<TimedEffect>; 3] {
+        let removed = self.effects.retain(keep);
+        if removed.iter().any(Option::is_some) {
+            self.update_movement_speed();
+        }
+        removed
+    }
+
+    fn update_movement_speed(&mut self) {
+        let speed = self.effects.movement_speed(self.permanent_speed);
+        self.movement = Movement::described(self.position(), self.move_goal(), speed);
     }
 
     pub fn inventory(&self) -> InventoryState {
@@ -215,7 +310,8 @@ impl Player {
         }
         self.inventory = inventory;
         self.combat.equip_hand(hand);
-        self.movement = Movement::described(self.position(), self.move_goal(), speed);
+        self.permanent_speed = speed;
+        self.update_movement_speed();
         Ok(())
     }
 
@@ -344,7 +440,8 @@ impl Player {
         self.profile = profile;
         self.combat.recompose(profile.combat);
         self.combat.equip_hand(effective_hand);
-        self.movement = Movement::described(self.position(), self.move_goal(), speed);
+        self.permanent_speed = speed;
+        self.update_movement_speed();
         self.inventory.advance_revision();
         Ok(())
     }
@@ -381,6 +478,10 @@ impl Player {
         applied
     }
 
+    pub(crate) fn receive_healing(&mut self, amount: u32) -> u32 {
+        self.combat.heal(amount)
+    }
+
     pub(crate) fn heal(&mut self) -> Result<u32, HealDenial> {
         if self.health() == 0 {
             return Err(HealDenial::Dead);
@@ -400,6 +501,7 @@ impl Player {
         }
         self.movement = Movement::standing(ground, spawn, self.movement.speed()).ok()?;
         self.respawn_at = None;
+        self.reset_mana(tick);
         self.combat.restore();
         Some(self.position())
     }
@@ -702,6 +804,7 @@ pub struct PlayerFactory {
     spawn: Vec2,
     default: PlayerProfile,
     starting_class: u16,
+    casting: CastingRules,
 }
 
 impl PlayerFactory {
@@ -711,7 +814,13 @@ impl PlayerFactory {
             spawn,
             default,
             starting_class: 0,
+            casting: CastingRules::default(),
         }
+    }
+
+    pub fn with_casting(mut self, rules: CastingRules) -> Self {
+        self.casting = rules;
+        self
     }
 
     pub(crate) fn with_starting_class(mut self, class: u16) -> Self {
@@ -734,11 +843,11 @@ impl PlayerFactory {
         ground: &(impl Ground + ?Sized),
     ) -> Option<Player> {
         let profile = profile.unwrap_or(self.default);
+        let permanent_speed = profile.attributes.movement_speed();
         Some(Player {
             id,
             name,
-            movement: Movement::standing(ground, self.spawn, profile.attributes.movement_speed())
-                .ok()?,
+            movement: Movement::standing(ground, self.spawn, permanent_speed).ok()?,
             combat: Combat::new(profile.combat),
             base: profile,
             profile,
@@ -750,6 +859,12 @@ impl PlayerFactory {
             money: 0,
             cast: None,
             cooldown_until: BTreeMap::new(),
+            global_cooldown: Tick::ZERO,
+            casting: self.casting,
+            mana: self.casting.maximum_mana,
+            recovery_at: after(Tick::ZERO, self.casting.recovery_ticks),
+            effects: TimedEffects::default(),
+            permanent_speed,
             inventory: Inventory::default(),
         })
     }

@@ -1,6 +1,7 @@
 (
-    version: 3,
+    version: 4,
     data: (
+        casting: (maximum_mana: 24, mana_recovery: 2, recovery_ms: 1000, global_cooldown_ms: 250),
         combat: (
             health: 100,
             base_period_ms: 1000,

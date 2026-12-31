@@ -1,13 +1,14 @@
 (
-    version: 1,
-    data: [(
-        id: 1,
-        name: "skill-ground-burst",
-        range: 8.0,
-        radius: 2.5,
-        cast_ms: 600,
-        cooldown_ms: 2500,
-        damage: 12,
-        target_cap: 8,
-    )],
+    version: 2,
+    data: [
+        (id: 1, name: "skill-ground-burst", range: 8.0, cast_ms: 600, cooldown_ms: 2500, mana_cost: 0,
+            effect: GroundDamage(radius: 2.5, damage: 12, target_cap: 8)),
+        (id: 7, name: "skill-field-mend", range: 8.0, cast_ms: 400, cooldown_ms: 2500, mana_cost: 6,
+            effect: Heal(health: 16)),
+        (id: 8, name: "skill-wind-step", range: 0.0, cast_ms: 200, cooldown_ms: 4500, mana_cost: 5,
+            effect: Haste(percent: 10, duration_ms: 3000)),
+        (id: 9, name: "skill-binding-thorn", range: 8.0, cast_ms: 400, cooldown_ms: 2250, mana_cost: 8,
+            effect: Binding(damage: 9, slow_percent: 20, slow_ms: 3000,
+                poison_damage: 2, poison_ms: 3500, pulse_ms: 1000)),
+    ],
 )

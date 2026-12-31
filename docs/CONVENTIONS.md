@@ -119,7 +119,7 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
    2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
       interest and the rules; `combat`, strike timing for milestone 15): rules over values, shared
       by several aggregates, owning no entity. The `progression` context owns the level curve, class
-      links and point spending rules. The `skill` context holds cast values and the
+      links and point spending rules. The `skill` context holds cast values and timed effect rules, and the
       `item` context holds inventory rules and equipment values. Players own their cast and inventory;
    3. **aggregates** (`player`, `monster`; later items): each protects its own data and refers to others only
       by id;
@@ -332,6 +332,9 @@ tools/offline-rust.sh cargo test -p rol-client live_review_progression -- --igno
 
 For the same two origins and conditions with passive purchases and equipment activation, run
 `tools/offline-rust.sh cargo test -p rol-client live_review_passives -- --ignored --nocapture`.
+For the active skills encounter, run
+`tools/offline-rust.sh cargo test -p rol-client live_review_active_skills -- --ignored --nocapture`.
+Its captures, transcript and server log are under `target/live-review/active-skills-<pid>/`.
 
 Inspect both clients' captures, report any readability or pacing issues and link to the evidence in
 the pull request. Record who performed the review. The playthrough complements `cargo xtask check`,
@@ -473,6 +476,13 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | caster | `caster` | whoever performs a skill |
 | cast | `Cast` | one execution of a skill, from authorized start through completion or cancellation |
 | cooldown | `cooldown_until` | the server tick at which a skill becomes ready again |
+| cast target | `CastTarget` | the self, actor id or ground point the caster selects |
+| global cooldown | `global_cooldown` | the server tick at which the caster can start any active skill again |
+| mana | `mana` | a resource paid at valid cast completion and recovered on server ticks |
+| timed effect | `TimedEffect` | a recipient's modifier or status with a source, start and exclusive expiry tick |
+| effect refresh | `apply` | renewing an effect of the same kind on its recipient, retaining a poison's next pulse deadline |
+| poison pulse | `PoisonPulse` | one periodic amount of damage, attributed to the effect's current source |
+| magical resistance | `magical_resistance` | a monster's flat deduction from the direct magical hit |
 | attacker / defender | `attacker` / `defender` | the roles in the damage calculation |
 | primary attributes | `PrimaryAttributes` | the six authored player inputs: Strength, Dexterity, Intelligence, Concentration, Charm and Sense |
 | combat profile | `CombatProfile` | an actor's effective melee values, maximum health, body radius, edge reach and interval |

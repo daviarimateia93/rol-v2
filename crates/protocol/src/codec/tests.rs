@@ -365,9 +365,34 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 10, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 11, 0, 0, 0]
     );
-    let cases: [(Vec<u8>, &[u8]); 9] = [
+    let cases: [(Vec<u8>, &[u8]); 11] = [
+        (
+            encode_to_vec(&ClientMessage::Action {
+                tick: 9,
+                request: 3,
+                action: crate::Action::CastOn {
+                    skill: 7,
+                    target: Some(8),
+                },
+            }),
+            &[7, 0, 0, 0, 5, 9, 3, 10, 7, 1, 8],
+        ),
+        (
+            encode_to_vec(&ServerMessage::EffectChanged {
+                actor: 8,
+                effect: crate::EffectState {
+                    kind: crate::EffectKind::Poison,
+                    source: 7,
+                    start: 21,
+                    expiry: 91,
+                },
+                active: true,
+                tick: 21,
+            }),
+            &[8, 0, 0, 0, 29, 8, 2, 7, 21, 91, 1, 21],
+        ),
         (
             encode_to_vec(&ClientMessage::Hello {
                 data_hash: 300,
@@ -748,6 +773,47 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
             actor: cast.caster,
             visual: Some(u16::MAX),
             tick: 22,
+        },
+        ServerMessage::SkillState(crate::SkillState {
+            mana: 18,
+            maximum_mana: 24,
+            global_ready: 26,
+            cooldowns: [Some(crate::SkillCooldown {
+                skill: u16::MAX,
+                ready: u64::MAX,
+            }); crate::ACTIVE_SKILL_SLOTS],
+        }),
+        ServerMessage::CastFinished {
+            request: u64::MAX,
+            execution: cast.execution,
+            tick: 21,
+            outcome: crate::CastOutcome::Failed(CommandRefusal::TargetInvulnerable),
+        },
+        ServerMessage::SkillHeal {
+            execution: cast.execution,
+            caster: cast.caster,
+            target: 20,
+            applied: 16,
+            health: 97,
+            tick: 21,
+        },
+        ServerMessage::PoisonPulse {
+            source: cast.caster,
+            target: 99,
+            damage: 2,
+            health: 46,
+            tick: 41,
+        },
+        ServerMessage::EffectChanged {
+            actor: 99,
+            effect: crate::EffectState {
+                kind: crate::EffectKind::Poison,
+                source: cast.caster,
+                start: 21,
+                expiry: 91,
+            },
+            active: false,
+            tick: 91,
         },
         last,
     ];

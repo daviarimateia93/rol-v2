@@ -218,7 +218,7 @@ struct Playthrough {
 }
 
 impl Playthrough {
-    fn start() -> Self {
+    fn start(review: &str) -> Self {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
@@ -226,7 +226,7 @@ impl Playthrough {
         let output = workspace
             .join("target")
             .join("live-review")
-            .join(format!("progression-{}", std::process::id()));
+            .join(format!("{review}-{}", std::process::id()));
         std::fs::create_dir_all(&output).unwrap();
 
         let assets = asset_root();
@@ -638,7 +638,7 @@ fn run_live_progression(review_passives: bool) {
     )
     .is_test(true)
     .try_init();
-    let mut play = Playthrough::start();
+    let mut play = Playthrough::start("progression");
     log::info!("live review artifacts: {}", play.output.display());
 
     for (active, (first_class, second_class, final_health, weapon, attribute, prefix)) in [
@@ -833,4 +833,166 @@ fn run_live_progression(review_passives: bool) {
     }
     std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
     log::info!("{}", play.notes);
+}
+
+#[test]
+#[ignore = "needs a built server, cooked assets, loopback and a GPU"]
+fn live_review_active_skills() {
+    use rol_protocol::{CastOutcome, EffectKind, MeleeOutcome};
+
+    let mut play = Playthrough::start("active-skills");
+    for peer in &mut play.peers {
+        peer.session.toggle_bag();
+        peer.session.toggle_character();
+    }
+    let caster = play.peers[0].id;
+    let ally = play.peers[1].id;
+    play.console("teleport Strength 9 13");
+    play.console("teleport Mobility 11 12");
+    play.wait(
+        "the staged positions and visible ally",
+        RESPONSE_TIMEOUT,
+        |play| {
+            play.peers[0].online().mirrors.get(ally).is_some()
+                && play.peers[1]
+                    .online()
+                    .own_now()
+                    .distance(Vec2::new(11.0, 12.0))
+                    < 0.2
+        },
+    );
+    let seen = play.peers[0].messages.borrow().received.len();
+    play.console("spawn 2 12 12");
+    let find_monster = |play: &Playthrough| {
+        play.peers[0].messages.borrow().received[seen..]
+            .iter()
+            .find_map(|message| match message {
+                ServerMessage::ActorAppeared(actor)
+                    if actor.what == (ActorKind::Monster { kind: 2 }) =>
+                {
+                    Some(actor.id)
+                }
+                _ => None,
+            })
+    };
+    play.wait("the staged monster lands a hit", RESPONSE_TIMEOUT, |play| {
+        find_monster(play).is_some_and(|monster| {
+            play.peers[1].messages.borrow().received.iter().any(|message| matches!(message,
+                ServerMessage::Strike { attacker, defender, outcome: MeleeOutcome::Hit { .. } | MeleeOutcome::Critical { .. }, .. }
+                if *attacker == monster && *defender == ally))
+        })
+    });
+    let monster = find_monster(&play).unwrap();
+
+    let select = |play: &mut Playthrough, index: usize, actor: u64| {
+        let pixel = play.peers[index]
+            .entity_pixel(actor, play.peers[index].position(actor))
+            .unwrap();
+        play.peers[index].click(pixel, ClickTarget::Entity(actor));
+    };
+    select(&mut play, 0, ally);
+    play.peers[0].session.use_skill(1);
+    play.wait("both peers see applied healing and the owner sees mana", RESPONSE_TIMEOUT, |play| {
+        play.peers.iter().all(|peer| {
+            peer.online().combat_feedback().any(|(_, outcome, _)| matches!(outcome, crate::ui::CombatFeedback::Heal(amount) if amount > 0))
+        }) && play.peers[0].online().skill_view(false).is_some_and(|view| view.mana.is_some_and(|(_, mana, _)| mana < 24))
+    });
+    play.capture(0, "strength-heal");
+    play.capture(1, "mobility-heal");
+    play.wait("the shared cooldown ends", RESPONSE_TIMEOUT, |play| {
+        play.peers[0]
+            .online()
+            .skill_view(false)
+            .is_some_and(|view| {
+                view.others[1]
+                    .as_ref()
+                    .is_some_and(|slot| slot.status == "Pronta")
+            })
+    });
+    play.peers[0].session.use_skill(2);
+    play.peers[0].session.cancel_skill();
+    play.wait(
+        "the cancelled cast is visible and privately correlated",
+        RESPONSE_TIMEOUT,
+        |play| {
+            play.peers[0]
+                .messages
+                .borrow()
+                .received
+                .iter()
+                .any(|message| {
+                    matches!(
+                        message,
+                        ServerMessage::CastFinished {
+                            outcome: CastOutcome::Cancelled,
+                            ..
+                        }
+                    )
+                })
+                && play.peers[1]
+                    .messages
+                    .borrow()
+                    .received
+                    .iter()
+                    .any(|message| {
+                        matches!(message,
+                ServerMessage::CastCue { cast, phase: rol_protocol::CastPhase::Cancelled, .. }
+                if cast.caster == caster && cast.skill == 8)
+                    })
+        },
+    );
+    play.capture(0, "strength-cancel");
+    play.peers[0].session.use_skill(2);
+    play.wait("Wind Step is active and both peers have the authoritative walk", RESPONSE_TIMEOUT, |play| {
+        play.peers[0].online().skill_view(false).is_some_and(|view| {
+            view.effects.iter().flatten().any(|effect| effect.kind == EffectKind::Haste)
+        }) && play.peers.iter().all(|peer| peer.messages.borrow().received.iter().any(|message| {
+            matches!(message, ServerMessage::ActorWalked { id, walk } if *id == caster && (walk.speed - 5.28).abs() < 0.001)
+        }))
+    });
+    play.capture(0, "strength-wind-step");
+
+    play.wait("Binding Thorn is ready", RESPONSE_TIMEOUT, |play| {
+        play.peers[0]
+            .online()
+            .skill_view(false)
+            .is_some_and(|view| {
+                view.others[2]
+                    .as_ref()
+                    .is_some_and(|slot| slot.status == "Pronta")
+            })
+    });
+    select(&mut play, 0, monster);
+    select(&mut play, 1, monster);
+    play.peers[0].session.use_skill(3);
+    play.wait(
+        "both peers show slow and poison",
+        RESPONSE_TIMEOUT,
+        |play| {
+            play.peers.iter().all(|peer| {
+                let effects = peer.online().selected_effects();
+                effects
+                    .iter()
+                    .flatten()
+                    .any(|effect| effect.kind == EffectKind::Slow)
+                    && effects
+                        .iter()
+                        .flatten()
+                        .any(|effect| effect.kind == EffectKind::Poison)
+            })
+        },
+    );
+    play.capture(0, "strength-timed-effects");
+    play.capture(1, "mobility-timed-effects");
+    play.wait("a poison pulse and effect expiry on both peers", RESPONSE_TIMEOUT, |play| {
+        play.peers.iter().all(|peer| {
+            peer.online().selected_effects().iter().all(Option::is_none)
+                && peer.messages.borrow().received.iter().any(|message| matches!(message,
+                    ServerMessage::PoisonPulse { source, target, damage: 2, .. } if *source == caster && *target == monster))
+        })
+    });
+    play.capture(0, "strength-expired");
+    play.capture(1, "mobility-expired");
+    writeln!(play.notes, "The direct client used Field Mend on the conditioned player, who had taken monster damage. Both displayed the heal. The conditioned client saw Wind Step cancellation and both clients saw the resulting 5.28 m/s walk after a successful cast. Both displayed Binding Thorn slow and poison and observed pulse damage before expiry. Staging used teleports and an aggressive monster.").unwrap();
+    std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
 }

@@ -38,7 +38,10 @@ use crate::scene::{
 };
 use crate::scene::{Mirrors, MonsterLook};
 use crate::ui::{Catalogs, Language, PlayerStatus, Target};
-use rol_protocol::{Action, ActorKind, CastPhase, CommandRefusal, InventoryState, Point};
+use rol_protocol::{
+    Action, ActorKind, CastOutcome, CommandRefusal, EffectKind, EffectState, InventoryState, Point,
+    SkillState,
+};
 
 fn vec3(position: Position) -> Vec3 {
     Vec3::new(position.x, position.y, position.z)
@@ -91,6 +94,17 @@ enum FightEvent {
         anchor: Option<Vec3>,
         melee: Option<rol_protocol::MeleePresentation>,
     },
+    Heal {
+        target: u64,
+        caster: u64,
+        applied: u32,
+        health: u32,
+    },
+    Effect {
+        actor: u64,
+        effect: EffectState,
+        active: bool,
+    },
     Death {
         actor: u64,
         position: Vec3,
@@ -120,8 +134,16 @@ enum FightEvent {
 
 struct SkillDisplay {
     name: String,
-    radius: f32,
+    target: SkillTarget,
     cooldown_ticks: u64,
+}
+
+#[derive(Clone, Copy)]
+enum SkillTarget {
+    Ground(f32),
+    SelfTarget,
+    Selected,
+    SelfOrSelected,
 }
 
 struct ClassDisplay {
@@ -163,8 +185,10 @@ pub struct Online {
     loot_names: BTreeMap<u16, String>,
     skills: BTreeMap<u16, SkillDisplay>,
     timeline: CastTimeline,
-    pending_cast: Option<u64>,
-    cooldown: Option<(u16, u64)>,
+    pending_cast: Option<(u64, u16)>,
+    skill_state: SkillState,
+    timed_effects: BTreeMap<(u64, EffectKind), EffectState>,
+    cast_cancelled: Option<Duration>,
     refusal: Option<(CommandRefusal, Duration)>,
     skill_labels: Option<crate::ui::SkillLabels>,
     loot_label: String,
@@ -283,7 +307,9 @@ impl Online {
             skills: BTreeMap::new(),
             timeline: CastTimeline::default(),
             pending_cast: None,
-            cooldown: None,
+            skill_state: SkillState::default(),
+            timed_effects: BTreeMap::new(),
+            cast_cancelled: None,
             refusal: None,
             skill_labels: None,
             loot_label: String::new(),
@@ -359,7 +385,14 @@ impl Online {
                 skill.id,
                 SkillDisplay {
                     name: catalogs.text(language, &skill.name, &[])?,
-                    radius: skill.radius,
+                    target: match skill.effect {
+                        rol_data::SkillEffect::GroundDamage { radius, .. } => {
+                            SkillTarget::Ground(radius)
+                        }
+                        rol_data::SkillEffect::Heal { .. } => SkillTarget::SelfOrSelected,
+                        rol_data::SkillEffect::Haste { .. } => SkillTarget::SelfTarget,
+                        rol_data::SkillEffect::Binding { .. } => SkillTarget::Selected,
+                    },
                     cooldown_ticks: skill.cooldown_ms / rol_sim::TICK.as_millis() as u64,
                 },
             );
@@ -580,6 +613,7 @@ impl Online {
                 }
                 self.mirrors.disappeared(id);
                 self.actors.remove(&id);
+                self.timed_effects.retain(|(actor, _), _| *actor != id);
                 self.appearance_ticks.remove(&id);
                 self.equipment.remove(&id);
                 if self.selected == Some(id) {
@@ -620,24 +654,34 @@ impl Online {
                 if self.pending_approach == Some(request) {
                     self.pending_approach = None;
                 }
+                if self
+                    .pending_cast
+                    .is_some_and(|(pending, _)| pending == request)
+                {
+                    self.pending_cast = None;
+                }
                 if let CommandOutcome::Refused(reason) = outcome {
-                    if self.pending_cast == Some(request) {
-                        self.pending_cast = None;
-                    }
                     self.refusal = Some((reason, self.local));
                 }
             }
             ServerMessage::CastCue { cast, phase, tick } => {
-                if cast.caster == self.own_id() && phase != CastPhase::Started {
+                self.timeline.receive(cast, phase, tick)
+            }
+            ServerMessage::SkillState(state) => self.skill_state = state,
+            ServerMessage::CastFinished {
+                request, outcome, ..
+            } => {
+                if self
+                    .pending_cast
+                    .is_some_and(|(pending, _)| pending == request)
+                {
                     self.pending_cast = None;
                 }
-                if cast.caster == self.own_id()
-                    && phase == CastPhase::Completed
-                    && let Some(skill) = self.skills.get(&cast.skill)
-                {
-                    self.cooldown = Some((cast.skill, tick.saturating_add(skill.cooldown_ticks)));
+                match outcome {
+                    CastOutcome::Completed => {}
+                    CastOutcome::Cancelled => self.cast_cancelled = Some(self.local),
+                    CastOutcome::Failed(reason) => self.refusal = Some((reason, self.local)),
                 }
-                self.timeline.receive(cast, phase, tick);
             }
             ServerMessage::SkillHit {
                 caster,
@@ -646,6 +690,13 @@ impl Online {
                 health,
                 tick,
                 ..
+            }
+            | ServerMessage::PoisonPulse {
+                source: caster,
+                target: defender,
+                damage,
+                health,
+                tick,
             } => {
                 self.queue_fight(
                     tick,
@@ -657,6 +708,39 @@ impl Online {
                         anchor: self
                             .damage_anchor(defender)
                             .or_else(|| self.damage_anchor(caster)),
+                    },
+                );
+            }
+            ServerMessage::SkillHeal {
+                caster,
+                target,
+                applied,
+                health,
+                tick,
+                ..
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::Heal {
+                        caster,
+                        target,
+                        applied,
+                        health,
+                    },
+                );
+            }
+            ServerMessage::EffectChanged {
+                actor,
+                effect,
+                active,
+                tick,
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::Effect {
+                        actor,
+                        effect,
+                        active,
                     },
                 );
             }
@@ -851,9 +935,11 @@ impl Online {
                     *actor == own
                 }
                 FightEvent::Respawn { player, .. } => *player == own,
+                FightEvent::Heal { target, .. } => *target == own,
                 _ => false,
             };
-            let subject_time = if own_vitality
+            let subject_time = if (own_vitality
+                || matches!(event, FightEvent::Effect { actor, .. } if *actor == own))
                 && !self.following
                 && !matches!(event, FightEvent::Respawn { .. })
             {
@@ -926,6 +1012,56 @@ impl Online {
                             shown_at: self.local,
                             anchor,
                         });
+                    }
+                }
+                FightEvent::Heal {
+                    target,
+                    caster,
+                    applied,
+                    health,
+                } => {
+                    if self
+                        .appearance_ticks
+                        .get(&target)
+                        .is_none_or(|&start| tick >= start)
+                        && let Some((_, current, _)) = self.actors.get_mut(&target)
+                    {
+                        *current = health;
+                    }
+                    if let Some(anchor) = self
+                        .damage_anchor(target)
+                        .or_else(|| self.damage_anchor(caster))
+                    {
+                        self.feedback.push(Feedback {
+                            actor: target,
+                            outcome: crate::ui::CombatFeedback::Heal(applied),
+                            shown_at: self.local,
+                            anchor,
+                        });
+                    }
+                }
+                FightEvent::Effect {
+                    actor,
+                    effect,
+                    active,
+                } => {
+                    if !self.actors.contains_key(&actor)
+                        || self
+                            .appearance_ticks
+                            .get(&actor)
+                            .is_some_and(|&start| tick.saturating_add(1) < start)
+                    {
+                        continue;
+                    }
+                    let key = (actor, effect.kind);
+                    if active && (effect.expiry as f64) > subject_time {
+                        self.timed_effects.insert(key, effect);
+                    } else if self
+                        .timed_effects
+                        .get(&key)
+                        .is_some_and(|shown| shown.start <= effect.start)
+                    {
+                        self.timed_effects.remove(&key);
                     }
                 }
                 FightEvent::Death { actor, position } => {
@@ -1064,7 +1200,7 @@ impl Online {
             .filter_map(|(anchor, feedback, age)| match feedback {
                 crate::ui::CombatFeedback::Hit(damage)
                 | crate::ui::CombatFeedback::Critical(damage) => Some((anchor, damage, age)),
-                crate::ui::CombatFeedback::Miss => None,
+                crate::ui::CombatFeedback::Miss | crate::ui::CombatFeedback::Heal(_) => None,
             })
     }
 
@@ -1354,6 +1490,12 @@ impl Online {
         if self.passive_request.is_some_and(queued) {
             self.passive_request = None;
         }
+        if self
+            .pending_cast
+            .is_some_and(|(request, _)| queued(request))
+        {
+            self.pending_cast = None;
+        }
         self.intents.clear();
     }
 
@@ -1365,16 +1507,37 @@ impl Online {
     }
 
     pub fn can_aim(&self) -> bool {
-        self.state == ConnectionState::Connected && self.own_health() > 0 && !self.skills.is_empty()
+        self.state == ConnectionState::Connected
+            && self.own_health() > 0
+            && self.aim_radius().is_some()
     }
 
     pub fn confirm_cast(&mut self, at: Vec2) {
-        if let Some((&skill, _)) = self.skills.first_key_value() {
-            self.pending_cast = Some(self.queue_action(Action::Cast {
+        if self.can_aim()
+            && let Some((&skill, _)) = self.skills.first_key_value()
+        {
+            let request = self.queue_action(Action::Cast {
                 skill,
                 at: Point { x: at.x, z: at.y },
-            }));
+            });
+            self.pending_cast = Some((request, skill));
         }
+    }
+
+    pub fn cast_slot(&mut self, slot: usize) {
+        if self.state != ConnectionState::Connected || self.own_health() == 0 {
+            return;
+        }
+        let Some((&skill, display)) = self.skills.iter().nth(slot) else {
+            return;
+        };
+        let target = match display.target {
+            SkillTarget::Ground(_) => return,
+            SkillTarget::SelfTarget => None,
+            SkillTarget::Selected | SkillTarget::SelfOrSelected => self.selected,
+        };
+        let request = self.queue_action(Action::CastOn { skill, target });
+        self.pending_cast = Some((request, skill));
     }
 
     pub fn cancel_cast(&mut self) {
@@ -1479,39 +1642,100 @@ impl Online {
     }
 
     pub fn skill_view(&self, aiming: bool) -> Option<crate::ui::SkillView<'_>> {
-        let (&id, skill) = self.skills.first_key_value()?;
         let labels = self.skill_labels.as_ref()?;
+        let mut skills = self.skills.iter();
+        let (&id, skill) = skills.next()?;
         let now = self.clock_now();
-        let (status, progress) = if let Some(cast) = self.own_cast() {
-            let elapsed = now - cast.start as f64;
-            let duration = (cast.due - cast.start).max(1) as f64;
-            (labels.casting.as_str(), Some((elapsed / duration) as f32))
-        } else if let Some((cooling, end)) = self.cooldown
-            && cooling == id
-            && (end as f64) > now
-        {
-            let remaining = end as f64 - now;
-            (
-                labels.cooldown.as_str(),
-                Some((remaining / skill.cooldown_ticks.max(1) as f64) as f32),
-            )
-        } else if self.pending_cast.is_some() {
-            (labels.pending.as_str(), None)
-        } else if aiming {
-            (labels.aiming.as_str(), None)
-        } else {
-            (labels.ready.as_str(), None)
+        let cast = self.own_cast();
+        let describe = |id, skill: &SkillDisplay| {
+            let (status, progress) = if let Some(cast) = cast.filter(|cast| cast.skill == id) {
+                let elapsed = now - cast.start as f64;
+                let duration = (cast.due - cast.start).max(1) as f64;
+                (labels.casting.as_str(), Some((elapsed / duration) as f32))
+            } else if let Some(end) = self
+                .skill_state
+                .cooldowns
+                .iter()
+                .flatten()
+                .find(|cooldown| cooldown.skill == id)
+                .map(|cooldown| cooldown.ready as f64)
+                .filter(|&end| end > now)
+            {
+                (
+                    labels.cooldown.as_str(),
+                    Some(((end - now) / skill.cooldown_ticks.max(1) as f64) as f32),
+                )
+            } else if self.pending_cast.is_some_and(|(_, skill)| skill == id) {
+                (labels.pending.as_str(), None)
+            } else if aiming && matches!(skill.target, SkillTarget::Ground(_)) {
+                (labels.aiming.as_str(), None)
+            } else if self.skill_state.global_ready as f64 > now {
+                (labels.shared.as_str(), None)
+            } else {
+                (labels.ready.as_str(), None)
+            };
+            (status, progress)
         };
+        let (status, progress) = describe(id, skill);
         let refusal = self
             .refusal
             .filter(|&(_, when)| self.local.saturating_sub(when) < Duration::from_secs(2))
-            .map(|(reason, _)| labels.denial(reason));
+            .map(|(reason, _)| labels.denial(reason))
+            .or_else(|| {
+                self.cast_cancelled
+                    .filter(|&when| self.local.saturating_sub(when) < Duration::from_secs(2))
+                    .map(|_| labels.cancelled.as_str())
+            });
         Some(crate::ui::SkillView {
             name: &skill.name,
             status,
             progress,
             refusal,
+            others: std::array::from_fn(|_| {
+                skills.next().map(|(&id, skill)| {
+                    let (status, progress) = describe(id, skill);
+                    crate::ui::SkillSlot {
+                        name: &skill.name,
+                        status,
+                        progress,
+                    }
+                })
+            }),
+            mana: (self.skill_state.maximum_mana > 0).then_some((
+                labels.mana.as_str(),
+                self.skill_state.mana,
+                self.skill_state.maximum_mana,
+            )),
+            effects: self.effect_view(self.own_id()),
         })
+    }
+
+    fn effect_view(&self, actor: u64) -> [Option<crate::ui::EffectView<'_>>; 3] {
+        let Some(labels) = &self.skill_labels else {
+            return [None; 3];
+        };
+        let now = if actor == self.own_id() && !self.following {
+            self.clock_now()
+        } else {
+            self.mirrors.time()
+        };
+        let mut active = self
+            .timed_effects
+            .range((actor, EffectKind::Haste)..=(actor, EffectKind::Poison))
+            .map(|(_, effect)| effect)
+            .filter(|effect| (effect.expiry as f64) > now);
+        std::array::from_fn(|_| {
+            active.next().map(|effect| crate::ui::EffectView {
+                kind: effect.kind,
+                name: labels.effect_name(effect.kind),
+                ticks: (effect.expiry as f64 - now).ceil() as u64,
+            })
+        })
+    }
+
+    pub fn selected_effects(&self) -> [Option<crate::ui::EffectView<'_>>; 3] {
+        self.selected
+            .map_or([None; 3], |actor| self.effect_view(actor))
     }
 
     pub fn inventory_view<'a>(
@@ -1539,11 +1763,16 @@ impl Online {
     }
 
     pub fn aim_radius(&self) -> Option<f32> {
-        self.skills.first_key_value().map(|(_, skill)| skill.radius)
+        self.skills
+            .first_key_value()
+            .and_then(|(&id, _)| self.skill_radius(id))
     }
 
     pub fn skill_radius(&self, skill: u16) -> Option<f32> {
-        self.skills.get(&skill).map(|skill| skill.radius)
+        match self.skills.get(&skill)?.target {
+            SkillTarget::Ground(radius) => Some(radius),
+            _ => None,
+        }
     }
 
     pub fn own_cast(&self) -> Option<rol_protocol::CastState> {

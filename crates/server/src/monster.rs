@@ -16,6 +16,7 @@ use crate::facing::Facing;
 use crate::id::{MonsterId, PlayerId};
 use crate::item::Equipment;
 use crate::random::roll;
+use crate::skill::{TimedEffect, TimedEffects};
 
 const SEARCH_ATTEMPTS: u64 = 64;
 const SPAWN_POSITION: u64 = 0x100;
@@ -29,6 +30,7 @@ const MAX_WANDER_TICKS: u64 = 8 * TICKS_PER_SECOND as u64;
 pub struct MonsterFactory {
     pub kind: u16,
     pub combat: CombatProfile,
+    pub magical_resistance: u16,
     pub walking_speed: f32,
     pub chasing_speed: f32,
     /// An aggressive kind notices players nearby. Retaliating kinds have no notice radius.
@@ -70,6 +72,7 @@ pub struct Monster {
     legs: VecDeque<Vec2>,
     retry_chase_at: Tick,
     retry_return_at: Tick,
+    effects: TimedEffects,
 }
 
 impl MonsterFactory {
@@ -130,6 +133,7 @@ impl MonsterFactory {
             legs: VecDeque::new(),
             retry_chase_at: Tick::ZERO,
             retry_return_at: Tick::ZERO,
+            effects: TimedEffects::default(),
         })
     }
 
@@ -206,6 +210,35 @@ impl Monster {
         self.combat.radius()
     }
 
+    pub fn active_effects(&self) -> impl Iterator<Item = TimedEffect> {
+        self.effects.iter()
+    }
+
+    pub(crate) fn effects(&self) -> TimedEffects {
+        self.effects
+    }
+
+    pub(crate) fn apply_effect(&mut self, effect: TimedEffect) -> TimedEffect {
+        self.effects.apply(effect)
+    }
+
+    pub(crate) fn retain_effects(
+        &mut self,
+        keep: impl Fn(TimedEffect) -> bool,
+    ) -> [Option<TimedEffect>; 3] {
+        self.effects.retain(keep)
+    }
+
+    pub(crate) fn poison_due(&mut self, tick: Tick) -> Option<(PlayerId, u32)> {
+        self.effects.due_poison(tick)
+    }
+
+    pub(crate) fn magical_damage(&self, amount: u32) -> u32 {
+        amount
+            .saturating_sub(u32::from(self.home.magical_resistance))
+            .max(1)
+    }
+
     pub(crate) fn is_vulnerable(&self) -> bool {
         self.combat.alive() && self.returning.is_none()
     }
@@ -231,6 +264,7 @@ impl Monster {
     }
 
     fn return_home(&mut self) {
+        self.effects = TimedEffects::default();
         self.melee = None;
         self.legs.clear();
         self.returning = Some(false);
@@ -322,19 +356,26 @@ impl Monster {
             .map(|(&id, _)| id)
     }
 
-    pub(crate) fn take_damage(&mut self, attacker: PlayerId, damage: u64, tick: Tick) -> u32 {
+    pub(crate) fn take_damage(
+        &mut self,
+        attacker: PlayerId,
+        damage: u64,
+        tick: Tick,
+        retaliate: bool,
+    ) -> u32 {
         if !self.is_vulnerable() {
             return 0;
         }
         let dealt = self.combat.take_damage(damage);
         *self.damage_by.entry(attacker).or_default() += dealt;
-        if tick >= self.retry_return_at && tick >= self.retry_chase_at {
+        if retaliate && tick >= self.retry_return_at && tick >= self.retry_chase_at {
             self.melee.get_or_insert((attacker, Chase::default()));
         }
         if !self.combat.alive() {
             let at = self.position();
             self.movement = self.movement.walk_to(Vec2::new(at.x, at.z));
             self.died_at = Some(tick);
+            self.effects = TimedEffects::default();
             self.melee = None;
         }
         dealt
@@ -425,7 +466,11 @@ impl Monster {
                 }
                 ChaseWalk::Hold => self.movement.move_goal().or_else(|| self.legs.pop_front()),
             };
-            self.movement = Movement::described(from, goal, self.home.chasing_speed);
+            self.movement = Movement::described(
+                from,
+                goal,
+                self.effects.movement_speed(self.home.chasing_speed),
+            );
         }
         if let Some(issued) = self.returning {
             let goal = if issued {
@@ -444,13 +489,21 @@ impl Monster {
                 }
             };
             self.movement = Movement::described(from, goal, self.home.walking_speed);
-        } else if self.melee.is_none() && tick >= self.wander_at {
-            self.wander_at = next_wander(self.seed, self.id, tick);
-            if let Some(goal) =
-                self.home
-                    .walkable_point(ground, region, self.seed, self.id, tick, WANDER_POSITION)
-            {
-                self.movement = self.movement.walk_to(goal);
+        } else if self.melee.is_none() {
+            let speed = self.effects.movement_speed(self.home.walking_speed);
+            self.movement = Movement::described(from, self.movement.move_goal(), speed);
+            if tick >= self.wander_at {
+                self.wander_at = next_wander(self.seed, self.id, tick);
+                if let Some(goal) = self.home.walkable_point(
+                    ground,
+                    region,
+                    self.seed,
+                    self.id,
+                    tick,
+                    WANDER_POSITION,
+                ) {
+                    self.movement = self.movement.walk_to(goal);
+                }
             }
         }
         let walk = self.walk(tick);
@@ -493,6 +546,7 @@ fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
     let home = Vec2::new(0.0, 16.0);
     let factory = MonsterFactory {
         kind: 1,
+        magical_resistance: 1,
         combat: CombatProfile {
             health: 60,
             melee: crate::PrimaryAttributes::default().melee(10),
@@ -516,7 +570,7 @@ fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
         .unwrap();
     monster.movement =
         Movement::standing(&ground, Vec2::new(2.0, 16.0), factory.walking_speed).unwrap();
-    monster.take_damage(PlayerId::new(2), 8, Tick::ZERO);
+    monster.take_damage(PlayerId::new(2), 8, Tick::ZERO, true);
     monster.return_home();
     for tick in 1..=21 {
         monster.step(&ground, region, Tick::new(tick), None);

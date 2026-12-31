@@ -322,6 +322,12 @@ impl Combat {
         applied
     }
 
+    pub fn heal(&mut self, amount: u32) -> u32 {
+        let applied = amount.min(self.profile.health - self.health);
+        self.health += applied;
+        applied
+    }
+
     pub fn restore(&mut self) {
         self.health = self.profile.health;
     }

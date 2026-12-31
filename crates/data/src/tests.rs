@@ -3,7 +3,7 @@ use super::*;
 const TICK: Duration = Duration::from_millis(50);
 const PLAYER: &[u8] = include_bytes!("../../../assets/tables/player.ron");
 const MONSTERS: &[u8] = br#"(
-    version: 3,
+    version: 4,
     data: [(
         id: 7, name: "monster-test-name", visual_id: 1, combat: (
             health: 60, base_period_ms: 1500, attack_speed_index: 100,
@@ -11,7 +11,7 @@ const MONSTERS: &[u8] = br#"(
         ),
         melee: (attack: 10, defence: 6, hit: 10, dodge: 10, critical_chance: 0,
                 variance_min: -1, variance_max: 2),
-        temperament: Aggressive, notice_distance: 8.0,
+        magical_resistance: 3, temperament: Aggressive, notice_distance: 8.0,
         walking_speed: 2.0, chasing_speed: 4.5, leash_distance: 30.0,
         respawn_ms: 15000, drop_table: 11, experience: 30,
     )],
@@ -306,7 +306,7 @@ fn casts_items_and_loot_references_are_validated_and_hashed() {
 fn changed_schemas_report_version_and_row_errors() {
     let text = std::str::from_utf8(PLAYER).unwrap();
     for (edited, key) in [
-        (text.replace("version: 3", "version: 2"), "version"),
+        (text.replace("version: 4", "version: 3"), "version"),
         (
             text.replace("dexterity: 11", "dexterity: 8"),
             "mobility.dexterity",
@@ -446,4 +446,47 @@ fn passive_rows_validate_the_catalog_and_are_part_of_the_tables_hash() {
     )
     .unwrap();
     assert_ne!(changed.hash(), original.hash());
+}
+
+#[test]
+fn active_skill_definitions_validate_targets_mana_and_effect_deadlines() {
+    let original = Tables::parse(BYTES, TICK).unwrap();
+    assert_eq!(
+        original
+            .skills()
+            .iter()
+            .map(|skill| skill.id)
+            .collect::<Vec<_>>(),
+        [1, 7, 8, 9]
+    );
+    assert_eq!(original.player().casting.maximum_mana, 24);
+    let rows = std::str::from_utf8(BYTES.skills).unwrap();
+    for (from, to, expected) in [
+        ("id: 7", "id: 8", "8"),
+        ("mana_cost: 8", "mana_cost: 25", "9"),
+        ("radius: 2.5", "radius: 0.0", "1"),
+        ("duration_ms: 3000", "duration_ms: 3001", "8"),
+        ("pulse_ms: 1000", "pulse_ms: 3500", "9"),
+    ] {
+        let changed = rows.replace(from, to);
+        assert!(
+            matches!(Tables::parse(TableBytes { skills: changed.as_bytes(), ..BYTES }, TICK),
+                Err(TableError::Invalid { file: SKILLS_FILE, key, .. }) if key == expected
+            ),
+            "{from} -> {to}"
+        );
+    }
+    let changed = rows.replace("poison_damage: 2", "poison_damage: 3");
+    assert_ne!(
+        original.hash(),
+        Tables::parse(
+            TableBytes {
+                skills: changed.as_bytes(),
+                ..BYTES
+            },
+            TICK
+        )
+        .unwrap()
+        .hash()
+    );
 }

@@ -1,5 +1,5 @@
 (
-    version: 3,
+    version: 4,
     data: [
         (
             id: 1,
@@ -13,6 +13,7 @@
                 attack: 10, defence: 6, hit: 10, dodge: 10, critical_chance: 0,
                 variance_min: -1, variance_max: 2,
             ),
+            magical_resistance: 1,
             temperament: Retaliating,
             notice_distance: 0.0,
             walking_speed: 2.0,
@@ -34,6 +35,7 @@
                 attack: 10, defence: 6, hit: 10, dodge: 10, critical_chance: 0,
                 variance_min: -1, variance_max: 2,
             ),
+            magical_resistance: 3,
             temperament: Aggressive,
             notice_distance: 8.0,
             walking_speed: 2.0,

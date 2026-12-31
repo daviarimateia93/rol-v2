@@ -6,6 +6,7 @@ use glam::{Vec2, Vec3};
 use rol_sim::{TICKS_PER_SECOND, Tick};
 use rol_world::Ground;
 
+use super::casting::effect_change;
 use super::{AttackDenial, DomainEvent, PickupDenial, Space, horizontal};
 use super::{DropContents, GroundDrop};
 use crate::combat::{MeleeOutcome, Strike};
@@ -23,6 +24,7 @@ const DROP_ROLL: u64 = 0x4200_0000_0000_0000;
 pub(super) enum HitKind {
     Melee { critical: bool },
     Skill(CastId),
+    Poison,
 }
 
 impl<G: Ground> Space<G> {
@@ -145,6 +147,10 @@ impl<G: Ground> Space<G> {
                     health: player.health(),
                     tick,
                 });
+                if !self.skills.is_empty() {
+                    self.events
+                        .push(DomainEvent::SkillStateChanged { player: *id });
+                }
             }
         }
         self.monsters.retain(|id, monster| {
@@ -301,7 +307,12 @@ impl<G: Ground> Space<G> {
         else {
             return;
         };
-        let damage = defender.take_damage(caster, damage, tick);
+        let effects_before = defender.effects();
+        let retaliate = self
+            .players
+            .get(&caster)
+            .is_some_and(|player| player.health() > 0);
+        let damage = defender.take_damage(caster, damage, tick, retaliate);
         let health = defender.health();
         self.events.push(match kind {
             HitKind::Melee { critical } => DomainEvent::Strike {
@@ -309,6 +320,13 @@ impl<G: Ground> Space<G> {
                 defender: ActorId::new(target.number()),
                 outcome: MeleeOutcome::landed(damage, health, critical),
                 presentation: self.players[&caster].melee_presentation(),
+                tick,
+            },
+            HitKind::Poison => DomainEvent::PoisonPulse {
+                source: caster,
+                target,
+                damage,
+                health,
                 tick,
             },
             HitKind::Skill(execution) => DomainEvent::SkillHit {
@@ -323,6 +341,11 @@ impl<G: Ground> Space<G> {
         if health != 0 {
             return;
         }
+        self.events.extend(
+            effects_before
+                .iter()
+                .map(|effect| effect_change(target.number(), effect, false, tick)),
+        );
         let position = defender.position();
         let home = defender.home();
         let owner = defender.top_contributor();
@@ -480,6 +503,16 @@ impl<G: Ground> Space<G> {
             tick,
         });
         if health == 0 {
+            let removed = player.retain_effects(|_| false);
+            if removed.iter().any(Option::is_some) {
+                self.walked.insert(target);
+                self.events.extend(
+                    removed
+                        .into_iter()
+                        .flatten()
+                        .map(|effect| effect_change(target.number(), effect, false, tick)),
+                );
+            }
             self.events.push(DomainEvent::Death {
                 actor: ActorId::new(target.number()),
                 position: player.position(),

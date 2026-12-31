@@ -20,6 +20,7 @@ use glam::{Vec2, Vec3};
 use rol_sim::{GoalRefusal, Tick, Walk, check_goal};
 use rol_world::Ground;
 
+use self::casting::effect_change;
 pub use self::drop::{DropContents, GroundDrop};
 use crate::area::Area;
 use crate::combat::{HandStats, MeleeOutcome, MeleePresentation};
@@ -31,7 +32,7 @@ use crate::player::{
     HealDenial, Player, PlayerFactory, PlayerProfile, ProgressionView, TeleportDenial,
 };
 use crate::progression::{ProgressionChange, ProgressionRules};
-use crate::skill::{Cast, CastPhase, Skill};
+use crate::skill::{Cast, CastDenial, CastPhase, EffectKind, Skill, TimedEffect};
 use crate::spatial::SpatialIndex;
 
 mod casting;
@@ -82,6 +83,36 @@ pub enum DomainEvent {
         caster: PlayerId,
         cast: Cast,
         phase: CastPhase,
+        tick: Tick,
+    },
+    CastRevalidationFailed {
+        caster: PlayerId,
+        execution: CastId,
+        reason: CastDenial,
+        tick: Tick,
+    },
+    SkillStateChanged {
+        player: PlayerId,
+    },
+    EffectChanged {
+        actor: ActorId,
+        effect: TimedEffect,
+        active: bool,
+        tick: Tick,
+    },
+    SkillHeal {
+        execution: CastId,
+        caster: PlayerId,
+        target: PlayerId,
+        applied: u32,
+        health: u32,
+        tick: Tick,
+    },
+    PoisonPulse {
+        source: PlayerId,
+        target: MonsterId,
+        damage: u32,
+        health: u32,
         tick: Tick,
     },
     SkillHit {
@@ -275,6 +306,7 @@ pub struct Space<G> {
     seed: u64,
     /// The last tick stepped; the state read now is this tick's.
     tick: Tick,
+    effects_prepared: bool,
     events: Vec<DomainEvent>,
     /// Players told a goal since the last step: their walks are recorded by the next step, once
     /// each (D12 (a)).
@@ -319,6 +351,7 @@ impl<G: Ground> Space<G> {
             next_id: 1,
             seed: 0,
             tick: Tick::ZERO,
+            effects_prepared: false,
             events: Vec::new(),
             walked: BTreeSet::new(),
             spatial: SpatialIndex::new(),
@@ -476,7 +509,7 @@ impl<G: Ground> Space<G> {
             return Err(EnterDenial::NameTaken);
         }
         let id = PlayerId::new(self.next_id);
-        let player = self
+        let mut player = self
             .factory
             .create(id, name.clone(), profile, &self.ground)
             .expect("the space checked the ground at the spawn point when it was made");
@@ -486,8 +519,13 @@ impl<G: Ground> Space<G> {
             name,
             position: player.position(),
         });
+        player.reset_mana(self.tick.next());
         self.spatial.place(id, horizontal(player.position()));
         self.players.insert(id, player);
+        if !self.skills.is_empty() {
+            self.events
+                .push(DomainEvent::SkillStateChanged { player: id });
+        }
         Ok(id)
     }
 
@@ -555,10 +593,24 @@ impl<G: Ground> Space<G> {
             .remove(&player)
             .expect("the player was present through cancellation");
         self.discard_inventory(player, leaving.inventory(), tick);
+        self.events.extend(
+            leaving
+                .active_effects()
+                .map(|effect| effect_change(player.number(), effect, false, tick)),
+        );
         self.walked.remove(&player);
         self.spatial.remove(player);
         for monster in self.monsters.values_mut() {
             monster.forget_attacker(player);
+            self.events.extend(
+                monster
+                    .retain_effects(|effect| {
+                        effect.kind != EffectKind::Poison || effect.source != player
+                    })
+                    .into_iter()
+                    .flatten()
+                    .map(|effect| effect_change(monster.id().number(), effect, false, tick)),
+            );
         }
         self.events.push(DomainEvent::PlayerLeft { player });
         Ok(())
@@ -570,6 +622,7 @@ impl<G: Ground> Space<G> {
     /// where it stopped, which is where it stood before the step (a stopped tick does not move).
     pub fn step(&mut self) {
         let tick = self.tick.next();
+        self.prepare_tick();
         self.advance_lifecycles(tick);
         self.prepare_player_approaches(tick);
         let mut blocked = Vec::new();
@@ -594,6 +647,7 @@ impl<G: Ground> Space<G> {
         }
         for monster in self.monsters.values_mut() {
             let id = monster.id();
+            let effects_before = monster.effects();
             let here = horizontal(monster.position());
             let nearby = monster.notice_distance().map_or_else(Vec::new, |distance| {
                 let mut nearby = self.spatial.within(here, distance);
@@ -617,6 +671,12 @@ impl<G: Ground> Space<G> {
                 self.events
                     .push(DomainEvent::MonsterWalkChanged { monster: id, walk });
             }
+            self.events.extend(
+                effects_before
+                    .iter()
+                    .filter(|effect| !monster.effects().contains(effect.kind))
+                    .map(|effect| effect_change(id.number(), effect, false, tick)),
+            );
             if monster.health() > previous_health {
                 self.events.push(DomainEvent::HealthRestored {
                     actor: ActorId::new(id.number()),
@@ -628,8 +688,17 @@ impl<G: Ground> Space<G> {
                 .place(id, horizontal(monster.position()));
         }
         self.resolve_fight(tick);
+        self.resolve_pulses(tick);
         self.resolve_casts(tick);
+        for player in self.players.values_mut() {
+            if player.recover_mana(tick) {
+                self.events.push(DomainEvent::SkillStateChanged {
+                    player: player.id(),
+                });
+            }
+        }
         self.tick = tick;
+        self.effects_prepared = false;
     }
 
     /// Every player within `distance` of `center` (x, z), with its distance, by id (D2): through

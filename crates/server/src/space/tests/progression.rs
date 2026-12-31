@@ -3,7 +3,7 @@ use crate::{
     Attribute, Class, EquipmentRequirements, ProgressionChange, ProgressionDenial, RequiredClass,
 };
 
-fn advancing_space() -> Space<Heightmap> {
+pub(super) fn advancing_space() -> Space<Heightmap> {
     let attributes = PrimaryAttributes {
         strength: 12,
         dexterity: 9,
@@ -511,11 +511,14 @@ fn learning_changes_the_next_melee_attempt_and_ground_burst_keeps_its_own_damage
     let burst = Skill {
         id: 1,
         reach: 8.0,
-        radius: 2.5,
         cast_ticks: 12,
         cooldown_ticks: 50,
-        damage: 12,
-        target_cap: 8,
+        mana_cost: 0,
+        effect: crate::SkillEffect::GroundDamage {
+            radius: 2.5,
+            damage: 12,
+            target_cap: 8,
+        },
     };
     let mut space = advancing_space().with_skills([burst]);
     let grip = Passive {

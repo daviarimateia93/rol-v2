@@ -221,6 +221,7 @@ mod tests {
             .unwrap();
         for language in [Language::English, Language::BrazilianPortuguese] {
             crate::ui::SkillBook::read(&tables, &catalogs, language).unwrap();
+            crate::ui::SkillLabels::read(&catalogs, language).unwrap();
         }
         catalogs
             .require_keys(tables.items().iter().map(|item| item.name.as_str()))

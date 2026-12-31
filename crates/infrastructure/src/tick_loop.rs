@@ -23,12 +23,13 @@ use std::time::{Duration, Instant};
 use glam::{Vec2, Vec3};
 use log::{debug, info, warn};
 use rol_protocol::{
-    Action, ActorId, ActorKind, ActorPresent, CastPhase, CastState, CommandOutcome, CommandRefusal,
-    Point, Position, RejectReason, ServerMessage, WalkState, encode_to_vec,
+    Action, ActorId, ActorKind, ActorPresent, CastOutcome, CastPhase, CastState, CommandOutcome,
+    CommandRefusal, Point, Position, RejectReason, ServerMessage, WalkState, encode_to_vec,
 };
 use rol_server::{
-    AttackDenial, CastDenial, DomainEvent, DropContents, DropId, EnterDenial, EquipmentDenial,
-    ItemInstanceId, MonsterFactory, PickupDenial, PlayerId, PlayerProfile, Space, WalkToDenial,
+    AttackDenial, CastDenial, CastId, CastTarget, DomainEvent, DropContents, DropId, EnterDenial,
+    EquipmentDenial, ItemInstanceId, MonsterFactory, PickupDenial, PlayerId, PlayerProfile, Space,
+    WalkToDenial,
 };
 use rol_sim::Walk;
 use rol_world::LoadedCells;
@@ -122,6 +123,7 @@ pub struct TickLoop<C> {
     /// loop calls the space's operation when the tick comes.
     waiting: BTreeMap<u64, BTreeMap<ConnectionId, Vec<Waiting>>>,
     pickups: BTreeMap<(PlayerId, DropId), u64>,
+    cast_requests: BTreeMap<CastId, (ConnectionId, u64)>,
 }
 
 fn position(at: Vec3) -> Position {
@@ -194,6 +196,12 @@ fn cast_refusal(denial: CastDenial) -> Option<CommandRefusal> {
         CastDenial::UnknownSkill => CommandRefusal::UnknownSkill,
         CastDenial::NoCast => CommandRefusal::NoCast,
         CastDenial::CoolingDown => CommandRefusal::CoolingDown,
+        CastDenial::GlobalCooldown => CommandRefusal::GlobalCooldown,
+        CastDenial::InsufficientMana => CommandRefusal::InsufficientMana,
+        CastDenial::InvalidTarget => CommandRefusal::InvalidSkillTarget,
+        CastDenial::UnknownTarget => CommandRefusal::UnknownTarget,
+        CastDenial::TargetDead => CommandRefusal::TargetDead,
+        CastDenial::TargetInvulnerable => CommandRefusal::TargetInvulnerable,
         CastDenial::InvalidGround => CommandRefusal::InvalidGround,
         CastDenial::OutOfReach => CommandRefusal::CastOutOfReach,
     })
@@ -293,6 +301,48 @@ fn cast_cue(caster: ActorId, cast: rol_server::Cast, phase: CastPhase, tick: u64
     }
 }
 
+fn effect_message(
+    actor: ActorId,
+    effect: rol_server::TimedEffect,
+    active: bool,
+    tick: u64,
+) -> ServerMessage {
+    ServerMessage::EffectChanged {
+        actor,
+        effect: rol_protocol::EffectState {
+            kind: match effect.kind {
+                rol_server::EffectKind::Haste => rol_protocol::EffectKind::Haste,
+                rol_server::EffectKind::Slow => rol_protocol::EffectKind::Slow,
+                rol_server::EffectKind::Poison => rol_protocol::EffectKind::Poison,
+            },
+            source: effect.source.number(),
+            start: effect.start.number(),
+            expiry: effect.expiry.number(),
+        },
+        active,
+        tick,
+    }
+}
+
+fn skill_state(player: &rol_server::Player, tick: u64) -> ServerMessage {
+    let mut cooldowns = player
+        .skill_cooldowns()
+        .filter(|&(_, ready)| ready.number() > tick);
+    ServerMessage::SkillState(rol_protocol::SkillState {
+        mana: player.mana(),
+        maximum_mana: player.maximum_mana(),
+        global_ready: player.global_cooldown().number(),
+        cooldowns: std::array::from_fn(|_| {
+            cooldowns
+                .next()
+                .map(|(skill, ready)| rol_protocol::SkillCooldown {
+                    skill,
+                    ready: ready.number(),
+                })
+        }),
+    })
+}
+
 impl<C: Clock> TickLoop<C> {
     pub fn new(
         space: Space<LoadedCells>,
@@ -320,6 +370,7 @@ impl<C: Clock> TickLoop<C> {
             acknowledgements: Vec::new(),
             waiting: BTreeMap::new(),
             pickups: BTreeMap::new(),
+            cast_requests: BTreeMap::new(),
             area_of_interest,
         }
     }
@@ -500,6 +551,7 @@ impl<C: Clock> TickLoop<C> {
 
     /// One tick.
     pub fn tick(&mut self) {
+        self.space.prepare_tick();
         for connection in std::mem::take(&mut self.overflowed) {
             self.leave(connection);
         }
@@ -679,7 +731,30 @@ impl<C: Clock> TickLoop<C> {
                     }
                 }
             }
-            Intent::Action { action, .. } => self.apply_action(player, action),
+            Intent::Action { request, action } => {
+                let cast = match action {
+                    Action::Cast { skill, at } => {
+                        Some((skill, CastTarget::Ground(Vec2::new(at.x, at.z))))
+                    }
+                    Action::CastOn { skill, target } => Some((
+                        skill,
+                        target.map_or(CastTarget::SelfTarget, |id| {
+                            CastTarget::Actor(rol_server::ActorId::new(id))
+                        }),
+                    )),
+                    _ => None,
+                };
+                if let Some((skill, target)) = cast {
+                    self.space
+                        .cast_skill(player, skill, target)
+                        .map(|cast| {
+                            self.cast_requests.insert(cast, (connection, request));
+                        })
+                        .map_err(cast_refusal)
+                } else {
+                    self.apply_action(player, action)
+                }
+            }
         };
         let outcome = match result {
             Ok(()) => CommandOutcome::Applied {
@@ -706,11 +781,6 @@ impl<C: Clock> TickLoop<C> {
                 .attack(player, rol_server::ActorId::new(target))
                 .map_err(attack_refusal),
             Action::CancelApproach => self.space.cancel_approach(player).map_err(attack_refusal),
-            Action::Cast { skill, at } => self
-                .space
-                .cast_at(player, skill, Vec2::new(at.x, at.z))
-                .map(|_| ())
-                .map_err(cast_refusal),
             Action::CancelCast => self.space.cancel_cast(player).map_err(cast_refusal),
             Action::Equip { item } => self
                 .space
@@ -741,7 +811,9 @@ impl<C: Clock> TickLoop<C> {
                 .space
                 .learn_passive(player, skill, rank)
                 .map_err(progression_refusal),
-            Action::PickUp { .. } => unreachable!("pickup results follow the approach"),
+            Action::PickUp { .. } | Action::Cast { .. } | Action::CastOn { .. } => {
+                unreachable!("requests with a correlated completion are handled by apply_command")
+            }
         }
     }
 
@@ -753,6 +825,8 @@ impl<C: Clock> TickLoop<C> {
     fn leave(&mut self, connection: ConnectionId) {
         if let Some(known) = self.connections.remove(&connection) {
             self.by_player.remove(&known.player);
+            self.cast_requests
+                .retain(|_, (owner, _)| *owner != connection);
             self.pickups
                 .retain(|(player, _), _| *player != known.player);
             let _ = self.space.leave(known.player);
@@ -799,6 +873,20 @@ impl<C: Clock> TickLoop<C> {
         }
     }
 
+    fn finish_cast_request(&mut self, cast: CastId, outcome: CastOutcome, tick: u64) {
+        if let Some((connection, request)) = self.cast_requests.remove(&cast) {
+            self.acknowledgements.push((
+                connection,
+                ServerMessage::CastFinished {
+                    request,
+                    execution: cast.number(),
+                    outcome,
+                    tick,
+                },
+            ));
+        }
+    }
+
     /// The tick's events, as messages, to the connections that see them (D2): every
     /// connection's area of interest is recomputed from where the players now stand; a newcomer
     /// is welcomed with the players in its view; to the others, the players gone out of view are
@@ -810,6 +898,7 @@ impl<C: Clock> TickLoop<C> {
         // each player's description and each walk or teleport, encoded once for everyone
         let mut presents: BTreeMap<ActorId, Bytes> = BTreeMap::new();
         let mut equipment = Vec::new();
+        let mut skills_changed = BTreeSet::new();
         let mut told: Vec<(Audience, Bytes)> = events
             .iter()
             .filter_map(|event| match event {
@@ -883,8 +972,39 @@ impl<C: Clock> TickLoop<C> {
                         rol_server::CastPhase::Cancelled => CastPhase::Cancelled,
                         rol_server::CastPhase::Completed => CastPhase::Completed,
                     };
+                    match phase {
+                        CastPhase::Started => {}
+                        CastPhase::Cancelled => self.finish_cast_request(cast.execution, CastOutcome::Cancelled, tick.number()),
+                        CastPhase::Completed => self.finish_cast_request(cast.execution, CastOutcome::Completed, tick.number()),
+                    }
                     let caster = caster.number();
                     Some((Audience::Cast(caster, phase), bytes(&cast_cue(caster, *cast, phase, tick.number()))))
+                }
+                DomainEvent::CastRevalidationFailed { execution, reason, tick, .. } => {
+                    if let Some(reason) = cast_refusal(*reason) {
+                        self.finish_cast_request(*execution, CastOutcome::Failed(reason), tick.number());
+                    }
+                    None
+                }
+                DomainEvent::SkillStateChanged { player } => {
+                    skills_changed.insert(*player);
+                    None
+                }
+                DomainEvent::EffectChanged { actor, effect, active, tick } => Some((
+                    Audience::Actor(actor.number()),
+                    bytes(&effect_message(actor.number(), *effect, *active, tick.number())),
+                )),
+                DomainEvent::SkillHeal { execution, caster, target, applied, health, tick } => {
+                    let (caster, target) = (caster.number(), target.number());
+                    Some((Audience::Fight(caster, target), bytes(&ServerMessage::SkillHeal {
+                        execution: execution.number(), caster, target, applied: *applied, health: *health, tick: tick.number(),
+                    })))
+                }
+                DomainEvent::PoisonPulse { source, target, damage, health, tick } => {
+                    let (source, target) = (source.number(), target.number());
+                    Some((Audience::Fight(source, target), bytes(&ServerMessage::PoisonPulse {
+                        source, target, damage: *damage, health: *health, tick: tick.number(),
+                    })))
                 }
                 DomainEvent::SkillHit { execution, caster, defender, damage, health, tick } => {
                     let (caster, defender) = (caster.number(), defender.number());
@@ -975,6 +1095,14 @@ impl<C: Clock> TickLoop<C> {
             })
             .collect();
         told.extend(equipment);
+        told.extend(skills_changed.iter().filter_map(|id| {
+            self.space.player(*id).map(|player| {
+                (
+                    Audience::Owner(id.number()),
+                    bytes(&skill_state(player, tick)),
+                )
+            })
+        }));
         let connections: Vec<ConnectionId> = self.connections.keys().copied().collect();
         for connection in connections {
             let known = &self.connections[&connection];
@@ -1022,12 +1150,16 @@ impl<C: Clock> TickLoop<C> {
                         player.hand_stats(),
                         self.space.progression_view(player.id()),
                     ))));
+                    if skills_changed.contains(&player.id()) {
+                        sent = sent.and(outbox.send_event(bytes(&skill_state(player, tick))));
+                    }
                 }
                 for &actor in &view {
-                    sent = sent.and(self.send_active_cast(&outbox, actor));
+                    sent = sent.and(self.send_active_state(&outbox, actor, tick));
                 }
                 for (audience, message) in &told {
                     if matches!(audience, Audience::Cast(actor, CastPhase::Completed) if view.contains(actor))
+                        || matches!(audience, Audience::Fight(first, second) if view.contains(first) || view.contains(second))
                     {
                         sent = sent.and(outbox.send_event(Arc::clone(message)));
                     }
@@ -1055,7 +1187,7 @@ impl<C: Clock> TickLoop<C> {
                 }
                 if let Some(present) = presents.get(&player) {
                     sent = sent.and(outbox.send_event(Arc::clone(present)));
-                    sent = sent.and(self.send_active_cast(&outbox, player));
+                    sent = sent.and(self.send_active_state(&outbox, player, tick));
                 }
             }
             for (audience, message) in &told {
@@ -1088,7 +1220,12 @@ impl<C: Clock> TickLoop<C> {
         self.drop_overflowed(broken);
     }
 
-    fn send_active_cast(&self, outbox: &Outbox, actor: ActorId) -> Result<(), Overflow> {
+    fn send_active_state(
+        &self,
+        outbox: &Outbox,
+        actor: ActorId,
+        tick: u64,
+    ) -> Result<(), Overflow> {
         if let Some(cast) = self
             .space
             .player(PlayerId::new(actor))
@@ -1100,6 +1237,15 @@ impl<C: Clock> TickLoop<C> {
                 CastPhase::Started,
                 cast.start.number(),
             )))?;
+        }
+        if let Some(player) = self.space.player(PlayerId::new(actor)) {
+            for effect in player.active_effects() {
+                outbox.send_event(bytes(&effect_message(actor, effect, true, tick)))?;
+            }
+        } else if let Some(monster) = self.space.monster(rol_server::MonsterId::new(actor)) {
+            for effect in monster.active_effects() {
+                outbox.send_event(bytes(&effect_message(actor, effect, true, tick)))?;
+            }
         }
         Ok(())
     }

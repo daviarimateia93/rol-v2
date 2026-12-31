@@ -107,8 +107,16 @@ world and art are our own.
   determines priority. It needs no equipment or resource payment. Ground and reach are checked
   at start and completion. A walk, cancellation, death, teleport or departure interrupts the cast.
   A valid completion starts the 2.5 s cooldown even on empty ground. The cooldown survives respawn.
-- **Open:** how many skills per class; a tree with prerequisites or a linear list; cost (mana, stamina); buffs,
-  debuffs and heals; how skills level up.
+- **Decided for the milestone 23 encounter:** both origins have Ground Burst, Field Mend, Wind Step
+  and Binding Thorn from entry. Active skills have individual cooldowns and a shared 250 ms cooldown
+  started on valid completion, together with any mana payment. Mana starts and respawns at 24, and
+  recovers 2 per second after due casts. Field Mend restores up to 16 missing health to its caster or
+  another player. Wind Step adds 10% movement speed for 3 seconds. Binding Thorn deals a direct
+  magical hit to one vulnerable monster, applies a 20% slow for 3 seconds and applies poison for
+  3.5 seconds. The poison deals 2 damage per second and can kill. Reapplication refreshes expiry and
+  source and preserves the next poison pulse. See [milestone 23](milestones/23-active-skills-and-statuses.md)
+  for ranges, timing, target checks and attribution.
+- **Open:** production skill counts, acquisition, ranks, resource scaling and further buffs, debuffs and heals.
 
 ## 7. Items and economy
 
