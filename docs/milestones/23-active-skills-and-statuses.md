@@ -1,6 +1,6 @@
 # Milestone 23: Active skills, buffs, debuffs and statuses
 
-Status: Draft
+Status: Approved (2026-12-31)
 
 ## Goal
 
