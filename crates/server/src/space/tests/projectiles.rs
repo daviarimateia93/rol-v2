@@ -14,6 +14,32 @@ fn arm(space: &mut Space<Heightmap>, shooter: PlayerId, family: WeaponFamily, in
         .collect_item(projectile_weapon)
         .unwrap();
     space.equip(shooter, projectile_weapon.id).unwrap();
+    let category = crate::AmmoCategory::for_family(family).unwrap();
+    let definition = crate::StackDefinition {
+        id: 100 + category.index() as u16,
+        limit: 999,
+        kind: crate::StackKind::Ammunition {
+            category,
+            quality: 0,
+        },
+    };
+    let player = space.players.get_mut(&shooter).unwrap();
+    if player.inventory().loaded[category.index()].is_none() {
+        player
+            .collect_stack(crate::ItemStack::new(definition, 50).unwrap())
+            .unwrap();
+        let slot = player
+            .inventory()
+            .bag
+            .iter()
+            .position(|entry| {
+                entry
+                    .and_then(crate::BagEntry::stack)
+                    .is_some_and(|stack| stack.definition == definition)
+            })
+            .unwrap();
+        space.load_ammunition(shooter, slot, definition.id).unwrap();
+    }
 }
 
 fn launch(events: Vec<DomainEvent>) -> ProjectileLaunch {

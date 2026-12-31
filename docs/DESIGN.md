@@ -145,6 +145,18 @@ world and art are our own.
   either weapon while alive and out of a cast. Each item follows the coin drops' reservation,
   reach and expiry rules. The single main hand and eight bag slots support replacement even
   when the bag is full, and unequip requires one free slot.
+- **Decided for the milestone 25 encounter:** the bag has 16 shared slots. Equipment retains
+  its identity and consumables, materials and ammunition use stacks with caps authored by
+  definition. Pickups transfer the entire drop. A confirmed discard removes one bag entry.
+  Self-use consumables include immediate health and mana recovery, food recovery on timed
+  pulses and a timed haste tonic. Cooldowns can belong to an item, be shared by a group or
+  be absent. Item cooldowns are independent of active skills and survive respawn.
+  Bow and crossbow share one loaded arrow stack. The launcher uses its own loaded shell stack.
+  Both stay loaded across weapon changes. An authorized projectile release spends one round
+  and captures its attack, including the loaded definition's direct quality and scaled
+  attribute contribution. A release blocked by terrain spends nothing. See the
+  [milestone spec](milestones/25-consumables-stacking-and-inventory-breadth.md) for the fixture
+  quantities, formulas and the behavior-based path to the full original catalog.
 - **ROSE reference:** equipment refining, gems in sockets, durability, ammunition for ranged weapons, NPC shops,
   player trading, personal shops.
 - **Open:** rarities; equipment slots; can refining fail or break the item?; **money sources and sinks** (where

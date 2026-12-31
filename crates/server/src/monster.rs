@@ -14,7 +14,7 @@ use crate::combat::Combat;
 use crate::combat::{CombatProfile, MeleeDefence, MeleePresentation, Strike};
 use crate::facing::Facing;
 use crate::id::{MonsterId, PlayerId};
-use crate::item::Equipment;
+use crate::item::{Equipment, ItemStack};
 use crate::random::roll;
 use crate::skill::{TimedEffect, TimedEffects};
 
@@ -40,6 +40,7 @@ pub struct MonsterFactory {
     pub coins: [u64; 2],
     pub experience: u32,
     pub equipment: Option<Equipment>,
+    pub supplies: [Option<ItemStack>; 2],
     pub center: Vec2,
     pub radius: f32,
 }
@@ -560,6 +561,7 @@ fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
         leash: 30.0,
         respawn_ticks: None,
         coins: [1, 5],
+        supplies: [None; 2],
         experience: 0,
         equipment: None,
         center: home,

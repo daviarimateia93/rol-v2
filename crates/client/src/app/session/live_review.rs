@@ -183,12 +183,33 @@ impl Peer {
             .unwrap()
             .bag
             .iter()
-            .position(|slot| slot.is_some_and(|entry| entry.definition == item))
+            .position(|slot| {
+                slot.and_then(rol_protocol::BagEntry::equipment)
+                    .is_some_and(|entry| entry.definition == item)
+            })
             .expect("the dropped weapon was collected");
+        self.click_bag(EquipmentSlot::Bag(index));
+    }
+
+    fn click_bag(&mut self, slot: EquipmentSlot) {
+        let expected = self
+            .online()
+            .inventory_click(slot)
+            .expect("the bag action is visible");
         self.click(
-            Vec2::new(WIDTH as f32 - 220.0, 131.0 + 22.0 * index as f32),
-            ClickTarget::Interface(Some(EquipmentSlot::Bag(index))),
+            crate::ui::inventory_slot_center(slot, SIZE),
+            ClickTarget::Interface(Some(expected)),
         );
+    }
+
+    fn stack_slot(&self, definition: u16) -> Option<usize> {
+        self.online().inventory_snapshot().bag.iter().position(|entry| matches!(
+            entry, Some(rol_protocol::BagEntry::Stack(stack)) if stack.definition == definition
+        ))
+    }
+
+    fn loaded(&self, category: rol_protocol::AmmoCategory) -> Option<rol_protocol::StackState> {
+        self.online().inventory_snapshot().loaded[category.index()]
     }
 
     fn passive(&self, skill: u16) -> rol_protocol::PassiveState {
@@ -425,6 +446,99 @@ impl Playthrough {
         self.peers[active].capture(&self.gpu, &self.output, tag);
     }
 
+    fn collect_stack(&mut self, active: usize, since: usize, definition: u16) -> u16 {
+        let stack = |play: &Self| {
+            play.peers[active].messages.borrow().received[since..]
+                .iter()
+                .find_map(|message| match message {
+                    ServerMessage::StackAppeared {
+                        id,
+                        position,
+                        quantity,
+                        definition: actual,
+                        ..
+                    } if *actual == definition => Some((
+                        *id,
+                        Vec3::new(position.x, position.y, position.z),
+                        *quantity,
+                    )),
+                    _ => None,
+                })
+        };
+        self.wait("the stack drop", RESPONSE_TIMEOUT, |play| {
+            stack(play).is_some()
+        });
+        let (drop, position, quantity) = stack(self).unwrap();
+        self.collect_drop(active, drop, position);
+        quantity
+    }
+
+    fn collect_drop(&mut self, active: usize, drop: u64, position: Vec3) {
+        self.wait("the drop is pickable on screen", RESPONSE_TIMEOUT, |play| {
+            play.peers[active].entity_pixel(drop, position).is_some()
+        });
+        let sent = self.peers[active].messages.borrow().sent.len();
+        self.peers[active].click_entity_twice(drop, position);
+        assert!(matches!(
+            self.action_result(active, sent, Action::PickUp { drop }),
+            CommandOutcome::Applied { .. }
+        ));
+    }
+
+    fn collect_coins(&mut self, active: usize, since: usize) {
+        let coin = |play: &Self| {
+            play.peers[active].messages.borrow().received[since..]
+                .iter()
+                .find_map(|message| match message {
+                    ServerMessage::DropAppeared {
+                        id,
+                        position,
+                        equipment: None,
+                        ..
+                    } => Some((*id, Vec3::new(position.x, position.y, position.z))),
+                    _ => None,
+                })
+        };
+        self.wait("the coin drop", RESPONSE_TIMEOUT, |play| {
+            coin(play).is_some()
+        });
+        let (drop, position) = coin(self).unwrap();
+        self.collect_drop(active, drop, position);
+    }
+
+    fn collect_ranged_loot(&mut self, active: usize, since: usize, weapon: u16) {
+        assert_eq!(self.collect_stack(active, since, weapon + 8), 24);
+        match weapon {
+            3 => {
+                assert_eq!(self.collect_stack(active, since, 14), 3);
+            }
+            5 => {
+                assert_eq!(self.collect_stack(active, since, 10), 1);
+            }
+            _ => {}
+        }
+        self.collect_coins(active, since);
+    }
+
+    fn load(&mut self, active: usize, definition: u16, category: rol_protocol::AmmoCategory) {
+        self.wait(
+            "the ammunition stack is in the bag",
+            RESPONSE_TIMEOUT,
+            |play| play.peers[active].stack_slot(definition).is_some(),
+        );
+        let slot = self.peers[active].stack_slot(definition).unwrap();
+        self.peers[active].click_bag(EquipmentSlot::Bag(slot));
+        self.wait(
+            "the chosen ammunition is loaded",
+            RESPONSE_TIMEOUT,
+            |play| {
+                play.peers[active]
+                    .loaded(category)
+                    .is_some_and(|stack| stack.definition == definition)
+            },
+        );
+    }
+
     fn state(&self, active: usize) -> ProgressionState {
         self.peers[active].progression()
     }
@@ -554,7 +668,7 @@ impl Playthrough {
                     .unwrap()
                     .bag
                     .iter()
-                    .flatten()
+                    .filter_map(|entry| entry.and_then(rol_protocol::BagEntry::equipment))
                     .any(|item| item.definition == kind)
             });
         }
@@ -756,7 +870,11 @@ fn run_live_progression(review_passives: bool) {
             let sent = play.peers[active].messages.borrow().sent.len();
             play.peers[active].click(
                 Vec2::new(WIDTH as f32 - 220.0, 106.0),
-                ClickTarget::Interface(Some(EquipmentSlot::MainHand)),
+                ClickTarget::Interface(Some(super::super::click::InventoryClick::Action(
+                    Action::Unequip {
+                        item: item.instance,
+                    },
+                ))),
             );
             assert!(matches!(
                 play.action_result(
@@ -1252,7 +1370,16 @@ fn live_review_ranged_projectiles() {
         peer.session.toggle_character();
     }
     for (weapon, active, label) in [(3, 0, "bow"), (4, 1, "crossbow"), (5, 0, "launcher")] {
+        let since = play.peers[active].messages.borrow().received.len();
         play.fight(active, weapon, true, true);
+        let definition = weapon + 8;
+        let category = if weapon == 5 {
+            rol_protocol::AmmoCategory::Shell
+        } else {
+            rol_protocol::AmmoCategory::Arrow
+        };
+        play.collect_ranged_loot(active, since, weapon);
+        play.load(active, definition, category);
         play.peers[active].equip(weapon);
         play.wait(
             "the earned main hand and its public visual",
@@ -1357,5 +1484,169 @@ fn live_review_ranged_projectiles() {
         None
     );
     writeln!(play.notes, "Terrain cover from {origin:?} to {target:?}; a clear release from {corrected:?}. Cover feedback was private.").unwrap();
+    std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
+}
+
+#[test]
+#[ignore = "needs a built server, cooked assets, loopback and a GPU"]
+fn live_review_consumables_inventory() {
+    use rol_protocol::{AmmoCategory, CommandRefusal};
+    let mut play = Playthrough::start("consumables-inventory");
+    for peer in &mut play.peers {
+        peer.session.toggle_character();
+    }
+    let active = 0;
+    let received = |play: &Playthrough| play.peers[active].messages.borrow().received.len();
+    let since = received(&play);
+    play.fight(active, 1, true, true);
+    assert_eq!(play.collect_stack(active, since, 6), 2);
+    assert_eq!(play.collect_stack(active, since, 8), 1);
+    play.collect_coins(active, since);
+    play.capture(active, "four-drops-collected");
+
+    play.console("heal Strength");
+    let medicine = play.peers[active].stack_slot(6).unwrap();
+    let sent = play.peers[active].messages.borrow().sent.len();
+    play.peers[active].click_bag(EquipmentSlot::Bag(medicine));
+    assert_eq!(
+        play.action_result(
+            active,
+            sent,
+            Action::UseConsumable {
+                slot: medicine as u8,
+                definition: 6,
+            }
+        ),
+        CommandOutcome::Refused(CommandRefusal::ResourceFull)
+    );
+    play.capture(active, "medicine-denied-at-full-health");
+
+    let since = received(&play);
+    play.fight(active, 2, true, true);
+    assert_eq!(play.collect_stack(active, since, 7), 2);
+    assert_eq!(play.collect_stack(active, since, 9), 1);
+    play.collect_coins(active, since);
+    let food = play.peers[active].stack_slot(8).unwrap();
+    let sent = play.peers[active].messages.borrow().sent.len();
+    let seen = received(&play);
+    let own = play.peers[active].id;
+    play.peers[active].click_bag(EquipmentSlot::Bag(food));
+    assert!(matches!(
+        play.action_result(
+            active,
+            sent,
+            Action::UseConsumable {
+                slot: food as u8,
+                definition: 8,
+            }
+        ),
+        CommandOutcome::Applied { .. }
+    ));
+    play.wait("a food recovery pulse", RESPONSE_TIMEOUT, |play| {
+        play.peers[active].messages.borrow().received[seen..].iter().any(|message|
+            matches!(message, ServerMessage::HealthRestored { actor, .. } if *actor == own))
+    });
+    play.capture(active, "food-recovery");
+    let sent = play.peers[active].messages.borrow().sent.len();
+    play.peers[active].click_bag(EquipmentSlot::Bag(medicine));
+    assert!(matches!(
+        play.action_result(
+            active,
+            sent,
+            Action::UseConsumable {
+                slot: medicine as u8,
+                definition: 6,
+            }
+        ),
+        CommandOutcome::Applied { .. }
+    ));
+    play.capture(active, "medicine-and-shared-cooldown");
+
+    for (weapon, ammo, category) in [
+        (3, 11, AmmoCategory::Arrow),
+        (5, 13, AmmoCategory::Shell),
+        (4, 12, AmmoCategory::Arrow),
+    ] {
+        let since = received(&play);
+        play.fight(active, weapon, true, true);
+        play.collect_ranged_loot(active, since, weapon);
+        play.load(active, ammo, category);
+        play.peers[active].equip(weapon);
+        play.wait("the new main hand", RESPONSE_TIMEOUT, |play| {
+            play.peers[active]
+                .inventory()
+                .unwrap()
+                .main_hand
+                .is_some_and(|item| item.definition == weapon)
+        });
+    }
+    assert_eq!(
+        play.peers[active]
+            .loaded(AmmoCategory::Arrow)
+            .unwrap()
+            .definition,
+        12
+    );
+    assert_eq!(
+        play.peers[active]
+            .loaded(AmmoCategory::Shell)
+            .unwrap()
+            .definition,
+        13
+    );
+    play.capture(active, "both-slots-loaded");
+    play.capture(1, "observer-private-bag");
+
+    let sent = play.peers[active].messages.borrow().sent.len();
+    play.peers[active].click_bag(EquipmentSlot::Loaded(AmmoCategory::Arrow));
+    assert!(matches!(
+        play.action_result(
+            active,
+            sent,
+            Action::UnloadAmmunition {
+                category: AmmoCategory::Arrow,
+                definition: 12,
+            }
+        ),
+        CommandOutcome::Applied { .. }
+    ));
+    let z = play.stage(active);
+    let target = ranged_review_spawn(&mut play, 2, Vec2::new(16.0, z));
+    let y = play.peers[active]
+        .session
+        .scene
+        .ground
+        .height(12.0, z)
+        .unwrap();
+    look_at_range(&mut play, Vec3::new(12.0, y + 0.7, z - 1.0), 11.0, 0.60);
+    let position = play.peers[active].position(target);
+    play.peers[active].click_entity_twice(target, position);
+    play.wait(
+        "the server denies an empty ammo slot",
+        RESPONSE_TIMEOUT,
+        |play| {
+            play.peers[active]
+                .messages
+                .borrow()
+                .received
+                .iter()
+                .any(|message| matches!(message, ServerMessage::RangedAttackEmpty { .. }))
+        },
+    );
+    assert!(
+        !play.peers[1]
+            .messages
+            .borrow()
+            .received
+            .iter()
+            .any(|message| matches!(
+                message,
+                ServerMessage::RangedAttackEmpty { .. } | ServerMessage::AmmunitionSpent { .. }
+            ))
+    );
+    play.capture(active, "empty-arrows-shells-still-loaded");
+    play.load(active, 12, AmmoCategory::Arrow);
+    ranged_review_shot(&mut play, active, target, 4, "resumed-fire");
+    writeln!(play.notes, "Collected all four distinct drops from one kill using mouse hit tests. Confirmed full-health denial, food pulses, instant recovery, two independent loaded slots, private empty-slot denial and a shot after reloading.").unwrap();
     std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
 }

@@ -507,6 +507,12 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | command | `Command` | an order (such as walking to a move goal) and the tick it applies to: what input becomes, what a replay runs again |
 | item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |
 | bag | `bag` | the player's carried inventory slots apart from equipped items |
+| item stack | `ItemStack` | quantity of interchangeable units of one authored definition |
+| stack cap | `limit` | largest quantity of one definition that fits in a bag or loaded slot |
+| item cooldown group | `ItemCooldown::Group` | item definitions sharing a server deadline, independent of skill cooldowns |
+| periodic recovery | `Recovery` | an item effect that restores a resource at scheduled pulses before expiry |
+| loaded ammunition | `loaded` | one equipped stack per ammunition category, independent of the main hand |
+| ammunition quality | `quality` | the authored value contributing directly and through an attribute to a ranged shot |
 | main hand | `main_hand` | the separate equipment slot for the held weapon |
 | weapon family | `WeaponFamily` | the item category that selects which primary attributes contribute to attack power |
 | hand stats | `HandStats` | effective attack, strike interval and edge reach of the current hand, captured with each private inventory revision |

@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 24 closure).
+Last updated: 2026-12-31 (milestone 25 implementation).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -112,6 +112,9 @@ the near and far effect scenes and the current machine's stress report.
 
 **Milestone 24** is done. The owner accepted the two-client captures and the current-machine
 stress report.
+
+**Milestone 25** is implemented on its local branch. The owner review of the two-client
+playthrough and the current-machine stress report is required before closing it.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -1107,6 +1110,24 @@ and gets networking in phase 3.
       approach prediction and lag compensation.
 - [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
       limit.
+      [Spec and owner decisions](milestones/25-consumables-stacking-and-inventory-breadth.md).
+      *Implementation*. The 16-slot shared bag keeps equipment identities and bounded
+      stacks. Pickups, loading and unloading apply in full, and confirmed bag discard
+      checks the displayed entry. The versioned supply table authors immediate recovery,
+      periodic health or mana recovery and temporary haste. An item may have an individual
+      or shared cooldown or no deadline. The two ranged ammunition slots persist across
+      weapon changes. Every accepted release spends one unit and captures the direct
+      and attribute-scaled quality contribution with the attack. Protocol 13 sends the
+      owner's inventory and a small revisioned update on each shot. No dependencies added.
+      *Network verification*. A 20-second TCP trace with 100 clients carrying full bags
+      and ammunition produced 1,539 matching launches and terminal results on both the
+      direct and conditioned links (150 ms RTT, 20 ms jitter, 2% loss). The highest average
+      length-prefixed payload was 9,843 B/s per client in each run, below 10,000 B/s.
+      *Follow-up*. Extend the full original consumable catalog by behavior family as
+      its supporting rules become available. Further medicine and food definitions
+      use the existing behaviors. Travel items depend on milestone 29, while items
+      that teach or execute skills and other specialized items need their own rules.
+      Add the bullet category with firearms and revisit ammo-specific projectile looks.
       *Note from milestone 24*. Decide the ammunition categories, renewable sources, stacks,
       equipment-slot transfers and shot spending rules together with the inventory changes.
       *Note from milestone 23*. Reuse the resource and timed effect rules for item outcomes.

@@ -26,7 +26,7 @@ pub use self::projectiles::{ProjectileEnd, ProjectileLaunch, ProjectileResult};
 use crate::area::Area;
 use crate::combat::{HandStats, MeleeOutcome, MeleePresentation};
 use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId, ProjectileId};
-use crate::item::{InventoryState, ItemInstance, ItemLocation};
+use crate::item::{AmmoCategory, InventoryState, ItemInstance, ItemLocation, ItemStack};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
 use crate::player::{
@@ -87,6 +87,17 @@ pub enum DomainEvent {
         attacker: PlayerId,
         defender: MonsterId,
         tick: Tick,
+    },
+    RangedAttackEmpty {
+        attacker: PlayerId,
+        tick: Tick,
+    },
+    AmmunitionSpent {
+        player: PlayerId,
+        revision: u64,
+        category: AmmoCategory,
+        quantity: u16,
+        attack: u32,
     },
     CastChanged {
         caster: PlayerId,
@@ -173,6 +184,18 @@ pub enum DomainEvent {
         item: ItemInstance,
         from: ItemLocation,
         to: ItemLocation,
+        tick: Tick,
+    },
+    StackPickedUp {
+        drop: DropId,
+        source: MonsterId,
+        player: PlayerId,
+        stack: ItemStack,
+        tick: Tick,
+    },
+    StackDiscarded {
+        player: PlayerId,
+        stack: ItemStack,
         tick: Tick,
     },
     InventoryChanged {
@@ -717,7 +740,15 @@ impl<G: Ground> Space<G> {
         self.resolve_pulses(tick);
         self.resolve_casts(tick);
         for player in self.players.values_mut() {
-            if player.recover_mana(tick) {
+            let [health, mana] = player.recover_from_items(tick);
+            if health {
+                self.events.push(DomainEvent::HealthRestored {
+                    actor: ActorId::new(player.id().number()),
+                    health: player.health(),
+                    tick,
+                });
+            }
+            if player.recover_mana(tick) || mana {
                 self.events.push(DomainEvent::SkillStateChanged {
                     player: player.id(),
                 });

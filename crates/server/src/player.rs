@@ -15,7 +15,11 @@ use crate::combat::{
 };
 use crate::facing::Facing;
 use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId, WeaponFamily};
-use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance, Weapon};
+use crate::item::{
+    AmmoCategory, BagEntry, BagEntryIdentity, ConsumableEffect, CooldownKey, EquipmentDenial,
+    Inventory, InventoryDenial, InventoryState, ItemInstance, ItemStack, Recovery, Resource,
+    StackKind, Weapon,
+};
 use crate::name::PlayerName;
 use crate::progression::{
     Attribute, PASSIVE_SLOTS, PassiveView, Progression, ProgressionChange, ProgressionDenial,
@@ -50,6 +54,8 @@ pub struct Player {
     mana: u16,
     recovery_at: Tick,
     effects: TimedEffects,
+    item_cooldowns: BTreeMap<CooldownKey, Tick>,
+    periodic_recovery: [Option<Recovery>; 2],
     permanent_speed: f32,
     inventory: Inventory,
 }
@@ -236,11 +242,185 @@ impl Player {
     }
 
     pub fn inventory(&self) -> InventoryState {
-        self.inventory.state()
+        let mut state = self.inventory.state();
+        state.ready = state.bag.map(|entry| {
+            let Some(stack) = entry.and_then(BagEntry::stack) else {
+                return 0;
+            };
+            let StackKind::Consumable(consumable) = stack.definition.kind else {
+                return 0;
+            };
+            consumable
+                .cooldown
+                .deadline(stack.definition.id, Tick::new(0))
+                .and_then(|(key, _)| self.item_cooldowns.get(&key))
+                .map_or(0, |deadline| deadline.number())
+        });
+        state
     }
 
     pub fn hand_stats(&self) -> HandStats {
-        self.combat.hand()
+        let mut hand = self.combat.hand();
+        if let Some(category) = self.ammo_category()
+            && let Some(stack) = self.inventory.loaded(category)
+        {
+            hand.attack += self.ammunition_bonus(category, stack);
+        }
+        hand
+    }
+
+    pub fn ammo_category(&self) -> Option<AmmoCategory> {
+        AmmoCategory::for_family(self.inventory.main_hand()?.equipment.weapon.family)
+    }
+
+    pub fn equipment_visual(&self) -> Option<u16> {
+        self.inventory.main_hand().map(|item| item.equipment.visual)
+    }
+
+    pub(crate) fn ammunition_status(&self, category: AmmoCategory) -> (u64, u16, u32) {
+        (
+            self.inventory.revision(),
+            self.inventory
+                .loaded(category)
+                .map_or(0, ItemStack::quantity),
+            self.hand_stats().attack,
+        )
+    }
+
+    fn ammunition_bonus(&self, category: AmmoCategory, stack: ItemStack) -> u32 {
+        let StackKind::Ammunition { quality, .. } = stack.definition.kind else {
+            unreachable!("a loaded stack holds ammunition")
+        };
+        let attributes = self.attributes();
+        category.attack_bonus(quality, attributes.dexterity, attributes.concentration)
+    }
+
+    pub(crate) fn collect_stack(&mut self, stack: ItemStack) -> Result<(), InventoryDenial> {
+        self.can_use_inventory()?;
+        if self.cast.is_some() {
+            return Err(InventoryDenial::Casting);
+        }
+        self.inventory.collect_stack(stack)
+    }
+
+    fn can_use_inventory(&self) -> Result<(), InventoryDenial> {
+        if self.health() == 0 {
+            return Err(InventoryDenial::Dead);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load_ammunition(
+        &mut self,
+        slot: usize,
+        definition: u16,
+    ) -> Result<(), InventoryDenial> {
+        self.can_use_inventory()?;
+        self.inventory.load(slot, definition)
+    }
+
+    pub(crate) fn unload_ammunition(
+        &mut self,
+        category: AmmoCategory,
+        definition: u16,
+    ) -> Result<(), InventoryDenial> {
+        self.can_use_inventory()?;
+        self.inventory.unload(category, definition)
+    }
+
+    pub(crate) fn discard_entry(
+        &mut self,
+        slot: usize,
+        expected: BagEntryIdentity,
+    ) -> Result<BagEntry, InventoryDenial> {
+        self.can_use_inventory()?;
+        self.inventory.discard(slot, expected)
+    }
+
+    pub(crate) fn consume(
+        &mut self,
+        slot: usize,
+        definition: u16,
+        tick: Tick,
+    ) -> Result<Option<TimedEffect>, InventoryDenial> {
+        self.can_use_inventory()?;
+        if self.cast.is_some() {
+            return Err(InventoryDenial::Casting);
+        }
+        let stack = self.inventory.stack(slot, definition)?;
+        let StackKind::Consumable(item) = stack.definition.kind else {
+            return Err(InventoryDenial::NotConsumable);
+        };
+        if self.progression.level() < item.minimum_level {
+            return Err(InventoryDenial::LevelTooLow);
+        }
+        let deadline = item.cooldown.deadline(definition, tick);
+        if let Some((key, _)) = deadline
+            && self
+                .item_cooldowns
+                .get(&key)
+                .is_some_and(|ready| tick < *ready)
+        {
+            return Err(InventoryDenial::Cooldown);
+        }
+        let mut effect = None;
+        match item.effect {
+            ConsumableEffect::Restore { resource, amount } => {
+                if !self.restore(resource, amount) {
+                    return Err(InventoryDenial::ResourceFull);
+                }
+            }
+            ConsumableEffect::Recover {
+                resource,
+                amount,
+                interval,
+                duration,
+            } => {
+                let recovery = &mut self.periodic_recovery[resource.index()];
+                if recovery.is_some_and(|current| current.active(tick)) {
+                    return Err(InventoryDenial::AlreadyRecovering);
+                }
+                *recovery = Some(Recovery::new(tick, amount, interval, duration));
+            }
+            ConsumableEffect::Haste { percent, duration } => {
+                effect = Some(self.apply_effect(TimedEffect::speed(
+                    crate::skill::EffectKind::Haste,
+                    self.id,
+                    tick,
+                    duration,
+                    i16::from(percent),
+                )));
+            }
+        }
+        self.inventory.spend_item(slot, stack);
+        if let Some((key, ready)) = deadline {
+            self.item_cooldowns.insert(key, ready);
+        }
+        Ok(effect)
+    }
+
+    fn restore(&mut self, resource: Resource, amount: u16) -> bool {
+        match resource {
+            Resource::Health => self.combat.heal(u32::from(amount)) != 0,
+            Resource::Mana => {
+                let before = self.mana;
+                self.mana = self.mana.saturating_add(amount).min(self.maximum_mana());
+                before != self.mana
+            }
+        }
+    }
+
+    pub(crate) fn recover_from_items(&mut self, tick: Tick) -> [bool; 2] {
+        Resource::ALL.map(|resource| {
+            let entry = &mut self.periodic_recovery[resource.index()];
+            if entry.is_some_and(|recovery| !recovery.active(tick)) {
+                *entry = None;
+            }
+            entry
+                .as_mut()
+                .and_then(|recovery| recovery.due(tick))
+                .is_some_and(|amount| self.restore(resource, amount))
+        })
     }
 
     pub(crate) fn speed(&self) -> f32 {
@@ -249,11 +429,7 @@ impl Player {
 
     pub(crate) fn melee_presentation(&self) -> MeleePresentation {
         MeleePresentation {
-            visual: self
-                .inventory
-                .state()
-                .main_hand
-                .map(|item| item.equipment.visual),
+            visual: self.equipment_visual(),
             interval_ticks: self.combat.hand().interval_ticks,
         }
     }
@@ -471,6 +647,7 @@ impl Player {
     pub(crate) fn take_damage(&mut self, damage: u64, tick: Tick) -> u32 {
         let applied = self.combat.take_damage(damage);
         if self.health() == 0 {
+            self.periodic_recovery = [None; 2];
             let position = self.position();
             self.movement = Movement::described(position, None, self.movement.speed());
             self.respawn_at = Some(Tick::new(tick.number() + RESPAWN_TICKS));
@@ -600,8 +777,19 @@ impl Player {
         tick: Tick,
         distance_squared: f32,
         radius: f32,
-    ) -> Option<MeleeStats> {
-        self.combat.begin_strike(tick, distance_squared, radius)
+    ) -> Result<Option<(MeleeStats, AmmoCategory)>, InventoryDenial> {
+        let category = self.ammo_category().ok_or(InventoryDenial::NoAmmunition)?;
+        let stack = self
+            .inventory
+            .loaded(category)
+            .ok_or(InventoryDenial::NoAmmunition)?;
+        let bonus = self.ammunition_bonus(category, stack);
+        let Some(mut attack) = self.combat.begin_strike(tick, distance_squared, radius) else {
+            return Ok(None);
+        };
+        attack.attack += bonus;
+        self.inventory.spend_round(category, stack);
+        Ok(Some((attack, category)))
     }
 
     pub(crate) fn strike(
@@ -811,9 +999,25 @@ impl PlayerProfile {
         level: u8,
         class: u16,
         weapon: Option<Weapon>,
+        ammunition_quality: u16,
     ) -> Result<(), PassiveProfileError> {
         for state in rules.reachable_passive_states(level, class) {
             self.effective_hand(weapon, Some((rules, state)))
+                .and_then(|(hand, speed)| {
+                    let bonus = weapon
+                        .and_then(|weapon| AmmoCategory::for_family(weapon.family))
+                        .map_or(0, |category| {
+                            category.attack_bonus(
+                                ammunition_quality,
+                                self.attributes.dexterity,
+                                self.attributes.concentration,
+                            )
+                        });
+                    if hand.attack + bonus > 29 {
+                        return Err(HandStatError::Attack);
+                    }
+                    Ok((hand, speed))
+                })
                 .map_err(|reason| PassiveProfileError {
                     ranks: state
                         .passive_view(rules, weapon.map(|weapon| weapon.family))
@@ -898,6 +1102,8 @@ impl PlayerFactory {
             effects: TimedEffects::default(),
             permanent_speed,
             inventory: Inventory::default(),
+            item_cooldowns: BTreeMap::new(),
+            periodic_recovery: [None; 2],
         })
     }
 }

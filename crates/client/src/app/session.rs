@@ -718,7 +718,9 @@ impl Session {
         if self.bag_open
             && let Some(slot) = crate::ui::inventory_hit(cursor, self.image_size)
         {
-            return Some(ClickTarget::Interface(slot));
+            return Some(ClickTarget::Interface(
+                slot.and_then(|slot| self.online.as_ref()?.inventory_click(slot)),
+            ));
         }
         if self.character_open
             && let Some(state) = self.online.as_ref().and_then(Online::character_state)
@@ -761,11 +763,11 @@ impl Session {
 
     pub fn click(&mut self, target: ClickTarget) {
         match target {
-            ClickTarget::Interface(slot) => {
+            ClickTarget::Interface(click) => {
                 if self.bag_open
-                    && let (Some(slot), Some(online)) = (slot, &mut self.online)
+                    && let (Some(click), Some(online)) = (click, &mut self.online)
                 {
-                    online.equipment_action(slot);
+                    online.apply_inventory_click(click);
                 }
             }
             ClickTarget::Character(action) => {
@@ -1366,6 +1368,14 @@ impl Session {
                 && let Some(view) = online.inventory_view(&self.catalog)
             {
                 crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
+            }
+            if let Some((label, quantity)) = online.ammunition_view() {
+                crate::ui::draw_ammunition(
+                    label,
+                    quantity,
+                    self.image_size,
+                    &mut self.frame_glyphs,
+                );
             }
             if self.skill_book_open
                 && let Some(view) = online.skill_book_view()

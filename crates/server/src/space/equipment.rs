@@ -3,11 +3,105 @@
 use rol_sim::Tick;
 use rol_world::Ground;
 
-use super::{DomainEvent, Space};
-use crate::id::{ItemInstanceId, PlayerId};
-use crate::item::{EquipmentDenial, InventoryState, ItemLocation};
+use super::{DomainEvent, Space, effect_change};
+use crate::id::{ActorId, ItemInstanceId, PlayerId};
+use crate::item::{
+    AmmoCategory, BagEntry, BagEntryIdentity, EquipmentDenial, InventoryDenial, InventoryState,
+    ItemLocation,
+};
 
 impl<G: Ground> Space<G> {
+    pub fn load_ammunition(
+        &mut self,
+        player: PlayerId,
+        slot: usize,
+        definition: u16,
+    ) -> Result<(), InventoryDenial> {
+        self.players
+            .get_mut(&player)
+            .ok_or(InventoryDenial::UnknownPlayer)?
+            .load_ammunition(slot, definition)?;
+        self.inventory_changed(player, false, self.tick.next());
+        Ok(())
+    }
+
+    pub fn unload_ammunition(
+        &mut self,
+        player: PlayerId,
+        category: AmmoCategory,
+        definition: u16,
+    ) -> Result<(), InventoryDenial> {
+        self.players
+            .get_mut(&player)
+            .ok_or(InventoryDenial::UnknownPlayer)?
+            .unload_ammunition(category, definition)?;
+        self.inventory_changed(player, false, self.tick.next());
+        Ok(())
+    }
+
+    pub fn discard_bag_entry(
+        &mut self,
+        player: PlayerId,
+        slot: usize,
+        expected: BagEntryIdentity,
+    ) -> Result<(), InventoryDenial> {
+        let entry = self
+            .players
+            .get_mut(&player)
+            .ok_or(InventoryDenial::UnknownPlayer)?
+            .discard_entry(slot, expected)?;
+        let tick = self.tick.next();
+        self.events.push(match entry {
+            BagEntry::Equipment(item) => DomainEvent::ItemMoved {
+                item,
+                from: ItemLocation::Bag(player),
+                to: ItemLocation::Discarded,
+                tick,
+            },
+            BagEntry::Stack(stack) => DomainEvent::StackDiscarded {
+                player,
+                stack,
+                tick,
+            },
+        });
+        self.inventory_changed(player, false, tick);
+        Ok(())
+    }
+
+    pub fn use_consumable(
+        &mut self,
+        player: PlayerId,
+        slot: usize,
+        definition: u16,
+    ) -> Result<(), InventoryDenial> {
+        self.prepare_tick();
+        let tick = self.tick.next();
+        let actor = self
+            .players
+            .get_mut(&player)
+            .ok_or(InventoryDenial::UnknownPlayer)?;
+        let (health, mana, speed) = (actor.health(), actor.mana(), actor.speed());
+        if let Some(effect) = actor.consume(slot, definition, tick)? {
+            self.events
+                .push(effect_change(player.number(), effect, true, tick));
+        }
+        if actor.speed() != speed {
+            self.walked.insert(player);
+        }
+        if actor.health() != health {
+            self.events.push(DomainEvent::HealthRestored {
+                actor: ActorId::new(player.number()),
+                health: actor.health(),
+                tick,
+            });
+        }
+        if actor.mana() != mana {
+            self.events.push(DomainEvent::SkillStateChanged { player });
+        }
+        self.inventory_changed(player, false, tick);
+        Ok(())
+    }
+
     pub fn equip(&mut self, player: PlayerId, id: ItemInstanceId) -> Result<(), EquipmentDenial> {
         let actor = self
             .players
@@ -92,6 +186,7 @@ impl<G: Ground> Space<G> {
             .bag
             .into_iter()
             .flatten()
+            .filter_map(BagEntry::equipment)
             .map(|item| (item, ItemLocation::Bag(player)))
             .chain(
                 inventory

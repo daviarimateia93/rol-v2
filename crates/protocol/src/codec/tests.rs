@@ -372,7 +372,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 12, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 13, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 11] = [
         (
@@ -716,7 +716,12 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
     });
     let inventory = crate::InventoryState {
         revision: u64::MAX,
-        bag: [item; crate::BAG_SLOTS],
+        bag: [item.map(crate::BagEntry::Equipment); crate::BAG_SLOTS],
+        loaded: [Some(crate::StackState {
+            definition: u16::MAX,
+            quantity: 999,
+            ready: u64::MAX,
+        }); 2],
         main_hand: item,
         progression: Some(crate::ProgressionState {
             level: 4,
@@ -887,12 +892,75 @@ fn an_equipped_owner_snapshot_encodes_to_its_recorded_bytes() {
         ..Default::default()
     }));
     let bytes = [
-        20, 0, 0, 0, 21, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 123, 2, 15, 16, 205, 204, 204, 63, 0,
+        30, 0, 0, 0, 21, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 123, 2, 15, 16, 205,
+        204, 204, 63, 0, 0, 0,
     ];
     assert_eq!(encode_to_vec(&message), bytes);
     let mut reader = MessageReader::new(1024);
     reader.push(&bytes);
     assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+}
+
+#[test]
+fn stack_commands_and_ammunition_delta_round_trip() {
+    use crate::{Action, AmmoCategory, BagEntryIdentity, InventoryState, StackState};
+    for action in [
+        Action::UseConsumable {
+            slot: 15,
+            definition: 7,
+        },
+        Action::LoadAmmunition {
+            slot: 14,
+            definition: 11,
+        },
+        Action::UnloadAmmunition {
+            category: AmmoCategory::Shell,
+            definition: 13,
+        },
+        Action::Discard {
+            slot: 2,
+            entry: BagEntryIdentity::Stack {
+                definition: 11,
+                quantity: 999,
+            },
+        },
+    ] {
+        let message = ClientMessage::Action {
+            request: 3,
+            tick: 7,
+            action,
+        };
+        let mut reader = MessageReader::new(1024);
+        reader.push(&encode_to_vec(&message));
+        assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(message)));
+    }
+    let delta = ServerMessage::AmmunitionSpent {
+        revision: 5,
+        category: AmmoCategory::Arrow,
+        quantity: 0,
+        attack: 16,
+    };
+    let mut reader = MessageReader::new(1024);
+    reader.push(&encode_to_vec(&delta));
+    assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(delta)));
+    let mut snapshot = InventoryState {
+        revision: 4,
+        loaded: [
+            Some(StackState {
+                definition: 11,
+                quantity: 1,
+                ready: 0,
+            }),
+            None,
+        ],
+        ..InventoryState::default()
+    };
+    assert!(!snapshot.ammunition_spent(6, AmmoCategory::Arrow, 0, 16));
+    assert!(snapshot.ammunition_spent(5, AmmoCategory::Arrow, 0, 16));
+    assert_eq!(
+        (snapshot.loaded, snapshot.revision, snapshot.hand.attack),
+        ([None; 2], 5, 16)
+    );
 }
 
 #[test]

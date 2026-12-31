@@ -5,6 +5,8 @@ use rol_world::Heightmap;
 use super::*;
 use crate::combat::{CombatProfile, MeleeStats, PrimaryAttributes};
 
+mod inventory;
+
 fn combat(health: u32) -> CombatProfile {
     CombatProfile {
         health,
@@ -67,6 +69,7 @@ fn test_monster() -> MonsterFactory {
         leash: 30.0,
         respawn_ticks: Some(300),
         coins: [1, 5],
+        supplies: [None; 2],
         experience: 0,
         equipment: None,
         center: Vec2::new(24.0, 20.0),

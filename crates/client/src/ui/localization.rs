@@ -198,6 +198,7 @@ mod tests {
                 items: include_bytes!("../../../../assets/tables/items.ron"),
                 progression: include_bytes!("../../../../assets/tables/progression.ron"),
                 passives: include_bytes!("../../../../assets/tables/passives.ron"),
+                supplies: include_bytes!("../../../../assets/tables/supplies.ron"),
             },
             rol_sim::TICK,
         )
@@ -224,7 +225,13 @@ mod tests {
             crate::ui::SkillLabels::read(&catalogs, language).unwrap();
         }
         catalogs
-            .require_keys(tables.items().iter().map(|item| item.name.as_str()))
+            .require_keys(
+                tables
+                    .items()
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .chain(tables.supplies().iter().map(|item| item.name.as_str())),
+            )
             .unwrap();
         assert_eq!(
             catalogs.text(

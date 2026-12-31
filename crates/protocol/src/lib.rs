@@ -32,12 +32,13 @@ pub use codec::{LENGTH_PREFIX_SIZE, MessageReader, ReadError, encode, encode_to_
 pub use conditioner::{Conditioner, Conditions};
 pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
-    ACTIVE_SKILL_SLOTS, Action, ActorId, ActorKind, ActorPresent, Attribute, BAG_SLOTS,
-    CastOutcome, CastPhase, CastState, ClientMessage, CommandOutcome, CommandRefusal,
-    DisconnectReason, DropId, EffectKind, EffectState, GameMasterOrder, HandStats, InventoryState,
-    ItemState, MeleeOutcome, MeleePresentation, PASSIVE_SLOTS, PassiveState, Point, Position,
-    ProgressionState, ProjectileEnd, ProjectileId, ProjectileLaunch, ProjectileResult,
-    RejectReason, ServerMessage, SkillCooldown, SkillState, WalkState,
+    ACTIVE_SKILL_SLOTS, Action, ActorId, ActorKind, ActorPresent, AmmoCategory, Attribute,
+    BAG_SLOTS, BagEntry, BagEntryIdentity, CastOutcome, CastPhase, CastState, ClientMessage,
+    CommandOutcome, CommandRefusal, DisconnectReason, DropId, EffectKind, EffectState,
+    GameMasterOrder, HandStats, InventoryState, ItemState, MeleeOutcome, MeleePresentation,
+    PASSIVE_SLOTS, PassiveState, Point, Position, ProgressionState, ProjectileEnd, ProjectileId,
+    ProjectileLaunch, ProjectileResult, RejectReason, ServerMessage, SkillCooldown, SkillState,
+    StackState, WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 
@@ -51,4 +52,5 @@ pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 /// 10 adds passive purchases and private passive rank and activation state.
 /// 11 adds actor and self casts, private readiness and outcomes, and public timed effects.
 /// 12 adds ranged attack release, flight resolution and a private terrain denial.
-pub const PROTOCOL_VERSION: u32 = 12;
+/// 13 adds stackable items, consumable intents and loaded ammunition.
+pub const PROTOCOL_VERSION: u32 = 13;

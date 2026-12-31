@@ -181,6 +181,7 @@ pub struct Observed {
     pub money: u64,
     pub equipment: BTreeMap<u64, u16>,
     pub equipment_drops: BTreeMap<u64, u16>,
+    pub stack_drops: BTreeMap<u64, (u16, u16)>,
     pub inventory: Vec<rol_protocol::InventoryState>,
     pub actions: Vec<(u64, CommandOutcome)>,
     pub casts: Vec<(rol_protocol::CastState, rol_protocol::CastPhase, u64)>,
@@ -414,6 +415,19 @@ impl Observed {
                 self.heard(tick);
                 self.ranged_blocks.push((defender, tick));
             }
+            ServerMessage::RangedAttackEmpty { tick } => self.heard(tick),
+            ServerMessage::AmmunitionSpent {
+                revision,
+                category,
+                quantity,
+                attack,
+            } => {
+                if let Some(mut state) = self.inventory.last().copied()
+                    && state.ammunition_spent(revision, category, quantity, attack)
+                {
+                    self.inventory.push(state);
+                }
+            }
             ServerMessage::Death {
                 actor,
                 position,
@@ -474,6 +488,18 @@ impl Observed {
                 self.heard(tick);
                 self.drops.remove(&id);
                 self.equipment_drops.remove(&id);
+                self.stack_drops.remove(&id);
+            }
+            ServerMessage::StackAppeared {
+                id,
+                position,
+                tick,
+                definition,
+                quantity,
+            } => {
+                self.heard(tick);
+                self.drops.insert(id, position);
+                self.stack_drops.insert(id, (definition, quantity));
             }
             ServerMessage::MoneyChanged { money, tick } => {
                 self.heard(tick);

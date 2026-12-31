@@ -279,11 +279,17 @@ fn item_transfers_preserve_unique_ownership() {
         space.pick_up(owner, drop).unwrap();
         space.step();
     }
-    let replaced = space.player(owner).unwrap().inventory().bag[0].unwrap();
+    let replaced = space.player(owner).unwrap().inventory().bag[0]
+        .unwrap()
+        .equipment()
+        .unwrap();
     space.equip(owner, replaced.id).unwrap();
     let full = space.player(owner).unwrap().inventory();
     assert_eq!(full.main_hand, Some(replaced));
-    assert_eq!(full.bag[0], Some(staff));
+    assert_eq!(
+        full.bag[0].and_then(crate::BagEntry::equipment),
+        Some(staff)
+    );
     assert_eq!(
         space.unequip(owner, replaced.id),
         Err(EquipmentDenial::BagFull)
@@ -389,7 +395,10 @@ fn each_hand_revision_captures_its_own_stats_and_wounded_health_is_preserved() {
     );
     let actor = space.players.get_mut(&owner).unwrap();
     assert_eq!(actor.health(), 78);
-    assert_eq!(actor.inventory().bag[1], Some(staff));
+    assert_eq!(
+        actor.inventory().bag[1].and_then(crate::BagEntry::equipment),
+        Some(staff)
+    );
 
     let mut invalid = test_weapon(WeaponFamily::Waystaff);
     invalid.weapon.attack_bonus = 99;

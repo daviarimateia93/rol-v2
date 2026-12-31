@@ -8,7 +8,7 @@ use rol_protocol::{
 };
 
 use super::localization::{Catalogs, Language};
-use super::skills::INVENTORY_RESERVED_WIDTH;
+use super::skills::inventory_reserved_width;
 use super::target::{line, rectangle};
 use crate::render::text::GlyphInstance;
 
@@ -172,7 +172,7 @@ fn effect_text(
 fn origin(size: Vec2) -> Vec2 {
     Vec2::new(
         ((size.x - WIDTH) * 0.5)
-            .min(size.x - INVENTORY_RESERVED_WIDTH - WIDTH)
+            .min(size.x - inventory_reserved_width(size) - WIDTH)
             .max(0.0),
         68.0_f32.min((size.y - HEIGHT).max(0.0)),
     )

@@ -1040,9 +1040,40 @@ fn show_cast_replay(
     let mut online = super::online::Online::new(Box::new(link), "cast replay".into(), &welcome);
     online.set_combat_presentation(&tables, &texts, crate::ui::Language::English)?;
     online.omit_viewer_model();
-    script.push(ServerMessage::Inventory(Box::new(
-        skill_book_stress_inventory(&tables),
-    )));
+    let mut inventory = skill_book_stress_inventory(&tables);
+    if projectiles {
+        use rol_protocol::{BagEntry, ItemState, StackState};
+        inventory.main_hand = Some(ItemState {
+            instance: 3,
+            definition: 3,
+        });
+        inventory.hand = rol_protocol::HandStats {
+            attack: 19,
+            interval_ticks: 18,
+            edge_reach: 10.0,
+        };
+        inventory.loaded = [
+            Some(StackState {
+                definition: 12,
+                quantity: 19,
+                ready: 0,
+            }),
+            Some(StackState {
+                definition: 13,
+                quantity: 24,
+                ready: 0,
+            }),
+        ];
+        inventory.bag = std::array::from_fn(|index| {
+            let supply = tables.supplies().get(index % tables.supplies().len())?;
+            Some(BagEntry::Stack(StackState {
+                definition: supply.id,
+                quantity: (index as u16 + 2).min(supply.limit),
+                ready: 0,
+            }))
+        });
+    }
+    script.push(ServerMessage::Inventory(Box::new(inventory)));
     let period = (skill.cast_ms + skill.cooldown_ms) / rol_sim::TICK.as_millis() as u64 + 2;
     let windup = skill.cast_ms / rol_sim::TICK.as_millis() as u64;
     let ticks =
@@ -1257,12 +1288,25 @@ fn measure_effects(
     report_path: Option<&Path>,
 ) -> Result<Vec<EffectNumbers>, String> {
     let (width, height) = resolution;
-    let mut numbers = Vec::with_capacity(4);
-    for (label, particles, bloom, projectiles) in [
-        ("HDR", false, false, false),
-        ("HDR and particles", true, false, false),
-        ("HDR, particles and bloom", true, true, false),
-        ("HDR, particles, bloom and projectiles", true, true, true),
+    let mut numbers = Vec::with_capacity(5);
+    for (label, particles, bloom, projectiles, bag) in [
+        ("HDR", false, false, false, false),
+        ("HDR and particles", true, false, false, false),
+        ("HDR, particles and bloom", true, true, false, false),
+        (
+            "HDR, particles, bloom and projectiles",
+            true,
+            true,
+            true,
+            false,
+        ),
+        (
+            "HDR, particles, bloom and projectiles with inventory",
+            true,
+            true,
+            true,
+            true,
+        ),
     ] {
         let mut session = Session::new_at(
             context,
@@ -1278,6 +1322,9 @@ fn measure_effects(
         }
         let (sites, replay) =
             show_cast_replay(&mut session, view.crowd(), warmup + measured, projectiles)?;
+        if bag {
+            session.toggle_bag();
+        }
         session.set_cast_particles(particles);
         view.configure(&mut session.cameras);
         session.make_reproducible();
@@ -1313,10 +1360,11 @@ fn measure_effects(
             ));
         }
         if projectiles && let Some(report_path) = report_path {
-            let suffix = if view.distance == CHASE_MIN_DISTANCE {
-                "-projectiles-near.bmp"
-            } else {
-                "-projectiles-far.bmp"
+            let suffix = match (bag, view.distance == CHASE_MIN_DISTANCE) {
+                (false, true) => "-projectiles-near.bmp",
+                (false, false) => "-projectiles-far.bmp",
+                (true, true) => "-inventory-near.bmp",
+                (true, false) => "-inventory-far.bmp",
             };
             let mut name = report_path.file_stem().unwrap_or_default().to_os_string();
             name.push(suffix);
