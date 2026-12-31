@@ -10,7 +10,7 @@ file system paths.
 
 | File | Source | License |
 |---|---|---|
-| `effects/catalog.ron` | Original melee sparks and ground indicator authored for milestone 17 | the project's |
+| `effects/catalog.ron` | Original melee sparks, ground indicator and active-skill cues authored for milestones 17, 18 and 23 | the project's |
 | `tables/player.ron` | Original player combat values from milestone 15, D2 | the project's |
 | `tables/monsters.ron` | Original test monster kinds from milestone 15, D2 and D3 | the project's |
 | `tables/spawns.ron` | Original test encounter layout from milestone 15, D3 | the project's |

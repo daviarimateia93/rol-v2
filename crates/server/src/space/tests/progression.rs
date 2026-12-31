@@ -3,7 +3,7 @@ use crate::{
     Attribute, Class, EquipmentRequirements, ProgressionChange, ProgressionDenial, RequiredClass,
 };
 
-fn advancing_space() -> Space<Heightmap> {
+pub(super) fn advancing_space() -> Space<Heightmap> {
     let attributes = PrimaryAttributes {
         strength: 12,
         dexterity: 9,
@@ -511,11 +511,14 @@ fn learning_changes_the_next_melee_attempt_and_ground_burst_keeps_its_own_damage
     let burst = Skill {
         id: 1,
         reach: 8.0,
-        radius: 2.5,
         cast_ticks: 12,
         cooldown_ticks: 50,
-        damage: 12,
-        target_cap: 8,
+        mana_cost: 0,
+        effect: crate::SkillEffect::GroundDamage {
+            radius: 2.5,
+            damage: 12,
+            target_cap: 8,
+        },
     };
     let mut space = advancing_space().with_skills([burst]);
     let grip = Passive {
@@ -742,20 +745,49 @@ fn passive_builds_reach_the_worked_primary_breakpoints_and_fixture_maxima() {
     assert_eq!((attack[2], attack[3], attack[7]), (20, 21, 23));
 
     let (mut dealer, actor, item) = build(5, 6, LightBlade, true);
-    dealer.learn_passive(actor, 2, 1).unwrap();
     for _ in 0..8 {
         dealer.allocate(actor, Attribute::Dexterity).unwrap();
     }
     let goal = SPAWN + Vec2::X * 8.0;
     dealer.walk_to(actor, goal).unwrap();
     dealer.step();
-    assert_eq!(dealer.players[&actor].speed(), 7.6);
+    assert_eq!(dealer.players[&actor].speed(), 7.4);
     let first = dealer.players[&actor].position();
-    assert!((first.x - SPAWN.x - 7.6 / 20.0).abs() < 1.0e-5);
+    assert!((first.x - SPAWN.x - 7.4 / 20.0).abs() < 1.0e-5);
     dealer.unequip(actor, item).unwrap();
-    assert_eq!(dealer.players[&actor].speed(), 7.0);
+    assert_eq!(dealer.players[&actor].speed(), 6.8);
     dealer.step();
-    assert!((dealer.players[&actor].position().x - first.x - 7.0 / 20.0).abs() < 1.0e-5);
+    assert!((dealer.players[&actor].position().x - first.x - 6.8 / 20.0).abs() < 1.0e-5);
     dealer.equip(actor, item).unwrap();
-    assert_eq!(dealer.players[&actor].speed(), 7.6);
+    assert_eq!(dealer.players[&actor].speed(), 7.4);
+
+    use super::active_skills::WIND;
+    let mut dealer = dealer.with_skills([WIND]);
+    dealer
+        .cast_skill(actor, WIND.id, crate::CastTarget::SelfTarget)
+        .unwrap();
+    for _ in 0..=WIND.cast_ticks {
+        dealer.step();
+    }
+    dealer.walk_to(actor, goal).unwrap();
+    dealer.step();
+    assert!((dealer.players[&actor].speed() - 8.14).abs() < 1.0e-5);
+
+    dealer.learn_passive(actor, 2, 1).unwrap();
+    let before_rank = dealer.players[&actor].position();
+    dealer.step();
+    let after_rank = dealer.players[&actor].position();
+    let ranked_speed = 7.6 * 1.1;
+    assert!((after_rank.x - before_rank.x - ranked_speed / 20.0).abs() < 1.0e-5);
+
+    dealer.unequip(actor, item).unwrap();
+    dealer.take_events();
+    dealer.step();
+    let after_unequip = dealer.players[&actor].position();
+    let unarmed_speed = 7.0 * 1.1;
+    assert!((after_unequip.x - after_rank.x - unarmed_speed / 20.0).abs() < 1.0e-5);
+    assert!(dealer.take_events().iter().any(|event| matches!(
+        event, DomainEvent::WalkChanged { player, walk }
+        if *player == actor && walk.start == dealer.tick() && (walk.speed - unarmed_speed).abs() < 1.0e-5
+    )));
 }

@@ -1698,3 +1698,88 @@ fn a_promotion_and_level_gain_in_one_tick_both_display_their_cues() {
     frame(&mut online, Duration::from_secs(2));
     assert_eq!(online.progression_notice(), Some("Level reached 3"));
 }
+
+#[test]
+fn active_skill_slots_use_the_selected_target_and_ignore_expired_effects() {
+    let (mut online, script) = joined();
+    let root = crate::app::assets::asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .unwrap();
+    let texts = Catalogs::parse(
+        &std::fs::read_to_string(root.join("text/en.ftl")).unwrap(),
+        &std::fs::read_to_string(root.join("text/pt-BR.ftl")).unwrap(),
+    )
+    .unwrap();
+    online
+        .set_combat_presentation(&tables, &texts, Language::BrazilianPortuguese)
+        .unwrap();
+    online.cast_slot(1);
+    online.select(Some(2));
+    online.cast_slot(1);
+    online.cast_slot(2);
+    online.cast_slot(3);
+    frame(&mut online, MS * 50);
+    let actions: Vec<_> = script
+        .sent()
+        .into_iter()
+        .filter_map(|message| {
+            if let ClientMessage::Action { action, .. } = message {
+                Some(action)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            Action::CastOn {
+                skill: 7,
+                target: None
+            },
+            Action::CastOn {
+                skill: 7,
+                target: Some(2)
+            },
+            Action::CastOn {
+                skill: 8,
+                target: None
+            },
+            Action::CastOn {
+                skill: 9,
+                target: Some(2)
+            },
+        ]
+    );
+    script.push(ServerMessage::SkillState(rol_protocol::SkillState {
+        mana: 16,
+        maximum_mana: 24,
+        global_ready: online.server_tick() + 25,
+        ..Default::default()
+    }));
+    script.push(ServerMessage::CastFinished {
+        request: 4,
+        execution: 10,
+        outcome: rol_protocol::CastOutcome::Failed(CommandRefusal::InvalidSkillTarget),
+        tick: 11,
+    });
+    script.push(ServerMessage::EffectChanged {
+        actor: 2,
+        effect: rol_protocol::EffectState {
+            kind: rol_protocol::EffectKind::Poison,
+            source: 1,
+            start: 3,
+            expiry: 8,
+        },
+        active: true,
+        tick: 3,
+    });
+    frame(&mut online, MS * 200);
+    let view = online.skill_view(false).unwrap();
+    assert_eq!(view.status, "Recarga compartilhada");
+    assert_eq!(view.mana, Some(("Mana", 16, 24)));
+    assert_eq!(view.refusal, Some("Alvo incompatível"));
+    assert!(online.selected_effects().iter().all(Option::is_none));
+}

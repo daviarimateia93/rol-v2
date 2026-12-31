@@ -1,24 +1,20 @@
 # Milestone specs
 
-Every milestone of the roadmap (`docs/PLAN.md`, section 4) gets a spec here **before** work starts. The spec is
-what lets an agent work alone: it says what to build, what not to build and how to know it is done.
+Every milestone of the roadmap (`docs/PLAN.md`, section 4) gets a spec here **before** implementation starts.
+It defines the scope, exclusions and how to verify the result. Draft, approve and implement in the same
+chat and milestone worktree, as described in `docs/CONVENTIONS.md`, section 13a.
 
 Lifecycle, written in the spec's `Status` line:
-1. **Draft**: written by an agent (the `draft-spec` skill) or the owner, in a pull request of its own from the
-   branch `docs-mNN-spec`; may contain open decisions. Drafts are written **one milestone ahead**: when
-   milestone N finishes, `finish-milestone` launches the draft of N+1, so a spec is waiting for the owner's
-   answers by the time N is merged. Not further ahead: a spec written long before its turn describes code that
-   will have changed. The `planner` agent reviews each draft, and the `game-architect` agent adds an
-   independent expert view to every open decision.
-2. **Approved** (`Approved (<date>)`): the owner answered every open decision and said the spec is approved;
-   only then does `start-milestone` record the answers and the status, and the owner merges the spec's pull
-   request. Only now can work start.
-3. **Done** (`Done (<date>, PR #<number>)`): set in the milestone's pull request, so it reaches `main` exactly
-   when the owner merges; `docs/PLAN.md` updated in the same pull request, including the decisions the spec
-   recorded.
-
-The spec's pull request changes only the spec file: the plan is updated by the milestone's own pull request,
-so two pull requests never edit `docs/PLAN.md` at the same time.
+1. **Draft.** Write the spec on the milestone branch. The `game-architect` adds an independent view to every
+   open decision and the `planner` reviews the draft. Record the owner's choices and keep the status `Draft`
+   until the owner approves the resulting text.
+2. **Approved** (`Approved (<date>)`). Commit this status on the same branch after the owner's approval in
+   the milestone chat. Implementation now starts in that worktree.
+3. **Done** (`Done (<date>)` or `Done (<date>, PR #<number>)`). After acceptance, update the spec and
+   `docs/PLAN.md` in the same commit. Include the pull request number when already available. The spec and
+   its implementation reach `main` together when the owner merges the milestone pull request. Keep the
+   work local through acceptance and review by default, then publish in one push. Reuse the milestone's
+   pull request if one already exists.
 
 File name: `NN-short-slug.md` (for example `03-groundwork-tools.md`). The task branch uses the same number:
 `m03-<slug>`.
@@ -95,7 +91,7 @@ those to "Research and polish" in `docs/PLAN.md`, so they now point to no milest
 ```markdown
 # Milestone N: title
 
-Status: Draft | Approved (date) | Done (date, PR #number)
+Status: Draft | Approved (date) | Done (date) | Done (date, PR #number)
 
 ## Goal
 One paragraph: what the owner sees when this milestone is done.

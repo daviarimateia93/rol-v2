@@ -26,7 +26,9 @@ const PASSIVES_FILE: &str = "passives.ron";
 
 fn schema_version(file: &str) -> u16 {
     match file {
-        PLAYER_FILE | MONSTERS_FILE | ITEMS_FILE => 3,
+        PLAYER_FILE | MONSTERS_FILE => 4,
+        ITEMS_FILE => 3,
+        SKILLS_FILE => 2,
         _ => 1,
     }
 }
@@ -64,6 +66,7 @@ pub struct Combat {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Player {
+    pub casting: Casting,
     pub combat: Combat,
     pub unarmed_base_attack: u16,
     pub strength: PrimaryAttributes,
@@ -119,6 +122,7 @@ pub struct MonsterKind {
     pub visual_id: u16,
     pub combat: Combat,
     pub melee: MonsterMelee,
+    pub magical_resistance: u16,
     pub temperament: Temperament,
     pub notice_distance: f32,
     pub walking_speed: f32,
@@ -157,15 +161,48 @@ pub struct DropTable {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Casting {
+    pub maximum_mana: u16,
+    pub mana_recovery: u16,
+    pub recovery_ms: u64,
+    pub global_cooldown_ms: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Skill {
     pub id: u16,
     pub name: String,
     pub range: f32,
-    pub radius: f32,
     pub cast_ms: u64,
     pub cooldown_ms: u64,
-    pub damage: u32,
-    pub target_cap: u8,
+    pub mana_cost: u16,
+    pub effect: SkillEffect,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub enum SkillEffect {
+    GroundDamage {
+        radius: f32,
+        damage: u32,
+        target_cap: u8,
+    },
+    Heal {
+        health: u32,
+    },
+    Haste {
+        percent: u8,
+        duration_ms: u64,
+    },
+    Binding {
+        damage: u32,
+        slow_percent: u8,
+        slow_ms: u64,
+        poison_damage: u32,
+        poison_ms: u64,
+        pulse_ms: u64,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -296,10 +333,26 @@ impl Tables {
                 "unsupported dexterity for the fixture speed",
             )?;
         }
+        let casting = &player.casting;
+        require(
+            PLAYER_FILE,
+            "casting",
+            casting.maximum_mana > 0
+                && (1..=casting.maximum_mana).contains(&casting.mana_recovery)
+                && bounded_interval(casting.recovery_ms, tick)
+                && bounded_interval(casting.global_cooldown_ms, tick),
+            "invalid mana capacity, recovery or global cooldown",
+        )?;
         let skills: Vec<Skill> = parse_file(SKILLS_FILE, bytes.skills)?;
         validate_ids(SKILLS_FILE, skills.iter().map(|skill| skill.id))?;
+        require(
+            SKILLS_FILE,
+            "data",
+            skills.len() == 4,
+            "expected four active skills",
+        )?;
         for skill in &skills {
-            validate_skill(skill, tick)?;
+            validate_skill(skill, casting.maximum_mana, tick)?;
         }
         let progression: Progression = parse_file(PROGRESSION_FILE, bytes.progression)?;
         progression.validate(&player)?;
@@ -585,34 +638,95 @@ fn validate_hand_timing(
     Ok(())
 }
 
-fn validate_skill(skill: &Skill, tick: Duration) -> Result<(), TableError> {
+fn bounded_interval(ms: u64, tick: Duration) -> bool {
+    tick_interval(ms, tick)
+        && Duration::from_millis(ms).as_nanos() / tick.as_nanos() <= u128::from(u32::MAX)
+}
+
+fn validate_skill(skill: &Skill, maximum_mana: u16, tick: Duration) -> Result<(), TableError> {
+    use SkillEffect::{Binding, GroundDamage, Haste, Heal};
+
     let key = skill.id.to_string();
     require(
         SKILLS_FILE,
         &key,
-        skill.id != 0 && text_key(&skill.name),
-        "invalid skill id or name key",
+        text_key(&skill.name)
+            && matches!(
+                (skill.id, skill.effect),
+                (1, GroundDamage { .. })
+                    | (7, Heal { .. })
+                    | (8, Haste { .. })
+                    | (9, Binding { .. })
+            ),
+        "skill id, target effect or name key is invalid",
     )?;
     require(
         SKILLS_FILE,
         &key,
-        positive(skill.range)
-            && positive(skill.radius)
-            && (skill.range * skill.range).is_finite()
-            && (skill.radius * skill.radius).is_finite(),
-        "skill range and radius must be positive and finite",
+        if matches!(skill.effect, Haste { .. }) {
+            skill.range == 0.0
+        } else {
+            positive(skill.range) && skill.range.powi(2).is_finite()
+        },
+        "self range must be zero and targeted range must be positive and finite",
     )?;
     require(
         SKILLS_FILE,
         &key,
-        tick_interval(skill.cast_ms, tick) && tick_interval(skill.cooldown_ms, tick),
-        "cast and cooldown must be positive numbers of whole ticks",
+        bounded_interval(skill.cast_ms, tick) && bounded_interval(skill.cooldown_ms, tick),
+        "cast and cooldown must be positive and fit in whole ticks",
     )?;
     require(
         SKILLS_FILE,
         &key,
-        skill.damage > 0 && (1..=8).contains(&skill.target_cap),
-        "casts require positive damage and can hit at most eight targets",
+        if matches!(skill.effect, GroundDamage { .. }) {
+            skill.mana_cost == 0
+        } else {
+            (1..=maximum_mana).contains(&skill.mana_cost)
+        },
+        "mana cost must be affordable and Ground Burst remains free",
+    )?;
+    let valid_effect = match skill.effect {
+        GroundDamage {
+            radius,
+            damage,
+            target_cap,
+        } => {
+            positive(radius)
+                && radius.powi(2).is_finite()
+                && damage > 0
+                && (1..=8).contains(&target_cap)
+        }
+        Heal { health } => health > 0,
+        Haste {
+            percent,
+            duration_ms,
+        } => {
+            // Bound the fixture to 8.36 m/s with the validated 7.6 m/s passive profile.
+            (1..=10).contains(&percent) && bounded_interval(duration_ms, tick)
+        }
+        Binding {
+            damage,
+            slow_percent,
+            slow_ms,
+            poison_damage,
+            poison_ms,
+            pulse_ms,
+        } => {
+            damage > 0
+                && (1..100).contains(&slow_percent)
+                && poison_damage > 0
+                && pulse_ms < poison_ms
+                && [slow_ms, poison_ms, pulse_ms]
+                    .into_iter()
+                    .all(|ms| bounded_interval(ms, tick))
+        }
+    };
+    require(
+        SKILLS_FILE,
+        &key,
+        valid_effect,
+        "invalid active skill effect values",
     )
 }
 

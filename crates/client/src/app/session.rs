@@ -677,6 +677,13 @@ impl Session {
         self.aiming = self.online.as_ref().is_some_and(Online::can_aim);
     }
 
+    pub fn use_skill(&mut self, slot: usize) {
+        self.aiming = false;
+        if let Some(online) = &mut self.online {
+            online.cast_slot(slot);
+        }
+    }
+
     pub fn cancel_skill(&mut self) {
         self.aiming = false;
         if let Some(online) = &mut self.online {
@@ -717,8 +724,16 @@ impl Session {
         }
         let on_hud = self.online.as_ref().is_some_and(|online| {
             player_panel_contains(cursor, self.image_size)
+                || online.skill_view(self.aiming).is_some_and(|view| {
+                    crate::ui::skill_panel_contains(&view, cursor, self.image_size)
+                })
                 || (online.selected_target().is_some()
-                    && target_panel_contains(cursor, self.image_size))
+                    && (target_panel_contains(cursor, self.image_size)
+                        || crate::ui::target_effects_contain(
+                            online.selected_effects(),
+                            cursor,
+                            self.image_size,
+                        )))
         });
         pick_target(on_hud, || {
             let view = self.cameras.active().viewpoint();
@@ -969,14 +984,13 @@ impl Session {
     fn terrain_decal(&self) -> Option<crate::render::TerrainDecal> {
         if let Some(online) = &self.online {
             if let Some(cast) = online.own_cast()
+                && let Some(radius) = online.skill_radius(cast.skill)
                 && let Some(visual) = self.catalog.skills.get(&cast.skill)
             {
                 let center = Vec2::new(cast.epicenter.x, cast.epicenter.z);
                 return Some(crate::render::TerrainDecal {
                     center,
-                    radius: online
-                        .skill_radius(cast.skill)
-                        .unwrap_or(visual.warning.radius),
+                    radius,
                     ..visual.warning
                 });
             }
@@ -1286,6 +1300,11 @@ impl Session {
             }
             if let Some(target) = online.selected_target() {
                 draw_target(target, self.image_size, &mut self.frame_glyphs);
+                crate::ui::draw_target_effects(
+                    online.selected_effects(),
+                    self.image_size,
+                    &mut self.frame_glyphs,
+                );
             }
             draw_player(
                 online.player_status(),

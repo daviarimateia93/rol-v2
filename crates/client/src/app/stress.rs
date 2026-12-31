@@ -594,7 +594,7 @@ impl StressReport {
             let _ = writeln!(out, "\n## Effects crowd\n");
             let _ = writeln!(
                 out,
-                "The same 200 actors and camera play in all three scripted runs. The 900 ms sample shows 50 sites requesting a completed cast effect before budgeting. Positions use five rows, starting 17 m ahead and spaced 2 m apart, with lanes 1.55 m apart. The replay uses the authored cast and cooldown durations. Caps are 64 emitters, 4,096 particles and 96 px per sprite.\n",
+                "The same 200 actors and camera play in all three scripted runs. The 900 ms sample shows 50 sites requesting a completed cast effect before budgeting. Positions use five rows, starting 17 m ahead and spaced 2 m apart, with lanes 1.55 m apart. The replay uses the authored cast and cooldown durations and draws the active-skill HUD. Caps are 64 emitters, 4,096 particles and 96 px per sprite.\n",
             );
             let _ = writeln!(
                 out,
@@ -849,6 +849,21 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
         visual: Some(2),
         tick: SCRIPTED_WELCOME_TICK,
     });
+    use rol_protocol::{EffectKind, EffectState, ServerMessage, SkillCooldown, SkillState};
+    script.push(ServerMessage::SkillState(SkillState {
+        mana: 18,
+        maximum_mana: 24,
+        global_ready: SCRIPTED_WELCOME_TICK + 5,
+        cooldowns: [
+            Some(SkillCooldown {
+                skill: 7,
+                ready: SCRIPTED_WELCOME_TICK + 50,
+            }),
+            None,
+            None,
+            None,
+        ],
+    }));
     let ticks = u64::from(frames) * FRAME_STEP.as_nanos() as u64 / rol_sim::TICK.as_nanos() as u64;
     for offset in (0..=ticks).step_by(16) {
         script.push(rol_protocol::ServerMessage::Strike {
@@ -864,6 +879,50 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
             },
             tick: SCRIPTED_WELCOME_TICK + offset,
         });
+    }
+    for offset in (0..=ticks).step_by(80) {
+        let tick = SCRIPTED_WELCOME_TICK + offset;
+        for (actor, kind) in [
+            (SCRIPTED_OWN, EffectKind::Haste),
+            (SCRIPTED_REMOTE, EffectKind::Slow),
+            (SCRIPTED_REMOTE, EffectKind::Poison),
+        ] {
+            let effect = EffectState {
+                kind,
+                source: SCRIPTED_OWN,
+                start: tick,
+                expiry: tick + 60 + u64::from(kind == EffectKind::Poison) * 10,
+            };
+            script.push(ServerMessage::EffectChanged {
+                actor,
+                effect,
+                active: true,
+                tick,
+            });
+            script.push(ServerMessage::EffectChanged {
+                actor,
+                effect,
+                active: false,
+                tick: effect.expiry,
+            });
+        }
+        script.push(ServerMessage::SkillHeal {
+            execution: tick,
+            caster: SCRIPTED_OWN,
+            target: SCRIPTED_OWN,
+            applied: 16,
+            health: 100,
+            tick,
+        });
+        for pulse in [20, 40, 60] {
+            script.push(ServerMessage::PoisonPulse {
+                source: SCRIPTED_OWN,
+                target: SCRIPTED_REMOTE,
+                damage: 2,
+                health: (kind.combat.health / 2).saturating_sub(pulse as u32 / 10),
+                tick: tick + pulse,
+            });
+        }
     }
     session.go_online(online);
     session.toggle_bag();
@@ -968,7 +1027,26 @@ fn show_cast_replay(
             .ok_or("every cast needs a distinct crowd player")?;
         casters.push(caster.id);
     }
+    script.push(ServerMessage::SkillState(rol_protocol::SkillState {
+        mana: 18,
+        maximum_mana: 24,
+        ..Default::default()
+    }));
+    let selected = casters[0] + 2;
+    online.select(Some(selected));
     for (cycle, offset) in (0..=ticks).step_by(period as usize).enumerate() {
+        let tick = WELCOME + offset + 14;
+        script.push(ServerMessage::EffectChanged {
+            actor: selected,
+            effect: rol_protocol::EffectState {
+                kind: rol_protocol::EffectKind::Haste,
+                source: selected,
+                start: tick,
+                expiry: tick + 60,
+            },
+            active: true,
+            tick,
+        });
         for (index, (&at, &caster)) in sites.iter().zip(&casters).enumerate() {
             let start = WELCOME + offset + 2;
             let cast = CastState {

@@ -137,6 +137,15 @@ pub struct Hit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heal {
+    pub caster: u64,
+    pub target: u64,
+    pub applied: u32,
+    pub health: u32,
+    pub tick: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MeleeAttempt {
     pub attacker: u64,
     pub defender: u64,
@@ -176,6 +185,11 @@ pub struct Observed {
     pub actions: Vec<(u64, CommandOutcome)>,
     pub casts: Vec<(rol_protocol::CastState, rol_protocol::CastPhase, u64)>,
     pub skill_hits: Vec<Hit>,
+    pub skill_heals: Vec<Heal>,
+    pub poison_hits: Vec<Hit>,
+    pub skill_state: Option<rol_protocol::SkillState>,
+    pub cast_results: Vec<(u64, u64, rol_protocol::CastOutcome, u64)>,
+    pub effect_changes: Vec<(u64, rol_protocol::EffectState, bool, u64)>,
     pub cast_lateness: Vec<f64>,
     pub expired_cast_cues: usize,
     /// Length-prefixed payload received per message kind after the welcome.
@@ -234,6 +248,17 @@ impl Observed {
         self.walk(self.player)
     }
 
+    fn update_health_at(&mut self, actor: u64, health: u32, tick: u64) {
+        if self
+            .appearance_ticks
+            .get(&actor)
+            .is_none_or(|&start| tick >= start)
+            && let Some(known) = self.health.get_mut(&actor)
+        {
+            *known = health;
+        }
+    }
+
     fn heard(&mut self, tick: u64) {
         self.last_tick = self.last_tick.max(tick);
     }
@@ -274,6 +299,11 @@ impl Observed {
                 rol_protocol::CastPhase::Completed => "cast completion",
             },
             ServerMessage::SkillHit { .. } => "skill damage",
+            ServerMessage::SkillHeal { .. } => "skill healing",
+            ServerMessage::PoisonPulse { .. } => "poison pulse",
+            ServerMessage::EffectChanged { .. } => "timed effect",
+            ServerMessage::SkillState(_) => "skill state",
+            ServerMessage::CastFinished { .. } => "cast result",
             ServerMessage::Strike { .. } => "melee result",
             ServerMessage::Inventory(_) => "inventory",
             ServerMessage::ProgressionCue { .. } => "progression cue",
@@ -449,14 +479,7 @@ impl Observed {
                 ..
             } => {
                 self.heard(tick);
-                if self
-                    .appearance_ticks
-                    .get(&defender)
-                    .is_none_or(|&start| tick >= start)
-                    && let Some(known) = self.health.get_mut(&defender)
-                {
-                    *known = health;
-                }
+                self.update_health_at(defender, health, tick);
                 self.skill_hits.push(Hit {
                     attacker: caster,
                     defender,
@@ -464,6 +487,60 @@ impl Observed {
                     health,
                     tick,
                 });
+            }
+            ServerMessage::SkillState(state) => self.skill_state = Some(state),
+            ServerMessage::CastFinished {
+                request,
+                execution,
+                outcome,
+                tick,
+            } => {
+                self.heard(tick);
+                self.cast_results.push((request, execution, outcome, tick));
+            }
+            ServerMessage::SkillHeal {
+                caster,
+                target,
+                applied,
+                health,
+                tick,
+                ..
+            } => {
+                self.heard(tick);
+                self.update_health_at(target, health, tick);
+                self.skill_heals.push(Heal {
+                    caster,
+                    target,
+                    applied,
+                    health,
+                    tick,
+                });
+            }
+            ServerMessage::PoisonPulse {
+                source,
+                target,
+                damage,
+                health,
+                tick,
+            } => {
+                self.heard(tick);
+                self.update_health_at(target, health, tick);
+                self.poison_hits.push(Hit {
+                    attacker: source,
+                    defender: target,
+                    damage,
+                    health,
+                    tick,
+                });
+            }
+            ServerMessage::EffectChanged {
+                actor,
+                effect,
+                active,
+                tick,
+            } => {
+                self.heard(tick);
+                self.effect_changes.push((actor, effect, active, tick));
             }
             ServerMessage::Inventory(state) => self.inventory.push(*state),
             ServerMessage::ProgressionCue { level, class, tick } => {

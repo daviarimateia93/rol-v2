@@ -118,6 +118,7 @@ pub enum CombatFeedback {
     Miss,
     Hit(u32),
     Critical(u32),
+    Heal(u32),
 }
 
 pub fn draw_combat_feedback(
@@ -132,6 +133,7 @@ pub fn draw_combat_feedback(
         CombatFeedback::Miss => (String::new(), miss, [0.80, 0.88, 1.0]),
         CombatFeedback::Hit(damage) => (damage.to_string(), "", [1.0, 0.78, 0.23]),
         CombatFeedback::Critical(damage) => (damage.to_string(), critical, [1.0, 0.62, 0.16]),
+        CombatFeedback::Heal(health) => (format!("+{health}"), "", [0.46, 1.0, 0.48]),
     };
     let space = matches!(feedback, CombatFeedback::Critical(_)).then_some(' ');
     let size = GLYPH_SIZE as f32 * 1.5;

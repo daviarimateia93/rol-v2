@@ -324,6 +324,22 @@ fn acceptance_skill_cues_follow_authoritative_timing() {
         phase: CastPhase::Completed,
         tick: cast.due,
     });
+    encounter
+        .script
+        .push(ServerMessage::SkillState(rol_protocol::SkillState {
+            mana: 24,
+            maximum_mana: 24,
+            global_ready: cast.due + 5,
+            cooldowns: [
+                Some(rol_protocol::SkillCooldown {
+                    skill: 1,
+                    ready: cast.due + 50,
+                }),
+                None,
+                None,
+                None,
+            ],
+        }));
     encounter.script.push(ServerMessage::SkillHit {
         execution: cast.execution,
         caster: cast.caster,
@@ -369,7 +385,7 @@ fn acceptance_skill_cues_follow_authoritative_timing() {
         .skill_view(false)
         .unwrap();
     assert_eq!(view.status, "Cooldown");
-    assert!(changed(&windup, &impact, Vec2::new(47.0, SIZE.y - 110.0), 16) > 10);
+    assert!(changed(&windup, &impact, Vec2::new(47.0, SIZE.y - 203.0), 16) > 10);
 }
 
 #[test]
@@ -853,4 +869,99 @@ fn acceptance_progression_updates_owner_panel() {
     encounter.session.update(Duration::from_secs(2));
     let after = encounter.render();
     assert_eq!(changed(&covered, &after, over_stats + Vec2::Y * 6.0, 10), 0);
+}
+
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_timed_skills_show_authoritative_effects() {
+    use rol_protocol::{EffectKind, EffectState, SkillCooldown, SkillState};
+
+    let mut encounter = Encounter::new();
+    let target = encounter.remote;
+    encounter.script.push(ServerMessage::HealthRestored {
+        actor: target,
+        health: 84,
+        tick: encounter.tick,
+    });
+    encounter.script.push(ServerMessage::SkillState(SkillState {
+        mana: 24,
+        maximum_mana: 24,
+        ..SkillState::default()
+    }));
+    for _ in 0..8 {
+        encounter.session.update(Duration::from_millis(50));
+    }
+    let baseline = encounter.render();
+    let completion = encounter.session.online().unwrap().server_tick();
+    encounter.script.push(ServerMessage::SkillHeal {
+        execution: 75,
+        caster: encounter.own,
+        target,
+        applied: 16,
+        health: 100,
+        tick: completion,
+    });
+    encounter.script.push(ServerMessage::EffectChanged {
+        actor: target,
+        effect: EffectState {
+            kind: EffectKind::Haste,
+            source: target,
+            start: completion,
+            expiry: completion + 60,
+        },
+        active: true,
+        tick: completion,
+    });
+    encounter.script.push(ServerMessage::SkillState(SkillState {
+        mana: 18,
+        maximum_mana: 24,
+        global_ready: completion + 5,
+        cooldowns: [
+            Some(SkillCooldown {
+                skill: 7,
+                ready: completion + 50,
+            }),
+            None,
+            None,
+            None,
+        ],
+    }));
+    for _ in 0..12 {
+        encounter.session.update(Duration::from_millis(50));
+        if encounter.session.online().unwrap().selected_effects()[0].is_some() {
+            break;
+        }
+    }
+    let active = encounter.render();
+    let online = encounter.session.online().unwrap();
+    assert_eq!(online.selected_target().unwrap().health, 100);
+    assert_eq!(
+        online.selected_effects()[0].unwrap().kind,
+        EffectKind::Haste
+    );
+    assert_eq!(online.skill_view(false).unwrap().mana.unwrap().1, 18);
+    let heal_at = online
+        .combat_feedback()
+        .find_map(|(at, feedback, _)| {
+            (feedback == crate::ui::CombatFeedback::Heal(16)).then_some(at)
+        })
+        .unwrap();
+    let heal_pixel = encounter
+        .session
+        .cameras
+        .active()
+        .viewpoint()
+        .project(heal_at, SIZE)
+        .unwrap();
+    assert!(changed(&baseline, &active, heal_pixel, 18) > 8);
+    let chip = Vec2::new(SIZE.x - 224.0, 70.0);
+    assert!(changed(&baseline, &active, chip, 8) > 24);
+    assert!(changed(&baseline, &active, Vec2::new(248.0, SIZE.y - 242.0), 6) > 6);
+
+    for _ in 0..76 {
+        encounter.session.update(Duration::from_millis(50));
+    }
+    assert!(encounter.session.online().unwrap().selected_effects()[0].is_none());
+    let expired = encounter.render();
+    assert!(changed(&active, &expired, chip, 8) > 24);
 }

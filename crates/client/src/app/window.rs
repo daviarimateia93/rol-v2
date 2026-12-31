@@ -234,6 +234,9 @@ impl Running {
     fn key_pressed(&mut self, key: KeyCode) {
         match key {
             KeyCode::Digit1 => self.session.aim_skill(),
+            KeyCode::Digit2 => self.session.use_skill(1),
+            KeyCode::Digit3 => self.session.use_skill(2),
+            KeyCode::Digit4 => self.session.use_skill(3),
             KeyCode::Escape => self.session.cancel_skill(),
             KeyCode::KeyB => self.session.toggle_bag(),
             KeyCode::KeyP => self.session.toggle_character(),

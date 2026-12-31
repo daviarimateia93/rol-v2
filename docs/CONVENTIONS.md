@@ -119,7 +119,7 @@ Inspired by the roseonline-like server (its `docs/architecture/server.md`), adap
    2. **rule contexts** (`spatial`, milestone 14: who stands within a distance of a point, for the area of
       interest and the rules; `combat`, strike timing for milestone 15): rules over values, shared
       by several aggregates, owning no entity. The `progression` context owns the level curve, class
-      links and point spending rules. The `skill` context holds cast values and the
+      links and point spending rules. The `skill` context holds cast values and timed effect rules, and the
       `item` context holds inventory rules and equipment values. Players own their cast and inventory;
    3. **aggregates** (`player`, `monster`; later items): each protects its own data and refers to others only
       by id;
@@ -332,6 +332,9 @@ tools/offline-rust.sh cargo test -p rol-client live_review_progression -- --igno
 
 For the same two origins and conditions with passive purchases and equipment activation, run
 `tools/offline-rust.sh cargo test -p rol-client live_review_passives -- --ignored --nocapture`.
+For the active skills encounter, run
+`tools/offline-rust.sh cargo test -p rol-client live_review_active_skills -- --ignored --nocapture`.
+Its captures, transcript and server log are under `target/live-review/active-skills-<pid>/`.
 
 Inspect both clients' captures, report any readability or pacing issues and link to the evidence in
 the pull request. Record who performed the review. The playthrough complements `cargo xtask check`,
@@ -353,13 +356,16 @@ the pull request. Record who performed the review. The playthrough complements `
 
 Several agents may work at the same time. The flow keeps them apart and keeps `main` always green.
 
-- **One task = one branch = one pull request.** Branch names: `mNN-<spec slug>` for milestone work (spec
+- **One task = one branch = one pull request.** A milestone uses that branch for its spec and implementation.
+  Branch names: `mNN-<spec slug>` for new milestone work (spec
   `03-groundwork-tools.md` → `m03-groundwork-tools`), `fix-<slug>`, `docs-<slug>` or `chore-<slug>` otherwise.
+  Reuse an existing milestone spec branch and pull request when they already hold the draft.
 - **One agent per milestone.** A milestone's scope items edit the same files, so splitting one across agents
   only produces conflicts. Parallel agents work on **different areas**: another milestone that touches other
-  crates, drafting the next milestone specs, design questions, tests or tooling.
-- **Agents never commit or push to `main` and never merge.** They commit on their task branch, push it and
-  open a pull request with the template (`.github/pull_request_template.md`). The owner reviews and merges.
+  crates, design questions, tests or tooling.
+- **Agents never commit or push to `main` and never merge.** They commit on their task branch and publish
+  one pull request using `.github/pull_request_template.md`. When the owner wants to publish, hand over the
+  checked commit, the `git -C` command and the pull request details. The owner reviews and merges.
 - **Checking is local** (no automatic CI): before opening or updating a pull request, merge the latest `main`
   into the branch (`git fetch origin` + `git merge origin/main`) and run `cargo xtask check`; say so in the pull
   request. Conflicts in shared files (`docs/PLAN.md`, `Cargo.lock`) are resolved in that merge.
@@ -384,17 +390,14 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
   settings, `.claude/settings.local.json`) go with the worktree, and a session still open in a merged, clean
   worktree loses its directory, so the finished milestone's session is closed (or `/clear`ed and moved back to
   the main copy) before the next one starts.
-- **How to run agents in parallel**: one Claude Code session per worktree, started inside it (`cd
-  .claude/worktrees/<branch>`, then `claude`), so its shell, the Stop hook and its permissions all work there.
+- **How to run agents in parallel**: give each independent task its own worktree and use that path as the
+  working directory. For a milestone, keep the same chat when entering its worktree.
   A subagent's shell returns to the project root after every command: a subagent given a worktree prefixes
   every command with `cd <worktree> &&` (or uses `git -C <worktree>`), and the Stop hook checks a subagent only
   when it ends inside its own worktree, so a subagent working that way runs `cargo xtask check` itself.
-- **One Claude Code session per milestone.** A long conversation carries the previous milestone's details into
-  the next one, and everything that matters is already in the repository (the spec with the owner's answers,
-  the plan, the pull requests). The session that finishes milestone N ends once the draft of N+1 has its pull
-  request (`finish-milestone`, last step); a background agent belongs to the session that launched it, so the
-  switch waits for the draft's report. The owner then opens a new session in the main copy (or `/clear`s this
-  one) and runs `/start-milestone N+1`, which records the answers and builds the milestone.
+- **One chat per milestone.** Keep drafting, owner decisions, approval, implementation and final review in
+  the same chat. After handing over milestone N, close that chat before its worktree is pruned. Start N+1 in
+  a new chat in the main copy with `/start-milestone N+1` when ready.
 - To bring `main` into a task branch, **merge** it (`git merge origin/main`); never rebase a branch that was
   pushed.
 - Never rewrite history that was already pushed (`--amend`, `rebase`, `push --force` on published commits).
@@ -411,28 +414,25 @@ Several agents may work at the same time. The flow keeps them apart and keeps `m
 
 ## 13a. Milestone specs
 
-A milestone starts only from an approved spec in `docs/milestones/` (format in `docs/milestones/README.md`):
-scope, what is out of scope, acceptance criteria (each one a test or an owner check), expected tests and the
-decisions it depends on. An agent does not widen the scope; anything new becomes a note in the pull request or
-a question to the owner.
+A milestone starts implementation only after its spec in `docs/milestones/` is approved and committed on
+the milestone branch. The spec defines scope, exclusions, acceptance criteria, expected tests and decisions.
+Send new scope to the owner for approval or record it as a follow-up. See `docs/milestones/README.md` for format.
 
-Specs flow through a pipeline, one milestone ahead, so the owner never has to ask for one:
-
-1. **Draft**: when milestone N finishes, `finish-milestone` launches an agent that follows the `draft-spec`
-   skill for N+1, in its own branch (`docs-mNN-spec`) and pull request. It changes only the spec file, so it
-   never conflicts with the milestone in progress. The `planner` agent reviews the draft (roadmap fit, no
-   invented design, small visible scope, testable criteria), and the `game-architect` agent gives an
-   independent expert view on every open decision against the plan's long-term goals (a large streamed world,
-   the cooker, the memory budget, the MMO, three platforms), verifying its facts. Not further ahead: a spec written long before its
-   turn describes code that will have changed.
-2. **Approve**: every choice that is design, a new dependency or a trade-off the plan does not settle is an
-   `[open]` decision in the draft, with options and three views side by side: the drafter's recommendation, the
-   expert view and, when the decisions are presented, the synthesis of the agent working with the owner (which
-   weighs the two with the conversation's context). Agents never decide. The owner chooses (any view, or
-   another answer); `start-milestone` records the answers and rewrites the scope for them, the owner approves
-   that text, the agent sets `Approved`, and the owner merges the spec's pull request.
-3. **Build**: `start-milestone` starts only from the approved spec on `main`; `finish-milestone` records the
-   spec's decisions in `docs/PLAN.md` and sets `Done`.
+1. **Draft.** `start-milestone` resumes the milestone branch or creates its worktree from `origin/main`.
+   On that branch, `draft-spec` writes the spec. The `game-architect` gives an independent expert view on
+   each open decision and the `planner` reviews roadmap fit, scope and testability. They review the draft in
+   the same worktree as read-only reviewers.
+2. **Approve.** Mark unsettled game design, dependencies and trade-offs `[open]`, with the drafter's
+   recommendation, expert view and a synthesis. The owner chooses, then approves the resulting scope,
+   criteria and tests. Record the choices and commit `Approved` in the milestone worktree. This approval
+   gate happens in the milestone chat. Keep the draft and approval commits local by default.
+3. **Build and verify.** Implement on the same branch and in the same chat. `finish-milestone` verifies the
+   spec, updates `docs/PLAN.md`, records `Done` when the acceptance criteria are satisfied, and uses the
+   `reviewer` agent on the local branch before publishing. Keep implementation, checks, owner acceptance
+   and review local by default, then publish in one push. An earlier publication requires the owner's request.
+   Reuse an existing milestone pull request. For manual publication, give the owner the absolute `git -C`
+   push command and the pull request details after review. The owner merges the spec, implementation and
+   plan update together.
 
 The shape of every spec is checked by `cargo xtask check` (`crates/xtask/src/specs.rs`, rules in
 `docs/milestones/README.md`): sections, status, tagged criteria, no open decision or pending view in an approved spec, the
@@ -478,6 +478,13 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | caster | `caster` | whoever performs a skill |
 | cast | `Cast` | one execution of a skill, from authorized start through completion or cancellation |
 | cooldown | `cooldown_until` | the server tick at which a skill becomes ready again |
+| cast target | `CastTarget` | the self, actor id or ground point the caster selects |
+| global cooldown | `global_cooldown` | the server tick at which the caster can start any active skill again |
+| mana | `mana` | a resource paid at valid cast completion and recovered on server ticks |
+| timed effect | `TimedEffect` | a recipient's modifier or status with a source, start and exclusive expiry tick |
+| effect refresh | `apply` | renewing an effect of the same kind on its recipient, retaining a poison's next pulse deadline |
+| poison pulse | `PoisonPulse` | one periodic amount of damage, attributed to the effect's current source |
+| magical resistance | `magical_resistance` | a monster's flat deduction from the direct magical hit |
 | attacker / defender | `attacker` / `defender` | the roles in the damage calculation |
 | primary attributes | `PrimaryAttributes` | the six authored player inputs: Strength, Dexterity, Intelligence, Concentration, Charm and Sense |
 | combat profile | `CombatProfile` | an actor's effective melee values, maximum health, body radius, edge reach and interval |

@@ -25,8 +25,9 @@ fn wait_action(
     let tick = test.server.tick() + 2;
     send_action(test, bot, tick, request, action);
     test.settle(peers);
-    test.step_until_seen(bot, "a private action result", |seen| {
-        seen.actions.iter().any(|&(id, _)| id == request)
+    test.step_until("a private action result", || {
+        test.settle(peers);
+        bot.observed().actions.iter().any(|&(id, _)| id == request)
     });
     test.settle(peers);
     bot.observed()
@@ -435,6 +436,152 @@ fn action_admission_refusals_are_private_and_do_not_replace_the_walk() {
     assert!(!seen.closed);
 }
 
+#[test]
+fn active_skills_keep_private_state_and_restore_public_effects_on_entry() {
+    use rol_protocol::{CastOutcome, EffectKind};
+
+    let test = TestServer::start_wide("active-skills-audience", |config| {
+        config.game_masters = vec!["caster".into(), "recipient".into(), "observer".into()];
+        config.area_of_interest.radius = 8.0;
+        config.area_of_interest.hysteresis = 2.0;
+    });
+    let caster = test.join("caster");
+    let ally = test.join("recipient");
+    let observer = test.join("observer");
+    let peers = [&caster, &ally, &observer];
+    teleport(&test, &ally, &peers, 15.0, 13.0);
+    teleport(&test, &observer, &peers, 40.0, 13.0);
+    teleport(&test, &observer, &peers, 18.0, 13.0);
+    let go = |until| {
+        while test.server.tick() < until {
+            test.step();
+        }
+        test.settle(&peers);
+    };
+    let move_on_next_tick = |x| {
+        test.send(
+            &observer,
+            ClientMessage::GameMaster(rol_protocol::GameMasterOrder::TeleportSelf { x, z: 13.0 }),
+        );
+        test.settle(&peers);
+        test.step();
+        test.settle(&peers);
+    };
+    assert!(observer.observed().names.contains_key(&ally.id()));
+    assert!(!observer.observed().names.contains_key(&caster.id()));
+    let observer_private = observer.observed().bytes_by_kind["skill state"];
+    let start = test.server.tick() + 2;
+    send_action(
+        &test,
+        &caster,
+        start,
+        1,
+        Action::CastOn {
+            skill: 7,
+            target: Some(ally.id()),
+        },
+    );
+    test.settle(&peers);
+    go(start + 8);
+    let result = caster.observed().clone();
+    let recovery_on_completion = (start + 8 - result.welcome_tick).is_multiple_of(20);
+    assert_eq!(
+        result.skill_state.unwrap().mana,
+        18 + 2 * u16::from(recovery_on_completion)
+    );
+    assert_eq!(
+        result.cast_results,
+        [(
+            1,
+            result.casts[0].0.execution,
+            CastOutcome::Completed,
+            start + 8
+        )]
+    );
+    assert_eq!(result.skill_heals, observer.observed().skill_heals);
+    assert_eq!(result.skill_heals[0].target, ally.id());
+    assert!(observer.observed().casts.is_empty());
+    assert!(observer.observed().cast_results.is_empty());
+    assert_eq!(
+        observer.observed().bytes_by_kind["skill state"],
+        observer_private
+    );
+
+    let shared = start + 9;
+    send_action(
+        &test,
+        &caster,
+        shared,
+        2,
+        Action::CastOn {
+            skill: 8,
+            target: None,
+        },
+    );
+    test.settle(&peers);
+    go(shared);
+    assert!(
+        caster
+            .observed()
+            .actions
+            .contains(&(2, CommandOutcome::Refused(CommandRefusal::GlobalCooldown)))
+    );
+
+    let answer = console(&test, "spawn 1 16.5 13");
+    let monster = answer.split_whitespace().nth(2).unwrap().parse().unwrap();
+    test.settle(&peers);
+    let start = test.server.tick().max(shared + 4) + 2;
+    send_action(
+        &test,
+        &caster,
+        start,
+        3,
+        Action::CastOn {
+            skill: 9,
+            target: Some(monster),
+        },
+    );
+    test.settle(&peers);
+    go(start + 1);
+    teleport(&test, &observer, &peers, 40.0, 13.0);
+    let due = start + 8;
+    go(due - 1);
+    move_on_next_tick(18.0);
+    let entered = observer.observed().clone();
+    assert_eq!(entered.skill_hits[0].damage, 8);
+    assert!(entered.casts.is_empty());
+    assert_eq!(
+        entered
+            .effect_changes
+            .iter()
+            .filter(|&&(actor, _, active, tick)| { actor == monster && active && tick == due })
+            .count(),
+        2
+    );
+    go(due + 20);
+    assert_eq!(
+        observer.observed().poison_hits,
+        caster.observed().poison_hits
+    );
+    assert_eq!(observer.observed().poison_hits[0].damage, 2);
+
+    teleport(&test, &observer, &peers, 40.0, 13.0);
+    go(due + 59);
+    move_on_next_tick(18.0);
+    let at_expiry = observer.observed();
+    assert_eq!(
+        at_expiry
+            .effect_changes
+            .iter()
+            .filter(|&&(actor, _, active, tick)| { actor == monster && active && tick == due + 60 })
+            .map(|(_, effect, _, _)| effect.kind)
+            .collect::<Vec<_>>(),
+        [EffectKind::Poison]
+    );
+    assert!(at_expiry.cast_results.is_empty());
+    assert_eq!(at_expiry.bytes_by_kind["skill state"], observer_private);
+}
+
 const CROWD_PLAYERS: u32 = 100;
 const TRACE_TICKS: u64 = 400;
 
@@ -480,6 +627,10 @@ fn trace_bots(test: &TestServer, conditions: Option<rol_protocol::Conditions>) -
 #[derive(Debug, PartialEq)]
 struct TraceResult {
     hits: Vec<rol_bot::Hit>,
+    heals: Vec<rol_bot::Heal>,
+    pulses: Vec<rol_bot::Hit>,
+    effects: Vec<(u64, rol_protocol::EffectState, bool, u64)>,
+    speed_walks: Vec<rol_sim::Walk>,
     armed_attempts: Vec<rol_bot::MeleeAttempt>,
     actions: Vec<Vec<(u64, CommandOutcome)>>,
     items: Vec<InventoryState>,
@@ -499,6 +650,14 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
             0 | 63 | 126 | 189 | 252 => Action::Cast {
                 skill: 1,
                 at: Point { x: x + 2.0, z },
+            },
+            28 => Action::CastOn {
+                skill: 8,
+                target: None,
+            },
+            94 => Action::CastOn {
+                skill: 7,
+                target: None,
             },
             288 => {
                 let seen = bot.observed();
@@ -594,8 +753,26 @@ fn run_cast_trace(
     let mut peaks = [0; CROWD_PLAYERS as usize];
     let start = test.server.tick();
     let mut weapon_targets = Vec::new();
+    let mut thorn_target = None;
     for offset in 0..TRACE_TICKS {
         issue_trace_actions(&test, &bots, offset);
+        let thorn_reply = (offset == 299).then(|| {
+            let at = station(2);
+            let command = format!("spawn 1 {} {}", at.x + 2.0, at.z);
+            test.server.console(parse(&command).unwrap().unwrap())
+        });
+        if offset == 300 {
+            send_action(
+                &test,
+                &bots[2],
+                test.server.tick() + 9,
+                301,
+                Action::CastOn {
+                    skill: 9,
+                    target: thorn_target,
+                },
+            );
+        }
         let spawn_replies: Vec<_> = if offset == 342 {
             (0..2)
                 .map(|index| {
@@ -619,6 +796,11 @@ fn run_cast_trace(
             }
         }
         run_crowd(&test, &bots, 1);
+        if let Some(reply) = thorn_reply {
+            let answer = reply.recv_timeout(DEADLINE).unwrap();
+            assert!(answer.starts_with("spawned monster"), "{answer}");
+            thorn_target = Some(answer.split_whitespace().nth(2).unwrap().parse().unwrap());
+        }
         for reply in spawn_replies {
             let answer = reply.recv_timeout(DEADLINE).unwrap();
             assert!(answer.starts_with("spawned monster"), "{answer}");
@@ -638,6 +820,10 @@ fn run_cast_trace(
     );
     let mut result = TraceResult {
         hits: Vec::new(),
+        heals: Vec::new(),
+        pulses: Vec::new(),
+        effects: Vec::new(),
+        speed_walks: Vec::new(),
         armed_attempts: Vec::new(),
         actions: Vec::new(),
         items: Vec::new(),
@@ -668,7 +854,7 @@ fn run_cast_trace(
         }
         assert_eq!(
             seen.actions.len(),
-            8 + usize::from(index < 2) + 3 * usize::from(index % 2 == 1),
+            10 + usize::from(index < 3) + 3 * usize::from(index % 2 == 1),
             "{} action results",
             bot.name()
         );
@@ -677,7 +863,26 @@ fn run_cast_trace(
                 .iter()
                 .all(|(_, outcome)| matches!(outcome, CommandOutcome::Applied { .. }))
         );
-        assert_eq!(seen.skill_hits.len(), 5 * CROWD_PLAYERS as usize);
+        assert_eq!(seen.skill_hits.len(), 5 * CROWD_PLAYERS as usize + 1);
+        assert_eq!(seen.skill_heals.len(), CROWD_PLAYERS as usize);
+        assert_eq!(seen.poison_hits.len(), 3);
+        let own_walks = &seen.walks[&seen.player];
+        let speed = before.walk(seen.player).unwrap().speed;
+        let buff_step = start + 42;
+        let restored_step = start + 101;
+        for (first_step, expected) in [(buff_step, speed * 1.1), (restored_step, speed)] {
+            let walk = own_walks
+                .iter()
+                .find(|walk| walk.start.number() == first_step)
+                .unwrap();
+            assert!(
+                (walk.speed - expected).abs() < 0.001,
+                "{} tick {first_step}: {} instead of {expected}",
+                bot.name(),
+                walk.speed
+            );
+            result.speed_walks.push(*walk);
+        }
         let equipped = seen
             .inventory
             .iter()
@@ -737,14 +942,17 @@ fn run_cast_trace(
         );
         if index == 0 {
             result.hits = seen.skill_hits.clone();
+            result.heals = seen.skill_heals.clone();
+            result.pulses = seen.poison_hits.clone();
+            result.effects = seen.effect_changes.clone();
         }
         result.actions.push(seen.actions.clone());
         result.items.push(*seen.inventory.last().unwrap());
     }
     writeln!(
         report,
-        "{} equipped attempts\nMaximum length-prefixed payload per client: {maximum:.0} B/s",
-        result.armed_attempts.len()
+        "{} equipped attempts, {} heals, {} poison pulses and {} effect changes\nMaximum length-prefixed payload per client: {maximum:.0} B/s",
+        result.armed_attempts.len(), result.heals.len(), result.pulses.len(), result.effects.len()
     )
     .unwrap();
     assert!(

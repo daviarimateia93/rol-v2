@@ -7,11 +7,14 @@ use crate::space::fight::HitKind;
 const BURST: Skill = Skill {
     id: 1,
     reach: 8.0,
-    radius: 2.5,
     cast_ticks: 12,
     cooldown_ticks: 50,
-    damage: 12,
-    target_cap: 8,
+    mana_cost: 0,
+    effect: crate::SkillEffect::GroundDamage {
+        radius: 2.5,
+        damage: 12,
+        target_cap: 8,
+    },
 };
 
 fn step_to(space: &mut Space<Heightmap>, tick: u64) {

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use rol_protocol::{CastPhase, CastState};
+use rol_protocol::{CastPhase, CastState, Position};
 use rol_sim::TICKS_PER_SECOND;
 
 const CUE_WINDOW_TICKS: f64 = 2.0 * TICKS_PER_SECOND as f64;
@@ -18,7 +18,7 @@ pub enum CastVisual {
 
 struct Playback {
     cast: CastState,
-    terminal: Option<(CastPhase, u64)>,
+    terminal: Option<(CastPhase, u64, Position)>,
     windup: bool,
     stopped: bool,
     resolved: bool,
@@ -42,7 +42,7 @@ impl CastTimeline {
             resolved: false,
         });
         if phase != CastPhase::Started && entry.terminal.is_none() {
-            entry.terminal = Some((phase, tick));
+            entry.terminal = Some((phase, tick, cast.epicenter));
         }
     }
 
@@ -57,7 +57,7 @@ impl CastTimeline {
             } else {
                 remote_tick
             };
-            let terminal = entry.terminal.filter(|(_, tick)| *tick as f64 <= now);
+            let terminal = entry.terminal.filter(|(_, tick, _)| *tick as f64 <= now);
             let winding_up =
                 terminal.is_none() && (cast.start as f64..cast.due as f64).contains(&now);
             if winding_up {
@@ -73,7 +73,7 @@ impl CastTimeline {
                 entry.stopped = true;
                 self.visuals.push(CastVisual::Stop(execution));
             }
-            if let Some((CastPhase::Completed, tick)) = terminal {
+            if let Some((CastPhase::Completed, tick, epicenter)) = terminal {
                 let age_ticks = now - tick as f64;
                 if age_ticks <= CAST_FOLLOW_THROUGH_TICKS {
                     self.poses.push(cast);
@@ -81,7 +81,7 @@ impl CastTimeline {
                 if !entry.resolved && age_ticks < CUE_WINDOW_TICKS {
                     entry.resolved = true;
                     self.visuals.push(CastVisual::Resolve {
-                        cast,
+                        cast: CastState { epicenter, ..cast },
                         age: age_ticks / f64::from(TICKS_PER_SECOND),
                     });
                 }
@@ -131,6 +131,27 @@ mod tests {
             start: 20,
             due: 32,
         }
+    }
+
+    #[test]
+    fn the_completed_cue_uses_the_resolved_position_without_moving_the_windup() {
+        let mut timeline = CastTimeline::default();
+        let first = cast(9);
+        let resolved = CastState {
+            epicenter: Position {
+                x: 5.0,
+                ..first.epicenter
+            },
+            ..first
+        };
+        timeline.receive(first, CastPhase::Started, first.start);
+        timeline.receive(resolved, CastPhase::Completed, first.due);
+        timeline.advance(1, 31.0, 31.0);
+        assert!(matches!(timeline.visuals(), [CastVisual::Windup { cast, .. }] if *cast == first));
+        timeline.advance(1, 32.0, 32.0);
+        assert!(
+            matches!(timeline.visuals(), [CastVisual::Stop(9), CastVisual::Resolve { cast, .. }] if *cast == resolved)
+        );
     }
 
     #[test]

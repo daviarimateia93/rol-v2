@@ -384,12 +384,8 @@ fn clone_build_cache(cache: &Path, target: &Path) {
 fn worktree_ready(path: &Path) -> ExitCode {
     println!();
     println!("ready: {}", path.display());
-    println!(
-        "start a Claude Code session there (cd into it, then `claude`), or pass this path to an"
-    );
-    println!(
-        "agent that prefixes its commands with `cd <path> &&`; remove it after the merge with:"
-    );
+    println!("continue the task in this worktree (cd into it or set it as the working directory)");
+    println!("remove it after the merge with:");
     println!("  git worktree remove {}", path.display());
     println!("(or let `cargo xtask worktree --prune` do it once the pull request is merged)");
     ExitCode::SUCCESS

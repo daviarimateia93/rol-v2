@@ -445,6 +445,8 @@ impl Server {
         let data_hash = region.data_hash();
         let tables_hash = tables.hash();
         let area = region.area();
+        let ticks = |ms: u64| ms / rol_sim::TICK.as_millis() as u64;
+        let casting = &tables.player().casting;
         let mut space = Space::new(
             region.cells,
             area,
@@ -452,18 +454,61 @@ impl Server {
             PlayerFactory::new(
                 SPAWN_POINT,
                 player_profile(tables.player(), tables.player().strength),
-            ),
+            )
+            .with_casting(rol_server::CastingRules {
+                maximum_mana: casting.maximum_mana,
+                mana_recovery: casting.mana_recovery,
+                recovery_ticks: ticks(casting.recovery_ms),
+                global_cooldown_ticks: ticks(casting.global_cooldown_ms),
+            }),
         )
         .map_err(StartError::Space)?
         .with_progression(progression_rules(tables))
-        .with_skills(tables.skills().iter().map(|skill| rol_server::Skill {
-            id: skill.id,
-            reach: skill.range,
-            radius: skill.radius,
-            cast_ticks: skill.cast_ms / rol_sim::TICK.as_millis() as u64,
-            cooldown_ticks: skill.cooldown_ms / rol_sim::TICK.as_millis() as u64,
-            damage: skill.damage,
-            target_cap: skill.target_cap,
+        .with_skills(tables.skills().iter().map(|skill| {
+            use rol_data::SkillEffect as Authored;
+            use rol_server::SkillEffect;
+            let effect = match skill.effect {
+                Authored::GroundDamage {
+                    radius,
+                    damage,
+                    target_cap,
+                } => SkillEffect::GroundDamage {
+                    radius,
+                    damage,
+                    target_cap,
+                },
+                Authored::Heal { health } => SkillEffect::Heal { health },
+                Authored::Haste {
+                    percent,
+                    duration_ms,
+                } => SkillEffect::Haste {
+                    percent,
+                    duration: ticks(duration_ms),
+                },
+                Authored::Binding {
+                    damage,
+                    slow_percent,
+                    slow_ms,
+                    poison_damage,
+                    poison_ms,
+                    pulse_ms,
+                } => SkillEffect::Binding {
+                    damage,
+                    slow_percent,
+                    slow_duration: ticks(slow_ms),
+                    poison_damage,
+                    poison_duration: ticks(poison_ms),
+                    pulse_interval: ticks(pulse_ms),
+                },
+            };
+            rol_server::Skill {
+                id: skill.id,
+                reach: skill.range,
+                cast_ticks: ticks(skill.cast_ms),
+                cooldown_ticks: ticks(skill.cooldown_ms),
+                mana_cost: skill.mana_cost,
+                effect,
+            }
         }));
         let kinds: BTreeMap<_, _> = tables
             .monsters()
@@ -477,6 +522,7 @@ impl Server {
                 let equipment = drop.item.map(|id| items[&id]);
                 let factory = MonsterFactory {
                     kind: kind.id,
+                    magical_resistance: kind.magical_resistance,
                     combat: combat(
                         &kind.combat,
                         MeleeStats {

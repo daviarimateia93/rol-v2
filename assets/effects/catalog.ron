@@ -8,6 +8,27 @@
         completion: "skill/ground-burst-impact",
         warning: "skill/ground-burst-warning",
         cast: (clip: "Attack", marker: "impact"),
+    ),
+    (
+        id: 7,
+        windup: "skill/ground-burst-windup",
+        completion: "skill/field-mend-impact",
+        warning: "skill/ground-burst-warning",
+        cast: (clip: "Attack", marker: "impact"),
+    ),
+    (
+        id: 8,
+        windup: "skill/ground-burst-windup",
+        completion: "skill/wind-step-impact",
+        warning: "skill/ground-burst-warning",
+        cast: (clip: "Attack", marker: "impact"),
+    ),
+    (
+        id: 9,
+        windup: "skill/ground-burst-windup",
+        completion: "skill/binding-thorn-impact",
+        warning: "skill/ground-burst-warning",
+        cast: (clip: "Attack", marker: "impact"),
     )],
     equipment: [
         (id: 1, icon_id: 1, icon: '/', asset: "waystaff",
@@ -44,6 +65,39 @@
             key: "skill/ground-burst-warning",
             visual: Ground(
                 radius: 2.5, half_width: 0.10, color: (0.12, 0.68, 1.0), fill: 0.26,
+            ),
+        ),
+        (
+            key: "skill/field-mend-impact",
+            visual: Burst(
+                defender_height: 0.75,
+                emitters: [(
+                    delay: 0.0, lifetime: 0.62, count: 20,
+                    color: (0.44, 0.98, 0.45), intensity: 6.0,
+                    diameter: 0.20, speed: 1.6, gravity: 0.0,
+                )],
+            ),
+        ),
+        (
+            key: "skill/wind-step-impact",
+            visual: Burst(
+                defender_height: 0.27,
+                emitters: [(
+                    delay: 0.0, lifetime: 0.45, count: 18,
+                    color: (0.28, 0.87, 0.91), intensity: 5.0,
+                    diameter: 0.14, speed: 3.8, gravity: 0.4,
+                )],
+            ),
+        ),
+        (
+            key: "skill/binding-thorn-impact",
+            visual: Burst(
+                defender_height: 0.32,
+                emitters: [(
+                    delay: 0.0, lifetime: 0.56, count: 20,
+                    color: (0.65, 0.89, 0.22), intensity: 5.5,
+                    diameter: 0.19, speed: 2.1, gravity: 3.5,
+                )],
             ),
         ),
         (

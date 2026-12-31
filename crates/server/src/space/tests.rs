@@ -55,6 +55,7 @@ fn test_weapon(family: crate::WeaponFamily) -> crate::Equipment {
 fn test_monster() -> MonsterFactory {
     MonsterFactory {
         kind: 2,
+        magical_resistance: 3,
         combat: combat(60),
         walking_speed: 2.0,
         chasing_speed: 4.5,
@@ -199,6 +200,7 @@ fn stationary_melee_faces_the_target_before_the_strike() {
     assert_eq!(space.player(id).unwrap().facing(), Vec2::X);
 }
 
+mod active_skills;
 mod fight;
 mod progression;
 mod skills_items;

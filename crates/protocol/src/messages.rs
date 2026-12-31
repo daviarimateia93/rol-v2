@@ -1,4 +1,4 @@
-//! The messages, version 10. Plain data with primitives and ids only: the server
+//! The messages, version 11. Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
@@ -94,6 +94,7 @@ pub enum Action {
     Allocate { attribute: Attribute },
     Promote { class: u16 },
     LearnPassive { skill: u16, rank: u8 },
+    CastOn { skill: u16, target: Option<ActorId> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +123,44 @@ pub enum CastPhase {
     Started,
     Cancelled,
     Completed,
+}
+
+pub const ACTIVE_SKILL_SLOTS: usize = 4;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillState {
+    pub mana: u16,
+    pub maximum_mana: u16,
+    pub global_ready: u64,
+    pub cooldowns: [Option<SkillCooldown>; ACTIVE_SKILL_SLOTS],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillCooldown {
+    pub skill: u16,
+    pub ready: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CastOutcome {
+    Completed,
+    Cancelled,
+    Failed(CommandRefusal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum EffectKind {
+    Haste,
+    Slow,
+    Poison,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectState {
+    pub kind: EffectKind,
+    pub source: ActorId,
+    pub start: u64,
+    pub expiry: u64,
 }
 
 pub const BAG_SLOTS: usize = 8;
@@ -357,6 +396,34 @@ pub enum ServerMessage {
         maximum_health: u32,
         tick: u64,
     },
+    SkillState(SkillState),
+    CastFinished {
+        request: u64,
+        execution: u64,
+        outcome: CastOutcome,
+        tick: u64,
+    },
+    SkillHeal {
+        execution: u64,
+        caster: ActorId,
+        target: ActorId,
+        applied: u32,
+        health: u32,
+        tick: u64,
+    },
+    PoisonPulse {
+        source: ActorId,
+        target: ActorId,
+        damage: u32,
+        health: u32,
+        tick: u64,
+    },
+    EffectChanged {
+        actor: ActorId,
+        effect: EffectState,
+        active: bool,
+        tick: u64,
+    },
 }
 
 /// What became of a `WalkTo`.
@@ -414,6 +481,10 @@ pub enum CommandRefusal {
     PassiveAlreadyLearned,
     PassiveClassRequired,
     NoSkillPoints,
+    GlobalCooldown,
+    InsufficientMana,
+    InvalidSkillTarget,
+    TargetInvulnerable,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's
