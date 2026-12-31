@@ -1,6 +1,6 @@
 # Milestone 20: Equipment stats and weapon types
 
-Status: Approved (2026-12-30)
+Status: Done (2026-12-30, PR #45)
 
 ## Goal
 
@@ -439,6 +439,12 @@ The fixture values and the assets for this milestone are rol-v2's own.
   of the panel. Cast Ground Burst and observe the remote appearance, including the current
   attachment during a delayed motion after a swap.
   [owner]
+
+The owner accepted the two-client playthrough with offscreen captures on 2026-12-30. The
+sessions used the production TCP link and renderer, and the observer exercised the
+conditioned link. The playthrough covered both profiles, loot, swaps during pursuit, Ground
+Burst and the late attachment. The final GPU suite also checked the bag's readability when
+floating combat feedback projects onto it.
 
 ## Tests
 
