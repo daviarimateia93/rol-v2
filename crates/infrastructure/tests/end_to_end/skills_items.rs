@@ -1489,6 +1489,20 @@ fn equip_dropped_ranged_weapons(test: &TestServer, bots: &[Bot]) {
 }
 
 #[test]
+fn both_origins_can_pick_up_and_equip_every_ranged_weapon() {
+    let test = TestServer::start_wide("ranged-pickup", |config| {
+        config.test_profiles = (3..6).map(|index| format!("bot{index}=Mobility")).collect();
+    });
+    let bots: Vec<_> = (0..6)
+        .map(|index| test.join(&format!("bot{index}")))
+        .collect();
+    equip_dropped_ranged_weapons(&test, &bots);
+    for (bot, attack) in bots.iter().zip([15, 17, 21, 16, 18, 20]) {
+        assert_eq!(bot.observed().inventory.last().unwrap().hand.attack, attack);
+    }
+}
+
+#[test]
 fn projectile_protocol_round_trips_and_respects_viewers() {
     use rol_protocol::{MeleeOutcome, ProjectileResult};
     let test = TestServer::start_on(

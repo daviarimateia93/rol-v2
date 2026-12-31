@@ -1349,15 +1349,13 @@ fn live_review_ranged_projectiles() {
     play.wait(
         "the shooter reaches a clear position",
         RESPONSE_TIMEOUT,
-        |play| {
-            let online = play.peers[1].online();
-            online.own_now().distance(corrected) < 0.2
-                && online
-                    .skill_view(false)
-                    .is_some_and(|skills| skills.refusal.is_none())
-        },
+        |play| play.peers[1].online().own_now().distance(corrected) < 0.2,
     );
     ranged_review_shot(&mut play, 1, cover, 4, "crossbow-corrected");
+    assert_eq!(
+        play.peers[1].online().skill_view(false).unwrap().refusal,
+        None
+    );
     writeln!(play.notes, "Terrain cover from {origin:?} to {target:?}; a clear release from {corrected:?}. Cover feedback was private.").unwrap();
     std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
 }

@@ -1,6 +1,6 @@
 # Milestone 24: Ranged combat and projectiles
 
-Status: Approved (2026-12-31)
+Status: Done (2026-12-31)
 
 ## Goal
 
@@ -274,15 +274,15 @@ from the inspected reference implementations.
 
 ## Acceptance criteria
 
-- [check: ranged_catalog_validates_family_delivery_and_fixture_extremes] The three new definitions
+- [check: ranged_rows_bound_timing_speed_and_reach_independently_of_melee, both_starting_profiles_compose_the_fixture_weapon_stats and passive_builds_reach_the_worked_primary_breakpoints_and_fixture_maxima] The three new definitions
   load with distinct supported reach, period, flight speed and visuals. Invalid rows fail with
   their source identified. Check the three entry values and the per-weapon reachable maxima
   for each origin, including the Focused Strike contribution rounded separately from the
   weapon. Ensure weapon-specific passives stay inactive with an incompatible ranged hand.
-- [check: ranged_pickup_and_swaps_preserve_inventory_and_strike_deadline] Each weapon can be
+- [check: both_origins_can_pick_up_and_equip_every_ranged_weapon, item_transfers_preserve_unique_ownership and projectile_resolves_once_at_due_tick_with_stable_authority] Each weapon can be
   collected from its encounter and used by both origins. The old eight-slot and hand semantics,
   melee drops, passive activation and next-strike deadline remain covered.
-- [check: ranged_approach_uses_edge_reach_and_reports_terrain_cover] An out-of-range player closes
+- [check: ranged_approach_uses_edge_reach_and_reports_terrain_cover, a_target_that_walks_behind_a_ridge_blocks_the_arrival and projectile_protocol_round_trips_and_respects_viewers] An out-of-range player closes
   into legal reach and an exact-boundary shot fires. A hill stops a blocked attempt without
   spending a strike, including across a cell seam. Repositioning permits a new attempt.
   Moving behind a ridge before impact produces a terminal block. Existing melee and
@@ -302,7 +302,7 @@ from the inspected reference implementations.
   20 ms jitter and 2% loss. Run the milestone 23 measurement window of 20 seconds. Sustain
   ranged attacks with 100 clients in one area of interest and report the highest per-client
   average against the 10,000 length-prefixed B/s target.
-- [check: projectile_playback_handles_late_and_missing_events] Flight begins at the right
+- [check: projectile_playback_handles_late_and_missing_events, early_terrain_result_points_the_flight_at_the_cover_until_arrival and projectile_terminal_and_death_share_the_defenders_clock] Flight begins at the right
   progress, an out-of-view source or target uses the agreed fallback, and duplicate or
   expired presentation cannot recreate a flight or double-show a result. Launch without
   terminal expires visually without producing damage. Terminal and death follow the same

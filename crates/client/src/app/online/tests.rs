@@ -689,6 +689,40 @@ fn events_show_at_their_subjects_drawn_time() {
 }
 
 #[test]
+fn projectile_terminal_and_death_share_the_defenders_clock() {
+    let (mut online, _) = joined();
+    online.select(Some(2));
+    let death = at(21.0);
+    let end = ProjectileEnd {
+        id: 1,
+        attacker: 1,
+        defender: 2,
+        position: death,
+        tick: 12,
+        result: ProjectileResult::Attack(MeleeOutcome::Hit {
+            damage: 100,
+            health: 0,
+        }),
+    };
+    online.apply(ServerMessage::ProjectileEnded(end));
+    online.apply(ServerMessage::Death {
+        actor: 2,
+        position: death,
+        tick: 12,
+    });
+    online.show_fight_through(11.9, 15.0);
+    assert_eq!(online.selected_target().unwrap().health, 100);
+    assert!(online.projectile_impacts().is_empty());
+    assert_eq!(online.mirrors.get(2).unwrap().walk().from, vec3(at(20.0)));
+
+    online.show_fight_through(12.0, 15.0);
+    assert_eq!(online.selected_target().unwrap().health, 0);
+    assert_eq!(online.projectile_impacts(), &[end]);
+    assert_eq!(online.damage_numbers().next().unwrap().1, 100);
+    assert_eq!(online.mirrors.get(2).unwrap().walk().from, vec3(death));
+}
+
+#[test]
 fn clicking_a_drop_selects_it_then_requests_pickup() {
     let (mut online, script) = joined();
     online.apply(ServerMessage::DropAppeared {
@@ -1832,5 +1866,24 @@ fn ranged_hand_stats_and_cover_feedback_are_localized_and_private() {
         assert_eq!(shooter.skill_view(false).unwrap().refusal, Some(denial));
         assert_eq!(viewer.skill_view(false).unwrap().refusal, None);
         assert!(viewer.hand_stats.is_empty());
+        let shot = ProjectileLaunch {
+            id: 1,
+            attacker: 2,
+            defender: 3,
+            origin: at(13.0),
+            aim: at(20.0),
+            release: 13,
+            due: 20,
+            visual: 5,
+            interval_ticks: 32,
+        };
+        shooter.apply(ServerMessage::ProjectileLaunched(shot));
+        assert_eq!(shooter.skill_view(false).unwrap().refusal, Some(denial));
+        shooter.apply(ServerMessage::ProjectileLaunched(ProjectileLaunch {
+            id: 2,
+            attacker: shooter.own_id(),
+            ..shot
+        }));
+        assert_eq!(shooter.skill_view(false).unwrap().refusal, None);
     }
 }

@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 24 local verification).
+Last updated: 2026-12-31 (milestone 24 closure).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -110,8 +110,8 @@ offscreen captures and the current machine's stress report.
 **Milestone 23** is done (PR #51). The owner accepted the offscreen two-client encounter,
 the near and far effect scenes and the current machine's stress report.
 
-**Milestone 24** is implemented and locally verified on its task branch. The owner review of
-the two-client captures and current-machine stress report is pending.
+**Milestone 24** is done. The owner accepted the two-client captures and the current-machine
+stress report.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -1074,7 +1074,7 @@ and gets networking in phase 3.
       *Owner acceptance.* On 2026-12-31, the owner accepted Codex's two-client playthrough,
       the near and far captures and the current machine's stress results.
       *Depends on*: 22.
-- [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
+- [x] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
       to the target.
       *Implemented*. Three original main-hand weapons drop from their own encounter monsters.
       Bow and crossbow scale from Dexterity, and the launcher combines Strength and Concentration.
@@ -1097,9 +1097,10 @@ and gets networking in phase 3.
       sample) and 4.63 ms far (2). Both paired views without shots had zero valid whole-frame
       samples. Those counts do not support a whole-frame comparison. CPU medians were 0.92 and
       0.97 ms with shots, and 0.98 and 0.92 ms without them.
-      *Visual review*. Codex inspected the direct and conditioned offscreen captures, including
-      the three weapons' flight and impact, the private terrain denial and a shot from a clear
-      position. Owner acceptance of the capture sequence and stress report is pending.
+      *Owner acceptance*. On 2026-12-31, the owner accepted the direct and conditioned offscreen captures,
+      including the three weapons' flight and impact, the private terrain denial and a shot from a clear
+      position, and the launcher shot that arrived after the bow swap. The owner also accepted the
+      near and far captures and the current-machine stress report. Codex ran and inspected the captures.
       *Depends on*: 20 and 23.
       *Follow-up*. Decide ammunition in milestone 25. Future encounter scopes can address ranged
       monster AI and obstacle-aware positioning, additional physical and magical deliveries,

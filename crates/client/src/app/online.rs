@@ -862,6 +862,13 @@ impl Online {
                 if let Some(&look) = self.projectile_visuals.get(&shot.visual)
                     && self.projectiles.launch(shot, look)
                 {
+                    if shot.attacker == self.own_id()
+                        && self.refusal.is_some_and(|(reason, _)| {
+                            reason == CommandRefusal::RangedTerrainBlocked
+                        })
+                    {
+                        self.refusal = None;
+                    }
                     self.motion_events.push(MotionEvent::Swing {
                         attacker: shot.attacker,
                         defender: shot.defender,
@@ -872,6 +879,7 @@ impl Online {
                 }
             }
             ServerMessage::ProjectileEnded(shot) => {
+                self.projectiles.aim_at_block(shot);
                 self.queue_fight(shot.tick, FightEvent::ProjectileEnd(shot));
             }
             ServerMessage::RangedAttackBlocked { .. } => {

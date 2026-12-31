@@ -500,6 +500,7 @@ fn ranged_rows_bound_timing_speed_and_reach_independently_of_melee() {
             .map(|item| {
                 (
                     item.weapon.family,
+                    item.visual_id,
                     item.weapon.base_period_ms,
                     item.weapon.edge_reach,
                     item.weapon.projectile_speed,
@@ -507,9 +508,9 @@ fn ranged_rows_bound_timing_speed_and_reach_independently_of_melee() {
             })
             .collect::<Vec<_>>(),
         [
-            (WeaponFamily::Bow, 900, 10.0, Some(24.0)),
-            (WeaponFamily::Crossbow, 1300, 12.0, Some(32.0)),
-            (WeaponFamily::Launcher, 1600, 8.0, Some(16.0)),
+            (WeaponFamily::Bow, 3, 900, 10.0, Some(24.0)),
+            (WeaponFamily::Crossbow, 4, 1300, 12.0, Some(32.0)),
+            (WeaponFamily::Launcher, 5, 1600, 8.0, Some(16.0)),
         ]
     );
     let source = std::str::from_utf8(BYTES.items).unwrap();
