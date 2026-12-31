@@ -1,6 +1,6 @@
 # Milestone 25: Consumables, stacking and inventory breadth
 
-Status: Approved (2026-12-31)
+Status: Done (2026-12-31)
 
 ## Goal
 

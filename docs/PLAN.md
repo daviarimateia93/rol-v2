@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 25 implementation).
+Last updated: 2026-12-31 (milestone 25 closure).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -113,8 +113,8 @@ the near and far effect scenes and the current machine's stress report.
 **Milestone 24** is done. The owner accepted the two-client captures and the current-machine
 stress report.
 
-**Milestone 25** is implemented on its local branch. The owner review of the two-client
-playthrough and the current-machine stress report is required before closing it.
+**Milestone 25** is done. The owner accepted the two-client captures and the
+current-machine stress report.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -1108,7 +1108,7 @@ and gets networking in phase 3.
       *Follow-up*. Decide ammunition in milestone 25. Future encounter scopes can address ranged
       monster AI and obstacle-aware positioning, additional physical and magical deliveries,
       approach prediction and lag compensation.
-- [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
+- [x] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
       limit.
       [Spec and owner decisions](milestones/25-consumables-stacking-and-inventory-breadth.md).
       *Implementation*. The 16-slot shared bag keeps equipment identities and bounded
@@ -1123,6 +1123,25 @@ and gets networking in phase 3.
       and ammunition produced 1,539 matching launches and terminal results on both the
       direct and conditioned links (150 ms RTT, 20 ms jitter, 2% loss). The highest average
       length-prefixed payload was 9,843 B/s per client in each run, below 10,000 B/s.
+      Each bot's remaining ammunition matched its releases and its final private inventory
+      was identical across links.
+      *Local verification*. The two production-server playthroughs on Apple M4 Metal used a
+      direct client and a conditioned client. They verified four separate drops, immediate
+      and periodic recovery, shared medicine cooldown, both loaded slots across weapon
+      changes, private empty-slot feedback and resumed fire. The playthrough emptied the
+      arrow slot by unloading it. A domain test verifies spending the last round.
+      The full check, 62 GPU acceptance tests and the cached RustSec advisories passed.
+      *Current-machine stress*. MacBook Pro (Mac16,1), macOS 26.7.4 (25G429), Apple M4 GPU
+      using Metal. Release at 1920 x 1080 with 4x MSAA, 120 warm-up and 300 measured
+      frames per view. Both zooms showed 200 characters, 50 requested effects with 32
+      drawn, and all 50 projectiles. With the bag closed and open, near GPU scene medians
+      were 3.07 and 3.07 ms and far were 3.05 and 3.06 ms, with 300 valid samples per view.
+      CPU medians were 1.05 and 0.93 ms near and 0.99 and 0.87 ms far in the same order.
+      GPU whole-frame and composition had one to three valid samples per view, too few
+      to compare the overlay's GPU cost reliably.
+      *Owner acceptance*. On 2026-12-31 the owner accepted the direct and conditioned
+      offscreen captures and the current-machine stress report with the bag open and
+      closed. Codex ran and inspected both playthroughs and the stress captures.
       *Follow-up*. Extend the full original consumable catalog by behavior family as
       its supporting rules become available. Further medicine and food definitions
       use the existing behaviors. Travel items depend on milestone 29, while items
