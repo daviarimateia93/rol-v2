@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestone 21 progression implementation).
+Last updated: 2026-12-30 (milestone 21 progression closure).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -101,8 +101,8 @@ and review of the current machine's stress report are owner checks before closin
 **Milestone 20** is done (PR #45). The owner accepted the two-client playthrough with offscreen
 captures on the current machine.
 
-**Milestone 21** is implemented and locally verified on its task branch. Codex performed
-the requested two-client progression review and inspected captures from both clients.
+**Milestone 21** is done (PR #48). Codex performed the owner's requested two-client
+progression review and inspected captures from both clients.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -944,7 +944,7 @@ and gets networking in phase 3.
       and equipped a different weapon during pursuit. The conditioned observer saw Ground
       Burst and the new attachment during the prior weapon's motion. The final render test
       verifies that the bag covers floating combat feedback where they overlap.
-- [ ] 21. **Progression** ([spec](milestones/21-progression.md)).
+- [x] 21. **Progression** ([spec](milestones/21-progression.md)).
       *Data and progression (D1–D5, D8)*. Level 1 Visitor starts with zero XP and both point balances
       empty. The two local test origins are independent of class. Levels 2 through 5 consume 30,
       45, 60 and 90 XP in sequence. Each grants two attribute points and one skill point. The cap

@@ -1,6 +1,6 @@
 # Milestone 21: Progression
 
-Status: Approved (2026-12-30)
+Status: Done (2026-12-30, PR #48)
 
 ## Goal
 
