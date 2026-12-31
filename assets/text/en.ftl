@@ -51,6 +51,7 @@ class-bourgeois = Bourgeois
 class-artisan = Artisan
 character-title = Character
 character-level = Level
+character-level-short = Lv
 character-xp = XP
 character-cap = Maximum level
 character-attribute-points = Attribute pts

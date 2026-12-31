@@ -309,6 +309,31 @@ Rules that go with the layers:
   A test whose expected behavior changes **by design** (the milestone spec says so, for example reversed-Z
   inverting the depth range) is rewritten to the new behavior, with the reason in the commit message.
 
+### Live two-client review
+
+For a milestone that needs two windows, an offscreen playthrough can run the production game server,
+TCP link, input hit testing, client sessions and renderer on loopback. The milestone 20 review used a
+direct client and another with 150 ms round trip, 20 ms jitter and 2% loss. Keep these conditions when
+comparing milestones and state the conditions and roles in the review. Script client interactions and
+wait for specific private results, public updates and their on-screen state with bounded deadlines.
+Game-master commands may stage the encounter. Earn the progression and collect the equipment through
+the normal game actions. Record any staging or recovery so elapsed times can be interpreted.
+
+Keep these playthroughs opt-in. They need a built server, cooked assets, loopback and a GPU. The
+progression playthrough checks both starting origins through two class tiers and produces offscreen
+captures, a server log and a review transcript under `target/live-review/progression-<pid>/`.
+Run from the milestone's worktree:
+
+```sh
+tools/offline-rust.sh cargo xtask cook
+tools/offline-rust.sh cargo build -p rol-infrastructure
+tools/offline-rust.sh cargo test -p rol-client live_review_progression -- --ignored --nocapture
+```
+
+Inspect both clients' captures, report any readability or pacing issues and link to the evidence in
+the pull request. Record who performed the review. The playthrough complements `cargo xtask check`,
+`cargo xtask accept` and the current-machine stress report.
+
 ## 12. Dependencies
 
 - A new dependency only after being discussed with the owner and recorded in `docs/PLAN.md` (decision and

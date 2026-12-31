@@ -1252,7 +1252,19 @@ impl Session {
         );
         let glyphs = if let Some(online) = &self.online {
             self.frame_glyphs.clear();
-            self.frame_glyphs.extend_from_slice(self.text.instances());
+            let character = self
+                .character_open
+                .then(|| online.character_view())
+                .flatten();
+            let lost_with_panel = character.is_some()
+                && self
+                    .report
+                    .network
+                    .as_ref()
+                    .is_some_and(|network| network.lost.is_some());
+            if character.is_none() {
+                self.frame_glyphs.extend_from_slice(self.text.instances());
+            }
             if let Some(target) = online.selected_target() {
                 draw_target(target, self.image_size, &mut self.frame_glyphs);
             }
@@ -1277,9 +1289,7 @@ impl Session {
                     );
                 }
             }
-            if self.character_open
-                && let Some(view) = online.character_view()
-            {
+            if let Some(view) = character {
                 crate::ui::draw_character(view, self.image_size, &mut self.frame_glyphs);
             }
             if let Some(notice) = online.progression_notice() {
@@ -1289,6 +1299,9 @@ impl Session {
                 && let Some(view) = online.inventory_view(&self.catalog)
             {
                 crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
+            }
+            if lost_with_panel {
+                self.frame_glyphs.extend_from_slice(self.text.instances());
             }
             self.frame_glyphs.as_slice()
         } else {
@@ -1559,3 +1572,6 @@ impl Session {
         self.renderer.submitted();
     }
 }
+
+#[cfg(test)]
+mod live_review;

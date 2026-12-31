@@ -101,8 +101,8 @@ and review of the current machine's stress report are owner checks before closin
 **Milestone 20** is done (PR #45). The owner accepted the two-client playthrough with offscreen
 captures on the current machine.
 
-**Milestone 21** is implemented and locally verified on its task branch. The two-window
-progression review and review of the current machine's stress report are owner checks before closing it.
+**Milestone 21** is implemented and locally verified on its task branch. Codex performed
+the requested two-client progression review and inspected captures from both clients.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -972,14 +972,18 @@ and gets networking in phase 3.
       1,714 B/s direct and 1,715 B/s conditioned.
       *Render measurement*. Apple M4 Metal, release at 1920 x 1080 with 120 warm-up and 300 measured
       frames. Both crowd zooms retained 200 visible characters and 50 requested effects. Near and
-      far CPU medians were 0.96 and 0.94 ms with HDR, particles and bloom, compared with 1.27 and
-      1.03 ms at milestone 20. Scene medians were 3.06 and 3.07 ms, compared with 3.03 and 3.02 ms.
-      Bloom medians were 1.66 and 2.00 ms, compared with 1.66 and 1.98 ms. Scene and bloom each
-      had 300 valid samples. Whole-frame GPU medians were 5.02 and 5.94 ms from six and five valid
-      samples. The combat view with the progression panel had a 0.42 ms CPU median and a 2.47 ms
-      whole-frame GPU median from three valid samples.
-      *Owner check*. Complete the encounter through both tiers in two windows. Review the pace,
-      choices, point purchases and effective stats with different origins and equipment.
+      far CPU medians were 0.97 ms with HDR, particles and bloom, compared with 1.27 and
+      1.03 ms at milestone 20. Scene medians were 3.06 and 3.08 ms, compared with 3.03 and 3.02 ms.
+      Bloom medians were 1.67 and 2.00 ms, compared with 1.66 and 1.98 ms. Scene and bloom each
+      had 300 valid samples. Whole-frame GPU medians were 6.25 and 6.01 ms from three and eight valid
+      samples. The combat view with the progression panel had a 0.47 ms CPU median and a 1.92 ms
+      whole-frame GPU median from two valid samples.
+      *Requested playthrough*. Two production TCP sessions ran offscreen, with Mobility on the
+      conditioned link. Each origin reached its second tier after five kills. Strength used the
+      waystaff and became a Knight with 125 maximum health. Mobility used the light blade and became
+      a Scout with 117. Both cameras confirmed the changes in hand and public vitality. This review
+      used staged fights and healing between fights. The reusable procedure lives in
+      [Live two-client review](CONVENTIONS.md#live-two-client-review).
 - [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
       *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
       times, damage and a target cap, one skill, no learning and no ranks.

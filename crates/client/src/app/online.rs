@@ -124,6 +124,11 @@ struct SkillDisplay {
     cooldown_ticks: u64,
 }
 
+struct ClassDisplay {
+    name: String,
+    promotion: String,
+}
+
 struct Feedback {
     actor: u64,
     outcome: crate::ui::CombatFeedback,
@@ -145,7 +150,7 @@ pub struct Online {
     equipment: BTreeMap<u64, u16>,
     inventory: InventoryState,
     character_labels: Option<crate::ui::CharacterLabels>,
-    class_names: BTreeMap<u16, String>,
+    classes: BTreeMap<u16, ClassDisplay>,
     progression_notices: VecDeque<(String, Duration)>,
     progression_request: Option<u64>,
     progression_refusal: Option<(CommandRefusal, Duration)>,
@@ -261,7 +266,7 @@ impl Online {
                 .collect(),
             inventory: InventoryState::default(),
             character_labels: None,
-            class_names: BTreeMap::new(),
+            classes: BTreeMap::new(),
             progression_notices: VecDeque::new(),
             progression_request: None,
             progression_refusal: None,
@@ -325,14 +330,15 @@ impl Online {
         self.hand_stats = labels.hand_stats(self.inventory.hand);
         self.skill_labels = Some(labels);
         self.character_labels = Some(crate::ui::CharacterLabels::read(catalogs, language)?);
-        self.class_names = tables
+        let level = catalogs.text(language, "character-level-short", &[])?;
+        self.classes = tables
             .progression()
             .classes
             .iter()
             .map(|class| {
-                catalogs
-                    .text(language, &class.name, &[])
-                    .map(|name| (class.id, name))
+                let name = catalogs.text(language, &class.name, &[])?;
+                let promotion = format!("{name} {level}{}", class.minimum_level);
+                Ok::<_, String>((class.id, ClassDisplay { name, promotion }))
             })
             .collect::<Result<_, _>>()?;
         for item in tables.items() {
@@ -656,8 +662,8 @@ impl Online {
                         .map(|level| format!("{} {level}", labels.level_gained))
                         .or_else(|| {
                             class
-                                .and_then(|class| self.class_names.get(&class))
-                                .map(|class| format!("{} {class}", labels.promoted))
+                                .and_then(|class| self.classes.get(&class))
+                                .map(|class| format!("{} {}", labels.promoted, class.name))
                         });
                     if let Some(notice) = notice {
                         let start = self
@@ -1382,7 +1388,7 @@ impl Online {
     pub fn character_view(&self) -> Option<crate::ui::CharacterView<'_>> {
         let state = self.character_state()?;
         let labels = self.character_labels.as_ref()?;
-        let class = self.class_names.get(&state.class)?;
+        let class = &self.classes.get(&state.class)?.name;
         let refusal = self
             .progression_refusal
             .filter(|&(_, when)| self.local.saturating_sub(when) < Duration::from_secs(2))
@@ -1396,7 +1402,11 @@ impl Online {
             state,
             class,
             destinations: state.destinations.map(|class| {
-                class.and_then(|class| self.class_names.get(&class).map(String::as_str))
+                class.and_then(|class| {
+                    self.classes
+                        .get(&class)
+                        .map(|display| display.promotion.as_str())
+                })
             }),
             hand: &self.hand_stats,
             refusal,

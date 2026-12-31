@@ -618,7 +618,7 @@ fn acceptance_progression_updates_owner_panel() {
     stage.maximum_health = 103;
     let leveled = capture(&mut encounter, 2, stage, 16);
     assert!(changed(&before, &leveled, Vec2::new(62.0, 108.0), 25) > 20);
-    assert!(changed(&before, &leveled, Vec2::new(374.0, 67.0), 14) > 15);
+    assert!(changed(&before, &leveled, Vec2::new(374.0, 430.0), 14) > 15);
 
     let target = encounter
         .session
@@ -686,6 +686,7 @@ fn acceptance_progression_updates_owner_panel() {
         .character_view()
         .unwrap();
     assert_eq!(view.class, "Soldier");
+    assert_eq!(view.destinations[0], Some("Knight Lv4"));
     assert_eq!(view.hand, "ATK 17  INT 1.00s  RNG 2.0m");
     encounter.script.push(ServerMessage::Strike {
         attacker: encounter.remote,

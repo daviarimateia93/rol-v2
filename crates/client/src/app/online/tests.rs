@@ -1572,7 +1572,13 @@ fn a_promotion_and_level_gain_in_one_tick_both_display_their_cues() {
     .unwrap();
     online.character_labels =
         Some(crate::ui::CharacterLabels::read(&catalogs, Language::English).unwrap());
-    online.class_names.insert(2, "Soldier".into());
+    online.classes.insert(
+        2,
+        ClassDisplay {
+            name: "Soldier".into(),
+            promotion: "Soldier Lv2".into(),
+        },
+    );
     online.apply(ServerMessage::ProgressionCue {
         level: None,
         class: Some(2),

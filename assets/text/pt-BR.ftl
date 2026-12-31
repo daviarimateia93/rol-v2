@@ -51,6 +51,7 @@ class-bourgeois = Burguês
 class-artisan = Artesão
 character-title = Personagem
 character-level = Nível
+character-level-short = N
 character-xp = XP
 character-cap = Nível máximo
 character-attribute-points = Pts. atributo

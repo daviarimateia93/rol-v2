@@ -492,7 +492,26 @@ fn a_bot_kills_a_monster_and_picks_up_its_drop() {
         .unwrap();
     assert!(observer.observed().strikes.contains(&hit));
     assert!(hit.tick > tagged);
-    assert!((8..=12).contains(&hit.damage));
+    let attempt = player
+        .observed()
+        .melee_attempts
+        .iter()
+        .find(|attempt| {
+            attempt.attacker == player_id && attempt.defender == target && attempt.tick == hit.tick
+        })
+        .copied()
+        .unwrap();
+    match attempt.outcome {
+        rol_protocol::MeleeOutcome::Hit { damage, health } => {
+            assert_eq!((damage, health), (hit.damage, hit.health));
+            assert!((8..=12).contains(&damage));
+        }
+        rol_protocol::MeleeOutcome::Critical { damage, health } => {
+            assert_eq!((damage, health), (hit.damage, hit.health));
+            assert!([12, 14, 15, 17, 18].contains(&damage));
+        }
+        rol_protocol::MeleeOutcome::Miss => panic!("the observed strike made contact"),
+    }
     test.step_until_seen(&player, "the monster dies and drops coins", |seen| {
         seen.deaths.iter().any(|&(id, _)| id == target) && !seen.drops.is_empty()
     });

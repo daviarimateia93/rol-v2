@@ -226,7 +226,7 @@ pub fn draw_character(view: CharacterView<'_>, size: Vec2, out: &mut Vec<GlyphIn
 
 pub fn draw_progression_notice(notice: &str, size: Vec2, out: &mut Vec<GlyphInstance>) {
     let width = 8.0 * notice.chars().count().min(34) as f32 + 16.0;
-    let at = Vec2::new((size.x - width).max(0.0) * 0.5, 58.0);
+    let at = Vec2::new((size.x - width).max(0.0) * 0.5, (size.y - 58.0).max(0.0));
     rectangle(out, at, Vec2::new(width, 22.0), PANEL);
     line(at + Vec2::new(8.0, 7.0), notice.chars(), 34, out);
 }
