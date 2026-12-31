@@ -1,6 +1,6 @@
 # Milestone 22: Passive skills
 
-Status: Approved (2026-12-31)
+Status: Done (2026-12-31, PR #50)
 
 ## Goal
 

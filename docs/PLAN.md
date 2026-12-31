@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 22 passive skills implementation).
+Last updated: 2026-12-31 (milestone 22 passive skills closure).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -104,8 +104,8 @@ captures on the current machine.
 **Milestone 21** is done (PR #48). Codex performed the owner's requested two-client
 progression review and inspected captures from both clients.
 
-**Milestone 22** is implemented on its task branch. The two-client playthrough and
-current-machine stress report are owner checks before closing it.
+**Milestone 22** is done (PR #50). The owner accepted the two-client playthrough with
+offscreen captures and the current machine's stress report.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -987,7 +987,7 @@ and gets networking in phase 3.
       a Scout with 117. Both cameras confirmed the changes in hand and public vitality. This review
       used staged fights and healing between fights. The reusable procedure lives in
       [Live two-client review](CONVENTIONS.md#live-two-client-review).
-- [ ] 22. **Passive skills** ([spec](milestones/22-passive-skills.md)).
+- [x] 22. **Passive skills** ([spec](milestones/22-passive-skills.md)).
       *Data and learning (D1–D4, D6).* The versioned `passives.ron` table supplies one shared
       passive and one for each of the Soldier, Muse, Hawker and Dealer lines. The current
       roster is Trail Rhythm, Firm Grip, Focused Strike, Keen Edge and Quick Step. The
@@ -1026,8 +1026,8 @@ and gets networking in phase 3.
       and one valid samples. The combat view with the book had a 0.58 ms CPU median and
       2.28 ms GPU median from two valid whole-frame samples. The small whole-frame sample
       counts limit comparison of that measurement across milestones.
-      *Owner checks.* Review both investment paths and weapon activation in the two-client
-      playthrough, and the stress report from the current machine.
+      *Owner acceptance.* The owner accepted Codex's two-client playthrough for purchase,
+      rank-up and weapon activation, and the current machine's stress report, on 2026-12-31.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
       debuffs and heals.
       *Note from milestone 22*. Decide whether active ranks share the learning lifecycle and
