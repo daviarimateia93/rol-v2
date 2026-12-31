@@ -37,8 +37,9 @@ and [20](20-equipment-stats-and-weapon-types.md) supply the current combat encou
 3. **Promotion, allocation and equipment eligibility.** The current ticked action and
    private action-result path carries a requested destination class or a request to
    increase a primary. The server applies the chosen starting, first and second class
-   rules, availability during combat, spending rules and equipment eligibility. Refused
-   changes preserve the character, balances, equipment and revisions. The job lines
+   rules, availability during combat, spending rules and any progression-based equipment
+   eligibility chosen in D7. Refused changes preserve the character, balances,
+   equipment and revisions. The job lines
    express which first class can reach each second class and can supply requirements to
    future skills and items. Keep unspent skill points available for milestone 22.
 4. **Combat and movement on progression.** Recompose the authorized profile from the
@@ -62,7 +63,8 @@ and [20](20-equipment-stats-and-weapon-types.md) supply the current combat encou
    format carries bounded views and intents, with the existing per-connection request
    correlation and a version bump for layout changes. A fresh owner snapshot and any
    observer-visible values arrive on entry. Measure the existing two crowd zooms on the
-   current machine and exercise the panel in the scripted combat view.
+   current machine and exercise the panel in the scripted combat view. Measure payload
+   with progression awards, promotions and purchases through the existing socket trace.
 
 ## Out of scope
 
@@ -147,7 +149,10 @@ checking behavior before choosing original values and names for this game.
   tick, tie handling and the treatment of a contributor who left, died or is far away.
   For weighted shares, choose a rounding policy and the denominator. The current drops
   go to the top damage contributor, with the lower identity winning equal contributions.
-  Aggressive and retaliating monsters already have separate authored kinds.
+  The contribution ledger forgets a player who dies or leaves and clears on the monster's
+  return home. Giving XP for earlier damage after any of those resets would need separate
+  XP credit tracking to preserve drop ownership. Aggressive and retaliating monsters
+  already have separate authored kinds.
   - **Recommendation**. Try 15 XP for the retaliating kind and 30 XP for the aggressive
     kind. Give the whole authored reward at death to the living, present player who dealt
     the most applied damage during the encounter. Break an equal contribution by lower
@@ -203,7 +208,8 @@ checking behavior before choosing original values and names for this game.
   - **Owner's choice**: pending.
 - **D6. Class and level modifiers, profile bounds and current vitality** [open].
   Choose which effective values classes and levels affect, their exact gains and order,
-  how to preserve current health after a maximum changes, and whether to define
+  when recomposition takes effect for voluntary actions and for levels gained from a
+  death, how to preserve current health after a maximum changes, and whether to define
   class-dependent mana capacity here or with active resources in 23. Decide the
   allowable resulting speed and combat bounds, including the boundary when a different
   hand is equipped. Today M19 derives hit from Concentration, dodge and speed from
@@ -223,7 +229,10 @@ checking behavior before choosing original values and names for this game.
     Keep the individual weapon authoring bounds and support Dexterity growth in the
     existing speed formula. Test recomposition while equipped and unequipped, wounded
     and walking. An accepted allocation must leave a legal character able to switch
-    to another eligible weapon.
+    to another eligible weapon. Recompose on the accepted event. A voluntary action
+    can update speed before walking in its tick. A kill awards XP after walking, so
+    the new speed first applies to the next step and leaves travel already completed
+    intact. The next strike resolution uses the latest accepted profile.
   - **Expert view**: Change the proposed current-health rule. For a living player, add
     a positive increase in maximum health to current health. Clamp when the maximum
     falls and preserve zero health. The reference adds positive maximum HP and MP
@@ -234,12 +243,15 @@ checking behavior before choosing original values and names for this game.
     the waystaff and 20 unarmed. Eight additional Dexterity points give the blade
     20 attack and a speed of 6.8 m/s from the Mobility origin.
   - **Owner's choice**: pending.
-- **D7. Requirements on equipment** [open]. Choose whether level, class or family,
-  and primary thresholds gate the shipped waystaff and light blade. Decide whether
+- **D7. Requirements on equipment** [open]. Choose whether to keep the milestone 20
+  rules or add progression requirements. If adding requirements, choose whether
+  level, class or family, and primary thresholds gate the shipped waystaff and light blade. Decide whether
   multiple declared requirements all apply, whether primary thresholds use permanent
   attributes or effective values, and what happens if an accepted change
-  makes an equipped item ineligible. The current encounter checks life, active cast,
-  possession and the slot's rules. Replacement uses the bag slot of the new item.
+  makes an equipped item ineligible. If D8 allows involuntary level loss, choose how
+  an ineligible hand is resolved, including with a full bag. The current encounter checks
+  life, active cast, possession and the slot's rules. Replacement uses the bag slot of
+  the new item.
   - **Recommendation**. Express optional minimum level, class-line or exact-class,
     and minimum primary predicates. Require every predicate present on the row. Keep
     the current two weapon rows usable in the opening encounter and exercise positive,
@@ -283,7 +295,7 @@ checking behavior before choosing original values and names for this game.
   updates when changes share a tick.
   - **Recommendation**. Add one compact localized owner panel for level, class,
     current and required XP or cap status, both balances, primary allocation and class
-    selection. Show why blocked actions are unavailable. A short textual cue reports
+    selection. Present the server's eligibility or denial for blocked actions. A short textual cue reports
     the level or class change. Group or correlate the owner progression and equipped
     stats by accepted revision so the panel cannot compare different states. Show
     observers authoritative changes to current/max health and walk within their
@@ -309,6 +321,8 @@ checking behavior before choosing original values and names for this game.
 - A kill from melee or Ground Burst credits the approved recipient and amount once on
   its lethal transition even with competing same-tick intents. The tests pin priority,
   tied or ineligible contributors, missed hits and the drop reservation independently.
+  Cover a contributor who dies and respawns before the kill, a departure, and a monster
+  that returns home and starts a new fight.
   The same seed and applied intents produce identical award and death events.
   [check: deterministic server reward and lifecycle tests]
 - The starting state and exact threshold, multi-level excess, both point awards, cap,
@@ -318,27 +332,36 @@ checking behavior before choosing original values and names for this game.
   accepted state intact.
   [check: progression aggregate and intent tests]
 - Growth changes the approved effective profile while preserving or transforming current
-  health as approved. An already scheduled strike keeps its tick on a legal change.
-  Changed speed converges in client and bot prediction with the existing walk rule.
+  health as approved. An already scheduled strike keeps its tick on a legal change
+  and resolves from the effective values at that tick. Pin the first movement step
+  using a new speed after each source of progression. Client and bot prediction
+  converges on the authoritative walk and the higher speed respects the narrow
+  steep terrain corner covered by the milestone 19 rule.
   The current equipped and unarmed configurations remain valid over reachable purchases.
-  Exercise accepted and refused equipment requirements and the selected behavior when
-  a transition would invalidate the equipped hand.
+  Exercise accepted and refused equipment requirements if chosen and cover the selected
+  behavior when a transition would invalidate the equipped hand.
   [check: profile composition, equipment and walk replay tests]
 - Real-socket clients complete the kill, award, purchase and promotion loop. Capture
-  private progression at entry and after changes, including two accepted changes in
-  the same tick. A remote observer gets the approved current and maximum health and
+  private progression at entry and after changes. Put a purchase and an equipment
+  swap in one tick and check that each accepted state pairs its own revision and
+  effective hand values. A remote observer gets the approved current and maximum health and
   walk state in view and on re-entry. At re-entry on a tick with earlier combat
   events, retain the newest health state. A private award or denial reaches only its owner.
   Verify ordering, denial correlation and changes when the connection is conditioned.
+  Include XP, promotion and purchase traffic in the fixed trace, and report length-prefixed
+  bytes per second per client against the plan's approximately 10 KB/s budget.
   [check: end-to-end audience, owner snapshot and conditioned replay tests]
 - The character panel and bag show matching accepted values and approved localized
-  labels after a threshold, allocation, promotion and refusal. Wire changes round-trip
-  and have pinned examples. The stream decoder remains covered by its existing fuzzing.
+  labels after a threshold, allocation, promotion and refusal. Exercise a panel click
+  on each action. It sends the corresponding correlated intent, and clicks captured by
+  the panel do not also select a target or order movement. Wire changes round-trip and
+  have pinned examples. The stream decoder remains covered by its existing fuzzing.
   [check: protocol, client state and localized HUD tests]
-- A fixed offscreen scenario starts near a level threshold. A resolved kill updates the
-  progress display and changes the level cue. An approved promotion or allocation
-  changes labeled panel rows and the relevant combat values without obscuring the bag's
-  comparison when a feedback number crosses it.
+- A fixed offscreen scenario starts near a level threshold. Probe the XP and level
+  regions and the gain cue after the kill. Probe the class row after promotion,
+  then the primary and effective hand rows after a purchase with a derived effect.
+  Put a combat number over the bag's comparison in the scripted camera and verify
+  that the panel remains readable in that frame.
   [accept: acceptance_progression_updates_owner_panel]
 - Play the local encounter through both class tiers in two windows. Review whether the
   path to the first promotion, spending control and panel reads clearly and whether
@@ -353,8 +376,11 @@ checking behavior before choosing original values and names for this game.
   refused intents; effective hand bounds, health and life-cycle changes; protocol
   version, encoding and fuzzing; and local English and Brazilian Portuguese
   presentation. Reuse the real-socket test clock and existing conditioned controls.
-  Update existing pinned wire or starting fixture expectations only where the approved
-  design changes them.
+  Extend `same_tick_swaps_keep_private_comparison_revisions_and_public_strike_binding`
+  or retain it alongside a progression variant. Extend
+  `cast_phases_owner_inventory_and_appearance_round_trip_within_bounds` when changing
+  the owner snapshot, and retain the steep-terrain movement regressions. Record why
+  any pinned bytes or fixture expectations change by design.
 - `cargo xtask accept` checks `acceptance_progression_updates_owner_panel` and retains
   milestone 20's equipment, combat cue and HUD layering coverage.
 - `cargo xtask stress` records the current machine's adapter and valid timestamps in
