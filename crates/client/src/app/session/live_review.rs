@@ -1695,7 +1695,7 @@ fn live_review_equipment_degree() {
                 UpgradeButton::Repair => "repair-quote",
             },
         );
-        play.peers[active].click_bag(EquipmentSlot::Confirm);
+        play.peers[active].click_bag(EquipmentSlot::ConfirmUpgrade);
         play.action_result(active, sent, Action::ModifyEquipment { item, action })
     }
 
@@ -1745,10 +1745,14 @@ fn live_review_equipment_degree() {
         let since = play.peers[active].messages.borrow().received.len();
         play.fight(active, kind, true, true);
         play.collect_coins(active, since);
-        if kind == 3 {
-            assert_eq!(supply(&mut play, active, since, 14), 3);
-        } else if kind == 4 {
-            assert_eq!(supply(&mut play, active, since, 15), 1);
+        // Clear each group's supplies before reusing the same spawn position.
+        for (definition, quantity) in match kind {
+            1 => [(6, 2), (8, 1)],
+            3 => [(11, 24), (14, 3)],
+            4 => [(12, 24), (15, 1)],
+            _ => unreachable!(),
+        } {
+            assert_eq!(supply(&mut play, active, since, definition), quantity);
         }
     }
     play.peers[active].session.toggle_bag();

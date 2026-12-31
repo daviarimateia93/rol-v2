@@ -18,7 +18,7 @@ pub(super) struct DegreePanel {
     pub(super) actions: [Option<Action>; 3],
     pub(super) feedback: Option<CommandOutcome>,
     lines: [String; 3],
-    confirmation: [String; 2],
+    confirmation: [String; 3],
 }
 
 impl DegreePanel {
@@ -232,31 +232,30 @@ impl Online {
                         cost.push_str(&format!("{} {}", step.coins, labels.coins));
                     }
                     let chance = labels.decimal(format!("{}", f64::from(step.chance) / 100.0));
-                    if step.chance < 10_000 {
-                        cost.push_str(&format!(
-                            " | {} +{}",
-                            labels.failure_grade,
-                            grade - step.downgrade
-                        ));
-                    }
+                    let risk = if step.chance < 10_000 {
+                        format!("{} +{}", labels.failure_grade, grade - step.downgrade)
+                    } else {
+                        String::new()
+                    };
                     [
                         format!("{} +{}  {chance}%", labels.upgrade[0], grade + 1),
                         cost,
+                        risk,
                     ]
                 }
                 EquipmentAction::Socket { definition, .. } => [
-                    labels.upgrade[1].clone(),
-                    self.item_names
-                        .get(&definition)
-                        .cloned()
-                        .unwrap_or_default(),
+                    format!(
+                        "{} {}",
+                        labels.upgrade[1],
+                        self.item_names.get(&definition).map_or("", String::as_str)
+                    ),
+                    labels.gem_permanent.clone(),
+                    String::new(),
                 ],
                 EquipmentAction::Repair { quote } => [
                     labels.upgrade[2].clone(),
-                    format!(
-                        "{quote} {}  {}/{maximum} → {maximum}",
-                        labels.coins, item.condition
-                    ),
+                    format!("{quote} {}", labels.coins),
+                    format!("{}/{maximum} > {maximum}", item.condition),
                 ],
             };
         }

@@ -1985,19 +1985,13 @@ impl Online {
                     entry: entry(index)?.identity(),
                 }));
             }
-            EquipmentSlot::Confirm => {
-                return self
-                    .degree
-                    .prompt
-                    .map(InventoryClick::ConfirmEquipment)
-                    .or_else(|| self.discard.map(InventoryClick::ConfirmDiscard));
+            EquipmentSlot::Confirm => return self.discard.map(InventoryClick::ConfirmDiscard),
+            EquipmentSlot::Cancel => return self.discard.map(|_| InventoryClick::CancelDiscard),
+            EquipmentSlot::ConfirmUpgrade => {
+                return self.degree.prompt.map(InventoryClick::ConfirmEquipment);
             }
-            EquipmentSlot::Cancel => {
-                return self
-                    .degree
-                    .prompt
-                    .map(|_| InventoryClick::CancelEquipment)
-                    .or_else(|| self.discard.map(|_| InventoryClick::CancelDiscard));
+            EquipmentSlot::CancelUpgrade => {
+                return self.degree.prompt.map(|_| InventoryClick::CancelEquipment);
             }
         };
         Some(InventoryClick::Action(action))

@@ -588,7 +588,9 @@ fn equipment_degree_tables_change_behavior_without_code_changes() {
         .replace("repair_rate: (1, 6)", "repair_rate: (2, 6)")
         .replace("chance: 8500, downgrade: 1", "chance: 6700, downgrade: 0");
     let changed_drops = drops.replace("(18, 24)", "(15, 20)");
-    let changed_supplies = supplies.replace("hit: 2, families:", "hit: 4, families:");
+    let changed_supplies = supplies
+        .replace("hit: 2, families:", "hit: 4, families:")
+        .replace("bow: true,", "bow: false,");
     let changed = Tables::parse(
         TableBytes {
             items: changed_items.as_bytes(),
@@ -606,7 +608,7 @@ fn equipment_degree_tables_change_behavior_without_code_changes() {
     assert_eq!(changed.refinement()[0].steps[1].chance, 6700);
     assert!(matches!(
         changed.supplies().last().unwrap().kind,
-        SupplyKind::Gem { hit: 4, .. }
+        SupplyKind::Gem { hit: 4, families } if !families.allows(WeaponFamily::Bow)
     ));
     for (old, new) in [
         ("repair_rate: (1, 6)", "repair_rate: (1, 0)"),

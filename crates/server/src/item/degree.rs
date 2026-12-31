@@ -95,6 +95,7 @@ pub enum EquipmentOutcome {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EquipmentChange {
     pub outcome: EquipmentOutcome,
+    pub attempted_grade: Option<u8>,
     pub before: ItemInstance,
     pub after: ItemInstance,
     pub material: Option<(u16, u16)>,
@@ -297,6 +298,10 @@ impl Inventory {
         self.advance_revision();
         Ok(EquipmentChange {
             outcome,
+            attempted_grade: match action {
+                EquipmentAction::Refine { grade } => Some(grade + 1),
+                _ => None,
+            },
             before,
             after: item,
             material,

@@ -309,6 +309,9 @@ D1–D6 record the approved rules and fixture. The scope builds on
   invalidates a confirmation, and an unrelated change between press and release permits it.
   A paid failure needs a fresh confirmation before any further spending, with the terms for the
   newly displayed grade.
+- [accept: acceptance_refine_confirmation_and_downgrade_fit_in_the_bag] Render the quote and
+  the paid failure at 768 × 480. Confirm through the displayed control and check the rendered
+  update after the server outcome changes the grade.
 - [check: equipment_degree_loop_over_tcp] Acquire the proposed supplies through reserved pickups, then
   refine, socket, wear to zero and repair over real sockets. Assert the owner's views and outcomes,
   the observer's public events and a same-seed replay.
@@ -334,6 +337,13 @@ D1–D6 record the approved rules and fixture. The scope builds on
 - **`cargo xtask accept`**. Run the existing suite for the shared renderer and inventory UI. The milestone
   reuses the existing GPU acceptance suite. Record two-client offscreen captures and an event transcript for
   the owner check, and the release stress report with hardware and valid samples.
+- **Two-client evidence**. Run `tools/offline-rust.sh cargo xtask cook`,
+  `tools/offline-rust.sh cargo build -p rol-infrastructure` and
+  `tools/offline-rust.sh cargo test -p rol-client live_review_equipment_degree -- --ignored --nocapture`.
+  The captures, server log and transcript are written to `target/live-review/equipment-degree-<pid>/`.
+  The compact scripted failure and quote are written by the GPU test to
+  `target/live-review/refinement-downgrade/`. The real-socket traffic trace goes to
+  `target/end-to-end/ranged-traffic.txt`.
 
 ## New concepts
 

@@ -26,6 +26,8 @@ pub enum EquipmentSlot {
     Upgrade(UpgradeButton),
     Confirm,
     Cancel,
+    ConfirmUpgrade,
+    CancelUpgrade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +44,7 @@ impl UpgradeButton {
 pub struct EquipmentDetail<'a> {
     pub lines: [&'a str; 3],
     pub actions: [bool; 3],
-    pub prompt: Option<&'a [String; 2]>,
+    pub prompt: Option<&'a [String; 3]>,
 }
 
 #[derive(Clone, Copy)]
@@ -87,7 +89,7 @@ fn inventory_origin(size: Vec2) -> Vec2 {
 }
 
 fn row_height(size: Vec2) -> f32 {
-    ((size.y - HEADER - 14.0) / (STACK_ROWS + FOOTER_ROWS) as f32).clamp(16.0, ROW)
+    ((size.y - HEADER - 14.0) / (STACK_ROWS + FOOTER_ROWS) as f32).clamp(11.0, ROW)
 }
 
 fn inventory_height(size: Vec2) -> f32 {
@@ -128,6 +130,11 @@ pub fn inventory_hit(cursor: Vec2, size: Vec2) -> Option<Option<EquipmentSlot>> 
         } else {
             EquipmentSlot::Cancel
         }),
+        row if row == STACK_ROWS + 3 => Some(if x < WIDTH / 2.0 {
+            EquipmentSlot::ConfirmUpgrade
+        } else {
+            EquipmentSlot::CancelUpgrade
+        }),
         row if row == STACK_ROWS + 4 => UpgradeButton::ALL
             .get((x * 3.0 / WIDTH) as usize)
             .copied()
@@ -151,6 +158,8 @@ pub fn inventory_slot_center(slot: EquipmentSlot, size: Vec2) -> Vec2 {
         EquipmentSlot::Discard(index) => (DISCARD_X + 12.0, index + 1),
         EquipmentSlot::Confirm => (24.0, STACK_ROWS + 2),
         EquipmentSlot::Cancel => (WIDTH / 2.0 + 24.0, STACK_ROWS + 2),
+        EquipmentSlot::ConfirmUpgrade => (24.0, STACK_ROWS + 3),
+        EquipmentSlot::CancelUpgrade => (WIDTH / 2.0 + 24.0, STACK_ROWS + 3),
     };
     inventory_origin(size)
         + Vec2::new(
@@ -172,7 +181,11 @@ pub fn inventory_attack_point(size: Vec2) -> Vec2 {
 
 #[test]
 fn inventory_input_matches_displayed_entries() {
-    for size in [Vec2::new(768.0, 480.0), Vec2::new(1920.0, 1080.0)] {
+    for size in [
+        Vec2::new(800.0, 400.0),
+        Vec2::new(768.0, 480.0),
+        Vec2::new(1920.0, 1080.0),
+    ] {
         for slot in [
             EquipmentSlot::MainHand,
             EquipmentSlot::Bag(0),
@@ -182,6 +195,9 @@ fn inventory_input_matches_displayed_entries() {
             EquipmentSlot::Discard(BAG_SLOTS - 1),
             EquipmentSlot::Confirm,
             EquipmentSlot::Cancel,
+            EquipmentSlot::ConfirmUpgrade,
+            EquipmentSlot::CancelUpgrade,
+            EquipmentSlot::Upgrade(UpgradeButton::Repair),
         ] {
             let point = inventory_slot_center(slot, size);
             assert!(point.cmplt(size).all());
@@ -228,9 +244,18 @@ pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphIn
             .chain(prefix)
             .chain(row.icon)
             .chain(row.name.chars());
-        let second_line = !row.details.is_empty() || row.remaining_ticks > 0;
+        let text_start = out.len();
+        let text_height = row_height.max(20.0);
+        let second_line = !row.details.is_empty();
         line(
-            at + Vec2::new(5.0, if second_line { 2.0 } else { 6.0 }),
+            at + Vec2::new(
+                5.0,
+                if second_line {
+                    2.0
+                } else {
+                    (text_height - 8.0) * 0.5
+                },
+            ),
             name,
             (x(if row.quantity.is_none() { 145.0 } else { 162.0 }) / 8.0) as usize,
             out,
@@ -282,33 +307,39 @@ pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphIn
                 out,
             );
         }
+        // Keep both text lines inside the row when the window is short.
+        let vertical_scale = row_height / text_height;
+        for glyph in &mut out[text_start..] {
+            glyph.position[1] = at.y + (glyph.position[1] - at.y) * vertical_scale;
+            glyph.size[1] *= vertical_scale;
+        }
     }
     let footer = origin + Vec2::new(10.0, HEADER + row_height * STACK_ROWS as f32 + 6.0);
     let footer_columns = ((width - 20.0) / 8.0) as usize;
-    let prompt = view
-        .discard_name
-        .map(|name| [view.labels.discard_prompt.as_str(), name])
-        .or_else(|| {
-            view.equipment
-                .as_ref()?
-                .prompt
-                .map(|lines| lines.each_ref().map(String::as_str))
-        });
-    if let Some([title, details]) = prompt {
-        line(footer, title.chars(), footer_columns, out);
-        line(
-            footer + Vec2::new(0.0, row_height),
-            details.chars(),
-            footer_columns,
-            out,
-        );
+    let prompt = if let Some(name) = view.discard_name {
+        Some(([view.labels.discard_prompt.as_str(), name, ""], 2))
+    } else {
+        view.equipment
+            .as_ref()
+            .and_then(|detail| detail.prompt)
+            .map(|lines| (lines.each_ref().map(String::as_str), 3))
+    };
+    if let Some((lines, buttons)) = prompt {
+        for (index, label) in lines.into_iter().take(buttons).enumerate() {
+            line(
+                footer + Vec2::new(0.0, row_height * index as f32),
+                label.chars(),
+                footer_columns,
+                out,
+            );
+        }
         let button_columns = ((width / 2.0 - 10.0) / 8.0) as usize;
         for (index, label) in [&view.labels.confirm, &view.labels.cancel]
             .into_iter()
             .enumerate()
         {
             line(
-                footer + Vec2::new(index as f32 * width / 2.0, row_height * 2.0),
+                footer + Vec2::new(index as f32 * width / 2.0, row_height * buttons as f32),
                 label.chars(),
                 button_columns,
                 out,
@@ -570,6 +601,7 @@ pub struct SkillLabels {
     pub broken: String,
     pub no_socket: String,
     pub empty_socket: String,
+    pub gem_permanent: String,
     pub attack_short: String,
     pub hit_short: String,
     pub failure_grade: String,
@@ -666,6 +698,7 @@ impl SkillLabels {
             broken: text("equipment-broken")?,
             no_socket: text("equipment-no-socket")?,
             empty_socket: text("equipment-empty-socket")?,
+            gem_permanent: text("equipment-gem-permanent")?,
             attack_short: text("equipment-attack-short")?,
             hit_short: text("equipment-hit-short")?,
             failure_grade: text("equipment-failure-grade")?,

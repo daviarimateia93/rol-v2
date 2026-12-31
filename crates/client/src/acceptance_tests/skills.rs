@@ -19,6 +19,99 @@ const SIZE: Vec2 = Vec2::new(WIDTH as f32, HEIGHT as f32);
 
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_refine_confirmation_and_downgrade_fit_in_the_bag() {
+    use crate::ui::{EquipmentSlot, UpgradeButton, inventory_slot_center};
+    use rol_protocol::{
+        Action, BagEntry, ClientMessage, CommandOutcome, EquipmentAction, EquipmentOutcome,
+        HandStats, SocketState, StackState,
+    };
+
+    let mut encounter = Encounter::new();
+    encounter.session.toggle_bag();
+    let hand = ItemState {
+        instance: 32,
+        definition: 1,
+        condition: 19,
+        repair_quote: 1,
+        grade: 1,
+        socket: SocketState::Filled(15),
+    };
+    let mut inventory = InventoryState {
+        revision: 1,
+        main_hand: Some(hand),
+        hand: HandStats {
+            attack: 22,
+            interval_ticks: 24,
+            edge_reach: 2.4,
+        },
+        ..Default::default()
+    };
+    inventory.bag[0] = Some(BagEntry::Stack(StackState {
+        definition: 14,
+        quantity: 2,
+        ready: 0,
+    }));
+    encounter
+        .script
+        .push(ServerMessage::Inventory(Box::new(inventory)));
+    encounter.session.update(Duration::ZERO);
+    let click = |encounter: &mut Encounter, slot| {
+        let point = inventory_slot_center(slot, SIZE);
+        let target = encounter.session.click_target(point).unwrap();
+        encounter.session.click(target);
+    };
+    click(&mut encounter, EquipmentSlot::InspectHand);
+    click(
+        &mut encounter,
+        EquipmentSlot::Upgrade(UpgradeButton::Refine),
+    );
+    let quoted = encounter.render();
+    let confirm = inventory_slot_center(EquipmentSlot::ConfirmUpgrade, SIZE);
+    click(&mut encounter, EquipmentSlot::ConfirmUpgrade);
+    encounter.session.update(Duration::from_millis(50));
+    let request = encounter
+        .script
+        .sent()
+        .into_iter()
+        .find_map(|message| match message {
+            ClientMessage::Action {
+                request,
+                action:
+                    Action::ModifyEquipment {
+                        item: 32,
+                        action: EquipmentAction::Refine { grade: 1 },
+                    },
+                ..
+            } => Some(request),
+            _ => None,
+        })
+        .expect("the compact panel accepts the displayed quote");
+
+    inventory.revision += 1;
+    inventory.main_hand.as_mut().unwrap().grade = 0;
+    inventory.hand.attack -= 2;
+    inventory.bag[0] = None;
+    encounter
+        .script
+        .push(ServerMessage::Inventory(Box::new(inventory)));
+    encounter.script.push(ServerMessage::ActionResult {
+        request,
+        outcome: CommandOutcome::Equipment {
+            tick: encounter.tick,
+            outcome: EquipmentOutcome::RefinementFailed,
+        },
+    });
+    encounter.session.update(Duration::ZERO);
+    let failed = encounter.render();
+    assert!(changed(&quoted, &failed, confirm, 24) > 15);
+    let evidence = asset_root().join("../target/live-review/refinement-downgrade");
+    std::fs::create_dir_all(&evidence).unwrap();
+    std::fs::write(evidence.join("quote-en.bmp"), quoted.to_bmp()).unwrap();
+    std::fs::write(evidence.join("failed-refine-en.bmp"), failed.to_bmp()).unwrap();
+}
+
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_passive_skill_book_shows_authoritative_ranks() {
     use rol_protocol::{
         Action, ClientMessage, CommandOutcome, CommandRefusal, HandStats, PassiveState,

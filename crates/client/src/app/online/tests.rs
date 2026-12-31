@@ -1933,12 +1933,14 @@ fn equipment_actions_follow_the_displayed_item_and_quote() {
         let refine = EquipmentSlot::Upgrade(UpgradeButton::Refine);
         online.apply_inventory_click(online.inventory_click(refine).unwrap());
         let prompt = online.degree.view().unwrap().prompt.unwrap();
-        assert!(prompt[0].contains("85%") && prompt[1].contains("+0"));
-        assert!(prompt[1].contains(match language {
+        assert!(prompt[0].contains("85%") && prompt[2].contains("+0"));
+        assert!(prompt[2].contains(match language {
             Language::English => "Fail",
             Language::BrazilianPortuguese => "Falha",
         }));
-        let confirmation = online.inventory_click(EquipmentSlot::Confirm).unwrap();
+        let confirmation = online
+            .inventory_click(EquipmentSlot::ConfirmUpgrade)
+            .unwrap();
         online.apply(ServerMessage::EquipmentWorn {
             revision: 3,
             wear: EquipmentWear {
@@ -1967,17 +1969,23 @@ fn equipment_actions_follow_the_displayed_item_and_quote() {
                 outcome: EquipmentOutcome::RefinementFailed,
             },
         });
-        assert!(online.inventory_click(EquipmentSlot::Confirm).is_none());
+        assert!(
+            online
+                .inventory_click(EquipmentSlot::ConfirmUpgrade)
+                .is_none()
+        );
         let repair = EquipmentSlot::Upgrade(UpgradeButton::Repair);
         online.apply_inventory_click(online.inventory_click(repair).unwrap());
         assert!(matches!(
-            online.inventory_click(EquipmentSlot::Confirm),
+            online.inventory_click(EquipmentSlot::ConfirmUpgrade),
             Some(InventoryClick::ConfirmEquipment(Action::ModifyEquipment {
                 action: EquipmentAction::Repair { quote: 3 },
                 ..
             }))
         ));
-        let stale = online.inventory_click(EquipmentSlot::Confirm).unwrap();
+        let stale = online
+            .inventory_click(EquipmentSlot::ConfirmUpgrade)
+            .unwrap();
         online.apply(ServerMessage::MoneyChanged { money: 5, tick: 14 });
         online.apply(ServerMessage::Inventory(Box::new(InventoryState {
             revision: 5,

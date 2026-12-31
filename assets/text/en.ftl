@@ -179,3 +179,4 @@ denial-insufficient-coins = Need more coins
 denial-socket-unavailable = No empty socket
 denial-incompatible-gem = Gem is incompatible
 denial-full-condition = Already at full condition
+equipment-gem-permanent = Permanent installation

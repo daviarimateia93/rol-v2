@@ -179,3 +179,4 @@ denial-insufficient-coins = Faltam moedas
 denial-socket-unavailable = Sem encaixe livre
 denial-incompatible-gem = Gema incompatível
 denial-full-condition = Condição já está cheia
+equipment-gem-permanent = Encaixe permanente

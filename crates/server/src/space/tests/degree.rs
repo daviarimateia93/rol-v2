@@ -59,7 +59,7 @@ fn owned(space: &Space<Heightmap>, player: PlayerId, id: ItemInstanceId) -> Item
 fn equipment_instance_state_survives_inventory_moves() {
     let mut space = space(1);
     let player = entered(&mut space, "smith");
-    let weapon = weapon(WeaponFamily::Waystaff, 24, 0);
+    let weapon = weapon(WeaponFamily::Waystaff, 24, 10_000);
     let first = collect_fixture(
         &mut space,
         player,
@@ -88,6 +88,12 @@ fn equipment_instance_state_survives_inventory_moves() {
     assert_eq!(owned(&space, player, other), unmodified);
     space.equip(player, first).unwrap();
     let death = space.tick().next();
+    space
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .take_damage(1, death);
+    assert_eq!(owned(&space, player, first).condition(), 18);
     space
         .players
         .get_mut(&player)
@@ -212,6 +218,7 @@ fn item_upgrades_and_repair_are_atomic() {
                 player,
                 change: Box::new(crate::EquipmentChange {
                     outcome: EquipmentOutcome::RefinementFailed,
+                    attempted_grade: Some(3),
                     before,
                     after,
                     material: Some((RESIN, 3)),
@@ -369,8 +376,39 @@ fn a_last_round_and_break_share_one_owner_revision() {
 
 #[test]
 fn equipment_degree_composes_with_eligibility_and_modifiers() {
-    let mut space = super::progression::advancing_space().with_refinement([(1, schedule())]);
+    use crate::{CastTarget, Passive, PassiveEffect, PassiveRank};
+
+    let wind = super::active_skills::WIND;
+    let mut space = super::progression::advancing_space()
+        .with_refinement([(1, schedule())])
+        .with_skills([wind]);
+    let rules = space.progression.take().unwrap().with_passives([
+        Some(Passive {
+            id: 2,
+            class_line: None,
+            weapon: Some(WeaponFamily::Waystaff),
+            ranks: [
+                PassiveRank {
+                    minimum_level: 2,
+                    cost: 1,
+                    effect: PassiveEffect::SpeedTenths(5),
+                },
+                PassiveRank {
+                    minimum_level: 3,
+                    cost: 2,
+                    effect: PassiveEffect::SpeedTenths(7),
+                },
+            ],
+        }),
+        None,
+        None,
+        None,
+        None,
+    ]);
+    let mut space = space.with_progression(rules);
     let player = entered(&mut space, "fighter");
+    space.award_experience(player, 30, Tick::ZERO);
+    space.learn_passive(player, 2, 1).unwrap();
     let staff = collect_fixture(
         &mut space,
         player,
@@ -409,6 +447,7 @@ fn equipment_degree_composes_with_eligibility_and_modifiers() {
     }
     let base = space.progression_view(player).unwrap();
     space.equip(player, staff).unwrap();
+    let plain = space.progression_view(player).unwrap().melee;
     space
         .modify_equipment(
             player,
@@ -419,6 +458,19 @@ fn equipment_degree_composes_with_eligibility_and_modifiers() {
             },
         )
         .unwrap();
+    let socketed = space.progression_view(player).unwrap().melee;
+    assert_eq!(socketed.hit, plain.hit + 2);
+    let mut defender = combat(100);
+    defender.melee.dodge = plain.hit;
+    let defence = crate::combat::Combat::new(defender).defence();
+    // Hit chances at this dodge are 85% and 87%, both outside the clamps.
+    assert!((0..512).any(|seed| {
+        let rolled = |stats: crate::combat::MeleeStats| {
+            stats.resolve_seeded(defence, seed, player.number(), 91, Tick::new(12))
+        };
+        rolled(plain) == crate::combat::Strike::Miss
+            && matches!(rolled(socketed), crate::combat::Strike::Landed { .. })
+    }));
     for grade in 0..2 {
         space
             .modify_equipment(player, staff, EquipmentAction::Refine { grade })
@@ -427,12 +479,22 @@ fn equipment_degree_composes_with_eligibility_and_modifiers() {
     let graded = space.progression_view(player).unwrap();
     assert_eq!(graded.melee.hit, base.melee.hit + 3);
     assert_eq!(graded.melee.attack, 24);
+    assert!(graded.passives[0].unwrap().active);
+    assert!((graded.speed - (base.speed + 0.5)).abs() < 0.001);
     space
         .modify_equipment(player, staff, EquipmentAction::Refine { grade: 2 })
         .unwrap();
     let downgraded = space.progression_view(player).unwrap();
     assert_eq!(downgraded.melee.hit, base.melee.hit + 2);
     assert_eq!(downgraded.melee.attack, 22);
+    space
+        .cast_skill(player, wind.id, CastTarget::SelfTarget)
+        .unwrap();
+    for _ in 0..=wind.cast_ticks {
+        space.step();
+    }
+    assert_eq!(owned(&space, player, staff).condition(), 1);
+    assert!((space.player(player).unwrap().speed() - downgraded.speed * 1.1).abs() < 0.001);
     let target = space
         .spawn_monster(test_monster(), SPAWN + Vec2::X)
         .unwrap();
@@ -442,6 +504,9 @@ fn equipment_degree_composes_with_eligibility_and_modifiers() {
     let broken = space.progression_view(player).unwrap();
     assert_eq!(broken.melee.hit, base.melee.hit);
     assert_eq!(broken.melee.attack, base.melee.attack);
+    assert!(!broken.passives[0].unwrap().active);
+    assert_eq!(broken.passives[0].unwrap().rank, 1);
+    assert!((space.player(player).unwrap().speed() - base.speed * 1.1).abs() < 0.001);
     space
         .players
         .get_mut(&player)
@@ -451,10 +516,10 @@ fn equipment_degree_composes_with_eligibility_and_modifiers() {
     space
         .modify_equipment(player, staff, EquipmentAction::Repair { quote: 1 })
         .unwrap();
-    assert_eq!(
-        space.progression_view(player).unwrap().melee,
-        downgraded.melee
-    );
+    let repaired = space.progression_view(player).unwrap();
+    assert_eq!(repaired.melee, downgraded.melee);
+    assert!(repaired.passives[0].unwrap().active);
+    assert!((space.player(player).unwrap().speed() - downgraded.speed * 1.1).abs() < 0.001);
 }
 
 #[test]
@@ -513,4 +578,52 @@ fn ordered_refine_rolls_keep_same_tick_attempts_distinct() {
     };
     play(false);
     play(true);
+}
+
+#[test]
+fn configured_wear_keeps_the_same_melee_outcome_including_last_miss() {
+    fn attempt(seed: u64, chance: u16, condition: u16) -> (MeleeOutcome, u16) {
+        let mut space = space(1);
+        space.seed = seed;
+        let player = entered(&mut space, "smith");
+        let id = collect_fixture(
+            &mut space,
+            player,
+            90,
+            weapon(WeaponFamily::Waystaff, condition, chance),
+            EquipmentDrop::default(),
+        );
+        space.equip(player, id).unwrap();
+        let mut enemy = test_monster();
+        enemy.combat.melee.dodge = 100;
+        let target = space.spawn_monster(enemy, SPAWN + Vec2::X).unwrap();
+        space.attack(player, ActorId::new(target.number())).unwrap();
+        space.step();
+        let outcome = space
+            .take_events()
+            .into_iter()
+            .find_map(|event| match event {
+                DomainEvent::Strike {
+                    attacker, outcome, ..
+                } if attacker.number() == player.number() => Some(outcome),
+                _ => None,
+            })
+            .unwrap();
+        (outcome, owned(&space, player, id).condition())
+    }
+
+    let mut varied = [false; 2];
+    let mut saw_last_miss = false;
+    for seed in 0..16 {
+        let (normal, _) = attempt(seed, 0, 3);
+        let (intermediate, remaining) = attempt(seed, 5_000, 3);
+        assert_eq!(normal, intermediate);
+        varied[usize::from(remaining == 2)] = true;
+        let (last, broken) = attempt(seed, 10_000, 1);
+        assert_eq!(last, normal);
+        assert_eq!(broken, 0);
+        saw_last_miss |= last == MeleeOutcome::Miss;
+    }
+    assert_eq!(varied, [true; 2]);
+    assert!(saw_last_miss);
 }

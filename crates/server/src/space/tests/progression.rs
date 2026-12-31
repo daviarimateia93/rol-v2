@@ -185,6 +185,11 @@ fn a_class_restricted_hand_is_checked_before_a_promotion_commits() {
     let item = ItemInstance::new(
         crate::ItemInstanceId::new(90),
         crate::Equipment {
+            degree: crate::EquipmentDegree {
+                maximum: 1,
+                wear_chance: 10_000,
+                ..test_weapon(crate::WeaponFamily::Waystaff).degree
+            },
             requirements: EquipmentRequirements {
                 level: Some(2),
                 class: Some(RequiredClass::Exact(2)),
@@ -206,16 +211,26 @@ fn a_class_restricted_hand_is_checked_before_a_promotion_commits() {
     space.award_experience(player, 135, Tick::ZERO);
     space.promote(player, 2).unwrap();
     space.equip(player, item.id).unwrap();
-    let inventory = space.players[&player].inventory();
-    let state = space.progression_view(player);
-    space.take_events();
-    assert_eq!(
-        space.promote(player, 6),
-        Err(ProgressionDenial::IneligibleHand)
-    );
-    assert_eq!(space.players[&player].inventory(), inventory);
-    assert_eq!(space.progression_view(player), state);
-    assert!(space.take_events().is_empty());
+    let assert_promotion_denied = |space: &mut Space<Heightmap>| {
+        let inventory = space.players[&player].inventory();
+        let state = space.progression_view(player);
+        space.take_events();
+        assert_eq!(
+            space.promote(player, 6),
+            Err(ProgressionDenial::IneligibleHand)
+        );
+        assert_eq!(space.players[&player].inventory(), inventory);
+        assert_eq!(space.progression_view(player), state);
+        assert!(space.take_events().is_empty());
+    };
+    assert_promotion_denied(&mut space);
+    let target = space
+        .spawn_monster(test_monster(), SPAWN + Vec2::X)
+        .unwrap();
+    space.attack(player, ActorId::new(target.number())).unwrap();
+    space.step();
+    assert!(space.player(player).unwrap().broken_hand());
+    assert_promotion_denied(&mut space);
 }
 
 #[test]

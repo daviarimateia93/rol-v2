@@ -1236,8 +1236,8 @@ impl<C: Clock> TickLoop<C> {
                 )),
                 DomainEvent::EquipmentModified { player, change, money, tick } => {
                     info!(player = player.number(), item = change.after.id.number(), tick = tick.number();
-                        "equipment {:?}: grade {} -> {}, condition {} -> {}, socket {:?} -> {:?}, material {:?}, coins {}, balance {money}",
-                        change.outcome, change.before.grade(), change.after.grade(), change.before.condition(), change.after.condition(),
+                        "equipment {:?}: attempted grade {:?}, grade {} -> {}, condition {} -> {}, socket {:?} -> {:?}, material {:?}, coins {}, balance {money}",
+                        change.outcome, change.attempted_grade, change.before.grade(), change.after.grade(), change.before.condition(), change.after.condition(),
                         change.before.socket(), change.after.socket(), change.material, change.coins);
                     None
                 }

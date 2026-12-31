@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 26 implementation).
+Last updated: 2026-12-31 (milestone 26 local verification).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -116,8 +116,8 @@ stress report.
 **Milestone 25** is done. The owner accepted the two-client captures and the
 current-machine stress report.
 
-**Milestone 26** is implemented on its milestone branch. The owner review of the two-client
-equipment loop and the current-machine stress report gates closure.
+**Milestone 26** is implemented and locally verified on its milestone branch. The owner review
+of the two-client equipment loop and the current-machine stress report gates closure.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -1179,8 +1179,25 @@ and gets networking in phase 3.
       confirmation and feedback. No dependencies added.
       *Network verification*. The same 100-client, 20 s ranged workload produced 1,539 releases
       and 1,539 results on both links, at 9,846 length-prefixed B/s peak average per client
-      (milestone 25: 9,843 B/s). The isolated measurement fixture has enough condition to wear
-      on every shot and preserves the milestone 25 combat workload.
+      (milestone 25: 9,843 B/s). The busiest client received 252 bytes of combined ammunition
+      and wear updates over 20 s on each link. The measurement fixture wears the weapon on every
+      shot and preserves the milestone 25 combat workload.
+      *Playthrough*. Codex ran the production server and two offscreen clients on Apple M4
+      (Metal). The Portuguese client used a direct TCP link. The English client used 150 ms RTT,
+      20 ms jitter and 2% loss. The captures show the refine terms, socket confirmation, broken
+      hand, attack refusal and repair of the same item for four coins. The TCP fixture forces
+      a downgrade on both links. The compact English capture uses that failure outcome to show
+      the changed grade and attack. See the [spec](milestones/26-equipment-degree.md) for commands.
+      The full check, 63 GPU acceptance tests and the cached RustSec advisories passed.
+      *Current-machine stress*. macOS 26.7.4 (25G429), Apple M4 GPU using Metal. Release at
+      1920 x 1080 with 4x MSAA, 120 warm-up and 300 measured frames per view. Both zooms
+      showed 200 characters, 50 requested effects with 32 drawn, and all 50 projectiles.
+      With the bag closed and open, near GPU scene medians were 3.07 and 3.47 ms and far
+      were 3.07 and 3.06 ms, with 300 valid samples per view. The corresponding milestone 25
+      measurements on the same hardware were 3.07 and 3.07 ms near and 3.05 and 3.06 ms far.
+      CPU medians were 1.37 and 1.57 ms near and 1.08 and 1.03 ms far in the same order.
+      Whole-frame and composition had one to four valid GPU samples per view, too few
+      to compare the overlay's GPU cost reliably.
       *Note from milestone 23*. Apply the temporary modifiers after composing the permanent
       and eligible hand values from refining, gems and wear.
       *Note from milestone 21*. Compose refining, gems and wear with equipment eligibility. Decide how
