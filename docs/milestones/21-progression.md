@@ -82,21 +82,26 @@ The Java `roseonline-like` project is a design reference. Its code and data are 
 checking behavior before choosing original values and names for this game.
 
 - `server/player/progression/PlayerProgression.java` consumes the current threshold for
-  each level gained, carries excess and grants both points using the new level. Its
-  `PlayerExpFormula.java` sets a piecewise curve. `server.properties` sets a level cap and
+  each level gained, carries excess and grants both points using the new level. It keeps
+  excess and further experience at the cap. `PlayerExpFormula.java` sets a piecewise
+  curve. `server.properties` sets a level cap and
   independent promotion thresholds. Those values describe the reference rather than our
   first encounter.
 - `server/monster/behavior/MonsterThreatTable.java` distributes experience among living
-  damage contributors in proportion to contribution. `server/map/Map.java`, method
-  `awardMonsterExp`, applies a player-to-monster level penalty to the award. That design
-  is separate from the current one-owner drop policy in our `Space`.
+  damage contributors in proportion to contribution. Its denominator includes all
+  recorded damage, including contributions from dead actors still on the table.
+  `server/map/Map.java`, method `awardMonsterExp`, only pays players and applies a
+  player-to-monster level penalty. It truncates awards and leaves the remainder
+  undistributed. Our `Space` currently uses a separate one-owner drop policy.
 - `server/player/job/PlayerJob.java` tests a promotion against the player's current job
   line and the required level. Its first and second tier thresholds are configured
-  independently. `docs/plans/job-system.md`, sections "JOB CHANGE" and "Fase 3",
-  describes a local promotion UI before later NPC and quest work.
+  independently. The server handles the request and sends a private promotion
+  notification. `docs/plans/job-system.md`, sections "JOB CHANGE" and "Fase 3",
+  proposes a local promotion window before later NPC and quest work.
 - `server/player/Player.java`, methods `gainExp` and `allocateStat`, recalculate derived
-  values after a level gain or a successful stat purchase. The progression component
-  computes a purchase cost and checks a stat cap. Our current effective hand range is
+  values after a level gain or a successful stat purchase. `recalculateAll` adds a
+  positive increase in maximum HP or MP to the current amounts. The progression
+  component computes a purchase cost and checks a stat cap. Our current effective hand range is
   checked by `HandStats::validated`. The `rol-data` reader also pins the Dexterity of the
   two starting fixtures. A mutable primary can therefore require a new effective bounds
   policy even with the same weapon definitions.
@@ -113,7 +118,10 @@ checking behavior before choosing original values and names for this game.
     second class each. Represent the promotion links as data so an additional branch later
     uses the same rule. Pick the initial names and two identities with the owner. This gives
     a visible choice, a second tier and a real wrong-line case with a short roster.
-  - **Expert view**: pending.
+  - **Expert view**: Keep two lines, one second class per line, and test profiles
+    independent of class. The reference allows a starting class to enter any first
+    tier, followed by a second class on the same line. Stable ids and authored links
+    let later skills justify additional branches in milestone 22.
   - **Owner's choice**: pending.
 - **D2. Initial level, curve, cap and demo pacing** [open]. Choose the initial level,
   level cap, whole XP thresholds, treatment of excess at the cap and desired number of
@@ -126,7 +134,12 @@ checking behavior before choosing original values and names for this game.
     once the cap is reached. With the D3 rewards, the first promotion arrives in one
     aggressive or two retaliating kills and the second tier can be reached with five
     aggressive kills under D4. Measure feel before choosing the production curve.
-  - **Expert view**: pending.
+  - **Expert view**: Keep the explicit table, carry excess through thresholds and discard
+    it at the fixture cap. The reference keeps residual and further XP at its cap.
+    The candidate second tier needs 135 XP, which is five aggressive or nine
+    retaliating kills in solo play. The existing area starts with two aggressive and
+    three retaliating monsters and uses 15-second respawns. Evaluate the waits and
+    the chosen credit rule in the two-window encounter.
   - **Owner's choice**: pending.
 - **D3. Kill reward and experience credit** [open]. Pick the experience reward per
   monster, whether it changes with a player's level and whether it goes to the top eligible
@@ -143,7 +156,13 @@ checking behavior before choosing original values and names for this game.
     Keep eligible players anywhere in the same space and keep the loot formula separate.
     Start with fixed rewards. Introduce level scaling, distance and group sharing when
     their rules and fixtures are available.
-  - **Expert view**: pending.
+  - **Expert view**: Reframe for cooperative play. Share XP by each living, present
+    player's positive applied damage divided by the total eligible applied damage.
+    Truncate each share to an integer and leave the remainder undistributed in
+    this fixture. A single winner is a possible temporary solo rule. The lower-damage
+    player can earn zero XP throughout a cooperative session under that rule.
+    Preserve the contribution lifetime and the separate drop reservation. Leave
+    distance, level adjustment, support credit and group rules for later decisions.
   - **Owner's choice**: pending.
 - **D4. Promotion requirements and activation** [open]. Choose the first and second
   tier milestones, how the player chooses a class and whether an eligible player can
@@ -156,7 +175,11 @@ checking behavior before choosing original values and names for this game.
     promotion. Require a link from the current class and enough levels. Refuse repeats,
     tier skips and sibling changes. Retain points and previously purchased primaries.
     Reserve class changes through NPCs or quests for milestone 31.
-  - **Expert view**: pending.
+  - **Expert view**: Keep the candidate level 2 and 4 gates and the explicit panel action
+    for a living player outside a cast. Preserve the character's bought primaries,
+    balances and scheduled strike. The reference handles the promotion request and
+    notification, and its local job change window is planned. Leave promotion quests
+    and NPCs to milestone 31.
   - **Owner's choice**: pending.
 - **D5. Point awards, costs and eligible attributes** [open]. Choose the initial point
   balances, the awards per level and the cost to raise a primary. Decide which primaries
@@ -171,7 +194,12 @@ checking behavior before choosing original values and names for this game.
     eligibility as class promotion and save all unspent skill points for 22. A fixed cost
     makes the first allocation easy to understand. Escalating pricing, refunds and respec
     need their own policy.
-  - **Expert view**: pending.
+  - **Expert view**: Keep two attribute points, one skill point, cost one and the four
+    eligible primaries for the fixture. The reference awards points from the level
+    just reached and checks cost and cap against the base primary. One Strength point
+    can leave attack and defence unchanged because both use half Strength rounded
+    down. Show primaries and derived values, and test a purchase with a visible
+    derived effect.
   - **Owner's choice**: pending.
 - **D6. Class and level modifiers, profile bounds and current vitality** [open].
   Choose which effective values classes and levels affect, their exact gains and order,
@@ -196,11 +224,20 @@ checking behavior before choosing original values and names for this game.
     existing speed formula. Test recomposition while equipped and unequipped, wounded
     and walking. An accepted allocation must leave a legal character able to switch
     to another eligible weapon.
-  - **Expert view**: pending.
+  - **Expert view**: Change the proposed current-health rule. For a living player, add
+    a positive increase in maximum health to current health. Clamp when the maximum
+    falls and preserve zero health. The reference adds positive maximum HP and MP
+    changes this way. It preserves the health deficit and makes the class bonus
+    visible immediately. The owner must choose whether to allow this partial healing
+    in combat. Keep milestone 20's cadence and reach, and leave mana for milestone 23.
+    Test reachable extremes. Eight additional Strength points give 24 attack with
+    the waystaff and 20 unarmed. Eight additional Dexterity points give the blade
+    20 attack and a speed of 6.8 m/s from the Mobility origin.
   - **Owner's choice**: pending.
 - **D7. Requirements on equipment** [open]. Choose whether level, class or family,
   and primary thresholds gate the shipped waystaff and light blade. Decide whether
-  multiple declared requirements all apply and what happens if an accepted change
+  multiple declared requirements all apply, whether primary thresholds use permanent
+  attributes or effective values, and what happens if an accepted change
   makes an equipped item ineligible. The current encounter checks life, active cast,
   possession and the slot's rules. Replacement uses the bag slot of the new item.
   - **Recommendation**. Express optional minimum level, class-line or exact-class,
@@ -211,7 +248,15 @@ checking behavior before choosing original values and names for this game.
     progression transition that would invalidate the equipped hand under the chosen
     rules. Provide named denials and preserve the item instance, inventory and effective
     stats. A visible gate on either weapon would change the milestone 20 playtest.
-  - **Expert view**: pending.
+  - **Expert view**: Keep both opening weapons usable, require all declared predicates,
+    choose exact class or class line as alternative class predicates and reject a
+    promotion that would invalidate the hand atomically. Use starting values plus
+    permanent purchases for primary requirements to avoid equipment counting toward its
+    own requirement and to leave temporary effects for milestones 22 and 23. The
+    reference checks final stats and does not revalidate equipment on promotion.
+    Refusal should identify the item to remove. A full bag may require a legal
+    replacement first. Milestone 26 still has to account for requirements that
+    change outside a voluntary action.
   - **Owner's choice**: pending.
 - **D8. Death, recovery and progress** [open]. Choose whether death removes any
   experience, and if so how much, whether it can reduce level or change class, and
@@ -223,12 +268,17 @@ checking behavior before choosing original values and names for this game.
     primaries and both balances. Use D3's eligibility at the lethal event for any gain
     in the same tick. Keep a future XP loss policy separate from the first progression
     encounter.
-  - **Expert view**: pending.
+  - **Expert view**: Keep progression and the existing respawn without an XP penalty.
+    The reference currently restores HP and MP in place, and lists death penalties as
+    roadmap work. In rol-v2, resolve the reward on the monster's lethal event and pin
+    eligibility against the existing per-tick order of melee attempts by identity
+    followed by casts. A player who dies before that event loses their contribution.
+    A player who dies afterward keeps their award.
   - **Owner's choice**: pending.
 - **D9. Character panel, cues and visibility** [open]. Choose the comparison data the
   owner needs, the level-up feedback, and whether observers get level, class or a
   promotion cue. Options include extending the current HUD, a dedicated panel built
-  from the existing UI primitives, and a developer-only promotion surface. A durable
+  from the existing UI primitives, and a developer-only promotion surface. An
   owner snapshot needs to agree with the equipped hand and public health and speed
   updates when changes share a tick.
   - **Recommendation**. Add one compact localized owner panel for level, class,
@@ -239,7 +289,14 @@ checking behavior before choosing original values and names for this game.
     observers authoritative changes to current/max health and walk within their
     existing audience. Keep allocations, point balances, XP, level and class private
     in this encounter. Revisit remote labels with the wider character interface.
-  - **Expert view**: pending.
+  - **Expert view**: Keep the private panel and textual cue, with public vitality and
+    movement through the area of interest. The reference shares level, class and a
+    level-up effect. In rol-v2, appearance already sends current and maximum health
+    and the walk. Update maximum health for actors already in view and test that
+    an older combat event at the re-entry tick cannot replace fresher appearance
+    health. Keep the progression and hand comparison coherent through multiple
+    changes on one tick, including an equipment swap. Revisit remote level,
+    class and celebration in milestone 31.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -270,7 +327,8 @@ checking behavior before choosing original values and names for this game.
 - Real-socket clients complete the kill, award, purchase and promotion loop. Capture
   private progression at entry and after changes, including two accepted changes in
   the same tick. A remote observer gets the approved current and maximum health and
-  walk state in view and on re-entry. A private award or denial reaches only its owner.
+  walk state in view and on re-entry. At re-entry on a tick with earlier combat
+  events, retain the newest health state. A private award or denial reaches only its owner.
   Verify ordering, denial correlation and changes when the connection is conditioned.
   [check: end-to-end audience, owner snapshot and conditioned replay tests]
 - The character panel and bag show matching accepted values and approved localized
@@ -325,6 +383,7 @@ checking behavior before choosing original values and names for this game.
   and the recomposition rules under timed effects.
 - Milestone 26 composes equipment eligibility, refining, gems and wear with progression.
   Decide the runtime representation of an equipped instance that loses effectiveness.
+- Milestone 29 decides how in-memory progression moves between spaces before persistence.
 - Milestone 30 persists the approved level, XP remainder, class, point balances and
   purchased primaries on the selected character. Keep loopback fixture setup separate
   from account entry and restoration.
