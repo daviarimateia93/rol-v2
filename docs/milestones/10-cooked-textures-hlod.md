@@ -75,7 +75,7 @@ impostors and the cross-fade between a mesh and its impostor are milestone 11 (s
    system, the commit, the profile, the resolution, each view's position and direction, the CPU frame time (the
    frame's own work: extract, prepare, record; not the wait for the GPU) and the GPU frame time (each the median,
    the 95th percentile and the longest), the triangles and draws by kind (terrain, props, far props) and the memory
-   by kind. It is a report judged by people against the 16.6 ms budget on the weakest machine, never a failing
+   by kind. It is a report judged by people against the 16.6 ms budget on the computer currently in use, never a failing
    threshold; a CPU-side budget of the props' triangles and draws stays a `[check]` test, as in milestone 9. The
    characters and spells of PLAN 1's stress scene do not exist yet (milestones 16 to 18 add them to it).
 2. **Cooked textures** (milestone 9's D16 (b) and its notes; PLAN 5: "GPU-compressed texture formats and their
@@ -709,7 +709,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
     symbols for the profiler.
   - **Pass or fail**: **(α)** a report only (median and a high percentile of the CPU and GPU frame times, triangles,
     draws and memory by kind), printed and written under `target/stress/`, judged by people against the 16.6 ms
-    budget on the weakest machine; **(β)** a failing threshold, which depends on the machine and would make the gate
+    budget on the computer currently in use; **(β)** a failing threshold, which depends on the machine and would make the gate
     flaky. A CPU-side budget (triangles and draws, machine-independent) stays a `[check]` test, as in milestone 9.
   - **Routine**: **(1)** `finish-milestone` runs it and the pull request and the plan's roadmap entry record its
     numbers (the skill gains the step); **(2)** the owner runs it by hand when they want.
@@ -742,7 +742,7 @@ its items 9 and 10 are now 7 and 8, and its items 4 and 6 (foliage, impostors) m
   feature but every layer the same size and format.
   - **(a) Not now**: the CPU selection and a bind group per material stay; the stress scene (D11) measures the CPU
     selection's cost and the draw count, and the plan records the trigger (for example the props' selection over a
-    stated share of the frame on the weakest machine) for a later milestone.
+    stated share of the frame on the computer currently in use) for a later milestone.
   - **(b) Now**: the props' selection as a compute shader writing indirect draws, materials as indices into texture
     arrays (one draw per mesh level whatever the material).
   - **Recommendation: (a)**: "after measuring" is the plan's own rule, and this milestone is the one that builds the
@@ -900,8 +900,8 @@ The stress scene:
   `[accept: acceptance_stress_scene_reports_its_numbers]`
 - In the stress views, the props' triangles and draws, near and far (counted on the CPU), stay under stated budgets,
   recorded in the pull request. `[check: prop budget test]`
-- The stress numbers before this milestone's work and after it, on the owner's machine and on the weakest one (an
-  integrated M1, warmed up long enough, thermal throttling noted), or the gap recorded. `[owner]`
+- Record the before and after stress numbers on the computer currently in use, with warm-up and any thermal
+  throttling noted, and identify the system and GPU. `[owner]`
 
 Cooked textures:
 

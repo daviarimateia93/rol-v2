@@ -609,9 +609,9 @@ fixed inputs. Evaluate the movement advantage and encounter duration in two wind
 - In two windows with distinct starting profiles, walk and fight the existing monsters, compare
   the approved cadence, reach and other stats against the current encounter, and judge the
   readability of the outcome cues. Cast Ground Burst and equip the dropped waystaff in the same
-  encounter. Compare the regular release stress report
-  at both crowd zooms on the M1 Pro with milestone 18, recording valid timings against the 16.6 ms
-  frame target. [owner]
+  encounter. Review the release stress report at both crowd zooms on the computer currently in use.
+  Record valid timings against the 16.6 ms frame target and compare with milestone 18 on matching
+  hardware. [owner]
 
 ## Tests
 

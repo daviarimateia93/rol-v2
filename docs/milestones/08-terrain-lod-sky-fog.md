@@ -716,9 +716,8 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   shimmer as the camera moves (D3); the mouse marker and the debug lines beyond about 80 m stay close to the drawn
   ground (item 2); no hole while cells stream in; the sky and fog look right for a stylized world (the provisional values approved or retuned).
   `[owner]`
-- The frame's GPU time and the terrain's triangles in the character view are recorded in the pull request on the
-  owner's machine, against milestone 7's, and on the weakest machine of PLAN 1's targets (an integrated M1), or the
-  gap recorded if that machine is not at hand. `[owner]`
+- The pull request records the frame's GPU time and terrain triangles in the character view on the computer
+  currently in use. Identify the system and GPU and compare with milestone 7 on matching hardware. `[owner]`
 
 ## Tests
 

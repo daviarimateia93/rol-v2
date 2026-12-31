@@ -352,8 +352,8 @@ D1's guard on the reach and D4's culling of closed casters, and the items marked
   - **Synthesis** (the agent working with the owner, 2026-12-28): **follow both: (a) with (i), `Depth32Float`**, with
     the expert's two stability rules (the sphere's radius analytic and rounded up to whole texels, the box padded by half
     the kernel). The 48 MiB are the largest single GPU allocation so far (the cells' budget is 64 MiB, the horizon map
-    12 MiB), which the owner should know; on the owner's notebook, the one performance reference since 2026-12-28, it
-    fits, and the stress report shows it as its own kind. The count, resolution and λ being scene data, (b), (c) or (d)
+    12 MiB), which the owner should know. This fit on the development notebook at the time, and the stress
+    report shows it as its own kind. The count, resolution and λ being scene data, (b), (c) or (d)
     stay a value away if the walk shows the 45 to 70 m band blurry or the memory ever matters.
   - **Owner's choice** (2026-12-28): the synthesis: (a) with (i), `Depth32Float`, the sphere's radius analytic and
     rounded up to whole texels, the box padded by half the kernel. Reason: stable shadows for a camera that always
@@ -516,7 +516,7 @@ D1's guard on the reach and D4's culling of closed casters, and the items marked
     example 512 x 288) stored compressed (as PNG through `rol-assets`, which the client's tests already use as a
     dev-dependency, or as BMP, about 0.4 MiB each), compared per pixel with a tolerance and a share of pixels allowed
     to differ, rewritten by an ignored test as `regenerate_textures` is; valid only on the GPU that made them, so run
-    by `cargo xtask accept` on the owner's notebook.
+    by `cargo xtask accept` on the computer currently in use.
   - **(b) Not yet**: probes only, as milestones 3 to 11, until the look settles: the art style (before milestone 16)
     and HDR with tonemapping (milestone 17) would rewrite every golden image, and each rewrite adds binary files to a
     public repository's history; the open question is recorded with its trigger.
@@ -702,8 +702,8 @@ Everything:
   `[accept: acceptance_double_sided_foliage_shows_its_back_face]`, `[accept: acceptance_impostor_matches_its_tree]`,
   `[accept: acceptance_cross_fade_leaves_no_holes]`
 - `cargo xtask check` passes on macOS, Windows and Linux lints. `[check]`
-- The stress numbers with shadows and with `--no-shadows`, on the owner's notebook (Apple M1 Pro, the performance
-  reference), compared with milestone 11's last run. `[owner]`
+- Record the stress numbers with shadows and with `--no-shadows` on the computer currently in use,
+  and compare with milestone 11's report if the systems and GPU match. `[owner]`
 - In the window, walking across the region and turning the camera: objects, trees and bushes (and hills, with a sun
   low enough, D8) cast shadows that
   touch their casters, show no acne and do not crawl; the leaves' shadows are dappled; the cascades' transitions are

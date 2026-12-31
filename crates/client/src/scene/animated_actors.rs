@@ -44,15 +44,18 @@ pub enum MotionEvent {
         attacker: u64,
         defender: u64,
         tick: u64,
+        presentation: rol_protocol::MeleePresentation,
     },
     Miss {
         attacker: u64,
         tick: u64,
+        presentation: rol_protocol::MeleePresentation,
     },
     Contact {
         attacker: u64,
         defender: u64,
         tick: u64,
+        presentation: rol_protocol::MeleePresentation,
     },
 }
 
@@ -70,6 +73,21 @@ pub struct VisualTime {
 struct Swing {
     tick: u64,
     defender: u64,
+    presentation: rol_protocol::MeleePresentation,
+}
+
+#[derive(Clone, Copy)]
+struct Recovery {
+    tick: u64,
+    released_at: f64,
+    presentation: rol_protocol::MeleePresentation,
+}
+
+#[derive(Clone, Copy)]
+struct AttackPlayback<'a> {
+    clip: &'a Clip,
+    impact: f64,
+    speed: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +101,6 @@ struct Actor {
     seen: bool,
     placed: bool,
     look: Look,
-    equipment: Option<u16>,
     feet: Vec3,
     yaw: f32,
     desired_facing: Vec2,
@@ -92,7 +109,7 @@ struct Actor {
     discontinuity: u64,
     started_dying: Option<f64>,
     swings: VecDeque<Swing>,
-    recovery: Option<(u64, f64)>,
+    recovery: Option<Recovery>,
     marker_clip: Option<(Role, Option<MotionId>)>,
     markers: Markers,
 }
@@ -104,7 +121,6 @@ impl Actor {
             seen: false,
             placed: false,
             look: input.look,
-            equipment: input.equipment,
             feet: input.feet,
             yaw: yaw(input.facing),
             desired_facing: input.facing,
@@ -119,7 +135,12 @@ impl Actor {
         }
     }
 
-    fn event(&mut self, event: MotionEvent, elapsed: f64, attack: (&Clip, f64)) {
+    fn event<'a>(
+        &mut self,
+        event: MotionEvent,
+        elapsed: f64,
+        attack: impl Fn(rol_protocol::MeleePresentation) -> AttackPlayback<'a>,
+    ) {
         match event {
             MotionEvent::Reset(_) => {
                 self.placed = false;
@@ -130,29 +151,51 @@ impl Actor {
                 self.marker_clip = None;
                 self.markers = Markers::default();
             }
-            MotionEvent::Swing { tick, defender, .. } => {
-                self.swings.push_back(Swing { tick, defender })
+            MotionEvent::Swing {
+                tick,
+                defender,
+                presentation,
+                ..
+            } => self.swings.push_back(Swing {
+                tick,
+                defender,
+                presentation,
+            }),
+            MotionEvent::Miss {
+                attacker,
+                tick,
+                presentation,
             }
-            MotionEvent::Miss { attacker, tick } | MotionEvent::Contact { attacker, tick, .. } => {
+            | MotionEvent::Contact {
+                attacker,
+                tick,
+                presentation,
+                ..
+            } => {
                 self.swings.retain(|swing| swing.tick > tick);
-                self.recovery = Some((tick, elapsed));
+                self.recovery = Some(Recovery {
+                    tick,
+                    released_at: elapsed,
+                    presentation,
+                });
+                let playback = attack(presentation);
                 self.advance_markers(
                     attacker,
                     Role::Attack,
                     Some(MotionId::Swing(tick)),
-                    attack.0,
-                    attack.1,
+                    playback.clip,
+                    playback.impact,
                 );
             }
         }
     }
 
-    fn place(
+    fn place<'a>(
         &mut self,
         input: ActorVisualInput,
         time: VisualTime,
         visual: &CharacterVisual,
-        attack_clip: (&Clip, f64),
+        attack: impl Fn(rol_protocol::MeleePresentation) -> AttackPlayback<'a>,
         cast_clip: Option<(&Clip, f64)>,
         palettes: &mut Vec<JointMatrix>,
     ) -> PlacedMesh {
@@ -214,13 +257,8 @@ impl Actor {
                     elapsed,
                     clip,
                 )
-            } else if let Some((tick, phase)) = self.swing(time, attack_clip) {
-                (
-                    Role::Attack,
-                    Some(MotionId::Swing(tick)),
-                    phase,
-                    attack_clip.0,
-                )
+            } else if let Some((tick, phase, clip)) = self.swing(time, attack) {
+                (Role::Attack, Some(MotionId::Swing(tick)), phase, clip)
             } else if walking {
                 (
                     Role::Walk,
@@ -269,25 +307,42 @@ impl Actor {
         );
     }
 
-    fn swing(&self, time: VisualTime, (clip, impact): (&Clip, f64)) -> Option<(u64, f64)> {
+    fn swing<'a>(
+        &mut self,
+        time: VisualTime,
+        attack: impl Fn(rol_protocol::MeleePresentation) -> AttackPlayback<'a>,
+    ) -> Option<(u64, f64, &'a Clip)> {
         if let Some(swing) = self.swings.front() {
+            let AttackPlayback {
+                clip,
+                impact,
+                speed,
+            } = attack(swing.presentation);
             let clock = if swing.defender == time.own {
                 time.own_vitality_tick
             } else {
                 time.remote_tick
             };
-            let phase = impact + (clock - swing.tick as f64) / rol_sim::TICKS_PER_SECOND as f64;
+            let phase =
+                impact + (clock - swing.tick as f64) * speed / f64::from(rol_sim::TICKS_PER_SECOND);
             if phase >= 0.0 && impact > 0.0 {
                 // Until the result is shown, the pose can advance only up to the marker.
                 let windup_end = f64::from((impact as f32).next_down());
-                return Some((swing.tick, phase.min(windup_end)));
+                self.recovery = None;
+                return Some((swing.tick, phase.min(windup_end), clip));
             }
         }
-        if let Some((tick, released_at)) = self.recovery {
-            let phase = impact + (time.elapsed - released_at);
+        if let Some(recovery) = self.recovery {
+            let AttackPlayback {
+                clip,
+                impact,
+                speed,
+            } = attack(recovery.presentation);
+            let phase = impact + (time.elapsed - recovery.released_at) * speed;
             if phase <= f64::from(clip.duration) {
-                return Some((tick, phase));
+                return Some((recovery.tick, phase, clip));
             }
+            self.recovery = None;
         }
         None
     }
@@ -373,13 +428,23 @@ struct PlacedActor {
     held: Option<(u16, PlacedMesh)>,
 }
 
-fn attack_clip<'a>(visual: &'a CharacterVisual, binding: Option<&ClipBinding>) -> (&'a Clip, f64) {
-    binding
+fn attack_playback<'a>(
+    visual: &'a CharacterVisual,
+    binding: Option<&ClipBinding>,
+    interval_ticks: u64,
+) -> AttackPlayback<'a> {
+    let (clip, impact) = binding
         .and_then(|binding| binding.resolve(&visual.asset))
         .unwrap_or_else(|| {
             let clip = visual.asset.clip(Role::Attack);
             (clip, impact_time(clip))
-        })
+        });
+    let seconds = interval_ticks.max(1) as f64 / f64::from(rol_sim::TICKS_PER_SECOND);
+    AttackPlayback {
+        clip,
+        impact,
+        speed: f64::from(clip.duration) / seconds,
+    }
 }
 
 impl AnimatedActors {
@@ -434,10 +499,20 @@ impl AnimatedActors {
                 .or_insert_with(|| Actor::new(*input));
             actor.seen = true;
             actor.look = input.look;
-            actor.equipment = input.equipment;
         }
         self.actors
             .retain(|_, actor| std::mem::take(&mut actor.seen));
+        let attack = |look, presentation: rol_protocol::MeleePresentation| {
+            let visual = visual_for(&self.assets, look);
+            let binding = if look != Look::Player {
+                None
+            } else if let Some(item) = presentation.visual {
+                self.weapon_attacks.get(&item)
+            } else {
+                Some(&self.empty_hand)
+            };
+            attack_playback(visual, binding, presentation.interval_ticks)
+        };
         for &event in events {
             let id = match event {
                 MotionEvent::Reset(id) => id,
@@ -446,15 +521,10 @@ impl AnimatedActors {
                 | MotionEvent::Contact { attacker, .. } => attacker,
             };
             if let Some(actor) = self.actors.get_mut(&id) {
-                let visual = visual_for(&self.assets, actor.look);
-                let binding = if actor.look != Look::Player {
-                    None
-                } else if let Some(item) = actor.equipment {
-                    self.weapon_attacks.get(&item)
-                } else {
-                    Some(&self.empty_hand)
-                };
-                actor.event(event, time.elapsed, attack_clip(visual, binding));
+                let look = actor.look;
+                actor.event(event, time.elapsed, |presentation| {
+                    attack(look, presentation)
+                });
             }
         }
         for &input in inputs {
@@ -463,13 +533,6 @@ impl AnimatedActors {
                 .get_mut(&input.id)
                 .expect("this actor is in the visible set");
             let visual = visual_for(&self.assets, input.look);
-            let binding = if input.look != Look::Player {
-                None
-            } else if let Some(item) = input.equipment {
-                self.weapon_attacks.get(&item)
-            } else {
-                Some(&self.empty_hand)
-            };
             let cast_clip = input
                 .cast
                 .and_then(|cast| self.cast_clips.get(&cast.skill))
@@ -478,7 +541,7 @@ impl AnimatedActors {
                 input,
                 time,
                 visual,
-                attack_clip(visual, binding),
+                |presentation| attack(input.look, presentation),
                 cast_clip,
                 &mut self.palettes,
             );
@@ -637,6 +700,11 @@ impl Crowd {
 
 #[cfg(test)]
 mod tests {
+    const TEST_MOTION: rol_protocol::MeleePresentation = rol_protocol::MeleePresentation {
+        visual: None,
+        interval_ticks: 20,
+    };
+
     use glam::Mat4;
     use rol_cooked::character::Marker;
 
@@ -678,6 +746,7 @@ mod tests {
         let size = Vec2::new(800.0, 480.0);
         let frustum = Frustum::of_view(&view, size.x / size.y);
         let hit = MotionEvent::Contact {
+            presentation: TEST_MOTION,
             attacker: 1,
             defender: 2,
             tick: 40,
@@ -733,6 +802,7 @@ mod tests {
         };
         catalog.empty_hand = named("bare", 0.25);
         catalog.equipment.get_mut(&1).unwrap().attack = named("staff", 0.375);
+        catalog.equipment.get_mut(&2).unwrap().attack = named("blade", 0.4);
         catalog.skills.get_mut(&1).unwrap().cast = named("cast", 0.125);
         let mut actors = AnimatedActors::new(CharacterAssets {
             player: visual(rig),
@@ -761,20 +831,62 @@ mod tests {
         assert_eq!(actors.playback(input.id).unwrap().0, Role::Idle);
 
         input.cast = None;
-        let contact = MotionEvent::Contact {
+        let contact = |tick, presentation| MotionEvent::Contact {
+            presentation,
             attacker: input.id,
             defender: 2,
-            tick: 22,
+            tick,
         };
-        actors.update(&[input], &[contact], time(22.0), 4.0);
+        actors.update(&[input], &[contact(22, TEST_MOTION)], time(22.0), 4.0);
         assert_eq!(actors.playback(input.id), Some((Role::Attack, 0.25)));
         input.equipment = Some(1);
-        actors.update(&[input], &[contact], time(22.0), 4.0);
-        assert_eq!(actors.playback(input.id), Some((Role::Attack, 0.375)));
-        input.equipment = Some(99);
-        actors.update(&[input], &[contact], time(22.0), 4.0);
+        let unknown = rol_protocol::MeleePresentation {
+            visual: Some(99),
+            ..TEST_MOTION
+        };
+        actors.update(&[input], &[contact(26, unknown)], time(28.0), 4.0);
         let impact = impact_time(actors.assets.player.asset.clip(Role::Attack));
         assert_eq!(actors.playback(input.id), Some((Role::Attack, impact)));
+
+        let blade = rol_protocol::MeleePresentation {
+            visual: Some(2),
+            interval_ticks: 16,
+        };
+        let staff = rol_protocol::MeleePresentation {
+            visual: Some(1),
+            interval_ticks: 24,
+        };
+        let windup = MotionEvent::Swing {
+            attacker: input.id,
+            defender: 2,
+            tick: 56,
+            presentation: staff,
+        };
+        // The old blade hit arrives after the staff is already attached.
+        actors.update(&[input], &[contact(40, blade), windup], time(41.0), 4.0);
+        assert_eq!(
+            actors.playback(input.id),
+            Some((Role::Attack, f64::from(0.4_f32)))
+        );
+        actors.update(&[input], &[], time(46.0), 4.0);
+        let blade_phase = actors.playback(input.id).unwrap().1;
+        assert!((blade_phase - (f64::from(0.4_f32) + 0.25 / 0.8)).abs() < 1e-9);
+        assert_eq!(
+            actors.actors[&input.id].marker_clip,
+            Some((Role::Attack, Some(MotionId::Swing(40))))
+        );
+        actors.update(&[input], &[], time(49.0), 4.0);
+        let staff_phase = actors.playback(input.id).unwrap().1;
+        assert!((staff_phase - (0.375 - 0.35 / 1.2)).abs() < 1e-9);
+        assert_eq!(
+            actors.actors[&input.id].marker_clip,
+            Some((Role::Attack, Some(MotionId::Swing(56))))
+        );
+        assert!(actors.actors[&input.id].recovery.is_none());
+        actors.update(&[input], &[], time(56.0), 4.0);
+        assert!(actors.playback(input.id).unwrap().1 < 0.375);
+        actors.update(&[input], &[contact(56, staff)], time(56.0), 4.0);
+        assert_eq!(actors.playback(input.id), Some((Role::Attack, 0.375)));
         assert_eq!(cast.due, 20);
     }
 
@@ -823,18 +935,23 @@ mod tests {
         let mut actor = Actor::new(input);
         actor.event(
             MotionEvent::Swing {
+                presentation: TEST_MOTION,
                 attacker: 1,
                 defender: 2,
                 tick: 40,
             },
             0.0,
-            attack_clip(&visual, None),
+            |motion: rol_protocol::MeleePresentation| {
+                attack_playback(&visual, None, motion.interval_ticks)
+            },
         );
         actor.place(
             input,
             time(38.0),
             &visual,
-            attack_clip(&visual, None),
+            |motion: rol_protocol::MeleePresentation| {
+                attack_playback(&visual, None, motion.interval_ticks)
+            },
             None,
             &mut Vec::new(),
         );
@@ -842,14 +959,22 @@ mod tests {
             actor.marker_clip,
             Some((Role::Attack, Some(MotionId::Swing(40))))
         );
-        actor.event(MotionEvent::Reset(1), 2.0, attack_clip(&visual, None));
+        actor.event(
+            MotionEvent::Reset(1),
+            2.0,
+            |motion: rol_protocol::MeleePresentation| {
+                attack_playback(&visual, None, motion.interval_ticks)
+            },
+        );
         assert_eq!(actor.marker_clip, None);
         assert_eq!(actor.markers.elapsed, None);
         actor.place(
             input,
             time(41.0),
             &visual,
-            attack_clip(&visual, None),
+            |motion: rol_protocol::MeleePresentation| {
+                attack_playback(&visual, None, motion.interval_ticks)
+            },
             None,
             &mut Vec::new(),
         );
@@ -860,12 +985,15 @@ mod tests {
     #[test]
     fn late_misses_release_recovery_after_the_impact_marker() {
         let visual = visual(test_character());
-        let attack = attack_clip(&visual, None);
+        let attack = |motion: rol_protocol::MeleePresentation| {
+            attack_playback(&visual, None, motion.interval_ticks)
+        };
         let mut actor = Actor::new(input());
         for tick in [40, 60] {
             let mut presented = time(tick as f64 + 10.0);
             actor.event(
                 MotionEvent::Swing {
+                    presentation: TEST_MOTION,
                     attacker: 1,
                     defender: 2,
                     tick,
@@ -873,17 +1001,22 @@ mod tests {
                 presented.elapsed,
                 attack,
             );
-            assert!(actor.swing(presented, attack).unwrap().1 < attack.1);
+            assert!(actor.swing(presented, attack).unwrap().1 < attack(TEST_MOTION).impact);
             actor.event(
-                MotionEvent::Miss { attacker: 1, tick },
+                MotionEvent::Miss {
+                    attacker: 1,
+                    tick,
+                    presentation: TEST_MOTION,
+                },
                 presented.elapsed,
                 attack,
             );
-            assert_eq!(actor.swing(presented, attack), Some((tick, attack.1)));
+            let (released, phase, _) = actor.swing(presented, attack).unwrap();
+            assert_eq!((released, phase), (tick, attack(TEST_MOTION).impact));
             presented.elapsed += 0.125;
-            assert!(actor.swing(presented, attack).unwrap().1 > attack.1);
-            presented.elapsed += f64::from(attack.0.duration);
-            assert_eq!(actor.swing(presented, attack), None);
+            assert!(actor.swing(presented, attack).unwrap().1 > attack(TEST_MOTION).impact);
+            presented.elapsed += f64::from(attack(TEST_MOTION).clip.duration);
+            assert!(actor.swing(presented, attack).is_none());
         }
     }
 
@@ -904,19 +1037,24 @@ mod tests {
         let mut actor = Actor::new(input);
         actor.event(
             MotionEvent::Swing {
+                presentation: TEST_MOTION,
                 attacker: 1,
                 defender: 2,
                 tick: 40,
             },
             0.0,
-            attack_clip(&visual, None),
+            |motion: rol_protocol::MeleePresentation| {
+                attack_playback(&visual, None, motion.interval_ticks)
+            },
         );
         let mut palette = Vec::new();
         actor.place(
             input,
             time(34.0),
             &visual,
-            attack_clip(&visual, None),
+            |motion: rol_protocol::MeleePresentation| {
+                attack_playback(&visual, None, motion.interval_ticks)
+            },
             None,
             &mut palette,
         );
@@ -925,7 +1063,9 @@ mod tests {
             input,
             time(37.5),
             &visual,
-            attack_clip(&visual, None),
+            |motion: rol_protocol::MeleePresentation| {
+                attack_playback(&visual, None, motion.interval_ticks)
+            },
             None,
             &mut palette,
         );
@@ -936,19 +1076,22 @@ mod tests {
         assert_eq!(actor.markers.elapsed, Some(0.125));
         actor.event(
             MotionEvent::Contact {
+                presentation: TEST_MOTION,
                 attacker: 1,
                 defender: 3,
                 tick: 40,
             },
             2.0,
-            (clip, impact_time(clip)),
+            |motion| attack_playback(&visual, None, motion.interval_ticks),
         );
         let first = actor
             .place(
                 input,
                 time(40.0),
                 &visual,
-                attack_clip(&visual, None),
+                |motion: rol_protocol::MeleePresentation| {
+                    attack_playback(&visual, None, motion.interval_ticks)
+                },
                 None,
                 &mut palette,
             )

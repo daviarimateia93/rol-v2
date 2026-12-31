@@ -1,5 +1,5 @@
 (
-    version: 2,
+    version: 3,
     data: (
         combat: (
             health: 100,
@@ -8,6 +8,7 @@
             attack_range: 2.0,
             radius: 0.35,
         ),
+        unarmed_base_attack: 10,
         strength: (strength: 12, dexterity: 9, intelligence: 10, concentration: 9, charm: 10, sense: 10),
         mobility: (strength: 8, dexterity: 11, intelligence: 10, concentration: 11, charm: 10, sense: 10),
     ),

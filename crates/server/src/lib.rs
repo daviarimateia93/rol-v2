@@ -24,9 +24,15 @@ mod space;
 mod spatial;
 
 pub use area::Area;
-pub use combat::{CombatProfile, MeleeOutcome, MeleeStats, PrimaryAttributes, melee_interval};
+pub use combat::{
+    CombatProfile, HandStatError, HandStats, MeleeOutcome, MeleePresentation, MeleeStats,
+    PrimaryAttributes, melee_interval,
+};
 pub use id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId};
-pub use item::{BAG_SLOTS, Equipment, EquipmentDenial, InventoryState, ItemInstance, ItemLocation};
+pub use item::{
+    BAG_SLOTS, Equipment, EquipmentDenial, InventoryState, ItemInstance, ItemLocation, Weapon,
+    WeaponFamily,
+};
 pub use monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};
 pub use player::{HealDenial, Player, PlayerFactory, PlayerProfile, SPAWN_POINT, TeleportDenial};

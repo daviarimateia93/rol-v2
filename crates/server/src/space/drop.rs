@@ -6,7 +6,7 @@ use rol_sim::Tick;
 use crate::id::{DropId, MonsterId, PlayerId};
 use crate::item::ItemInstance;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DropContents {
     Coins(u64),
     Equipment(ItemInstance),

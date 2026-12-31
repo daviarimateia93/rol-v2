@@ -89,7 +89,7 @@ enum FightEvent {
         defender: u64,
         outcome: rol_protocol::MeleeOutcome,
         anchor: Option<Vec3>,
-        melee: bool,
+        melee: Option<rol_protocol::MeleePresentation>,
     },
     Death {
         actor: u64,
@@ -142,6 +142,7 @@ pub struct Online {
     equipment_drops: BTreeMap<u64, u16>,
     equipment: BTreeMap<u64, u16>,
     inventory: InventoryState,
+    hand_stats: String,
     item_names: BTreeMap<u16, String>,
     item_icons: BTreeMap<u16, u16>,
     loot_names: BTreeMap<u16, String>,
@@ -251,6 +252,7 @@ impl Online {
                 .filter_map(|actor| actor.equipment.map(|visual| (actor.id, visual)))
                 .collect(),
             inventory: InventoryState::default(),
+            hand_stats: String::new(),
             item_names: BTreeMap::new(),
             item_icons: BTreeMap::new(),
             loot_names: BTreeMap::new(),
@@ -306,7 +308,9 @@ impl Online {
         self.critical_label = catalogs.text(language, "hud-critical", &[])?;
         self.respawn_label = catalogs.text(language, "hud-respawning", &[])?;
         self.coins_label = catalogs.text(language, "hud-coins", &[])?;
-        self.skill_labels = Some(crate::ui::SkillLabels::read(catalogs, language)?);
+        let labels = crate::ui::SkillLabels::read(catalogs, language)?;
+        self.hand_stats = labels.hand_stats(self.inventory.hand);
+        self.skill_labels = Some(labels);
         for item in tables.items() {
             let name = catalogs.text(language, &item.name, &[])?;
             self.loot_names.insert(item.visual_id, name.clone());
@@ -598,7 +602,7 @@ impl Online {
                         attacker: caster,
                         defender,
                         outcome: rol_protocol::MeleeOutcome::Hit { damage, health },
-                        melee: false,
+                        melee: None,
                         anchor: self
                             .damage_anchor(defender)
                             .or_else(|| self.damage_anchor(caster)),
@@ -607,7 +611,10 @@ impl Online {
             }
             ServerMessage::Inventory(inventory) => {
                 if inventory.revision >= self.inventory.revision {
-                    self.inventory = inventory;
+                    if let Some(labels) = &self.skill_labels {
+                        self.hand_stats = labels.hand_stats(inventory.hand);
+                    }
+                    self.inventory = *inventory;
                 }
             }
             ServerMessage::EquipmentChanged {
@@ -625,12 +632,14 @@ impl Online {
                 attacker,
                 defender,
                 outcome,
+                presentation,
                 tick,
             } => {
                 self.motion_events.push(MotionEvent::Swing {
                     attacker,
                     defender,
                     tick,
+                    presentation,
                 });
                 self.queue_fight(
                     tick,
@@ -638,7 +647,7 @@ impl Online {
                         attacker,
                         defender,
                         outcome,
-                        melee: true,
+                        melee: Some(presentation),
                         anchor: self
                             .damage_anchor(defender)
                             .or_else(|| self.damage_anchor(attacker)),
@@ -771,15 +780,20 @@ impl Online {
                 } => {
                     use crate::ui::CombatFeedback;
                     use rol_protocol::MeleeOutcome;
-                    if melee {
+                    if let Some(presentation) = melee {
                         self.mirrors.face_through(attacker, tick);
                         self.motion_events.push(if outcome == MeleeOutcome::Miss {
-                            MotionEvent::Miss { attacker, tick }
+                            MotionEvent::Miss {
+                                attacker,
+                                tick,
+                                presentation,
+                            }
                         } else {
                             MotionEvent::Contact {
                                 attacker,
                                 defender,
                                 tick,
+                                presentation,
                             }
                         });
                     }
@@ -1291,6 +1305,7 @@ impl Online {
             hand_label: &labels.hand,
             hand: row(self.inventory.main_hand),
             bag: self.inventory.bag.map(row),
+            hand_stats: &self.hand_stats,
         })
     }
 

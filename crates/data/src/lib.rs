@@ -19,7 +19,8 @@ const ITEMS_FILE: &str = "items.ron";
 
 fn schema_version(file: &str) -> u16 {
     match file {
-        PLAYER_FILE | MONSTERS_FILE => 2,
+        PLAYER_FILE => 3,
+        MONSTERS_FILE | ITEMS_FILE => 2,
         _ => 1,
     }
 }
@@ -56,6 +57,7 @@ pub struct Combat {
 #[serde(deny_unknown_fields)]
 pub struct Player {
     pub combat: Combat,
+    pub unarmed_base_attack: u16,
     pub strength: PrimaryAttributes,
     pub mobility: PrimaryAttributes,
 }
@@ -162,6 +164,23 @@ pub enum EquipmentSlot {
     MainHand,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub enum WeaponFamily {
+    Waystaff,
+    LightBlade,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weapon {
+    pub family: WeaponFamily,
+    pub base_attack: u32,
+    pub attack_bonus: u32,
+    pub base_period_ms: u64,
+    pub speed_index: u16,
+    pub edge_reach: f32,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
@@ -170,6 +189,7 @@ pub struct Item {
     pub slot: EquipmentSlot,
     pub visual_id: u16,
     pub icon_id: u16,
+    pub weapon: Weapon,
 }
 
 #[derive(Debug)]
@@ -237,6 +257,19 @@ impl Tables {
     pub fn parse(bytes: TableBytes<'_>, tick: Duration) -> Result<Self, TableError> {
         let player: Player = parse_file(PLAYER_FILE, bytes.player)?;
         validate_combat(PLAYER_FILE, "combat", &player.combat)?;
+        require(
+            PLAYER_FILE,
+            "unarmed_base_attack",
+            (9..=13).contains(&player.unarmed_base_attack),
+            "base attack must be in 9..=13",
+        )?;
+        validate_hand_timing(
+            PLAYER_FILE,
+            "combat",
+            ("base_period_ms", player.combat.base_period_ms),
+            ("attack_speed_index", player.combat.attack_speed_index),
+            ("attack_range", player.combat.attack_range),
+        )?;
         for (name, profile, dexterity) in [
             ("strength", player.strength, 9),
             ("mobility", player.mobility, 11),
@@ -256,12 +289,7 @@ impl Tables {
         let items: Vec<Item> = parse_file(ITEMS_FILE, bytes.items)?;
         let item_ids = validate_ids(ITEMS_FILE, items.iter().map(|item| item.id))?;
         for item in &items {
-            require(
-                ITEMS_FILE,
-                &item.id.to_string(),
-                item.id != 0 && item.visual_id != 0 && item.icon_id != 0 && text_key(&item.name),
-                "invalid item id, name key or visual reference",
-            )?;
+            validate_item(item)?;
         }
         let drops: Vec<DropTable> = parse_file(DROPS_FILE, bytes.drops)?;
         let drop_ids = validate_ids(DROPS_FILE, drops.iter().map(|drop| drop.id))?;
@@ -457,6 +485,68 @@ fn validate_monster(
         drop_ids.contains(&kind.drop_table),
         "unknown drop table id",
     )
+}
+
+fn validate_item(item: &Item) -> Result<(), TableError> {
+    let row = item.id;
+    for (field, valid, reason) in [
+        ("id", row != 0, "id must be nonzero"),
+        ("name", text_key(&item.name), "invalid item name text key"),
+        (
+            "visual_id",
+            item.visual_id != 0,
+            "visual id must be nonzero",
+        ),
+        ("icon_id", item.icon_id != 0, "icon id must be nonzero"),
+        (
+            "weapon.base_attack",
+            (9..=13).contains(&item.weapon.base_attack),
+            "base attack must be in 9..=13",
+        ),
+        (
+            "weapon.attack_bonus",
+            item.weapon.attack_bonus <= 2,
+            "flat attack bonus must be in 0..=2",
+        ),
+    ] {
+        require(ITEMS_FILE, &format!("{row}.{field}"), valid, reason)?;
+    }
+    validate_hand_timing(
+        ITEMS_FILE,
+        &format!("{row}.weapon"),
+        ("base_period_ms", item.weapon.base_period_ms),
+        ("speed_index", item.weapon.speed_index),
+        ("edge_reach", item.weapon.edge_reach),
+    )
+}
+
+fn validate_hand_timing(
+    file: &'static str,
+    row: &str,
+    period: (&str, u64),
+    index: (&str, u16),
+    reach: (&str, f32),
+) -> Result<(), TableError> {
+    for (field, valid, reason) in [
+        (
+            period.0,
+            (800..=1200).contains(&period.1),
+            "base period must be in 800..=1200 ms",
+        ),
+        (
+            index.0,
+            (84..=100).contains(&index.1),
+            "speed index must be in 84..=100",
+        ),
+        (
+            reach.0,
+            (1.6..=2.4).contains(&reach.1),
+            "edge reach must be finite and in 1.6..=2.4 m",
+        ),
+    ] {
+        require(file, &format!("{row}.{field}"), valid, reason)?;
+    }
+    Ok(())
 }
 
 fn validate_skill(skill: &Skill, tick: Duration) -> Result<(), TableError> {

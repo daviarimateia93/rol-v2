@@ -13,6 +13,69 @@ pub struct CombatProfile {
     pub radius: f32,
 }
 
+/// The effective values supplied by the player's current hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HandStats {
+    pub attack: u32,
+    pub interval_ticks: u64,
+    pub edge_reach: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandStatError {
+    Attack,
+    Interval,
+    Reach,
+}
+
+impl HandStats {
+    pub(crate) fn compose(
+        primary: u16,
+        base_attack: u32,
+        flat_bonus: u32,
+        period: std::time::Duration,
+        speed_index: u16,
+        edge_reach: f32,
+    ) -> Result<Self, HandStatError> {
+        let attack = base_attack
+            .checked_add(u32::from(primary) / 2)
+            .and_then(|attack| attack.checked_add(flat_bonus))
+            .ok_or(HandStatError::Attack)?;
+        let period_ms = u64::try_from(period.as_millis()).map_err(|_| HandStatError::Interval)?;
+        let interval_ticks =
+            melee_interval(period_ms, speed_index).ok_or(HandStatError::Interval)?;
+        Self {
+            attack,
+            interval_ticks,
+            edge_reach,
+        }
+        .validated()
+    }
+
+    pub fn validated(self) -> Result<Self, HandStatError> {
+        if !(13..=21).contains(&self.attack) {
+            return Err(HandStatError::Attack);
+        }
+        if !(16..=29).contains(&self.interval_ticks) {
+            return Err(HandStatError::Interval);
+        }
+        if !(1.6..=2.4).contains(&self.edge_reach) {
+            return Err(HandStatError::Reach);
+        }
+        Ok(self)
+    }
+}
+
+impl CombatProfile {
+    pub fn hand(self) -> HandStats {
+        HandStats {
+            attack: self.melee.attack,
+            interval_ticks: self.interval_ticks,
+            edge_reach: self.range,
+        }
+    }
+}
+
 /// Authored player inputs. Only the encounter's approved relationships are active.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PrimaryAttributes {
@@ -25,11 +88,11 @@ pub struct PrimaryAttributes {
 }
 
 impl PrimaryAttributes {
-    pub fn melee(self) -> MeleeStats {
+    pub fn melee(self, base_attack: u16) -> MeleeStats {
         let strength = u32::from(self.strength) / 2;
         let critical_stat = u32::from(self.sense) + (u32::from(self.concentration) + 20) / 5;
         MeleeStats {
-            attack: 10 + strength,
+            attack: u32::from(base_attack) + strength,
             defence: strength,
             hit: self.concentration,
             dodge: self.dexterity,
@@ -82,6 +145,13 @@ pub enum MeleeOutcome {
     Miss,
     Hit { damage: u32, health: u32 },
     Critical { damage: u32, health: u32 },
+}
+
+/// Motion inputs captured when the server resolves the attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeleePresentation {
+    pub visual: Option<u16>,
+    pub interval_ticks: u64,
 }
 
 impl MeleeOutcome {
@@ -147,6 +217,17 @@ impl Combat {
 
     pub fn maximum_health(self) -> u32 {
         self.profile.health
+    }
+
+    pub fn hand(self) -> HandStats {
+        self.profile.hand()
+    }
+
+    /// Change the inputs for the next attempt while keeping vitality and its scheduled tick.
+    pub fn equip_hand(&mut self, hand: HandStats) {
+        self.profile.melee.attack = hand.attack;
+        self.profile.interval_ticks = hand.interval_ticks;
+        self.profile.range = hand.edge_reach;
     }
 
     pub fn defence(self) -> MeleeDefence {
@@ -241,8 +322,8 @@ mod tests {
             (strength.movement_speed(), mobility.movement_speed()),
             (4.8, 5.2)
         );
-        let strength = strength.melee();
-        let mobility = mobility.melee();
+        let strength = strength.melee(10);
+        let mobility = mobility.melee(10);
         let monster = MeleeStats {
             attack: 10,
             defence: 6,
@@ -284,7 +365,7 @@ mod tests {
         assert_eq!(strength.hit_chance(u16::MAX), 10);
         assert_eq!(strength.hit_chance(0), 94);
         assert_eq!(mobility.hit_chance(0), 95);
-        assert_eq!(player(0, 0, u16::MAX).melee().critical_chance, 25);
+        assert_eq!(player(0, 0, u16::MAX).melee(10).critical_chance, 25);
         assert_eq!(strength.damage(u32::MAX, i16::MIN, false), 1);
     }
 
@@ -292,7 +373,7 @@ mod tests {
     fn damage_follows_the_rule_and_health_stays_at_or_above_zero() {
         let profile = CombatProfile {
             health: 8,
-            melee: player(12, 9, 9).melee(),
+            melee: player(12, 9, 9).melee(10),
             interval_ticks: 20,
             range: 2.0,
             radius: 0.35,
@@ -354,6 +435,51 @@ mod tests {
         assert_eq!(defender.take_damage(damage), 8);
         assert_eq!(defender.take_damage(damage), 0);
         assert!(!defender.alive());
+    }
+
+    #[test]
+    fn each_hand_uses_its_center_reach_for_real_attempts() {
+        let profile = CombatProfile {
+            health: 100,
+            melee: player(12, 9, 9).melee(10),
+            interval_ticks: 20,
+            range: 2.0,
+            radius: 0.35,
+        };
+        let defender = Combat::new(CombatProfile {
+            radius: 0.25,
+            ..profile
+        })
+        .defence();
+        let tick = Tick::new(100);
+        for (edge_reach, expected, attack, interval_ticks) in [
+            (2.0, 2.6_f32, 16, 20),
+            (2.4, 3.0, 20, 24),
+            (1.6, 2.2, 15, 16),
+        ] {
+            let mut attacker = Combat::new(profile);
+            attacker.equip_hand(HandStats {
+                attack,
+                interval_ticks,
+                edge_reach,
+            });
+            assert_eq!(attacker.reach(defender.radius), expected);
+            for (distance, allowed) in [
+                (expected.next_up(), false),
+                (expected, true),
+                (expected.next_down(), true),
+            ] {
+                let mut attempt = attacker;
+                let result = attempt.strike(1, 1, 2, tick, distance.powi(2), defender);
+                assert_eq!(result.is_some(), allowed);
+                let deadline = if allowed {
+                    Tick::new(tick.number() + interval_ticks)
+                } else {
+                    Tick::ZERO
+                };
+                assert_eq!(attempt.next_strike, deadline);
+            }
+        }
     }
 
     #[test]

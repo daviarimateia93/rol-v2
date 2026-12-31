@@ -421,6 +421,10 @@ fn acceptance_animated_bounds_cover_pose_and_socket() {
     actors.update(
         &[input],
         &[MotionEvent::Contact {
+            presentation: rol_protocol::MeleePresentation {
+                visual: Some(1),
+                interval_ticks: 15,
+            },
             attacker: 1,
             defender: 2,
             tick: 40,
@@ -527,6 +531,10 @@ fn acceptance_skinned_combat_presents_authoritative_impact() {
     script.push(rol_protocol::ServerMessage::Strike {
         attacker: SCRIPTED_OWN,
         defender: SCRIPTED_REMOTE,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: rol_protocol::MeleeOutcome::Hit {
             damage: 10,
             health: kind.combat.health - 10,

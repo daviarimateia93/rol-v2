@@ -21,7 +21,7 @@ decision touches. When a decision rests on how ROSE does something, read the ref
 is in `CLAUDE.md`) and check the claim against it.
 
 **Read with these goals in mind** (as the plan states them; check that they still hold):
-- a large, continuous world streamed in cells, with a horizon, at 60 fps on the owner's notebook (an Apple M1 Pro, the stress scene's machine and the only performance reference);
+- a large, continuous world streamed in cells, with a horizon, at 60 fps on the computer currently in use, with the system and GPU identified in the stress report;
 - level of detail in the spirit of Unreal (mesh LOD, HLOD, impostors), GPU culling and a measured memory budget;
 - an offline cooker producing the game's own formats; versioned packages and a launcher later;
 - an authoritative MMO server with many players (bandwidth, determinism, persistence);

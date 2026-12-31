@@ -39,9 +39,9 @@ pub fn load_characters(
         .chain(catalog.skills.values().map(|skill| &skill.cast))
         .chain(catalog.equipment.values().map(|weapon| &weapon.attack));
     for binding in bindings {
-        if !own.supports(binding) && !monsters.iter().any(|rig| rig.supports(binding)) {
+        if !own.supports(binding) {
             return Err(format!(
-                "effects/catalog.ron: no shipped rig has clip {:?} with marker {:?}",
+                "effects/catalog.ron: trail-scout is missing clip {:?} with marker {:?}",
                 binding.clip, binding.marker
             ));
         }

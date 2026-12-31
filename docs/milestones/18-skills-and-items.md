@@ -65,7 +65,7 @@ owner checks remain tracked by its own spec.
    real-socket encounter. Use the scripted link for GPU acceptance and paired stress runs through
    the production presentation paths. At both crowd zooms, replay 200 animated actors and 50
    simultaneous in-view casts before budgeting. Keep milestone 17's memory, visibility and per-pass
-   timing measures on the M1 Pro. Separately run the D9 socket trace with 100 players and 100 monsters
+   timing measures on the computer currently in use. Separately run the D9 socket trace with 100 players and 100 monsters
    in view for 20 s, directly and at 150 ms round trip, 20 ms jitter and 2% loss.
 
 ## Out of scope
@@ -325,21 +325,21 @@ owner checks remain tracked by its own spec.
     budget. Include one conditioned case at the project's existing 150 ms RTT, 20 ms jitter and
     2% loss to report late cues and check that gameplay outcomes match the same inputs.
   - **Expert view**: Keep the GPU replay separate from real sockets and measure the two zooms on
-    the M1 Pro. Pass timestamps depend on adapter capabilities, and the client requests them
+    the current machine. Pass timestamps depend on adapter capabilities, and the client requests them
     only when reported. Count effects before and after budgeting, valid samples, bytes with
     prefixes, peak tick traffic and any predicted, late or expired visual cues. The TCP
     conditioner's loss delays the stream, and comparison at matching application ticks checks
     gameplay outcomes.
   - **Synthesis**: Follow both views and reuse the 200-actor scripted replay with 50 in-view casts
     before budgeting at both zooms. Keep matched control runs and label valid GPU samples on the
-    M1 Pro. For the separate socket measurement, extend the milestone 15 crowd scenario with 100
+    current machine. For the separate socket measurement, extend the milestone 15 crowd scenario with 100
     players and 100 monsters in view over 20 s. Use a fixed schedule of cast and item actions, and
     report length-prefixed bytes by kind per client, peak bytes per tick, and late or expired cues
     at 150 ms RTT, 20 ms jitter and 2% loss. Compare gameplay with matching applied command ticks,
     and measure cue lateness from the original trace. This keeps GPU comparisons repeatable and
     checks the roughly 10 KB/s target using real messages.
   - **Owner's choice**: Accepted the synthesis. Use the scripted 200-actor replay with 50 visible
-    casts before budgeting at both zooms, with matched controls on M1 Pro. Separately measure a
+    casts before budgeting at both zooms, with matched controls on the current machine. Separately measure a
     20 s real-socket trace with 100 players and 100 monsters, repeating it under conditioning.
     Compare results at matching applied ticks and measure cue lateness from the original trace.
     The two runs isolate rendering cost and measure traffic from real messages.
@@ -448,7 +448,7 @@ owner checks remain tracked by its own spec.
   conditioned traces produce the same gameplay results at matching applied command ticks.
   [check: combined cast stress fixture and report tests]
 - Compare the release crowd and network runs with the earlier baselines. Compare frame CPU and
-  valid GPU timings at both zooms with the 16.6 ms frame target on the M1 Pro. Record which timings
+  valid GPU timings at both zooms with the 16.6 ms frame target on the computer currently in use. Record which timings
   the adapter can provide. Compare the approved network scenario with the approximately 10 KB/s per-client
   target, including length prefixes. Record any differences against the baselines and targets.
   [owner]

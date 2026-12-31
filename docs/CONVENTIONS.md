@@ -268,6 +268,8 @@ Rules that go with the layers:
   (`the_windows_frame_never_waits_for_a_load`).
 - Avoid allocating memory every frame in hot loops (reuse buffers).
 - Every feature with a frame cost runs in the stress scene and respects the plan's budget.
+- Run the stress scene on the computer currently in use. Record the system, GPU adapter and available
+  samples. Use runs on matching hardware to judge regressions and identify the hardware for other results.
 - Optimization comes with measurements before and after.
 
 ## 10. Errors, logs and security
@@ -463,6 +465,9 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |
 | bag | `bag` | the player's carried inventory slots apart from equipped items |
 | main hand | `main_hand` | the separate equipment slot for the held weapon |
+| weapon family | `WeaponFamily` | the item category that selects the primary attribute used for its base melee attack |
+| hand stats | `HandStats` | effective attack, strike interval and edge reach of the current hand, captured with each private inventory revision |
+| melee presentation | `MeleePresentation` | the visual binding id and effective interval captured when a melee attempt resolves, used to time the client animation |
 | transaction | `Transaction` | an atomic economic operation: everything happens or nothing happens |
 | checkpoint | `checkpoint` | a periodic save of the player's state |
 | directory | `Directory` | the service that knows which spaces exist and creates instances |

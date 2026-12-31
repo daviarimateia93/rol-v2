@@ -9,10 +9,13 @@ use glam::{Vec2, Vec3};
 use rol_sim::{Chase, ChaseWalk, Movement, TICKS_PER_SECOND, Tick, Walk, is_walkable};
 use rol_world::Ground;
 
-use crate::combat::{Combat, CombatProfile, MeleeDefence, PrimaryAttributes, Strike};
+use crate::combat::{
+    Combat, CombatProfile, HandStatError, HandStats, MeleeDefence, MeleePresentation,
+    PrimaryAttributes, Strike,
+};
 use crate::facing::Facing;
 use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId};
-use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance};
+use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance, Weapon, WeaponFamily};
 use crate::name::PlayerName;
 use crate::skill::{Cast, CastDenial};
 
@@ -29,7 +32,7 @@ pub struct Player {
     movement: Movement,
     facing: Facing,
     combat: Combat,
-    attributes: PrimaryAttributes,
+    profile: PlayerProfile,
     attack: Option<(MonsterId, Chase)>,
     pickup: Option<(DropId, Chase)>,
     respawn_at: Option<Tick>,
@@ -79,7 +82,7 @@ impl Player {
     }
 
     pub fn attributes(&self) -> PrimaryAttributes {
-        self.attributes
+        self.profile.attributes
     }
 
     pub(crate) fn melee_defence(&self) -> MeleeDefence {
@@ -135,6 +138,21 @@ impl Player {
         self.inventory.state()
     }
 
+    pub fn hand_stats(&self) -> HandStats {
+        self.combat.hand()
+    }
+
+    pub(crate) fn melee_presentation(&self) -> MeleePresentation {
+        MeleePresentation {
+            visual: self
+                .inventory
+                .state()
+                .main_hand
+                .map(|item| item.equipment.visual),
+            interval_ticks: self.combat.hand().interval_ticks,
+        }
+    }
+
     pub(crate) fn collect_item(&mut self, item: ItemInstance) -> Result<(), EquipmentDenial> {
         self.can_change_equipment()?;
         self.inventory.collect(item)
@@ -145,12 +163,32 @@ impl Player {
         id: ItemInstanceId,
     ) -> Result<(ItemInstance, Option<ItemInstance>), EquipmentDenial> {
         self.can_change_equipment()?;
-        self.inventory.equip(id)
+        let mut inventory = self.inventory;
+        let (item, previous) = inventory.equip(id)?;
+        let hand = self
+            .profile
+            .hand_with(item.equipment.weapon)
+            .map_err(|_| EquipmentDenial::InvalidCombatProfile)?;
+        self.commit_equipment(inventory, hand);
+        Ok((item, previous))
     }
 
     pub(crate) fn unequip(&mut self, id: ItemInstanceId) -> Result<ItemInstance, EquipmentDenial> {
         self.can_change_equipment()?;
-        self.inventory.unequip(id)
+        let mut inventory = self.inventory;
+        let item = inventory.unequip(id)?;
+        self.commit_equipment(inventory, self.profile.combat.hand());
+        Ok(item)
+    }
+
+    fn commit_equipment(&mut self, inventory: Inventory, hand: HandStats) {
+        if self.combat.hand().edge_reach != hand.edge_reach
+            && let Some((_, chase)) = &mut self.attack
+        {
+            *chase = Chase::default();
+        }
+        self.inventory = inventory;
+        self.combat.equip_hand(hand);
     }
 
     fn can_change_equipment(&self) -> Result<(), EquipmentDenial> {
@@ -387,6 +425,23 @@ pub struct PlayerProfile {
     pub combat: CombatProfile,
 }
 
+impl PlayerProfile {
+    pub fn hand_with(self, weapon: Weapon) -> Result<HandStats, HandStatError> {
+        let primary = match weapon.family {
+            WeaponFamily::Waystaff => self.attributes.strength,
+            WeaponFamily::LightBlade => self.attributes.dexterity,
+        };
+        HandStats::compose(
+            primary,
+            weapon.base_attack,
+            weapon.attack_bonus,
+            weapon.base_period,
+            weapon.speed_index,
+            weapon.edge_reach,
+        )
+    }
+}
+
 /// The only way the infrastructure gets a player (docs/CONVENTIONS.md, section 5.10): standing
 /// at the spawn point, at the player's speed. The space uses it when a player enters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -422,7 +477,7 @@ impl PlayerFactory {
             movement: Movement::standing(ground, self.spawn, profile.attributes.movement_speed())
                 .ok()?,
             combat: Combat::new(profile.combat),
-            attributes: profile.attributes,
+            profile,
             facing: Facing::default(),
             attack: None,
             pickup: None,

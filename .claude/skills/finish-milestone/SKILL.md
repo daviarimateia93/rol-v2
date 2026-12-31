@@ -21,9 +21,10 @@ another route to crates.io is the owner's to give. Pass `--offline` on to the ag
      exist and pass;
    - also run the client in its verification mode (when the milestone provides one) and look at the capture;
    - `[owner]` criteria go to the "Owner checks" section of the pull request. Never claim those as verified.
-   - **run the world stress scene** (`cargo xtask stress`, milestone 10, D11 (1)) on the finished branch: its
-     report (`target/stress/<commit>.md`) goes into the pull request and its numbers into the milestone's roadmap
-     entry in `docs/PLAN.md`, next to the previous milestone's; a jump is explained or raised with the owner.
+   - **run the world stress scene** (`cargo xtask stress`, milestone 10, D11 (1)) on the finished branch using
+     the computer currently in use. Its report (`target/stress/<commit>.md`) goes into the pull request and
+     its numbers into the milestone's roadmap entry in `docs/PLAN.md`. Identify the system and GPU, and use
+     runs on matching hardware to judge regressions.
 2. Update `docs/PLAN.md` (milestone status, the decisions answered in the spec and any new ones, new
    dependencies, the roadmap entry pointing at the spec). Move the spec's "Notes for the plan" there: open
    questions into section 5 with their target milestone, notes for a later milestone into that milestone's

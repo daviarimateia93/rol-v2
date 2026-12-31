@@ -52,8 +52,50 @@ fn player_profile(data: &rol_data::Player, primary: rol_data::PrimaryAttributes)
     };
     PlayerProfile {
         attributes,
-        combat: combat(&data.combat, attributes.melee()),
+        combat: combat(&data.combat, attributes.melee(data.unarmed_base_attack)),
     }
+}
+
+fn equipment_definitions(
+    tables: &rol_data::Tables,
+) -> Result<BTreeMap<u16, rol_server::Equipment>, StartError> {
+    let items: BTreeMap<_, _> = tables
+        .items()
+        .iter()
+        .map(|item| {
+            let rol_data::EquipmentSlot::MainHand = item.slot;
+            let weapon = &item.weapon;
+            let definition = rol_server::Equipment {
+                definition: item.id,
+                visual: item.visual_id,
+                weapon: rol_server::Weapon {
+                    family: match weapon.family {
+                        rol_data::WeaponFamily::Waystaff => rol_server::WeaponFamily::Waystaff,
+                        rol_data::WeaponFamily::LightBlade => rol_server::WeaponFamily::LightBlade,
+                    },
+                    base_attack: weapon.base_attack,
+                    attack_bonus: weapon.attack_bonus,
+                    base_period: std::time::Duration::from_millis(weapon.base_period_ms),
+                    speed_index: weapon.speed_index,
+                    edge_reach: weapon.edge_reach,
+                },
+            };
+            (item.id, definition)
+        })
+        .collect();
+    let data = tables.player();
+    for (name, attributes) in [("strength", data.strength), ("mobility", data.mobility)] {
+        let profile = player_profile(data, attributes);
+        profile.combat.hand().validated().map_err(|reason| {
+            StartError::CombatContent(format!("player.ron: {name}, empty hand: {reason:?}"))
+        })?;
+        for (id, item) in &items {
+            profile.hand_with(item.weapon).map_err(|reason| {
+                StartError::CombatContent(format!("items.ron: {name}, item {id}: {reason:?}"))
+            })?;
+        }
+    }
+    Ok(items)
 }
 
 fn test_profiles(
@@ -95,6 +137,7 @@ pub enum StartError {
     /// The region cannot hold a space (no ground at the spawn point...).
     Space(SpaceError),
     TestProfile(String),
+    CombatContent(String),
     /// The runtime or the listener could not be made.
     Io(std::io::Error),
 }
@@ -103,7 +146,7 @@ impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Space(error) => write!(f, "the region cannot hold the space: {error}"),
-            Self::TestProfile(message) => f.write_str(message),
+            Self::TestProfile(message) | Self::CombatContent(message) => f.write_str(message),
             Self::Io(error) => write!(f, "cannot listen: {error}"),
         }
     }
@@ -148,6 +191,7 @@ impl Server {
         clock: impl Clock,
     ) -> Result<Self, StartError> {
         let profiles = test_profiles(config, tables.player())?;
+        let items = equipment_definitions(tables)?;
         let data_hash = region.data_hash();
         let tables_hash = tables.hash();
         let area = region.area();
@@ -179,18 +223,7 @@ impl Server {
                     .iter()
                     .find(|drop| drop.id == kind.drop_table)
                     .expect("validated kinds reference an existing drop table");
-                let equipment = drop.item.map(|id| {
-                    let item = tables
-                        .items()
-                        .iter()
-                        .find(|item| item.id == id)
-                        .expect("validated loot references an existing item");
-                    let rol_data::EquipmentSlot::MainHand = item.slot;
-                    rol_server::Equipment {
-                        definition: item.id,
-                        visual: item.visual_id,
-                    }
-                });
+                let equipment = drop.item.map(|id| items[&id]);
                 let factory = MonsterFactory {
                     kind: kind.id,
                     combat: combat(
@@ -387,5 +420,29 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             open,
         ));
         outbox.attach(task.abort_handle());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_effective_equipment_reports_the_source_profile_and_item() {
+        let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
+            let bytes = std::fs::read(path.join(file))?;
+            if file == "player.ron" {
+                let player = String::from_utf8(bytes).expect("fixture uses UTF-8");
+                Ok(player.replace("strength: 12", "strength: 22").into_bytes())
+            } else {
+                Ok(bytes)
+            }
+        })
+        .unwrap();
+        assert!(matches!(
+            equipment_definitions(&tables),
+            Err(StartError::CombatContent(message)) if message == "items.ron: strength, item 1: Attack"
+        ));
     }
 }

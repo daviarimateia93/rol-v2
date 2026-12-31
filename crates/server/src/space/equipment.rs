@@ -60,10 +60,11 @@ impl<G: Ground> Space<G> {
         appearance_changed: bool,
         tick: Tick,
     ) {
-        let inventory = Box::new(self.players[&player].inventory());
+        let actor = &self.players[&player];
         self.events.push(DomainEvent::InventoryChanged {
             player,
-            inventory,
+            inventory: Box::new(actor.inventory()),
+            hand: actor.hand_stats(),
             appearance_changed,
             tick,
         });

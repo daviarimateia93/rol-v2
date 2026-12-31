@@ -279,6 +279,7 @@ impl<G: Ground> Space<G> {
                 attacker: ActorId::new(id.number()),
                 defender: ActorId::new(target.number()),
                 outcome: MeleeOutcome::Miss,
+                presentation: player.melee_presentation(),
                 tick,
             }),
             None => {}
@@ -307,6 +308,7 @@ impl<G: Ground> Space<G> {
                 attacker: ActorId::new(caster.number()),
                 defender: ActorId::new(target.number()),
                 outcome: MeleeOutcome::landed(damage, health, critical),
+                presentation: self.players[&caster].melee_presentation(),
                 tick,
             },
             HitKind::Skill(execution) => DomainEvent::SkillHit {
@@ -459,6 +461,7 @@ impl<G: Ground> Space<G> {
             attacker: ActorId::new(id.number()),
             defender: ActorId::new(target.number()),
             outcome,
+            presentation: monster.melee_presentation(),
             tick,
         });
         if health == 0 {

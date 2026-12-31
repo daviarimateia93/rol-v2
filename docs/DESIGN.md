@@ -78,6 +78,14 @@ world and art are our own.
   the two body radii added for the shared approach and strike threshold. The authored index of 100
   gives a 20-tick basic interval for players and 30 for monsters. See the
   [approved fixture](milestones/19-attributes-combat-formulas.md) for the worked cases.
+- **Decided for the milestone 20 encounter:** resolve both weapons as physical melee. Player attack
+  is base attack plus half of the weapon family's primary rounded down plus its flat bonus.
+  The empty hand and waystaff use Strength. The light blade uses Dexterity. Empty hand, waystaff
+  and blade have edge reaches of 2.0, 2.4 and 1.6 m and strike intervals of 20, 24 and 16 ticks.
+  Both body radii are added to edge reach. A legal swap preserves the target and scheduled
+  strike tick. A change in reach refreshes the approach, and the next eligible attempt schedules
+  another with the current interval. See [milestone 20](milestones/20-equipment-stats-and-weapon-types.md)
+  for the authored inputs and worked cases.
 - **ROSE reference:** hit, attack, range and attack speed formulas in the reference's
   `docs/reference/combat-units.md`; a 250 ms global cooldown; elements on weapons, armor and monsters.
 - **Open:** accuracy with weapon and level modifiers; elemental and magical mitigation; status effects
@@ -106,6 +114,11 @@ world and art are our own.
   follows the same reservation, reach and expiry. The bag holds eight separate items, with a main
   hand slot outside the bag. Replacing an equipped staff puts it in the vacated slot. Unequipping
   needs a free bag slot. The waystaff changes appearance and has no stat bonus.
+- **Decided for the milestone 20 encounter:** the retaliating monster guarantees the waystaff
+  and the aggressive monster guarantees an original light blade. Either profile can equip
+  either weapon while alive and out of a cast. Each item follows the coin drops' reservation,
+  reach and expiry rules. The single main hand and eight bag slots support replacement even
+  when the bag is full, and unequip requires one free slot.
 - **ROSE reference:** equipment refining, gems in sockets, durability, ammunition for ranged weapons, NPC shops,
   player trading, personal shops.
 - **Open:** rarities; equipment slots; can refining fail or break the item?; **money sources and sinks** (where

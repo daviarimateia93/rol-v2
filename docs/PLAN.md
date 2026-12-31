@@ -1,7 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestone 19 implementation and verification, with the owner checks pending;
-milestones 19 to 26 inserted before audio and the offline toolkit documented earlier today).
+Last updated: 2026-12-30 (milestone 20 equipment verification and the current-machine benchmark policy).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -91,13 +90,16 @@ view 8 km away, a verification mode that writes a frame to BMP, and GPU acceptan
 `cargo xtask accept`), milestone 2 (cubes with an orbit camera, depth buffer and simple lighting) and the
 automated checks (`cargo xtask check`, locally and in the agents' hook, linting macOS, Windows and Linux; CI on
 demand).
-**Milestone 17** is implemented and has passed the local checks. The in-game art and timing review and
-the M1 Pro reference measurement are owner checks before closing it.
-**Milestone 18** is implemented and locally verified on its task branch. The M1 Pro reference
-measurement and the two-window review are owner checks before closing it.
+**Milestone 17** is implemented and has passed the local checks. The in-game art and timing review
+and review of the current machine's stress report are owner checks before closing it.
+**Milestone 18** is implemented and locally verified on its task branch. The two-window review
+and review of the current machine's stress report are owner checks before closing it.
 
-**Milestone 19** is implemented and locally verified on its task branch. The two-window encounter review and
-M1 Pro reference measurement are owner checks before closing it.
+**Milestone 19** is implemented and locally verified on its task branch. The two-window encounter review
+and review of the current machine's stress report are owner checks before closing it.
+
+**Milestone 20** is implemented and locally verified on its task branch. The two-window weapon
+comparison is the owner check before closing it. The stress report uses the current machine.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -130,7 +132,7 @@ a loading screen, connected to the world through portals.
 |---|---|---|
 | Size of a continuous region | 8 × 8 km (64 km²) | the order of magnitude of BotW's map (estimated at around 70 km²) |
 | View distance | terrain up to the region's edge, with fog; detailed objects up to ~500 m, HLOD up to ~3 km | BotW's horizon is what sells its size |
-| Performance | 60 fps (16.6 ms per frame) on the owner's notebook (an Apple M1 Pro, the stress scene's machine) | the owner's reference since milestone 11 (2026-12-28): one machine keeps the numbers comparable; the integrated M1 once planned as the weakest target was dropped |
+| Performance | 60 fps (16.6 ms per frame) on the computer currently in use | run the stress scene on the current hardware and record the system and GPU. Compare regressions with runs on matching hardware and report other results with their hardware identified (owner decision, 2026-12-30) |
 | Stress scene | 200 characters, 50 simultaneous spells, maximum and minimum zoom, camera parked at the densest spot of the map | run at the end of every milestone (`cargo xtask stress`, milestone 10; the characters and spells come with milestones 16 to 18) |
 | Players per region | 300 to 500 (load bots) | sets the budget of the server and of the AoI |
 | Server simulation | 20 ticks per second (50 ms per tick) | same as the reference; the client renders at 60 fps by interpolating |
@@ -326,7 +328,7 @@ a loading screen, connected to the world through portals.
 
 | Crate | Role | Status |
 |---|---|---|
-| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 19 (version 7) |
+| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 20 (version 8) |
 | `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`), the mirrors and the predicted character; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 14 (prediction) |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, `cargo-deny` offline, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask deny`, `cook`, `run`, `server` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
@@ -582,8 +584,7 @@ and gets networking in phase 3.
       cells generated in 0.43 s on 10 cores (writing them about 3 s more, `sync_all` included). GPU time on the M1
       Pro, offscreen at 1280 x 720, both milestones measured the same way: character view at the spawn 0.17 ms
       (milestone 7: 0.90 ms), overview 0.48 ms (1.52 ms), looking at the horizon from a summit 0.98 ms with 164 351
-      triangles (8 km in view, where milestone 7 showed 500 m). The integrated M1, the weakest target, is not
-      measured yet
+      triangles (8 km in view, where milestone 7 showed 500 m)
 - [x] 9. **Asset cooker and instanced props** (`docs/milestones/09-asset-cooker-props.md`): the `rol-assets` cooker
       (`cargo xtask cook`, `cargo xtask run`) writing the region (moved from the client byte for byte, the manifest
       version 2 carrying its description) and the props; `rol-cooked` with the cooked mesh and material formats;
@@ -609,7 +610,7 @@ and gets networking in phase 3.
       props 0.26 / 0.43 / 0.85 / 0.96 ms of GPU and 0.26 to 0.56 ms of CPU, the summit drawing 7 787 far props in
       482 532 triangles and 10 draws; far props 2.8 MiB, textures 0.4 and layers 0.3 MiB (a quarter). The baked
       color map for the far terrain (milestone 8, D3 (b)) is not needed by these numbers: the summit's terrain is
-      under a millisecond of GPU. The integrated M1, the weakest target, is still the owner's check
+      under a millisecond of GPU on that run
 - [x] 11. **Alpha-tested foliage and impostors** (`docs/milestones/11-alpha-tested-foliage-impostors.md`): masked and
       double-sided materials from glTF (`ROLMATL` version 2, a cutoff outside 0 to 1 refused, `BLEND` as `MASK`),
       drawn by a masked pipeline writing the alpha as a share of the MSAA samples in an order of its own per surface,
@@ -626,7 +627,7 @@ and gets networking in phase 3.
       crown) and 0.26 to 0.59 ms of CPU; from the summit the far props drew 55 056 triangles of rocks and 6 792
       impostors in 13 584 triangles and one draw, where milestone 10 drew 482 532 triangles of far meshes; impostor
       atlases 0.7 MiB, far records 3.2 MiB (2.8 at 28 bytes); the bake 0.2 s, 3.4 s with BC7 (dev profile). The
-      owner's notebook is the performance reference from now on (the integrated M1 dropped, 2026-12-28)
+      owner's notebook became the performance reference at the time (the integrated M1 dropped, 2026-12-28)
 - [x] 12. **Cascaded shadows** (`docs/milestones/12-cascaded-shadows.md`): three stable cascades of 2048 x 2048
       (`render::shadow`: the practical split, a sphere around each slice, the box snapped to whole texels in the
       light's space of the world, stretched toward the sun to the highest caster), one depth-only pass per cascade
@@ -777,7 +778,7 @@ and gets networking in phase 3.
       estimates were 4.15 / 3.99 ms with shadows (42 / 34 valid samples) and 1.95 / 1.93 ms without them
       (13 / 14 valid samples). The repeated shadow triangles are measurable. Keep vertex skinning and
       revisit animation cadence, mesh LOD, atlases or compute only when the crowd budget needs them.
-      The M1 Pro reference run and the conditioned two-window art and timing review are owner checks.
+      Reviewing the current machine's stress results and the conditioned two-window art and timing are owner checks.
 - [ ] 17. **Effects**: GPU particles with a budget, HDR, tonemapping and bloom, AoE decals.
       See [the spec](milestones/17-effects.md) and the [effect catalog guide](../assets/README.md#effects).
       *Impact and particles (D1–D4)*. The versioned catalog defines an original timed melee burst and
@@ -800,7 +801,7 @@ and gets networking in phase 3.
       with particles and bloom, too few for a frame-budget conclusion. The previous 200-character crowd
       views gave 4.99 and 4.72 ms now (4 and 1 valid samples), beside milestone 16's 4.15 and 3.99 ms
       (42 and 34). The HDR scene is 79.1 MiB logical including transient samples. Bloom uses 4.9 MiB
-      and emitter records use 4 KiB. The M1 Pro reference and the owner visual review are pending.
+      and emitter records use 4 KiB. Review of the current machine's stress results and the visual review are owner checks.
       *Follow-ups*. Revisit whole-image baselines once the look is approved. Wider particle simulation,
       local lighting, arbitrary decal receivers and atmosphere need a visual or measured reason.
       *Note from milestone 16*: animation's named impact marker can drive an authored hit effect on the
@@ -852,14 +853,14 @@ and gets networking in phase 3.
       were 3.05/3.06 ms and 1.66/1.99 ms (300 valid samples per pass and zoom), beside milestone
       17's 3.08/3.12 ms and 1.69/2.03 ms. The scene used 79.1 MiB logical HDR memory, 4.9 MiB
       of bloom textures and 4 KiB of emitter records. The full frame returned four valid GPU
-      samples near and zero far, so the 16.6 ms reference comparison remains an M1 Pro owner check.
+      samples near and zero far, which limits whole-frame comparisons for that report.
       The separate 20 s real-socket trace with 100 players and 100 monsters produced matching
       authoritative results at matching applied ticks, directly and with 150 ms round trip,
       20 ms jitter and 2% loss. Peak client averages were 3,906 and 3,907 B/s, including length
       prefixes, below the approximately 10 KB/s target. Single-tick peaks were 10,746 and 10,755 B.
       The conditioned run had 69,875 late cues across all clients and zero expired cues. Milestone
       14's 4.4 KB/s click trace gives context for the budget and uses a different workload.
-      *Owner checks*. Measure the release fixture at both zooms on the M1 Pro. Review cast timing,
+      *Owner checks*. Review the current machine's release report at both zooms. Review cast timing,
       late cues, held-item placement and the bag and cooldown HUD in two windows.
       *Follow-ups*. Revisit a window toolkit, a scalable font and remote nameplates when the interface
       needs them. Consider predicting an approach and lag compensation when their combat rules exist.
@@ -900,35 +901,44 @@ and gets networking in phase 3.
       1.66 and 1.99 ms for bloom. Whole-frame GPU timings had seven valid samples near and two far.
       *Owner checks*. Compare both profiles in the two-window encounter, including outcome cue
       readability, casting and equipping the dropped waystaff. Compare the two crowd zooms against
-      the 16.6 ms frame target on the M1 Pro.
-- [ ] 20. **Equipment stats and weapon types**: weapon types with attack, attack interval and reach, equipment stat
-      bonuses and the combat profile composed from attributes and equipment.
-      *Starting point*. Milestone 18 has one `MainHand` slot beside eight non-stacking bag slots (`items.ron`: id,
-      name key, slot, visual and icon ids), one waystaff with no stat bonus, equip and unequip by instance id, and
-      the appearance told as one visual id. At entry the server derives the player's `CombatProfile`
-      from the primaries and authored `base_period_ms`, `attack_speed_index` and edge reach in
-      `player.ron`. Equipped weapons have no effect on that profile yet. The client already
-      binds a clip and its authored impact marker to a weapon id (`weapon_attacks`, milestone 18 D10); both
-      entries use the shipped `Attack` clip today.
-      *Reference*. Weapon and armor types, with attack speed and range columns per weapon and the unarmed hand as its
-      own row: in the reference's table a sword is 84 (1.468 s between strikes), a bow 84 with a longer clip
-      (1.864 s), a launcher 55 (2.969 s) and the empty hand 300 (three strikes a second). Thirteen slots: head, face,
-      chest, back, hands, feet, main hand, off hand, two rings, necklace, earring and ammunition (no legs). A shield
-      in the off hand can change the attack speed (the reference has shields at -10 and at +5), boots add move speed
-      that grows with Dexterity, and an item can require a job.
-      *Open for the spec*: the equipment slots (DESIGN 7: which of the reference's thirteen this game has); which
-      stats an item carries; how a weapon sets the cadence (replacing the profile's interval or scaling it) while
-      the strike timer still never restarts (milestone 15, D17); how the attack clip follows a faster or slower
-      interval (play it faster, or choose another clip); the empty hand's numbers; whether armor and DEF are here
-      or later.
-      *Depends on*: 19.
-      *Note from milestone 19*: compose weapon reach, attack and cadence with the profile and
-      decide the effect on an already scheduled strike. Verify the reference's per-weapon
-      attribute formulas, including the unarmed baseline, and coordinate ammunition with
-      milestone 24. Review accuracy terms and magical melee weapon eligibility here.
-      *Note from milestone 16*: a compatible weapon selects its clip and authored impact through existing asset
-      data, pose playback and rendering.
-      *Note from milestone 18*: decide weapon requirements and wider equipment rules here, with 22 and 26.
+      the 16.6 ms frame target using the current machine's release report.
+- [ ] 20. **Equipment stats and weapon types** ([spec](milestones/20-equipment-stats-and-weapon-types.md)).
+      *Data and composition (D1–D5, D8–D9)*. The bag has eight slots beside MainHand. The
+      retaliating monster guarantees the waystaff and the aggressive monster guarantees the
+      original light blade. Both families use physical melee and share the existing eligibility
+      rules. The server adds base attack, half of the family primary rounded down, and a flat
+      attack bonus to compose the effective attack. The empty hand and waystaff use Strength,
+      and the blade uses Dexterity. The encounter rows yield 20, 24 and 16 ticks per attempt,
+      and edge reaches of 2.0, 2.4 and 1.6 m. Version 3 of `player.ron` and version 2 of
+      `items.ron` carry the authored values into the gameplay hash. Startup validates every
+      supported profile and weapon combination. No dependencies added.
+      *Swaps (D6, D8)*. Inventory and effective hand stats change together. A successful swap
+      preserves vitality, target and the absolute tick of the next strike. A reach change
+      discards the cached melee approach, and an eligible attempt schedules the following
+      one at the current interval. Both body radii are added to edge reach.
+      *Presentation (D7, D10–D11)*. Protocol 8 sends the resolved strike's visual id and
+      rounded interval, and sends attack, interval and reach in each private inventory
+      snapshot. The client scales the selected clip to that interval and uses the saved
+      binding even after equipment changes. The current equipment still supplies the mesh.
+      The bilingual bag panel shows the values from its current revision.
+      *Network measurement*. Over 20 s with 100 players and 100 monsters, the basic melee
+      trace matched milestone 19's 1,295 outcomes and measured maxima of 1,712 B/s direct
+      and 1,713 B/s conditioned, up from 1,582 and 1,583 B/s with protocol 7. The separate
+      cast and equipment trace starts with 100 monsters, uses both monster kinds and adds two
+      targets for the equipped weapons. It recorded three matching equipped attempts and a
+      maximum of 3,940 length-prefixed B/s per client in both runs. Both traces use 150 ms
+      round trip, 20 ms jitter and 2% loss in the conditioned run.
+      *Render measurement*. Release at 1920 x 1080 on Apple M4 Metal, 120 warm-up and 300
+      measured frames. With HDR, particles and bloom, both zooms had 200 visible characters
+      and 50 requested effects. Near and far CPU medians were 1.27 and 1.03 ms, versus 1.15
+      and 0.98 ms at milestone 19. Scene medians were 3.03 and 3.02 ms, compared with 3.05 and
+      3.06 ms. Bloom medians were 1.66 and 1.98 ms, compared with 1.67 and 1.98 ms. Each scene
+      and bloom series had 300 valid samples. Whole-frame GPU medians were 5.29 and 4.98 ms
+      from four and three valid samples. The separate blade and inventory view measured
+      0.58 ms median CPU with shadows, with two valid whole-frame GPU samples.
+      *Owner check*. Compare both profiles, each weapon and the empty hand in two windows.
+      Swap during pursuit, judge timing, reach and panel readability, cast Ground Burst, and
+      observe remote attachments through a delayed strike.
 - [ ] 21. **Progression**: levels, the class and job tiers, the experience curve, attribute points and skill points.
       *Starting point*. A player has no level, experience or class; a kill gives coins and a drop only (milestone 15,
       D5: the highest damage contributor earns the drop), and death costs nothing (DESIGN 11).
@@ -945,6 +955,8 @@ and gets networking in phase 3.
       *Depends on*: 19. *Feeds*: 22 and 26. Level and experience persist with milestone 30.
       *Note from milestone 19*: choose class and level contributions to health, mana and accuracy.
       Decide when to recalculate the effective profile and how current health follows a maximum change.
+      *Note from milestone 20*: choose level, job and primary requirements and check how
+      attribute allocation and recalculation interact with the equipped profile and strike deadline.
 - [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
       *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
       times, damage and a target cap, one skill, no learning and no ranks.
@@ -960,6 +972,7 @@ and gets networking in phase 3.
       composition rule; whether a passive needs a weapon type.
       *Depends on*: 19 and 21.
       *Note from milestone 19*: decide how passive ranks recalculate the effective profile, including critical chance.
+      *Note from milestone 20*: choose the order of passive bonuses and their weapon-family scope.
       *Note from milestone 18*: decide skill learning and its requirements here.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
       debuffs and heals.
@@ -985,14 +998,17 @@ and gets networking in phase 3.
       *Depends on*: 22.
       *Note from milestone 19*: decide timed profile recalculation, magical mitigation and mana spending.
       Exercise the shared terrain segment check at any new buffed speed.
+      *Note from milestone 20*: choose timed bonus order and weapon-family scope, and check
+      expiration and recalculation alongside active deadlines.
       *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for testing the slope along
       the tick's segment (the raycast's DDA, stopping exactly at the border), not only at its end point.
       *Note from milestone 18*: decide target filters and resources here.
 - [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
       to the target.
-      *Starting point*. Every strike is melee within 2 m between edges, judged at the server's present tick without
-      lag compensation, the server closing to range by walking (milestone 15, D6); the client shows a strike when
-      the defender's drawn time reaches its tick (D18).
+      *Starting point*. Every basic strike is physical melee at the current hand's edge reach,
+      with both body radii added. The server judges it at the present tick and closes to range by
+      walking. The client presents the result on its combat clock using the resolved visual and
+      interval (milestones 15 and 20).
       *Reference*. Bow, crossbow and launcher weapon types; ammunition for ranged weapons (DESIGN 7). In the
       reference's ranged attack the result is already computed and the client shows it when the projectile arrives
       (`docs/plans/monster-ranged-attacks.md`). Ammunition is a slot with a quantity: one is consumed per shot,
@@ -1005,14 +1021,16 @@ and gets networking in phase 3.
       *Depends on*: 20 and 23.
       *Note from milestone 19*: compare the reference's projectile-arrival presentation for normal
       player and monster shots. Review pistols, dual guns and magical wand shots with ammunition,
-      and coordinate magical weapon eligibility and mitigation with milestones 20 and 23.
+      and coordinate magical weapon eligibility and mitigation with milestone 23.
+      *Note from milestone 20*: decide ranged families, ammo, delivery and hand occupancy as
+      separate rules where needed, including pistols, dual guns and wand projectiles.
       *Note from milestone 15*: evaluate predicting an approach and lag compensation for skills and ranged combat
       when those rules exist.
 - [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
       limit.
       *Starting point*. The bag has eight non-stacking slots beside the main hand, item instances live as long as the
-      space, and the HUD has the bag panel (`B`) (milestone 18). The drop table gives coins and, from one monster,
-      a waystaff.
+      space, and the HUD has the bag panel (`B`). The two encounter monsters drop coins and
+      a guaranteed weapon, and the owner's panel shows the current hand's stats (milestone 20).
       *Reference*. Consumable and material items next to weapons and armor; consumables with their own cooldown
       and buffs that share an expiry (potions, food); ammunition and materials kept as stacks with a quantity.
       *Open for the spec* (DESIGN 7: inventory limits and rarities are open): the bag's size and growth; which items
@@ -1035,6 +1053,9 @@ and gets networking in phase 3.
       "money sources and sinks"); how an item wears (per strike, per hit taken, at death) and whether dropped items
       start worn; gem types and sockets; where repair happens (it needs the NPCs of milestone 31).
       *Note from milestone 19*: revisit the reference's grade and durability contributions to hit and dodge.
+      *Note from milestone 20*: compose refining, gems, grade and wear with the item definition
+      and effective hand stats. Schedule remaining slots, armour, off-hand restrictions and
+      item previews when their mechanics and presentation are chosen.
       *Depends on*: 20, 21 and 25. Durable, audited transactions arrive with milestone 30: until then the state
       lives in memory like the instances of milestone 18.
 - [ ] 27. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
@@ -1165,7 +1186,7 @@ and gets networking in phase 3.
 - **GPU-driven rendering** (milestone 10, D12 (a)): the props' and terrain nodes' selection ported to a compute
   shader with indirect draws, the materials to texture arrays or bindless, and the terrain's texture array of cell
   slots (milestone 8, D6 (b): the whole terrain one draw). The trigger, from the stress scene: the props' selection
-  or the draws over about a tenth of the frame on the owner's notebook (milestone 10 measured 0.23 to 0.56 ms of CPU
+  or the draws over about a tenth of the frame on the computer currently in use (milestone 10 measured 0.23 to 0.56 ms of CPU
   for a whole frame on the M1 Pro, 46 draws at most). The far props' records already on the GPU are what a compute
   culling would consume
 - **Textures** (milestone 10): mip streaming when the textures' memory measured by the stress scene nears a budget
@@ -1191,13 +1212,13 @@ and gets networking in phase 3.
 
 | Question | When to decide | Current leaning |
 |---|---|---|
-| GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries (supported on the owner's M1 Pro at pass level) |
-| How materials are bound for GPU-driven rendering | when the stress scene shows the draws or the selection costing about a tenth of the frame on the owner's notebook (milestone 10, D12 (a); "Research and polish") | a bind group per material until then; texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
+| GPU timelines in the profiler | when a profiler integration supports our wgpu | until then GPU time comes from our own timestamp queries and the capabilities of the current adapter |
+| How materials are bound for GPU-driven rendering | when the stress scene on the computer currently in use shows the draws or selection costing about a tenth of the frame (milestone 10, D12 (a); "Research and polish") | a bind group per material until then; texture arrays (`texture_2d_array`) work everywhere; binding arrays ("bindless") exist on all three wgpu 31 backends, on Metal with MSL 3.0 and Tier 2 argument buffers, which Apple Silicon has |
 | The area of interest's cadence and the query's cost with 500 players (milestone 14's expert review) | milestone 33 | recomputed every tick today; every 4 or 5 ticks is enough with 20 m of hysteresis, teleports at once |
 | Audio crate | milestone 27 | `kira` or `rodio`, to be discussed |
 | Authentication | milestone 30 | argon2 for passwords, session tokens with expiry |
 | Hosting and deployment of the servers | milestone 33 | to be discussed (server on Linux) |
-| Golden images (milestone 12, D6 (b)) | after milestones 16 and 17, when the look settles | on a synthetic scene (the test cubes, the leaf card, the character on the flat area), small captures compared with a tolerance, rewritten by an ignored test, run by `cargo xtask accept` on the owner's notebook |
+| Golden images (milestone 12, D6 (b)) | after milestones 16 and 17, when the look settles | on a synthetic scene (the test cubes, the leaf card, the character on the flat area), small captures compared with a tolerance, rewritten by an ignored test, run by `cargo xtask accept` on the computer currently in use |
 | Renderer tests in CI, without a GPU | when there are golden images | Lavapipe (software Vulkan) on Linux |
 | Server database | milestone 30 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
 | Repository license | now (the repository is public) | without a license the code is visible but all rights reserved; choose one (permissive such as MIT/Apache-2.0, or keep all rights reserved) |
@@ -1239,7 +1260,7 @@ only).
 - Where to work: implementation in a loop (compile, run, test, fix) works much better in **Claude Code** in the
   Mac's terminal, inside this folder, because it runs `cargo` directly. The Claude chat is better for
   explanations with visuals, design decisions and research. `CLAUDE.md` applies to both.
-- Apple Silicon Mac (M1 Pro); Rust through `brew install rustup` (keg-only); PATH set in `~/.zprofile`.
+- On the development Mac, Rust comes from `brew install rustup` (keg-only) with PATH set in `~/.zprofile`.
   The Rust version comes from `rust-toolchain.toml` (1.100.1); rustup installs it on the first build.
 - Server and bots (milestone 13): `tokio 1.55.1` (never in the client), `postcard =1.2.0` (the wire format, client and
   server); `cargo-deny 0.22.3` installed with `cargo install cargo-deny --version 0.22.3 --locked` (`cargo xtask check`

@@ -5,13 +5,30 @@ use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId};
 pub const BAG_SLOTS: usize = 8;
 
 /// A validated main-hand definition. The visual is opaque to the domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Equipment {
     pub definition: u16,
     pub visual: u16,
+    pub weapon: Weapon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeaponFamily {
+    Waystaff,
+    LightBlade,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Weapon {
+    pub family: WeaponFamily,
+    pub base_attack: u32,
+    pub attack_bonus: u32,
+    pub base_period: std::time::Duration,
+    pub speed_index: u16,
+    pub edge_reach: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ItemInstance {
     pub id: ItemInstanceId,
     pub equipment: Equipment,
@@ -27,7 +44,7 @@ pub enum ItemLocation {
     Departed,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct InventoryState {
     pub revision: u64,
     pub bag: [Option<ItemInstance>; BAG_SLOTS],
@@ -42,9 +59,10 @@ pub enum EquipmentDenial {
     ItemNotInBag,
     ItemNotInHand,
     BagFull,
+    InvalidCombatProfile,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Inventory(InventoryState);
 
 impl Inventory {

@@ -141,6 +141,7 @@ pub struct MeleeAttempt {
     pub attacker: u64,
     pub defender: u64,
     pub outcome: rol_protocol::MeleeOutcome,
+    pub presentation: rol_protocol::MeleePresentation,
     pub tick: u64,
 }
 
@@ -320,6 +321,7 @@ impl Observed {
                 attacker,
                 defender,
                 outcome,
+                presentation,
                 tick,
             } => {
                 self.heard(tick);
@@ -327,6 +329,7 @@ impl Observed {
                     attacker,
                     defender,
                     outcome,
+                    presentation,
                     tick,
                 });
                 match outcome {
@@ -446,7 +449,7 @@ impl Observed {
                     tick,
                 });
             }
-            ServerMessage::Inventory(state) => self.inventory.push(state),
+            ServerMessage::Inventory(state) => self.inventory.push(*state),
             ServerMessage::EquipmentChanged {
                 actor,
                 visual,

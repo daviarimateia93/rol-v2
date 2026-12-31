@@ -68,11 +68,70 @@ fn the_initial_combat_tables_load() {
     );
     assert_eq!(tables.skills()[0].cast_ms, 600);
     assert_eq!(tables.items()[0].id, 1);
+    assert_eq!(tables.items()[1].id, 2);
+    assert_eq!(tables.drops()[0].item, Some(2));
     assert_eq!(tables.drops()[1].item, Some(1));
     assert_eq!(
         (tables.drops()[0].coins_min, tables.drops()[0].coins_max),
         (1, 5)
     );
+}
+
+#[test]
+fn weapon_rows_validate_authored_bounds_and_hash_the_combat_inputs() {
+    let items = std::str::from_utf8(BYTES.items).unwrap();
+    for (from, to, field) in [
+        ("base_attack: 13", "base_attack: 14", "base_attack"),
+        ("attack_bonus: 1", "attack_bonus: 3", "attack_bonus"),
+        (
+            "base_period_ms: 1200",
+            "base_period_ms: 799",
+            "base_period_ms",
+        ),
+        ("speed_index: 100", "speed_index: 83", "speed_index"),
+        ("edge_reach: 2.4", "edge_reach: 2.5", "edge_reach"),
+    ] {
+        let changed = items.replacen(from, to, 1);
+        let error = Tables::parse(
+            TableBytes {
+                items: changed.as_bytes(),
+                ..BYTES
+            },
+            TICK,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, TableError::Invalid { file: ITEMS_FILE, key, .. }
+            if key == format!("1.weapon.{field}"))
+        );
+    }
+    let unknown = items.replace("family: Waystaff", "family: Unknown");
+    let error = Tables::parse(
+        TableBytes {
+            items: unknown.as_bytes(),
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        TableError::Decode {
+            file: ITEMS_FILE,
+            ..
+        }
+    ));
+    let changed = items.replace("base_attack: 13", "base_attack: 12");
+    let original = Tables::parse(BYTES, TICK).unwrap();
+    let changed = Tables::parse(
+        TableBytes {
+            items: changed.as_bytes(),
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_ne!(original.hash(), changed.hash());
 }
 
 #[test]
@@ -245,7 +304,7 @@ fn casts_items_and_loot_references_are_validated_and_hashed() {
 fn changed_schemas_report_version_and_row_errors() {
     let text = std::str::from_utf8(PLAYER).unwrap();
     for (edited, key) in [
-        (text.replace("version: 2", "version: 1"), "version"),
+        (text.replace("version: 3", "version: 2"), "version"),
         (
             text.replace("dexterity: 11", "dexterity: 8"),
             "mobility.dexterity",

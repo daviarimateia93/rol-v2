@@ -22,7 +22,7 @@ use rol_world::Ground;
 
 pub use self::drop::{DropContents, GroundDrop};
 use crate::area::Area;
-use crate::combat::MeleeOutcome;
+use crate::combat::{HandStats, MeleeOutcome, MeleePresentation};
 use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId};
 use crate::item::{InventoryState, ItemInstance, ItemLocation};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
@@ -71,6 +71,7 @@ pub enum DomainEvent {
         attacker: ActorId,
         defender: ActorId,
         outcome: MeleeOutcome,
+        presentation: MeleePresentation,
         tick: Tick,
     },
     CastChanged {
@@ -133,6 +134,7 @@ pub enum DomainEvent {
     InventoryChanged {
         player: PlayerId,
         inventory: Box<InventoryState>,
+        hand: HandStats,
         appearance_changed: bool,
         tick: Tick,
     },

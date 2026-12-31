@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rol_protocol::{Action, CastPhase, CommandRefusal, InventoryState, Point};
+use rol_protocol::{Action, CastPhase, CommandRefusal, HandStats, InventoryState, Point};
 
 use super::*;
 
@@ -37,6 +37,164 @@ fn wait_action(
         .1
 }
 
+const STRENGTH_UNARMED: HandStats = HandStats {
+    attack: 16,
+    interval_ticks: 20,
+    edge_reach: 2.0,
+};
+
+#[test]
+fn same_tick_swaps_keep_private_comparison_revisions_and_public_strike_binding() {
+    let test = TestServer::start_wide("weapon-comparison", |config| {
+        config.game_masters = vec!["owner".into(), "observer".into()];
+        config.test_profiles = vec!["owner=Mobility".into()];
+    });
+    let owner = test.join("owner");
+    let owner_id = owner.id();
+    let observer = test.join("observer");
+    let peers = [&owner, &observer];
+    test.settle(&peers);
+    let unarmed = HandStats {
+        attack: 14,
+        interval_ticks: 20,
+        edge_reach: 2.0,
+    };
+    assert_eq!(owner.observed().inventory[0].hand, unarmed);
+    let spawn = |kind| {
+        let answer = console(&test, &format!("spawn {kind} 10 13"));
+        assert!(answer.starts_with("spawned monster"), "{answer}");
+        answer
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    for (index, (kind, visual)) in [(1, 1), (2, 2)].into_iter().enumerate() {
+        let target = spawn(kind);
+        let request = (2 * index + 1) as u64;
+        assert!(matches!(
+            wait_action(&test, &owner, &peers, request, Action::Attack { target }),
+            CommandOutcome::Applied { .. }
+        ));
+        test.step_until_seen(&owner, "the matching weapon drops", |seen| {
+            seen.equipment_drops.values().any(|&item| item == visual)
+        });
+        let drop = owner
+            .observed()
+            .equipment_drops
+            .iter()
+            .find_map(|(&id, &item)| (item == visual).then_some(id))
+            .unwrap();
+        assert!(matches!(
+            wait_action(&test, &owner, &peers, request + 1, Action::PickUp { drop }),
+            CommandOutcome::Applied { .. }
+        ));
+        assert!(console(&test, "heal owner").starts_with("healed"));
+    }
+    let collected = *owner.observed().inventory.last().unwrap();
+    let staff = collected.bag[0].unwrap();
+    let blade = collected.bag[1].unwrap();
+    assert_eq!((staff.definition, blade.definition), (1, 2));
+    teleport(&test, &owner, &peers, SPAWN.x, SPAWN.y);
+    teleport(&test, &observer, &peers, 205.0, 205.0);
+    assert!(!observer.observed().names.contains_key(&owner_id));
+    for _ in 0..20 {
+        test.step();
+    }
+    test.settle(&peers);
+    let target = spawn(1);
+    let tick = test.server.tick() + 3;
+    for (request, action) in [
+        (
+            5,
+            Action::Equip {
+                item: staff.instance,
+            },
+        ),
+        (
+            6,
+            Action::Equip {
+                item: blade.instance,
+            },
+        ),
+        (7, Action::Attack { target }),
+    ] {
+        send_action(&test, &owner, tick, request, action);
+    }
+    test.settle(&peers);
+    while test.server.tick() + 1 < tick {
+        test.step();
+    }
+    teleport(&test, &observer, &peers, SPAWN.x, SPAWN.y);
+    assert_eq!(test.server.tick(), tick);
+    test.step_until_seen(&owner, "the equipped player strikes", |seen| {
+        seen.melee_attempts
+            .iter()
+            .any(|attempt| attempt.attacker == owner_id && attempt.defender == target)
+    });
+    test.settle(&peers);
+    let attempt_for_target = |bot: &Bot| {
+        bot.observed()
+            .melee_attempts
+            .iter()
+            .copied()
+            .find(|attempt| attempt.attacker == owner_id && attempt.defender == target)
+            .unwrap()
+    };
+    let strike = attempt_for_target(&owner);
+    assert_eq!(strike, attempt_for_target(&observer));
+    assert_eq!(strike.tick, tick);
+    assert!(observer.observed().names.contains_key(&owner_id));
+    assert_eq!(
+        strike.presentation,
+        rol_protocol::MeleePresentation {
+            visual: Some(2),
+            interval_ticks: 16
+        }
+    );
+    let after = owner.observed().inventory.clone();
+    let [with_staff, with_blade] = after[after.len() - 2..] else {
+        unreachable!()
+    };
+    assert_eq!(with_staff.revision, collected.revision + 1);
+    assert_eq!(with_staff.main_hand, Some(staff));
+    assert_eq!(
+        with_staff.hand,
+        HandStats {
+            attack: 18,
+            interval_ticks: 24,
+            edge_reach: 2.4
+        }
+    );
+    assert_eq!(with_blade.revision, collected.revision + 2);
+    assert_eq!(with_blade.main_hand, Some(blade));
+    assert_eq!(with_blade.bag[1], Some(staff));
+    assert_eq!(
+        with_blade.hand,
+        HandStats {
+            attack: 16,
+            interval_ticks: 16,
+            edge_reach: 1.6
+        }
+    );
+    assert_eq!(observer.observed().inventory.len(), 1);
+    assert_eq!(observer.observed().equipment.get(&owner_id), Some(&2));
+    for request in 5..=7 {
+        assert!(
+            owner
+                .observed()
+                .actions
+                .contains(&(request, CommandOutcome::Applied { tick }))
+        );
+    }
+
+    let newcomer = test.join("newcomer");
+    test.settle(&[&owner, &observer, &newcomer]);
+    assert_eq!(newcomer.observed().equipment.get(&owner_id), Some(&2));
+    assert_eq!(newcomer.observed().inventory[0].hand, STRENGTH_UNARMED);
+}
+
 #[test]
 fn skill_and_equipment_follow_authoritative_state() {
     let test = TestServer::start_wide("skill-and-equipment", |config| {
@@ -49,7 +207,10 @@ fn skill_and_equipment_follow_authoritative_state() {
     test.settle(&peers);
     assert_eq!(
         owner.observed().inventory,
-        [rol_protocol::InventoryState::default()]
+        [InventoryState {
+            hand: STRENGTH_UNARMED,
+            ..InventoryState::default()
+        }]
     );
     teleport(&test, &observer, &peers, 205.0, 205.0);
     assert!(console(&test, "spawn 1 15 13").starts_with("spawned monster"));
@@ -168,7 +329,10 @@ fn skill_and_equipment_follow_authoritative_state() {
     assert!(!observer.observed().equipment.contains_key(&owner.id()));
     assert_eq!(
         observer.observed().inventory,
-        [rol_protocol::InventoryState::default()]
+        [InventoryState {
+            hand: STRENGTH_UNARMED,
+            ..InventoryState::default()
+        }]
     );
     assert_eq!(
         observer.observed().actions,
@@ -278,9 +442,10 @@ fn trace_bots(test: &TestServer, conditions: Option<rol_protocol::Conditions>) -
     bots
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct TraceResult {
     hits: Vec<rol_bot::Hit>,
+    armed_attempts: Vec<rol_bot::MeleeAttempt>,
     actions: Vec<Vec<(u64, CommandOutcome)>>,
     items: Vec<InventoryState>,
 }
@@ -304,13 +469,15 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
                 let seen = bot.observed();
                 let drop = seen
                     .equipment_drops
-                    .keys()
-                    .copied()
-                    .find(|drop| {
+                    .iter()
+                    .find(|&(drop, visual)| {
                         let position = seen.drops[drop];
-                        (position.x - (x + 2.8)).abs() < 1.0 && (position.z - z).abs() < 1.0
+                        *visual == if index % 2 == 0 { 1 } else { 2 }
+                            && (position.x - (x + 2.8)).abs() < 1.0
+                            && (position.z - z).abs() < 1.0
                     })
-                    .expect("the corresponding monster dropped the waystaff");
+                    .map(|(&drop, _)| drop)
+                    .expect("the corresponding monster dropped its weapon");
                 Action::PickUp { drop }
             }
             325 => Action::Equip {
@@ -334,12 +501,12 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
     }
 }
 
-fn place_trace_actors(test: &TestServer, bots: &[Bot]) -> Vec<u64> {
+fn place_trace_actors(test: &TestServer, bots: &[Bot], kind: impl Fn(usize) -> u16) -> Vec<u64> {
     let mut replies = Vec::new();
     for (index, bot) in bots.iter().enumerate() {
         let Point { x, z } = station(index);
         let teleport = format!("teleport {} {x} {z}", bot.name());
-        let spawn = format!("spawn 1 {} {z}", x + 2.0);
+        let spawn = format!("spawn {} {} {z}", kind(index), x + 2.0);
         replies.push([
             test.server.console(parse(&teleport).unwrap().unwrap()),
             test.server.console(parse(&spawn).unwrap().unwrap()),
@@ -375,7 +542,7 @@ fn run_cast_trace(
         config.limits.message_burst = 100_000;
     });
     let bots = trace_bots(&test, conditions);
-    let _monsters = place_trace_actors(&test, &bots);
+    place_trace_actors(&test, &bots, |index| if index % 2 == 0 { 1 } else { 2 });
     let baseline: Vec<_> = bots.iter().map(|bot| bot.observed().clone()).collect();
     assert!(
         baseline
@@ -386,9 +553,37 @@ fn run_cast_trace(
     let bytes_before = previous.clone();
     let mut peaks = [0; CROWD_PLAYERS as usize];
     let start = test.server.tick();
+    let mut weapon_targets = Vec::new();
     for offset in 0..TRACE_TICKS {
         issue_trace_actions(&test, &bots, offset);
+        let spawn_replies: Vec<_> = if offset == 342 {
+            (0..2)
+                .map(|index| {
+                    let at = station(index);
+                    let command = format!("spawn 1 {} {}", at.x + 1.0, at.z);
+                    test.server.console(parse(&command).unwrap().unwrap())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if offset == 343 {
+            for (bot, &target) in bots.iter().zip(&weapon_targets) {
+                send_action(
+                    &test,
+                    bot,
+                    test.server.tick() + 9,
+                    344,
+                    Action::Attack { target },
+                );
+            }
+        }
         run_crowd(&test, &bots, 1);
+        for reply in spawn_replies {
+            let answer = reply.recv_timeout(DEADLINE).unwrap();
+            assert!(answer.starts_with("spawned monster"), "{answer}");
+            weapon_targets.push(answer.split_whitespace().nth(2).unwrap().parse().unwrap());
+        }
         for (index, bot) in bots.iter().enumerate() {
             let now = bot.traffic().1;
             peaks[index] = peaks[index].max(now - previous[index]);
@@ -398,10 +593,12 @@ fn run_cast_trace(
     assert_eq!(test.server.tick() - start, TRACE_TICKS);
     let seconds = TICK.as_secs_f64() * TRACE_TICKS as f64;
     let mut maximum = 0.0_f64;
-    let mut report =
-        format!("{name}: {CROWD_PLAYERS} players, {CROWD_PLAYERS} monsters, {seconds:.0} s\n");
+    let mut report = format!(
+        "{name}: {CROWD_PLAYERS} players, {CROWD_PLAYERS} opening monsters, {seconds:.0} s\n"
+    );
     let mut result = TraceResult {
         hits: Vec::new(),
+        armed_attempts: Vec::new(),
         actions: Vec::new(),
         items: Vec::new(),
     };
@@ -429,13 +626,66 @@ fn run_cast_trace(
             let observed = bytes - before.bytes_by_kind.get(kind).copied().unwrap_or(0);
             writeln!(report, "  {kind}: {observed} B").unwrap();
         }
-        assert_eq!(seen.actions.len(), 8, "{} action results", bot.name());
+        assert_eq!(
+            seen.actions.len(),
+            8 + usize::from(index < 2),
+            "{} action results",
+            bot.name()
+        );
         assert!(
             seen.actions
                 .iter()
                 .all(|(_, outcome)| matches!(outcome, CommandOutcome::Applied { .. }))
         );
         assert_eq!(seen.skill_hits.len(), 5 * CROWD_PLAYERS as usize);
+        let equipped = seen
+            .inventory
+            .iter()
+            .find(|state| state.main_hand.is_some())
+            .unwrap();
+        let (definition, hand) = if index % 2 == 0 {
+            (
+                1,
+                HandStats {
+                    attack: 20,
+                    interval_ticks: 24,
+                    edge_reach: 2.4,
+                },
+            )
+        } else {
+            (
+                2,
+                HandStats {
+                    attack: 15,
+                    interval_ticks: 16,
+                    edge_reach: 1.6,
+                },
+            )
+        };
+        assert_eq!(equipped.main_hand.unwrap().definition, definition);
+        assert_eq!(equipped.hand, hand);
+        if let Some(&target) = weapon_targets.get(index) {
+            let attempts: Vec<_> = seen
+                .melee_attempts
+                .iter()
+                .copied()
+                .filter(|attempt| {
+                    attempt.attacker == seen.player
+                        && attempt.defender == target
+                        && attempt.presentation.visual.is_some()
+                })
+                .collect();
+            assert!(
+                !attempts.is_empty(),
+                "{} attacks with an equipped weapon",
+                bot.name()
+            );
+            assert!(attempts.iter().all(|attempt| {
+                attempt.presentation.visual == Some(definition)
+                    && attempt.presentation.interval_ticks == hand.interval_ticks
+            }));
+            result.armed_attempts.extend(attempts);
+        }
         assert!(
             seen.inventory
                 .last()
@@ -449,7 +699,8 @@ fn run_cast_trace(
     }
     writeln!(
         report,
-        "Maximum length-prefixed payload per client: {maximum:.0} B/s"
+        "{} equipped attempts\nMaximum length-prefixed payload per client: {maximum:.0} B/s",
+        result.armed_attempts.len()
     )
     .unwrap();
     (result, report)
@@ -492,7 +743,7 @@ fn run_melee_trace(
             .collect();
     });
     let bots = trace_bots(&test, conditions);
-    let monsters = place_trace_actors(&test, &bots);
+    let monsters = place_trace_actors(&test, &bots, |_| 1);
     let initial: Vec<_> = bots.iter().map(|bot| bot.traffic().1).collect();
     let first_tick = test.server.tick();
     let tagged = first_tick + 9;

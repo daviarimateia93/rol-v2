@@ -1,7 +1,7 @@
 //! The bilingual skill and equipment views. Input uses the same panel rectangles as drawing.
 
 use glam::Vec2;
-use rol_protocol::{BAG_SLOTS, CommandRefusal};
+use rol_protocol::{BAG_SLOTS, CommandRefusal, HandStats};
 
 use super::localization::{Catalogs, Language};
 use super::target::{line, rectangle};
@@ -29,6 +29,7 @@ pub struct InventoryView<'a> {
     pub hand_label: &'a str,
     pub hand: InventoryRow<'a>,
     pub bag: [InventoryRow<'a>; BAG_SLOTS],
+    pub hand_stats: &'a str,
 }
 
 fn inventory_origin(size: Vec2) -> Vec2 {
@@ -36,7 +37,7 @@ fn inventory_origin(size: Vec2) -> Vec2 {
 }
 
 fn inventory_height() -> f32 {
-    HEADER + ROW * (BAG_SLOTS + 1) as f32 + 6.0
+    HEADER + ROW * (BAG_SLOTS + 2) as f32 + 6.0
 }
 
 /// Outer Some captures the gesture even on an inactive region of the panel.
@@ -85,6 +86,12 @@ pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphIn
             out,
         );
     }
+    line(
+        origin + Vec2::new(10.0, HEADER + ROW * (BAG_SLOTS + 1) as f32 + 6.0),
+        view.hand_stats.chars(),
+        28,
+        out,
+    );
 }
 
 pub struct SkillView<'a> {
@@ -128,6 +135,10 @@ pub struct SkillLabels {
     pub inventory: String,
     pub hand: String,
     pub empty: String,
+    attack: String,
+    interval: String,
+    reach: String,
+    language: Language,
     refusals: Vec<(&'static str, String)>,
 }
 
@@ -158,11 +169,35 @@ impl SkillLabels {
             inventory: text("inventory-title")?,
             hand: text("inventory-hand")?,
             empty: text("inventory-empty")?,
+            attack: text("inventory-attack")?,
+            interval: text("inventory-interval")?,
+            reach: text("inventory-reach")?,
+            language,
             refusals: REFUSAL_KEYS
                 .into_iter()
                 .map(|key| text(key).map(|value| (key, value)))
                 .collect::<Result<_, _>>()?,
         })
+    }
+
+    pub fn hand_stats(&self, hand: HandStats) -> String {
+        if hand.interval_ticks == 0 {
+            return String::new();
+        }
+        let seconds = hand.interval_ticks as f64 / f64::from(rol_sim::TICKS_PER_SECOND);
+        let seconds = self.decimal(format!("{seconds:.2}"));
+        let reach = self.decimal(format!("{:.1}", hand.edge_reach));
+        format!(
+            "{} {}  {} {}s  {} {}m",
+            self.attack, hand.attack, self.interval, seconds, self.reach, reach
+        )
+    }
+
+    fn decimal(&self, value: String) -> String {
+        match self.language {
+            Language::English => value,
+            Language::BrazilianPortuguese => value.replace('.', ","),
+        }
     }
 
     pub fn denial(&self, reason: CommandRefusal) -> &str {

@@ -27,7 +27,7 @@
 //!
 //! **Shadows** (milestone 12): the GPU time runs from the first shadow pass to the end of the main
 //! pass, and the shadow passes' own time (from the first's beginning to the last's end) is
-//! reported apart: four pass-level timestamps, as the M1 Pro allows; on a tile-based GPU passes
+//! reported apart using four pass-level timestamps when the adapter supports them; on a tile-based GPU passes
 //! may overlap, so the parts need not add up to the whole. Each view is measured again without
 //! shadows (`--no-shadows`: no shadow pass at all, not only no lookup), so the comparison gives
 //! their real cost. The shadow casters' draws and triangles are their own kind, each cascade's
@@ -796,11 +796,37 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     let mut online = super::online::Online::new(Box::new(link), "stress".into(), &welcome);
     online.set_combat_presentation(&tables, &texts, Language::English)?;
     online.select(Some(SCRIPTED_REMOTE));
+    let blade = rol_protocol::ItemState {
+        instance: 1,
+        definition: 2,
+    };
+    let hand = rol_protocol::HandStats {
+        attack: 15,
+        interval_ticks: 16,
+        edge_reach: 1.6,
+    };
+    script.push(rol_protocol::ServerMessage::Inventory(Box::new(
+        rol_protocol::InventoryState {
+            revision: 1,
+            main_hand: Some(blade),
+            hand,
+            ..Default::default()
+        },
+    )));
+    script.push(rol_protocol::ServerMessage::EquipmentChanged {
+        actor: SCRIPTED_OWN,
+        visual: Some(2),
+        tick: SCRIPTED_WELCOME_TICK,
+    });
     let ticks = u64::from(frames) * FRAME_STEP.as_nanos() as u64 / rol_sim::TICK.as_nanos() as u64;
-    for offset in (0..=ticks).step_by(12) {
+    for offset in (0..=ticks).step_by(16) {
         script.push(rol_protocol::ServerMessage::Strike {
             attacker: SCRIPTED_OWN,
             defender: SCRIPTED_REMOTE,
+            presentation: rol_protocol::MeleePresentation {
+                visual: Some(2),
+                interval_ticks: hand.interval_ticks,
+            },
             outcome: rol_protocol::MeleeOutcome::Hit {
                 damage: 10,
                 health: kind.combat.health / 2,
@@ -809,6 +835,7 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
         });
     }
     session.go_online(online);
+    session.toggle_bag();
     Ok(())
 }
 
