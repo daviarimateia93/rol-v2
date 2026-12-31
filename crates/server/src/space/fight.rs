@@ -10,7 +10,7 @@ use super::casting::effect_change;
 use super::projectiles::{ProjectileLaunch, ProjectileResult, impact_position};
 use super::{AttackDenial, DomainEvent, PickupDenial, Space, horizontal};
 use super::{DropContents, GroundDrop};
-use crate::combat::{MeleeOutcome, Strike};
+use crate::combat::{MeleeOutcome, MeleePresentation, Strike};
 use crate::id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId};
 use crate::item::{EquipmentDenial, InventoryDenial, ItemInstance, ItemLocation};
 use crate::monster::MonsterFactory;
@@ -25,6 +25,7 @@ const DROP_ROLL: u64 = 0x4200_0000_0000_0000;
 pub(super) enum HitKind {
     Melee {
         critical: bool,
+        presentation: MeleePresentation,
     },
     Projectile {
         launch: ProjectileLaunch,
@@ -46,6 +47,9 @@ impl<G: Ground> Space<G> {
         }
         if player.cast().is_some() {
             return Err(AttackDenial::Casting);
+        }
+        if player.broken_hand() {
+            return Err(AttackDenial::BrokenWeapon);
         }
         if self.players.contains_key(&PlayerId::new(target.number())) {
             return Err(AttackDenial::NotHostile);
@@ -288,18 +292,33 @@ impl<G: Ground> Space<G> {
             self.release_projectile(id, target, tick, speed);
             return;
         }
-        match player.strike(self.seed, tick, target, distance, defender.melee_defence()) {
-            Some(Strike::Landed { damage, critical }) => {
-                self.hit_monster(id, target, damage, HitKind::Melee { critical }, tick);
+        let presentation = player.melee_presentation();
+        let Some(strike) =
+            player.strike(self.seed, tick, target, distance, defender.melee_defence())
+        else {
+            return;
+        };
+        self.apply_weapon_wear(id, tick, false);
+        match strike {
+            Strike::Landed { damage, critical } => {
+                self.hit_monster(
+                    id,
+                    target,
+                    damage,
+                    HitKind::Melee {
+                        critical,
+                        presentation,
+                    },
+                    tick,
+                );
             }
-            Some(Strike::Miss) => self.events.push(DomainEvent::Strike {
+            Strike::Miss => self.events.push(DomainEvent::Strike {
                 attacker: ActorId::new(id.number()),
                 defender: ActorId::new(target.number()),
                 outcome: MeleeOutcome::Miss,
-                presentation: player.melee_presentation(),
+                presentation,
                 tick,
             }),
-            None => {}
         }
     }
 
@@ -326,11 +345,14 @@ impl<G: Ground> Space<G> {
         let damage = defender.take_damage(caster, damage, tick, retaliate);
         let health = defender.health();
         self.events.push(match kind {
-            HitKind::Melee { critical } => DomainEvent::Strike {
+            HitKind::Melee {
+                critical,
+                presentation,
+            } => DomainEvent::Strike {
                 attacker: ActorId::new(caster.number()),
                 defender: ActorId::new(target.number()),
                 outcome: MeleeOutcome::landed(damage, health, critical),
-                presentation: self.players[&caster].melee_presentation(),
+                presentation,
                 tick,
             },
             HitKind::Projectile { launch, critical } => launch.end(
@@ -446,10 +468,13 @@ impl<G: Ground> Space<G> {
         });
         let mut offsets = points.into_iter().flatten();
         if let Some(equipment) = home.equipment {
-            let item = ItemInstance {
-                id: ItemInstanceId::new(self.next_id),
+            let item = ItemInstance::from_drop(
+                ItemInstanceId::new(self.next_id),
                 equipment,
-            };
+                home.equipment_drop,
+                self.seed,
+                tick,
+            );
             self.next_id += 1;
             let at = offsets.next().unwrap_or(position);
             let drop = self.place_drop(owner, source, at, DropContents::Equipment(item), tick);

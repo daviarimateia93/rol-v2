@@ -178,6 +178,7 @@ fn refusal(denial: WalkToDenial) -> Option<CommandRefusal> {
 fn attack_refusal(denial: AttackDenial) -> Option<CommandRefusal> {
     match denial {
         AttackDenial::UnknownAttacker => None,
+        AttackDenial::BrokenWeapon => Some(CommandRefusal::BrokenWeapon),
         AttackDenial::Dead => Some(CommandRefusal::Dead),
         AttackDenial::Casting => Some(CommandRefusal::Casting),
         AttackDenial::UnknownTarget => Some(CommandRefusal::UnknownTarget),
@@ -229,6 +230,14 @@ fn equipment_refusal(denial: EquipmentDenial) -> Option<CommandRefusal> {
         EquipmentDenial::BagFull => CommandRefusal::BagFull,
         EquipmentDenial::InvalidCombatProfile => CommandRefusal::InvalidEquipmentProfile,
         EquipmentDenial::Requirements => CommandRefusal::EquipmentRequirements,
+        EquipmentDenial::Broken => CommandRefusal::BrokenWeapon,
+        EquipmentDenial::StaleEquipment => CommandRefusal::StaleEquipment,
+        EquipmentDenial::GradeCap => CommandRefusal::GradeCap,
+        EquipmentDenial::InsufficientMaterial => CommandRefusal::InsufficientMaterial,
+        EquipmentDenial::InsufficientCoins => CommandRefusal::InsufficientCoins,
+        EquipmentDenial::SocketUnavailable => CommandRefusal::SocketUnavailable,
+        EquipmentDenial::IncompatibleGem => CommandRefusal::IncompatibleGem,
+        EquipmentDenial::FullCondition => CommandRefusal::FullCondition,
     })
 }
 
@@ -284,13 +293,25 @@ fn inventory(
     state: rol_server::InventoryState,
     hand: rol_server::HandStats,
     progression: Option<rol_server::ProgressionView>,
+    wallet: Option<u64>,
 ) -> ServerMessage {
     let item = |entry: rol_server::ItemInstance| rol_protocol::ItemState {
         instance: entry.id.number(),
         definition: entry.equipment.definition,
+        condition: entry.condition(),
+        repair_quote: entry.repair_quote(),
+        grade: entry.grade(),
+        socket: match entry.socket() {
+            rol_server::Socket::Absent => rol_protocol::SocketState::Absent,
+            rol_server::Socket::Empty => rol_protocol::SocketState::Empty,
+            rol_server::Socket::Filled { definition, .. } => {
+                rol_protocol::SocketState::Filled(definition)
+            }
+        },
     };
     ServerMessage::Inventory(Box::new(rol_protocol::InventoryState {
         revision: state.revision,
+        wallet,
         bag: std::array::from_fn(|index| {
             state.bag[index].map(|entry| match entry {
                 rol_server::BagEntry::Equipment(equipment) => {
@@ -763,6 +784,58 @@ impl<C: Clock> TickLoop<C> {
         let Some(player) = self.player_of(connection) else {
             return;
         };
+        if let Intent::Action {
+            action: Action::ModifyEquipment { item, action },
+            ..
+        } = intent
+        {
+            let action = match action {
+                rol_protocol::EquipmentAction::Refine { grade } => {
+                    rol_server::EquipmentAction::Refine { grade }
+                }
+                rol_protocol::EquipmentAction::Socket { slot, definition } => {
+                    rol_server::EquipmentAction::Socket {
+                        slot: usize::from(slot),
+                        definition,
+                    }
+                }
+                rol_protocol::EquipmentAction::Repair { quote } => {
+                    rol_server::EquipmentAction::Repair { quote }
+                }
+            };
+            let outcome =
+                match self
+                    .space
+                    .modify_equipment(player, ItemInstanceId::new(item), action)
+                {
+                    Ok(outcome) => CommandOutcome::Equipment {
+                        tick: self.space.tick().next().number(),
+                        outcome: match outcome {
+                            rol_server::EquipmentOutcome::Refined => {
+                                rol_protocol::EquipmentOutcome::Refined
+                            }
+                            rol_server::EquipmentOutcome::RefinementFailed => {
+                                rol_protocol::EquipmentOutcome::RefinementFailed
+                            }
+                            rol_server::EquipmentOutcome::Socketed => {
+                                rol_protocol::EquipmentOutcome::Socketed
+                            }
+                            rol_server::EquipmentOutcome::Repaired => {
+                                rol_protocol::EquipmentOutcome::Repaired
+                            }
+                        },
+                    },
+                    Err(denial) => {
+                        let Some(reason) = equipment_refusal(denial) else {
+                            return;
+                        };
+                        CommandOutcome::Refused(reason)
+                    }
+                };
+            self.acknowledgements
+                .push((connection, intent.reply(tagged, outcome)));
+            return;
+        }
         let result = match intent {
             Intent::Walk(goal) => self.space.walk_to(player, goal).map_err(refusal),
             Intent::Action {
@@ -899,7 +972,10 @@ impl<C: Clock> TickLoop<C> {
                 .space
                 .learn_passive(player, skill, rank)
                 .map_err(progression_refusal),
-            Action::PickUp { .. } | Action::Cast { .. } | Action::CastOn { .. } => {
+            Action::PickUp { .. }
+            | Action::Cast { .. }
+            | Action::CastOn { .. }
+            | Action::ModifyEquipment { .. } => {
                 unreachable!("requests with a correlated completion are handled by apply_command")
             }
         }
@@ -1133,7 +1209,7 @@ impl<C: Clock> TickLoop<C> {
                         health: *health, tick: tick.number(),
                     })))
                 }
-                DomainEvent::InventoryChanged { player, inventory: state, hand, progression, appearance_changed, tick } => {
+                DomainEvent::InventoryChanged { player, inventory: state, hand, progression, appearance_changed, wallet, tick } => {
                     let actor = player.number();
                     if *appearance_changed {
                         let visual = state.main_hand.map(|item| item.equipment.visual);
@@ -1141,16 +1217,30 @@ impl<C: Clock> TickLoop<C> {
                             actor, visual, tick: tick.number(),
                         })));
                     }
-                    Some((Audience::Owner(actor), bytes(&inventory(**state, *hand, *progression))))
+                    Some((Audience::Owner(actor), bytes(&inventory(**state, *hand, *progression, *wallet))))
                 }
-                DomainEvent::AmmunitionSpent { player, revision, category, quantity, attack } => Some((
+                DomainEvent::AmmunitionSpent { player, revision, category, quantity, attack, wear } => Some((
                     Audience::Owner(player.number()),
                     bytes(&ServerMessage::AmmunitionSpent { revision: *revision,
                         category: match category {
                             rol_server::AmmoCategory::Arrow => rol_protocol::AmmoCategory::Arrow,
                             rol_server::AmmoCategory::Shell => rol_protocol::AmmoCategory::Shell,
-                        }, quantity: *quantity, attack: *attack }),
+                        }, quantity: *quantity, attack: *attack,
+                        wear: wear.map(|(condition, repair_quote)| rol_protocol::EquipmentWear { condition, repair_quote }),
+                    }),
                 )),
+                DomainEvent::EquipmentWorn { player, revision, condition, repair_quote } => Some((
+                    Audience::Owner(player.number()),
+                    bytes(&ServerMessage::EquipmentWorn { revision: *revision,
+                        wear: rol_protocol::EquipmentWear { condition: *condition, repair_quote: *repair_quote } }),
+                )),
+                DomainEvent::EquipmentModified { player, change, money, tick } => {
+                    info!(player = player.number(), item = change.after.id.number(), tick = tick.number();
+                        "equipment {:?}: attempted grade {:?}, grade {} -> {}, condition {} -> {}, socket {:?} -> {:?}, material {:?}, coins {}, balance {money}",
+                        change.outcome, change.attempted_grade, change.before.grade(), change.after.grade(), change.before.condition(), change.after.condition(),
+                        change.before.socket(), change.after.socket(), change.material, change.coins);
+                    None
+                }
                 DomainEvent::RangedAttackEmpty { attacker, tick } => Some((
                     Audience::Owner(attacker.number()),
                     bytes(&ServerMessage::RangedAttackEmpty { tick: tick.number() }),
@@ -1292,6 +1382,7 @@ impl<C: Clock> TickLoop<C> {
                         player.inventory(),
                         player.hand_stats(),
                         self.space.progression_view(player.id()),
+                        None,
                     ))));
                     if skills_changed.contains(&player.id()) {
                         sent = sent.and(outbox.send_event(bytes(&skill_state(player, tick))));

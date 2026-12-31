@@ -1451,6 +1451,8 @@ fn the_hud_uses_authoritative_maximums_and_localized_feedback() {
         main_hand: Some(rol_protocol::ItemState {
             instance: 5,
             definition: 2,
+            condition: 24,
+            ..Default::default()
         }),
         hand: rol_protocol::HandStats {
             attack: 15,
@@ -1885,5 +1887,119 @@ fn ranged_hand_stats_and_cover_feedback_are_localized_and_private() {
             ..shot
         }));
         assert_eq!(shooter.skill_view(false).unwrap().refusal, None);
+    }
+}
+
+#[test]
+fn equipment_actions_follow_the_displayed_item_and_quote() {
+    use crate::ui::{Catalogs, EquipmentSlot, Language, UpgradeButton};
+    use rol_protocol::{EquipmentAction, EquipmentOutcome, EquipmentWear, ItemState, SocketState};
+
+    let assets = crate::app::assets::asset_root();
+    let data = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(assets.join("tables").join(file))
+    })
+    .unwrap();
+    let text = Catalogs::parse(
+        &std::fs::read_to_string(assets.join("text/en.ftl")).unwrap(),
+        &std::fs::read_to_string(assets.join("text/pt-BR.ftl")).unwrap(),
+    )
+    .unwrap();
+    for language in [Language::English, Language::BrazilianPortuguese] {
+        let (mut online, _) = joined();
+        online
+            .set_combat_presentation(&data, &text, language)
+            .unwrap();
+        let item = ItemState {
+            instance: 77,
+            definition: 1,
+            condition: 12,
+            repair_quote: 2,
+            grade: 1,
+            socket: SocketState::Empty,
+        };
+        online.apply(ServerMessage::Inventory(Box::new(InventoryState {
+            revision: 2,
+            main_hand: Some(item),
+            ..Default::default()
+        })));
+        let point = |slot| crate::ui::inventory_slot_center(slot, Vec2::new(980.0, 610.0));
+        let inspect = EquipmentSlot::InspectHand;
+        assert_eq!(
+            crate::ui::inventory_hit(point(inspect), Vec2::new(980.0, 610.0)),
+            Some(Some(inspect))
+        );
+        online.apply_inventory_click(online.inventory_click(inspect).unwrap());
+        let refine = EquipmentSlot::Upgrade(UpgradeButton::Refine);
+        online.apply_inventory_click(online.inventory_click(refine).unwrap());
+        let prompt = online.degree.view().unwrap().prompt.unwrap();
+        assert!(prompt[0].contains("85%") && prompt[2].contains("+0"));
+        assert!(prompt[2].contains(match language {
+            Language::English => "Fail",
+            Language::BrazilianPortuguese => "Falha",
+        }));
+        let confirmation = online
+            .inventory_click(EquipmentSlot::ConfirmUpgrade)
+            .unwrap();
+        online.apply(ServerMessage::EquipmentWorn {
+            revision: 3,
+            wear: EquipmentWear {
+                condition: 11,
+                repair_quote: 3,
+            },
+        });
+        online.apply_inventory_click(confirmation);
+        assert_eq!(online.intents.len(), 1);
+        let request = online.degree.pending.unwrap();
+        assert!(online.inventory_click(refine).is_none());
+        online.apply(ServerMessage::Inventory(Box::new(InventoryState {
+            revision: 4,
+            main_hand: Some(ItemState {
+                grade: 0,
+                condition: 11,
+                repair_quote: 3,
+                ..item
+            }),
+            ..Default::default()
+        })));
+        online.apply(ServerMessage::ActionResult {
+            request,
+            outcome: CommandOutcome::Equipment {
+                tick: 14,
+                outcome: EquipmentOutcome::RefinementFailed,
+            },
+        });
+        assert!(
+            online
+                .inventory_click(EquipmentSlot::ConfirmUpgrade)
+                .is_none()
+        );
+        let repair = EquipmentSlot::Upgrade(UpgradeButton::Repair);
+        online.apply_inventory_click(online.inventory_click(repair).unwrap());
+        assert!(matches!(
+            online.inventory_click(EquipmentSlot::ConfirmUpgrade),
+            Some(InventoryClick::ConfirmEquipment(Action::ModifyEquipment {
+                action: EquipmentAction::Repair { quote: 3 },
+                ..
+            }))
+        ));
+        let stale = online
+            .inventory_click(EquipmentSlot::ConfirmUpgrade)
+            .unwrap();
+        online.apply(ServerMessage::MoneyChanged { money: 5, tick: 14 });
+        online.apply(ServerMessage::Inventory(Box::new(InventoryState {
+            revision: 5,
+            wallet: Some(2),
+            main_hand: Some(ItemState {
+                condition: 24,
+                repair_quote: 0,
+                ..item
+            }),
+            ..Default::default()
+        })));
+        online.apply_inventory_click(stale);
+        online.show_fight_through(14.0, 15.0);
+        assert_eq!(online.intents.len(), 1);
+        assert_eq!(online.player_status().coins, "2");
     }
 }

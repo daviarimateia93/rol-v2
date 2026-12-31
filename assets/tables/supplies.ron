@@ -1,5 +1,5 @@
 (
-    version: 1,
+    version: 2,
     data: [
         (id: 6, name: "item-health-draught", limit: 10, kind: Consumable(
             minimum_level: 0, effect: Restore(resource: Health, amount: 20),
@@ -22,5 +22,7 @@
         (id: 12, name: "item-iron-tip-arrow", limit: 999, kind: Ammunition(category: Arrow, quality: 2)),
         (id: 13, name: "item-clay-shell", limit: 999, kind: Ammunition(category: Shell, quality: 1)),
         (id: 14, name: "item-resin", limit: 50, kind: Material),
+        (id: 15, name: "item-clearstone", limit: 10, kind: Gem(
+            hit: 2, families: (waystaff: true, bow: true, crossbow: true))),
     ],
 )

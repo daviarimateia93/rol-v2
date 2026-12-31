@@ -283,6 +283,7 @@ impl Combat {
     }
 
     /// Change the inputs for the next attempt while keeping vitality and its scheduled tick.
+    #[cfg(test)]
     pub fn equip_hand(&mut self, hand: HandStats) {
         self.profile.melee.attack = hand.attack;
         self.profile.interval_ticks = hand.interval_ticks;

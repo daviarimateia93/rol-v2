@@ -49,6 +49,10 @@ pub enum ItemCooldown {
 #[serde(deny_unknown_fields)]
 pub enum SupplyKind {
     Material,
+    Gem {
+        hit: u16,
+        families: super::GemFamilies,
+    },
     Ammunition {
         category: AmmoCategory,
         quality: u16,
@@ -87,6 +91,13 @@ impl Supply {
             (1..=999).contains(&self.limit),
             "stack cap must be in 1..=999",
         )?;
+        if let SupplyKind::Gem { hit, families } = self.kind {
+            check(
+                "gem",
+                (1..=20).contains(&hit) && families.any(),
+                "expected a positive bounded bonus and compatible weapons",
+            )?;
+        }
         if let SupplyKind::Consumable {
             minimum_level,
             effect,

@@ -34,9 +34,10 @@ pub use id::{
 };
 pub use item::{
     AmmoCategory, BAG_SLOTS, BagEntry, BagEntryIdentity, Consumable, ConsumableEffect, Equipment,
-    EquipmentDenial, EquipmentRequirements, InventoryDenial, InventoryState, ItemCooldown,
-    ItemInstance, ItemLocation, ItemStack, RequiredClass, Resource, StackDefinition, StackKind,
-    Weapon,
+    EquipmentAction, EquipmentChange, EquipmentDegree, EquipmentDenial, EquipmentDrop,
+    EquipmentOutcome, EquipmentRequirements, Gem, GradeBonus, InventoryDenial, InventoryState,
+    ItemCooldown, ItemInstance, ItemLocation, ItemStack, RefinementStep, RequiredClass, Resource,
+    Socket, StackDefinition, StackKind, Weapon,
 };
 pub use monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};

@@ -125,14 +125,18 @@ impl<G: Ground> Space<G> {
                 return;
             }
         };
-        let (revision, quantity, attack_after_release) = player.ammunition_status(category);
-        self.events.push(DomainEvent::AmmunitionSpent {
-            player: attacker,
-            revision,
-            category,
-            quantity,
-            attack: attack_after_release,
-        });
+        let worn = self.apply_weapon_wear(attacker, tick, true);
+        if !worn.is_some_and(crate::item::ItemInstance::broken) {
+            let (revision, quantity, attack) = self.players[&attacker].ammunition_status(category);
+            self.events.push(DomainEvent::AmmunitionSpent {
+                player: attacker,
+                revision,
+                category,
+                quantity,
+                attack,
+                wear: worn.map(|item| (item.condition(), item.repair_quote())),
+            });
+        }
         let launch = ProjectileLaunch {
             id: ProjectileId(self.next_projectile),
             attacker,

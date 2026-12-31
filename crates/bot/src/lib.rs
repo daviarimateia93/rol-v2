@@ -312,6 +312,7 @@ impl Observed {
             ServerMessage::ProjectileLaunched(_) => "projectile launch",
             ServerMessage::ProjectileEnded(_) => "projectile result",
             ServerMessage::Inventory(_) => "inventory",
+            ServerMessage::EquipmentWorn { .. } => "equipment wear",
             ServerMessage::AmmunitionSpent { .. } => "ammunition",
             ServerMessage::RangedAttackEmpty { .. } => "ammunition denial",
             ServerMessage::ProgressionCue { .. } => "progression cue",
@@ -423,9 +424,17 @@ impl Observed {
                 category,
                 quantity,
                 attack,
+                wear,
             } => {
                 if let Some(mut state) = self.inventory.last().copied()
-                    && state.ammunition_spent(revision, category, quantity, attack)
+                    && state.ammunition_spent(revision, category, quantity, attack, wear)
+                {
+                    self.inventory.push(state);
+                }
+            }
+            ServerMessage::EquipmentWorn { revision, wear } => {
+                if let Some(mut state) = self.inventory.last().copied()
+                    && state.equipment_worn(revision, wear)
                 {
                     self.inventory.push(state);
                 }
@@ -594,7 +603,12 @@ impl Observed {
                 self.heard(tick);
                 self.effect_changes.push((actor, effect, active, tick));
             }
-            ServerMessage::Inventory(state) => self.inventory.push(*state),
+            ServerMessage::Inventory(state) => {
+                if let Some(wallet) = state.wallet {
+                    self.money = wallet;
+                }
+                self.inventory.push(*state);
+            }
             ServerMessage::ProgressionCue { level, class, tick } => {
                 self.heard(tick);
                 self.progression_cues.push((level, class, tick));

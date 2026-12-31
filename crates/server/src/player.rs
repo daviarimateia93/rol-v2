@@ -16,9 +16,9 @@ use crate::combat::{
 use crate::facing::Facing;
 use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId, WeaponFamily};
 use crate::item::{
-    AmmoCategory, BagEntry, BagEntryIdentity, ConsumableEffect, CooldownKey, EquipmentDenial,
-    Inventory, InventoryDenial, InventoryState, ItemInstance, ItemStack, Recovery, Resource,
-    StackKind, Weapon,
+    AmmoCategory, BagEntry, BagEntryIdentity, ConsumableEffect, CooldownKey, EquipmentAction,
+    EquipmentChange, EquipmentDenial, GradeBonus, Inventory, InventoryDenial, InventoryState,
+    ItemInstance, ItemStack, Recovery, RefinementStep, Resource, StackKind, Weapon,
 };
 use crate::name::PlayerName;
 use crate::progression::{
@@ -270,7 +270,7 @@ impl Player {
     }
 
     pub fn ammo_category(&self) -> Option<AmmoCategory> {
-        AmmoCategory::for_family(self.inventory.main_hand()?.equipment.weapon.family)
+        AmmoCategory::for_family(self.usable_hand()?.equipment.weapon.family)
     }
 
     pub fn equipment_visual(&self) -> Option<u16> {
@@ -447,6 +447,9 @@ impl Player {
         self.can_change_equipment()?;
         let mut inventory = self.inventory;
         let (item, previous) = inventory.equip(id)?;
+        if item.broken() {
+            return Err(EquipmentDenial::Broken);
+        }
         if !self.hand_eligible(item, self.progression, self.attributes(), rules) {
             return Err(EquipmentDenial::Requirements);
         }
@@ -471,24 +474,73 @@ impl Player {
         inventory: Inventory,
         rules: Option<&ProgressionRules>,
     ) -> Result<(), EquipmentDenial> {
-        let weapon = inventory
-            .state()
-            .main_hand
-            .map(|item| item.equipment.weapon);
-        let (hand, speed) = self
+        let (profile, speed) = self
             .profile
-            .effective_hand(weapon, rules.map(|rules| (rules, self.progression)))
+            .equipped_profile(
+                inventory.main_hand(),
+                rules.map(|rules| (rules, self.progression)),
+            )
             .map_err(|_| EquipmentDenial::InvalidCombatProfile)?;
-        if self.combat.hand().edge_reach != hand.edge_reach
+        if self.combat.hand().edge_reach != profile.range
             && let Some((_, chase)) = &mut self.attack
         {
             *chase = Chase::default();
         }
         self.inventory = inventory;
-        self.combat.equip_hand(hand);
+        self.combat.recompose(profile);
         self.permanent_speed = speed;
         self.update_movement_speed();
         Ok(())
+    }
+
+    pub(crate) fn owned_equipment(&self, id: ItemInstanceId) -> Option<ItemInstance> {
+        self.inventory.equipment(id)
+    }
+
+    pub(crate) fn modify_equipment(
+        &mut self,
+        item: ItemInstance,
+        action: EquipmentAction,
+        steps: &[RefinementStep],
+        rules: Option<&ProgressionRules>,
+        roll: impl FnOnce() -> u16,
+    ) -> Result<EquipmentChange, EquipmentDenial> {
+        self.can_change_equipment()?;
+        let mut inventory = self.inventory;
+        let change = inventory.modify_equipment(item, action, steps, self.money, roll)?;
+        self.commit_equipment(inventory, rules)?;
+        self.money -= change.coins;
+        Ok(change)
+    }
+
+    fn usable_hand(&self) -> Option<ItemInstance> {
+        self.inventory.main_hand().filter(|item| !item.broken())
+    }
+
+    pub(crate) fn broken_hand(&self) -> bool {
+        self.inventory.main_hand().is_some_and(ItemInstance::broken)
+    }
+
+    pub(crate) fn wear_main_hand(
+        &mut self,
+        seed: u64,
+        tick: Tick,
+        rules: Option<&ProgressionRules>,
+        spent_round: bool,
+    ) -> Option<ItemInstance> {
+        let item = self.usable_hand()?.wear(seed, tick)?;
+        let mut inventory = self.inventory;
+        inventory.replace_equipment(item);
+        if !spent_round {
+            inventory.advance_revision();
+        }
+        if item.broken() {
+            self.commit_equipment(inventory, rules)
+                .expect("the validated profile supports an unusable hand");
+        } else {
+            self.inventory = inventory;
+        }
+        Some(item)
     }
 
     fn can_change_equipment(&self) -> Result<(), EquipmentDenial> {
@@ -511,9 +563,7 @@ impl Player {
             speed: self.movement.speed(),
             passives: self.progression.passive_view(
                 rules,
-                self.inventory()
-                    .main_hand
-                    .map(|item| item.equipment.weapon.family),
+                self.usable_hand().map(|item| item.equipment.weapon.family),
             ),
         }
     }
@@ -609,13 +659,12 @@ impl Player {
         {
             return Err(ProgressionDenial::IneligibleHand);
         }
-        let (effective_hand, speed) = profile
-            .effective_hand(hand.map(|item| item.equipment.weapon), Some((rules, state)))
+        let (effective, speed) = profile
+            .equipped_profile(hand, Some((rules, state)))
             .map_err(|_| invalid)?;
         self.progression = state;
         self.profile = profile;
-        self.combat.recompose(profile.combat);
-        self.combat.equip_hand(effective_hand);
+        self.combat.recompose(effective);
         self.permanent_speed = speed;
         self.update_movement_speed();
         self.inventory.advance_revision();
@@ -761,11 +810,7 @@ impl Player {
     }
 
     pub(crate) fn projectile_speed(&self) -> Option<f32> {
-        self.inventory
-            .main_hand()?
-            .equipment
-            .weapon
-            .projectile_speed
+        self.usable_hand()?.equipment.weapon.projectile_speed
     }
 
     pub(crate) fn can_release(&self, tick: Tick, distance_squared: f32, radius: f32) -> bool {
@@ -993,6 +1038,33 @@ impl PlayerProfile {
         Ok((hand, speed))
     }
 
+    fn equipped_profile(
+        self,
+        item: Option<ItemInstance>,
+        progression: Option<(&ProgressionRules, Progression)>,
+    ) -> Result<(CombatProfile, f32), HandStatError> {
+        let item = item.filter(|item| !item.broken());
+        let (mut hand, speed) =
+            self.effective_hand(item.map(|item| item.equipment.weapon), progression)?;
+        let mut profile = self.combat;
+        if let Some(item) = item {
+            hand.attack = hand
+                .attack
+                .checked_add(item.attack_bonus())
+                .filter(|attack| *attack <= 34)
+                .ok_or(HandStatError::Attack)?;
+            profile.melee.hit = profile
+                .melee
+                .hit
+                .checked_add(item.hit_bonus())
+                .ok_or(HandStatError::Attributes)?;
+        }
+        profile.melee.attack = hand.attack;
+        profile.range = hand.edge_reach;
+        profile.interval_ticks = hand.interval_ticks;
+        Ok((profile, speed))
+    }
+
     pub fn validate_passives(
         self,
         rules: &ProgressionRules,
@@ -1000,6 +1072,7 @@ impl PlayerProfile {
         class: u16,
         weapon: Option<Weapon>,
         ammunition_quality: u16,
+        upgrades: GradeBonus,
     ) -> Result<(), PassiveProfileError> {
         for state in rules.reachable_passive_states(level, class) {
             self.effective_hand(weapon, Some((rules, state)))
@@ -1013,9 +1086,15 @@ impl PlayerProfile {
                                 self.attributes.concentration,
                             )
                         });
-                    if hand.attack + bonus > 29 {
+                    let upgraded = hand.attack + u32::from(upgrades.attack);
+                    if hand.attack + bonus > 29 || upgraded > 34 || upgraded + bonus > 35 {
                         return Err(HandStatError::Attack);
                     }
+                    self.combat
+                        .melee
+                        .hit
+                        .checked_add(u16::from(upgrades.hit))
+                        .ok_or(HandStatError::Attributes)?;
                     Ok((hand, speed))
                 })
                 .map_err(|reason| PassiveProfileError {

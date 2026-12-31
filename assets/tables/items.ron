@@ -1,5 +1,12 @@
 (
-    version: 5,
+    version: 6,
+    refinement: [
+        (id: 1, steps: [
+            (attack: 2, hit: 0, material: Some((definition: 14, quantity: 1)), chance: 10000, downgrade: 0),
+            (attack: 4, hit: 1, material: Some((definition: 14, quantity: 2)), chance: 8500, downgrade: 1),
+            (attack: 6, hit: 2, material: Some((definition: 14, quantity: 3)), chance: 6500, downgrade: 1),
+        ]),
+    ],
     data: [
         (
             id: 1,
@@ -7,6 +14,8 @@
             slot: MainHand,
             visual_id: 1,
             icon_id: 1,
+            degree: Some((maximum: 24, wear_chance: 5000, wear_loss: 1, schedule: 1,
+                          sockets: 1, repair_rate: (1, 6))),
             weapon: (family: Waystaff, base_attack: 13, attack_bonus: 1,
                      base_period_ms: 1200, speed_index: 100, edge_reach: 2.4),
         ),
@@ -16,6 +25,8 @@
             slot: MainHand,
             visual_id: 2,
             icon_id: 2,
+            degree: Some((maximum: 24, wear_chance: 5000, wear_loss: 1, schedule: 1,
+                          sockets: 0, repair_rate: (1, 6))),
             weapon: (family: LightBlade, base_attack: 9, attack_bonus: 2,
                      base_period_ms: 800, speed_index: 100, edge_reach: 1.6),
         ),
@@ -25,6 +36,8 @@
             slot: MainHand,
             visual_id: 3,
             icon_id: 3,
+            degree: Some((maximum: 24, wear_chance: 5000, wear_loss: 1, schedule: 1,
+                          sockets: 1, repair_rate: (1, 6))),
             weapon: (family: Bow, base_attack: 10, attack_bonus: 1,
                      base_period_ms: 900, speed_index: 100, edge_reach: 10.0,
                      projectile_speed: Some(24.0), ammunition: Some(Arrow)),
@@ -35,6 +48,8 @@
             slot: MainHand,
             visual_id: 4,
             icon_id: 4,
+            degree: Some((maximum: 24, wear_chance: 5000, wear_loss: 1, schedule: 1,
+                          sockets: 1, repair_rate: (1, 6))),
             weapon: (family: Crossbow, base_attack: 10, attack_bonus: 3,
                      base_period_ms: 1300, speed_index: 100, edge_reach: 12.0,
                      projectile_speed: Some(32.0), ammunition: Some(Arrow)),
@@ -45,6 +60,8 @@
             slot: MainHand,
             visual_id: 5,
             icon_id: 5,
+            degree: Some((maximum: 24, wear_chance: 5000, wear_loss: 1, schedule: 1,
+                          sockets: 0, repair_rate: (1, 6))),
             weapon: (family: Launcher, base_attack: 10, attack_bonus: 6,
                      base_period_ms: 1600, speed_index: 100, edge_reach: 8.0,
                      projectile_speed: Some(16.0), ammunition: Some(Shell)),

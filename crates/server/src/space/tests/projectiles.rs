@@ -1,12 +1,8 @@
 use super::*;
-use crate::space::fight::HitKind;
 use crate::{ItemInstanceId, WeaponFamily};
 
 fn arm(space: &mut Space<Heightmap>, shooter: PlayerId, family: WeaponFamily, instance: u64) {
-    let projectile_weapon = ItemInstance {
-        id: ItemInstanceId::new(instance),
-        equipment: test_weapon(family),
-    };
+    let projectile_weapon = ItemInstance::new(ItemInstanceId::new(instance), test_weapon(family));
     space
         .players
         .get_mut(&shooter)
@@ -258,13 +254,7 @@ fn a_target_that_walks_behind_a_ridge_blocks_the_arrival() {
     let shot = launch(space.take_events());
     assert!(shot.aim.x < 17.0);
 
-    space.hit_monster(
-        other,
-        target,
-        1,
-        HitKind::Melee { critical: false },
-        space.tick(),
-    );
+    space.hit_monster(other, target, 1, super::test_melee_hit(), space.tick());
     run_until(&mut space, shot.due);
     let monster = space.monster(target).unwrap();
     assert!(monster.position().x > 17.0);
@@ -516,13 +506,7 @@ fn flights_end_immediately_when_the_attacker_leaves_or_the_monster_starts_evadin
             .spawn_monster(test_monster(), SPAWN + Vec2::X * 8.0)
             .unwrap();
         arm(&mut space, shooter, WeaponFamily::Bow, 50);
-        space.hit_monster(
-            other,
-            target,
-            1,
-            HitKind::Melee { critical: false },
-            Tick::ZERO,
-        );
+        space.hit_monster(other, target, 1, super::test_melee_hit(), Tick::ZERO);
         space
             .attack(shooter, ActorId::new(target.number()))
             .unwrap();

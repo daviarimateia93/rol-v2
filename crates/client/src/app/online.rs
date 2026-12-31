@@ -13,6 +13,8 @@
 //! shown; the world stays drawn and the characters stand still (no reconnection before
 //! milestone 30).
 
+mod degree;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -204,6 +206,7 @@ pub struct Online {
     supplies: BTreeMap<u16, SupplyDisplay>,
     ammo_for_weapon: BTreeMap<u16, AmmoCategory>,
     discard: Option<Action>,
+    degree: degree::DegreePanel,
     loot_names: BTreeMap<u16, String>,
     skills: BTreeMap<u16, SkillDisplay>,
     timeline: CastTimeline,
@@ -332,6 +335,7 @@ impl Online {
             supplies: BTreeMap::new(),
             ammo_for_weapon: BTreeMap::new(),
             discard: None,
+            degree: degree::DegreePanel::default(),
             loot_names: BTreeMap::new(),
             skills: BTreeMap::new(),
             timeline: CastTimeline::default(),
@@ -406,6 +410,7 @@ impl Online {
                 Ok::<_, String>((class.id, ClassDisplay { name, promotion }))
             })
             .collect::<Result<_, _>>()?;
+        self.degree.load(tables);
         for item in tables.items() {
             let name = catalogs.text(language, &item.name, &[])?;
             self.loot_names.insert(item.visual_id, name.clone());
@@ -449,6 +454,7 @@ impl Online {
             self.item_names.insert(supply.id, text(&supply.name)?);
             let details = match supply.kind {
                 SupplyKind::Material => String::new(),
+                SupplyKind::Gem { hit, .. } => format!("+{hit} {}", text("equipment-hit-short")?),
                 SupplyKind::Ammunition { quality, .. } => {
                     format!("{} {quality}", text("inventory-quality")?)
                 }
@@ -776,6 +782,9 @@ impl Online {
                 self.heard = true;
             }
             ServerMessage::ActionResult { request, outcome } => {
+                if self.equipment_feedback(request, outcome) {
+                    return;
+                }
                 if self.passive_request == Some(request) {
                     self.passive_request = None;
                     self.passive_feedback = Some((outcome, self.local));
@@ -886,7 +895,18 @@ impl Online {
                     if let Some(labels) = &self.skill_labels {
                         self.hand_stats = labels.hand_stats(inventory.hand);
                     }
+                    if let Some(wallet) = inventory.wallet {
+                        self.fight_events
+                            .retain(|(_, event)| !matches!(event, FightEvent::MoneyChanged(_)));
+                        self.money = wallet.to_string();
+                    }
                     self.inventory = *inventory;
+                    self.refresh_degree();
+                }
+            }
+            ServerMessage::EquipmentWorn { revision, wear } => {
+                if self.inventory.equipment_worn(revision, wear) {
+                    self.refresh_degree();
                 }
             }
             ServerMessage::AmmunitionSpent {
@@ -894,13 +914,16 @@ impl Online {
                 category,
                 quantity,
                 attack,
+                wear,
             } => {
                 if self
                     .inventory
-                    .ammunition_spent(revision, category, quantity, attack)
-                    && let Some(labels) = &self.skill_labels
+                    .ammunition_spent(revision, category, quantity, attack, wear)
                 {
-                    self.hand_stats = labels.hand_stats(self.inventory.hand);
+                    if let Some(labels) = &self.skill_labels {
+                        self.hand_stats = labels.hand_stats(self.inventory.hand);
+                    }
+                    self.refresh_degree();
                 }
             }
             ServerMessage::RangedAttackEmpty { .. } => {
@@ -1912,6 +1935,23 @@ impl Online {
         use crate::ui::EquipmentSlot;
         let entry = |index: usize| self.inventory.bag.get(index).copied().flatten();
         let action = match slot {
+            EquipmentSlot::InspectHand => {
+                return self
+                    .inventory
+                    .main_hand
+                    .map(|item| InventoryClick::InspectEquipment(item.instance));
+            }
+            EquipmentSlot::InspectBag(index) => {
+                if let Some(item) = entry(index)?.equipment() {
+                    return Some(InventoryClick::InspectEquipment(item.instance));
+                }
+                return self.inventory_click(EquipmentSlot::Bag(index));
+            }
+            EquipmentSlot::Upgrade(button) => {
+                return self
+                    .equipment_action(button)
+                    .map(InventoryClick::AskEquipment);
+            }
             EquipmentSlot::Bag(index) => match entry(index)? {
                 BagEntry::Equipment(item) => Action::Equip {
                     item: item.instance,
@@ -1926,7 +1966,9 @@ impl Online {
                         rol_data::SupplyKind::Consumable { .. } => {
                             Action::UseConsumable { slot, definition }
                         }
-                        rol_data::SupplyKind::Material => return None,
+                        rol_data::SupplyKind::Material | rol_data::SupplyKind::Gem { .. } => {
+                            return None;
+                        }
                     }
                 }
             },
@@ -1943,11 +1985,13 @@ impl Online {
                     entry: entry(index)?.identity(),
                 }));
             }
-            EquipmentSlot::ConfirmDiscard => {
-                return self.discard.map(InventoryClick::ConfirmDiscard);
+            EquipmentSlot::Confirm => return self.discard.map(InventoryClick::ConfirmDiscard),
+            EquipmentSlot::Cancel => return self.discard.map(|_| InventoryClick::CancelDiscard),
+            EquipmentSlot::ConfirmUpgrade => {
+                return self.degree.prompt.map(InventoryClick::ConfirmEquipment);
             }
-            EquipmentSlot::CancelDiscard => {
-                return self.discard.map(|_| InventoryClick::CancelDiscard);
+            EquipmentSlot::CancelUpgrade => {
+                return self.degree.prompt.map(|_| InventoryClick::CancelEquipment);
             }
         };
         Some(InventoryClick::Action(action))
@@ -1957,9 +2001,32 @@ impl Online {
         match click {
             InventoryClick::Action(action) => {
                 self.discard = None;
+                self.degree.prompt = None;
                 self.queue_action(action);
             }
-            InventoryClick::AskDiscard(action) => self.discard = Some(action),
+            InventoryClick::AskDiscard(action) => {
+                self.degree.prompt = None;
+                self.discard = Some(action);
+            }
+            InventoryClick::InspectEquipment(item) => {
+                self.discard = None;
+                self.select_equipment(item);
+            }
+            InventoryClick::AskEquipment(action) => {
+                self.discard = None;
+                self.degree.prompt = Some(action);
+                self.refresh_degree();
+            }
+            InventoryClick::ConfirmEquipment(action) => {
+                if self.degree.prompt.take() == Some(action)
+                    && self.degree.pending.is_none()
+                    && self.degree.actions.contains(&Some(action))
+                {
+                    self.degree.pending = Some(self.queue_action(action));
+                    self.refresh_degree();
+                }
+            }
+            InventoryClick::CancelEquipment => self.degree.prompt = None,
             InventoryClick::ConfirmDiscard(action) => {
                 if self.discard.take() == Some(action) {
                     self.queue_action(action);
@@ -1972,6 +2039,7 @@ impl Online {
     fn hand_ammunition(&self) -> Option<AmmoCategory> {
         self.inventory
             .main_hand
+            .filter(|item| item.condition != 0)
             .and_then(|item| self.ammo_for_weapon.get(&item.definition).copied())
     }
 
@@ -2169,6 +2237,7 @@ impl Online {
                 &self.hand_stats
             },
             discard_name,
+            equipment: self.degree.view(),
         })
     }
 

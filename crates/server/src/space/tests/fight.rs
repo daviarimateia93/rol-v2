@@ -632,10 +632,10 @@ fn switching_targets_and_walking_preserve_the_next_strike_tick() {
         .players
         .get_mut(&fighter)
         .unwrap()
-        .collect_item(ItemInstance {
+        .collect_item(ItemInstance::new(
             id,
-            equipment: test_weapon(crate::WeaponFamily::LightBlade),
-        })
+            test_weapon(crate::WeaponFamily::LightBlade),
+        ))
         .unwrap();
     space.equip(fighter, id).unwrap();
     assert_eq!(
@@ -671,10 +671,7 @@ fn a_changed_reach_replans_a_stationary_melee_target_in_either_direction() {
         (blade, WeaponFamily::LightBlade),
     ] {
         player
-            .collect_item(ItemInstance {
-                id,
-                equipment: test_weapon(family),
-            })
+            .collect_item(ItemInstance::new(id, test_weapon(family)))
             .unwrap();
     }
     player.attack(monster);

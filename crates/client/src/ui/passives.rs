@@ -226,7 +226,9 @@ pub fn draw_skill_book(view: SkillBookView<'_>, size: Vec2, out: &mut Vec<GlyphI
     }
     if let Some(feedback) = view.feedback {
         let message = match feedback {
-            CommandOutcome::Applied { .. } => book.learned.as_str(),
+            CommandOutcome::Applied { .. } | CommandOutcome::Equipment { .. } => {
+                book.learned.as_str()
+            }
             CommandOutcome::Refused(_) => view.denial.unwrap_or_default(),
         };
         line(at + Vec2::new(8.0, HEIGHT - 17.0), message.chars(), 46, out);

@@ -1,4 +1,4 @@
-//! The messages, version 12. Plain data with primitives and ids only: the server
+//! The messages, version 14. Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
@@ -134,6 +134,25 @@ pub enum Action {
         slot: u8,
         entry: BagEntryIdentity,
     },
+    ModifyEquipment {
+        item: u64,
+        action: EquipmentAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EquipmentAction {
+    Refine { grade: u8 },
+    Socket { slot: u8, definition: u16 },
+    Repair { quote: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EquipmentOutcome {
+    Refined,
+    RefinementFailed,
+    Socketed,
+    Repaired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,10 +223,28 @@ pub struct EffectState {
 
 pub const BAG_SLOTS: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SocketState {
+    #[default]
+    Absent,
+    Empty,
+    Filled(u16),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemState {
     pub instance: u64,
     pub definition: u16,
+    pub condition: u16,
+    pub repair_quote: u64,
+    pub grade: u8,
+    pub socket: SocketState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EquipmentWear {
+    pub condition: u16,
+    pub repair_quote: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +277,13 @@ impl BagEntry {
         match self {
             Self::Equipment(item) => Some(item),
             Self::Stack(_) => None,
+        }
+    }
+
+    pub fn stack(self) -> Option<StackState> {
+        match self {
+            Self::Equipment(_) => None,
+            Self::Stack(stack) => Some(stack),
         }
     }
 
@@ -307,28 +351,62 @@ pub struct InventoryState {
     pub hand: HandStats,
     pub progression: Option<ProgressionState>,
     pub loaded: [Option<StackState>; 2],
+    pub wallet: Option<u64>,
 }
 
 impl InventoryState {
-    /// Applies a private, ordered decrement without resending the bag on every shot.
+    /// Applies ammunition and condition together against the previous private revision.
     pub fn ammunition_spent(
         &mut self,
         revision: u64,
         category: AmmoCategory,
         quantity: u16,
         attack: u32,
+        wear: Option<EquipmentWear>,
     ) -> bool {
-        let loaded = &mut self.loaded[category.index()];
-        let Some(stack) = *loaded else { return false };
+        let index = category.index();
+        let Some(stack) = self.loaded[index] else {
+            return false;
+        };
         if self.revision.checked_add(1) != Some(revision)
             || stack.quantity.checked_sub(1) != Some(quantity)
         {
             return false;
         }
-        *loaded = (quantity != 0).then_some(StackState { quantity, ..stack });
+        if let Some(wear) = wear {
+            let Some(item) = self.worn_item(wear) else {
+                return false;
+            };
+            self.main_hand = Some(item);
+        }
+        self.loaded[index] = (quantity != 0).then_some(StackState { quantity, ..stack });
         self.revision = revision;
         self.hand.attack = attack;
         true
+    }
+
+    pub fn equipment_worn(&mut self, revision: u64, wear: EquipmentWear) -> bool {
+        if self.revision.checked_add(1) != Some(revision) {
+            return false;
+        }
+        let Some(item) = self.worn_item(wear) else {
+            return false;
+        };
+        self.main_hand = Some(item);
+        self.revision = revision;
+        true
+    }
+
+    fn worn_item(&self, wear: EquipmentWear) -> Option<ItemState> {
+        let item = self.main_hand?;
+        (wear.condition != 0
+            && wear.condition < item.condition
+            && wear.repair_quote >= item.repair_quote)
+            .then_some(ItemState {
+                condition: wear.condition,
+                repair_quote: wear.repair_quote,
+                ..item
+            })
     }
 }
 
@@ -586,9 +664,14 @@ pub enum ServerMessage {
         category: AmmoCategory,
         quantity: u16,
         attack: u32,
+        wear: Option<EquipmentWear>,
     },
     RangedAttackEmpty {
         tick: u64,
+    },
+    EquipmentWorn {
+        revision: u64,
+        wear: EquipmentWear,
     },
 }
 
@@ -599,6 +682,10 @@ pub enum CommandOutcome {
     Applied { tick: u64 },
     /// Refused; the player goes on as before.
     Refused(CommandRefusal),
+    Equipment {
+        tick: u64,
+        outcome: EquipmentOutcome,
+    },
 }
 
 /// Why a `WalkTo` was refused.
@@ -660,6 +747,14 @@ pub enum CommandRefusal {
     ItemCoolingDown,
     ResourceFull,
     AlreadyRecovering,
+    BrokenWeapon,
+    StaleEquipment,
+    GradeCap,
+    InsufficientMaterial,
+    InsufficientCoins,
+    SocketUnavailable,
+    IncompatibleGem,
+    FullCondition,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

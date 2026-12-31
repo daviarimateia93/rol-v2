@@ -388,7 +388,6 @@ fn a_lethal_poison_pulse_cancels_a_due_cast_once_and_resolves_rewards() {
 
 #[test]
 fn a_dead_poison_source_keeps_pulse_and_loot_credit_without_receiving_experience() {
-    use crate::space::fight::HitKind;
     let mut space = super::progression::advancing_space().with_skills([THORN]);
     let poisoner = space.enter("poisoner").unwrap();
     let ally = space.enter("ally").unwrap();
@@ -404,13 +403,7 @@ fn a_dead_poison_source_keeps_pulse_and_loot_credit_without_receiving_experience
             SPAWN + Vec2::X * 5.0,
         )
         .unwrap();
-    space.hit_monster(
-        ally,
-        target,
-        1,
-        HitKind::Melee { critical: false },
-        Tick::new(1),
-    );
+    space.hit_monster(ally, target, 1, super::test_melee_hit(), Tick::new(1));
     space
         .cast_skill(poisoner, THORN.id, actor(target.number()))
         .unwrap();
@@ -439,13 +432,7 @@ fn a_dead_poison_source_keeps_pulse_and_loot_credit_without_receiving_experience
             .receive_healing(16),
         Err(crate::HealDenial::Dead),
     );
-    space.hit_monster(
-        ally,
-        target,
-        1,
-        HitKind::Melee { critical: false },
-        Tick::new(28),
-    );
+    space.hit_monster(ally, target, 1, super::test_melee_hit(), Tick::new(28));
     through(&mut space, 69);
     let events = space.take_events();
     let pulses: Vec<_> = events

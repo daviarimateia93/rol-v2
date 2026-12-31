@@ -505,7 +505,11 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | facing | `Facing` | the last horizontal direction an actor traveled or turned towards for stationary melee |
 | tick | `tick` | one fixed step of the simulation (20 per second on the server) |
 | command | `Command` | an order (such as walking to a move goal) and the tick it applies to: what input becomes, what a replay runs again |
-| item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |
+| item instance | `ItemInstance` | a concrete item whose id, remaining condition, refinement grade and socket state travel through the drop, bag and hand |
+| equipment condition | `condition` | remaining durability points of one instance, from unbroken to zero, with maximum, wear chance and loss authored by definition |
+| refinement grade | `grade` | an instance's index into its authored upgrade schedule. An authorized attempt may advance or lower it while charging the declared cost |
+| gem socket | `Socket` | absent, empty or filled by a compatible gem. The installed gem contributes while the weapon is usable |
+| repair quote | `repair_quote` | the server's cost to restore full condition using the weapon's authored rate and current wear |
 | bag | `bag` | the player's carried inventory slots apart from equipped items |
 | item stack | `ItemStack` | quantity of interchangeable units of one authored definition |
 | stack cap | `limit` | largest quantity of one definition that fits in a bag or loaded slot |

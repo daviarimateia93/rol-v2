@@ -3,8 +3,13 @@
 use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId, WeaponFamily};
 
 mod consumable;
+mod degree;
 pub use consumable::{Consumable, ConsumableEffect, ItemCooldown, Resource};
 pub(crate) use consumable::{CooldownKey, Recovery};
+pub use degree::{
+    EquipmentAction, EquipmentChange, EquipmentDegree, EquipmentDrop, EquipmentOutcome, Gem,
+    GradeBonus, RefinementStep, Socket,
+};
 
 pub const BAG_SLOTS: usize = 16;
 pub const AMMO_SLOTS: usize = 2;
@@ -41,6 +46,7 @@ impl AmmoCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackKind {
     Material,
+    Gem(Gem),
     Ammunition {
         category: AmmoCategory,
         quality: u16,
@@ -141,6 +147,7 @@ pub struct Equipment {
     pub visual: u16,
     pub weapon: Weapon,
     pub requirements: EquipmentRequirements,
+    pub degree: EquipmentDegree,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -191,6 +198,10 @@ pub struct Weapon {
 pub struct ItemInstance {
     pub id: ItemInstanceId,
     pub equipment: Equipment,
+    condition: u16,
+    grade: u8,
+    grade_bonus: GradeBonus,
+    socket: Socket,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +234,14 @@ pub enum EquipmentDenial {
     BagFull,
     InvalidCombatProfile,
     Requirements,
+    Broken,
+    StaleEquipment,
+    GradeCap,
+    InsufficientMaterial,
+    InsufficientCoins,
+    SocketUnavailable,
+    IncompatibleGem,
+    FullCondition,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

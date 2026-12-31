@@ -1,5 +1,4 @@
 use super::*;
-use crate::space::fight::HitKind;
 use crate::{
     AmmoCategory, Consumable, ConsumableEffect, InventoryDenial, ItemCooldown, ItemStack, Resource,
     StackDefinition, StackKind, WeaponFamily,
@@ -75,7 +74,7 @@ fn stack_loot_preserves_reservation_and_equipment_identity() {
         owner,
         source,
         60,
-        HitKind::Melee { critical: false },
+        super::test_melee_hit(),
         space.tick().next(),
     );
     let drops: Vec<_> = space
@@ -464,10 +463,10 @@ fn authored_food_pulses_until_expiry() {
 fn ranged_release_spends_one_round() {
     let mut space = space(2);
     let player = entered(&mut space, "archer");
-    let weapon = crate::ItemInstance {
-        id: crate::ItemInstanceId::new(80),
-        equipment: test_weapon(WeaponFamily::Bow),
-    };
+    let weapon = crate::ItemInstance::new(
+        crate::ItemInstanceId::new(80),
+        test_weapon(WeaponFamily::Bow),
+    );
     space
         .players
         .get_mut(&player)
@@ -512,6 +511,7 @@ fn ranged_release_spends_one_round() {
         quantity: 0,
         attack: 16,
         revision: state.revision,
+        wear: None,
     }));
     assert!(
         events
@@ -538,10 +538,10 @@ fn ranged_attack_captures_loaded_ammunition_quality() {
     let resolve = |quality, reload| {
         let mut space = space(2);
         let player = entered(&mut space, "archer");
-        let weapon = crate::ItemInstance {
-            id: crate::ItemInstanceId::new(80),
-            equipment: test_weapon(WeaponFamily::Bow),
-        };
+        let weapon = crate::ItemInstance::new(
+            crate::ItemInstanceId::new(80),
+            test_weapon(WeaponFamily::Bow),
+        );
         space
             .players
             .get_mut(&player)
@@ -599,10 +599,10 @@ fn ammunition_quality_uses_the_attribute_at_release() {
         let mut space = super::progression::advancing_space();
         let player = entered(&mut space, "launcher");
         space.award_experience(player, 30, Tick::ZERO);
-        let weapon = crate::ItemInstance {
-            id: crate::ItemInstanceId::new(80),
-            equipment: test_weapon(WeaponFamily::Launcher),
-        };
+        let weapon = crate::ItemInstance::new(
+            crate::ItemInstanceId::new(80),
+            test_weapon(WeaponFamily::Launcher),
+        );
         space
             .players
             .get_mut(&player)
