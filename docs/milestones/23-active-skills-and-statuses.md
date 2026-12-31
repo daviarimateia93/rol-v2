@@ -63,16 +63,19 @@ The local `roseonline-like` Java project is a design reference. Its implementati
 uses the following rules and is separate from the proposed fixture here.
 
 - `AnimateSkillCasting` validates the caller, target, states, range and requirements.
-  `Animate` debits `SkillCost` at accepted start. The application path filters victims
-  again in `AnimateSkillEffectApplier`. The reference supports optional global and
-  shared cooldowns and has an approach and queued-cast lifecycle.
+  `Animate` debits `SkillCost` and starts cooldowns at accepted start. The application
+  path checks that a direct target is alive and filters area victims again in
+  `AnimateSkillEffectApplier`. The reference supports optional global and shared
+  cooldowns and has an approach and queued-cast lifecycle.
 - `AnimateSkillEffectApplier` separates healing, timed modifiers and timed combat
   states. Its harmful status success calculation can use resistance and avoid. The
   reference represents slow as a timed speed modifier. Some control states stop new
   intents, with different policies for movement and intents already underway.
-- `AnimateBuffs` accumulates full one-second poison and burn intervals and preserves
-  individual source contributions. Its periodic calculation includes a full interval
-  due exactly at expiry. Refresh and overlap are explicit choices for this milestone.
+- `AnimateBuffs` accumulates full poison and burn intervals, with one second as the
+  default, and preserves individual source contributions. Its periodic calculation
+  includes a full interval due exactly at expiry. Accepted replacement preserves a
+  pulse that is already due and starts a new interval. `Animate.applyPendingDotDrain`
+  caps poison at 1 HP and allows burn to kill.
 
 ## Decisions needed before starting
 
@@ -89,7 +92,11 @@ uses the following rules and is separate from the proposed fixture here.
     retain skill points for the milestone 22 passives, and revisit shared acquisition
     and rank purchases when active rank differences are authored. Defer summons,
     resurrection, stealth, projectiles and other specialty types to their own rules.
-  - **Expert view**: pending.
+  - **Expert view**: Keep the four-skill fixture. Ground Burst is the existing ground
+    cast regression. The three new entries cover healing, a beneficial timed modifier,
+    and a hostile modifier and pulse. Keep skill points available for passives so two
+    players can exercise every active path at entry. Design active acquisition and ranks
+    when the catalog has content to distinguish them.
   - **Owner's choice**: pending.
 - **D2. Mana, cost and recovery** [open]. Choose mana, stamina or free use, whether
   capacity is fixed or derived, when to pay, how regeneration works and what happens
@@ -103,7 +110,11 @@ uses the following rules and is separate from the proposed fixture here.
     Intelligence scaling, mana consumables and persistent restoration to the milestones
     that design them. The alternative is payment at start without refunds, as in the
     reference, which makes interrupted casts a resource risk.
-  - **Expert view**: pending.
+  - **Expert view**: Pay mana and start cooldowns together on valid resolution. The Java
+    implementation pays and starts deadlines at authorization. Resolution payment fits
+    rol-v2's existing completion-based individual cooldown and keeps lost targets and
+    cancelled casts easy to reason about. Run recovery after due casts, with the first
+    recovery interval due 20 ticks after entry or respawn.
   - **Owner's choice**: pending.
 - **D3. Target filters and healing** [open]. Choose the first relationship categories,
   whether an actor target follows the actor through the wind-up and whether a heal on
@@ -118,7 +129,11 @@ uses the following rules and is separate from the proposed fixture here.
     In-range healing restores up to the missing health. A legal full-health heal completes with
     zero applied healing. Use the existing range and ground checks for Ground Burst.
     Keep line of sight, PvP, party-only targeting and resurrection for their own rules.
-  - **Expert view**: pending.
+  - **Expert view**: Follow actor ids and revalidate life, eligibility and range at
+    completion. Accept a full-health heal with zero applied healing and the normal cost.
+    The Java direct path checks that the target is alive on application, and its area
+    path reapplies the target category filter to victims. The proposed direct-target
+    range recheck belongs to rol-v2's approval policy.
   - **Owner's choice**: pending.
 - **D4. Global cooldown, cast interruption and failed completion** [open]. Choose no
   global cooldown or a shared delay, its start phase and the effect of taking damage.
@@ -133,7 +148,11 @@ uses the following rules and is separate from the proposed fixture here.
     a private reason and a public cancellation, without starting cooldowns. Preserve
     the existing individual cooldown lifetime through death and respawn. Retain an
     individual's scheduled melee deadline across profile recomposition.
-  - **Expert view**: pending.
+  - **Expert view**: Keep the five-tick global cooldown at valid completion and the
+    existing order of commands, movement, melee and cast resolution. A request received
+    in the command phase can receive `AlreadyCasting` on the existing cast's due tick.
+    A lethal hit should retire the cast once and emit one public cancellation. Keep
+    ordinary damage from introducing a new interruption rule.
   - **Owner's choice**: pending.
 - **D5. Effect identity, stacking, expiry and damage attribution** [open]. Compare
   per-caster stacks with one effect per definition on a target. Decide refresh policy,
@@ -150,8 +169,13 @@ uses the following rules and is separate from the proposed fixture here.
     Clear a target's effects on death or a monster's return to evade. Keep effects
     through a same-space teleport and clear them on departure. Publish the accepted
     application, refresh and removal at their ticks. Preserve the existing XP and loot
-    eligibility rules when periodic damage kills.
-  - **Expert view**: pending.
+    eligibility rules for damage and lethal outcomes under D11.
+  - **Expert view**: Refresh one definition per target and transfer credit for future
+    pulses to the source that refreshed it. Resolve the due pulse before the refresh so
+    its old source keeps that credit. Cancel a departing source's poison. If poison
+    persists after source death, test the existing separate eligibility rules for XP
+    and for loot reservation. Decide explicitly whether a refresh retains the next
+    pulse deadline, as raised in D10.
   - **Owner's choice**: pending.
 - **D6. Profile composition and movement handoffs** [open]. Choose the first timed
   stat targets, whether a percentage reads the unmodified base or the profile with
@@ -165,7 +189,10 @@ uses the following rules and is separate from the proposed fixture here.
     or hand changes. Preserve target and strike deadlines. Validate the proposed maximum
     player speed of 8.36 m/s from 7.6 m/s and exercise the existing slope check along the
     longer stride. Later catalogs can propose cadence, attack and further target values.
-  - **Expert view**: pending.
+  - **Expert view**: Compose the permanent profile and hand passives first. Apply the
+    combined timed speed rate once. The proposed 8.36 m/s maximum is a player value.
+    For monsters, apply slow to both wandering and chasing. Clearing slow on evade
+    must restore the speed for the first step of the return home.
   - **Owner's choice**: pending.
 - **D7. Magical mitigation and harmful effect success** [open]. Choose fixed damage,
   defence reuse or a distinct magical resistance. Decide whether harmful statuses have
@@ -178,7 +205,11 @@ uses the following rules and is separate from the proposed fixture here.
     hit. Poison pulses are fixed and do not repeat the magical deduction. Defer a harmful
     success roll until combat needs build-driven resistance or avoidance; this makes
     expiry and refresh directly observable in the first encounter.
-  - **Expert view**: pending.
+  - **Expert view**: Keep monster resistance 1 and 3, for direct damage of 8 and 6,
+    with fixed poison pulses. Apply the statuses if the victim is still alive after
+    the direct hit. The Java implementation accepts zero success ratio without a roll.
+    A deterministic success path makes renewal, expiry and attribution measurable in
+    this fixture.
   - **Owner's choice**: pending.
 - **D8. Monster casts, hard control and further statuses** [open]. Choose player-only
   casting with monsters as effect recipients, or give a monster a telegraphed cast to
@@ -191,7 +222,12 @@ uses the following rules and is separate from the proposed fixture here.
     scope, pick one ability, its trigger, timing, cooldown, interruption, player effect
     and display before approval. A stun choice needs an explicit rule for interrupted
     casts, walks, attacks and recovery at expiry.
-  - **Expert view**: pending.
+  - **Expert view**: Defer monster casting and hard control. The reference's
+    `AggressiveOnHitMonsterBehavior` can try a skill on first retaliation and
+    `MonsterSkillKit` filters and weights available skills. Existing Java tests exercise
+    paid casts and intent interruption under control states. An original encounter
+    introducing these mechanics needs a readable warning, a retreat rule, and a policy
+    for suspending or cancelling movement, attacks and casts.
   - **Owner's choice**: pending.
 - **D9. Input, feedback and public audience** [open]. Choose how the small active
   catalog is invoked and how to show individual and global readiness, healing, timed
@@ -206,7 +242,35 @@ uses the following rules and is separate from the proposed fixture here.
     observers. Keep mana and private action results owner-only. Use phase and effect
     identities so late delivery can recover or skip an already-expired cue. Use fixed
     HUD slots for the fixture and leave rebinds and general hotbar setup to wider UI work.
-  - **Expert view**: pending.
+  - **Expert view**: Keep fixed slots, observer state on entry and effect deadlines.
+    When no actor is selected, Field Mend can target self. An explicitly selected
+    incompatible actor should produce a clear refusal. Keep the receipt for an
+    accepted cast separate from its final outcome. The Java client sends a request id
+    with the target and displays failed and rejected results. It handles success through
+    updates and cues. Preserve distinct identities for the cast execution, the active
+    effect and each periodic pulse.
+  - **Owner's choice**: pending.
+- **D10. Poison pulse cadence on refresh** [open] (raised by the expert review).
+  Decide whether refreshing a ticking effect preserves the next scheduled pulse or
+  begins a full new interval. This is independent of the new expiry and source in D5.
+  - **Recommendation**. Keep the next due tick and extend the expiry. A refresh just
+    before a scheduled pulse should preserve the cadence established by the original
+    application. The alternative starts a new interval from every refresh.
+  - **Expert view**: Keep the next scheduled pulse. Two players alternating casts can
+    otherwise refresh faster than the pulse interval and indefinitely delay damage.
+    Java starts a new interval after preserving already-due damage. Resolve an
+    already-due pulse before the cast that refreshes it, and apply the source
+    attribution selected in D5 to subsequent pulses.
+  - **Owner's choice**: pending.
+- **D11. Poison lethality** [open] (raised by the expert review). Choose whether a poison
+  pulse can deal the killing blow or stops at 1 HP, and which existing combat paths it uses.
+  - **Recommendation**. Allow Binding Thorn poison to kill. Its two-point pulse still
+    caps at the victim's remaining health and contributes only applied damage. This
+    exercises the existing death, XP and loot resolution with a periodic source.
+  - **Expert view**: Allow lethal poison in this first encounter and verify the existing
+    credit paths. The Java reference deliberately leaves a poisoned victim at 1 HP
+    while burn can kill, with separate regressions. Reserve the lethality of future
+    statuses for their own definitions.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
@@ -221,8 +285,10 @@ uses the following rules and is separate from the proposed fixture here.
   cooldown and lifecycle events for success, rejection, cancellation and failed
   resolution. [check: domain command and lifecycle tests]
 - Timed effects start, refresh, pulse and expire on the selected tick boundaries.
-  Assert exact damage, source, output events and contribution at periodic death. Test
-  overlapping applications, cancellation and resource recovery boundaries, death, evade,
+  Assert exact damage, source, output events and contribution through the selected
+  lethal outcome or 1 HP floor in D11. Test
+  overlapping applications and alternating refreshes under D10, cancellation and
+  resource recovery boundaries, death, evade,
   teleport and departure under the approved rules. [check: deterministic effect and replay tests]
 - Effective values use the approved composition for every supported origin, hand and
   effect combination. Observe the first stride at the new and restored speeds, check
@@ -233,8 +299,9 @@ uses the following rules and is separate from the proposed fixture here.
   bounded decoder and fuzzing. Two real TCP clients see matching authoritative heal,
   damage, movement and status results. Check public effect recovery on re-entry,
   rejection of expired cues, and owner-only mana and denials. Extend the 20-second
-  100-client trace, compare direct and conditioned outcomes, and report the maximum
-  average length-prefixed B/s per client against 10,000 B/s.
+  100-client trace, compare direct and conditioned outcomes at 150 ms round trip,
+  20 ms jitter and 2% loss, and report the maximum average length-prefixed B/s per
+  client against 10,000 B/s.
   [check: protocol and conditioned end-to-end tests]
 - Both languages show the approved mana, targeting, individual and shared readiness,
   healing and status labels from the server. Exercise slot input, the named denial and
