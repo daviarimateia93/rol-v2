@@ -463,10 +463,13 @@ fn action_at(tick: u64, action: rol_protocol::Action) -> ClientMessage {
 
 #[test]
 fn a_bot_kills_a_monster_and_picks_up_its_drop() {
-    let test = TestServer::start_on("bot-attack", TestRegion::wide(), |_, _| 0.0, true, |_| {});
+    let test = TestServer::start_wide("bot-attack", |_| {});
     let player = test.join("looter");
     let observer = test.join("observer");
-    let target = player.observed().monsters.keys().next().copied().unwrap();
+    // Keep the pursuit and loot reservation under test without letting unrelated
+    // aggressive spawns join the fight while the test clock advances.
+    let spawned = console(&test, "spawn 1 14 13");
+    let target = spawned.split_whitespace().nth(2).unwrap().parse().unwrap();
     let tagged = test.server.tick() + 3;
     test.send(
         &player,

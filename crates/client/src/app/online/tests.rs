@@ -1471,3 +1471,119 @@ fn the_hud_uses_authoritative_maximums_and_localized_feedback() {
         }
     }
 }
+
+#[test]
+fn older_fight_events_cannot_replace_the_state_from_reentry() {
+    let (mut online, _) = joined();
+    let tick = 110;
+    online.apply(ServerMessage::ActorAppeared(rol_protocol::ActorPresent {
+        id: 2,
+        what: rol_protocol::ActorKind::Player {
+            name: "observer".into(),
+        },
+        walk: rol_protocol::WalkState {
+            tick: tick + 1,
+            from: rol_protocol::Position {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            goal: None,
+            speed: 5.0,
+        },
+        health: 83,
+        maximum_health: 111,
+        facing: [1.0, 0.0],
+        equipment: None,
+    }));
+    online.apply(ServerMessage::Strike {
+        attacker: 1,
+        defender: 2,
+        tick,
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 20,
+            health: 72,
+        },
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 20,
+        },
+    });
+    online.apply(ServerMessage::PlayerRespawned {
+        player: 2,
+        tick,
+        health: 100,
+        position: rol_protocol::Position {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+    });
+    online.apply(ServerMessage::EquipmentChanged {
+        actor: 2,
+        visual: Some(1),
+        tick,
+    });
+    online.show_fight_through(tick as f64, tick as f64);
+    assert_eq!(online.equipment.get(&2), None);
+    assert_eq!((online.actors[&2].1, online.actors[&2].2), (83, 111));
+    online.apply(ServerMessage::VitalityChanged {
+        actor: 2,
+        tick: tick + 1,
+        health: 91,
+        maximum_health: 119,
+    });
+    online.show_fight_through((tick + 1) as f64, (tick + 1) as f64);
+    assert_eq!((online.actors[&2].1, online.actors[&2].2), (91, 119));
+}
+
+#[test]
+fn teleport_cancels_an_unsent_progression_request_without_blocking_the_next() {
+    let (mut online, script) = joined();
+    online.character_action(Action::Promote { class: 2 });
+    online.teleport(Vec2::new(4.0, 4.0));
+    online.character_action(Action::Allocate {
+        attribute: rol_protocol::Attribute::Dexterity,
+    });
+    frame(&mut online, MS * 50);
+    let actions: Vec<_> = script
+        .sent()
+        .into_iter()
+        .filter_map(|message| match message {
+            ClientMessage::Action { action, .. } => Some(action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [Action::Allocate {
+            attribute: rol_protocol::Attribute::Dexterity
+        }]
+    );
+}
+
+#[test]
+fn a_promotion_and_level_gain_in_one_tick_both_display_their_cues() {
+    let (mut online, _) = joined();
+    let catalogs = Catalogs::parse(
+        include_str!("../../../../../assets/text/en.ftl"),
+        include_str!("../../../../../assets/text/pt-BR.ftl"),
+    )
+    .unwrap();
+    online.character_labels =
+        Some(crate::ui::CharacterLabels::read(&catalogs, Language::English).unwrap());
+    online.class_names.insert(2, "Soldier".into());
+    online.apply(ServerMessage::ProgressionCue {
+        level: None,
+        class: Some(2),
+        tick: 100,
+    });
+    online.apply(ServerMessage::ProgressionCue {
+        level: Some(3),
+        class: None,
+        tick: 100,
+    });
+    assert_eq!(online.progression_notice(), Some("Promoted to Soldier"));
+    frame(&mut online, Duration::from_secs(2));
+    assert_eq!(online.progression_notice(), Some("Level reached 3"));
+}

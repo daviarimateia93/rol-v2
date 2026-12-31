@@ -10,6 +10,40 @@ pub struct Equipment {
     pub definition: u16,
     pub visual: u16,
     pub weapon: Weapon,
+    pub requirements: EquipmentRequirements,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EquipmentRequirements {
+    pub level: Option<u8>,
+    pub class: Option<RequiredClass>,
+    pub primaries: [u16; 6],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequiredClass {
+    Exact(u16),
+    Line(u16),
+}
+
+impl EquipmentRequirements {
+    pub fn allows(
+        self,
+        level: u8,
+        class: u16,
+        class_line: Option<u16>,
+        primaries: [u16; 6],
+    ) -> bool {
+        self.level.is_none_or(|minimum| level >= minimum)
+            && self.class.is_none_or(|requirement| match requirement {
+                RequiredClass::Exact(required) => class == required,
+                RequiredClass::Line(required) => class_line == Some(required),
+            })
+            && primaries
+                .into_iter()
+                .zip(self.primaries)
+                .all(|(value, minimum)| value >= minimum)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,12 +94,17 @@ pub enum EquipmentDenial {
     ItemNotInHand,
     BagFull,
     InvalidCombatProfile,
+    Requirements,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Inventory(InventoryState);
 
 impl Inventory {
+    pub(crate) fn advance_revision(&mut self) {
+        self.0.revision += 1;
+    }
+
     pub(crate) fn state(self) -> InventoryState {
         self.0
     }

@@ -40,6 +40,7 @@ fn test_weapon(family: crate::WeaponFamily) -> crate::Equipment {
     crate::Equipment {
         definition: id,
         visual: id,
+        requirements: crate::EquipmentRequirements::default(),
         weapon: crate::Weapon {
             family,
             base_attack,
@@ -61,6 +62,7 @@ fn test_monster() -> MonsterFactory {
         leash: 30.0,
         respawn_ticks: Some(300),
         coins: [1, 5],
+        experience: 0,
         equipment: None,
         center: Vec2::new(24.0, 20.0),
         radius: 8.0,
@@ -198,6 +200,7 @@ fn stationary_melee_faces_the_target_before_the_strike() {
 }
 
 mod fight;
+mod progression;
 mod skills_items;
 
 /// `side` x `side` samples 1 m apart from the origin, heights `f(x, z)`.

@@ -810,6 +810,22 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
             revision: 1,
             main_hand: Some(blade),
             hand,
+            progression: Some(rol_protocol::ProgressionState {
+                level: 2,
+                class: 4,
+                experience: 22,
+                threshold: Some(45),
+                attribute_points: 2,
+                skill_points: 1,
+                attributes: [12, 9, 10, 9, 10, 10],
+                destinations: [Some(10), Some(11), None, None],
+                maximum_health: 107,
+                defence: 6,
+                hit: 10,
+                dodge: 9,
+                critical_chance: 7,
+                speed: 4.8,
+            }),
             ..Default::default()
         },
     )));
@@ -836,6 +852,7 @@ fn show_combat_hud(session: &mut Session, frames: u32) -> Result<(), String> {
     }
     session.go_online(online);
     session.toggle_bag();
+    session.toggle_character();
     Ok(())
 }
 

@@ -10,13 +10,17 @@ use rol_sim::{Chase, ChaseWalk, Movement, TICKS_PER_SECOND, Tick, Walk, is_walka
 use rol_world::Ground;
 
 use crate::combat::{
-    Combat, CombatProfile, HandStatError, HandStats, MeleeDefence, MeleePresentation,
+    Combat, CombatProfile, HandStatError, HandStats, MeleeDefence, MeleePresentation, MeleeStats,
     PrimaryAttributes, Strike,
 };
 use crate::facing::Facing;
 use crate::id::{DropId, ItemInstanceId, MonsterId, PlayerId};
 use crate::item::{EquipmentDenial, Inventory, InventoryState, ItemInstance, Weapon, WeaponFamily};
 use crate::name::PlayerName;
+use crate::progression::{
+    Attribute, Progression, ProgressionChange, ProgressionDenial, ProgressionRules,
+    ProgressionState,
+};
 use crate::skill::{Cast, CastDenial};
 
 /// Where players enter the space (milestone 13, D8 (α)): every player at the same point, on the
@@ -32,7 +36,9 @@ pub struct Player {
     movement: Movement,
     facing: Facing,
     combat: Combat,
+    base: PlayerProfile,
     profile: PlayerProfile,
+    progression: Progression,
     attack: Option<(MonsterId, Chase)>,
     pickup: Option<(DropId, Chase)>,
     respawn_at: Option<Tick>,
@@ -161,10 +167,14 @@ impl Player {
     pub(crate) fn equip(
         &mut self,
         id: ItemInstanceId,
+        rules: Option<&ProgressionRules>,
     ) -> Result<(ItemInstance, Option<ItemInstance>), EquipmentDenial> {
         self.can_change_equipment()?;
         let mut inventory = self.inventory;
         let (item, previous) = inventory.equip(id)?;
+        if !self.hand_eligible(item, self.progression, self.attributes(), rules) {
+            return Err(EquipmentDenial::Requirements);
+        }
         let hand = self
             .profile
             .hand_with(item.equipment.weapon)
@@ -198,6 +208,113 @@ impl Player {
         if self.cast.is_some() {
             return Err(EquipmentDenial::Casting);
         }
+        Ok(())
+    }
+
+    pub(crate) fn progression_view(&self, rules: &ProgressionRules) -> ProgressionView {
+        ProgressionView {
+            state: self.progression.state(rules),
+            attributes: self.attributes(),
+            health: self.health(),
+            maximum_health: self.maximum_health(),
+            melee: self.combat.profile().melee,
+            speed: self.movement.speed(),
+        }
+    }
+
+    pub(crate) fn gain_experience(
+        &mut self,
+        rules: &ProgressionRules,
+        amount: u32,
+    ) -> Option<ProgressionChange> {
+        let mut state = self.progression;
+        let change = state.gain(rules, amount)?;
+        self.commit_progression(rules, state)
+            .expect("experience preserves eligibility and the validated profile envelope");
+        Some(change)
+    }
+
+    pub(crate) fn allocate(
+        &mut self,
+        rules: &ProgressionRules,
+        attribute: Attribute,
+    ) -> Result<ProgressionChange, ProgressionDenial> {
+        self.can_advance()?;
+        let mut state = self.progression;
+        state.allocate(attribute)?;
+        self.commit_progression(rules, state)?;
+        Ok(ProgressionChange::Allocated)
+    }
+
+    pub(crate) fn promote(
+        &mut self,
+        rules: &ProgressionRules,
+        class: u16,
+    ) -> Result<ProgressionChange, ProgressionDenial> {
+        self.can_advance()?;
+        let mut state = self.progression;
+        state.promote(rules, class)?;
+        self.commit_progression(rules, state)?;
+        Ok(ProgressionChange::Promoted)
+    }
+
+    fn can_advance(&self) -> Result<(), ProgressionDenial> {
+        if !self.combat.alive() {
+            return Err(ProgressionDenial::Dead);
+        }
+        if self.cast.is_some() {
+            return Err(ProgressionDenial::Casting);
+        }
+        Ok(())
+    }
+
+    fn hand_eligible(
+        &self,
+        item: ItemInstance,
+        state: Progression,
+        attributes: PrimaryAttributes,
+        rules: Option<&ProgressionRules>,
+    ) -> bool {
+        item.equipment.requirements.allows(
+            state.level(),
+            state.class(),
+            rules.and_then(|rules| rules.class_line(state.class())),
+            attributes.values(),
+        )
+    }
+
+    fn commit_progression(
+        &mut self,
+        rules: &ProgressionRules,
+        state: Progression,
+    ) -> Result<(), ProgressionDenial> {
+        let invalid = ProgressionDenial::InvalidCombatProfile;
+        let modifiers = rules.modifiers(state).ok_or(invalid)?;
+        let profile = self
+            .base
+            .progressed(state.purchases(), modifiers)
+            .map_err(|_| invalid)?;
+        let mut combat = profile.combat;
+        if let Some(item) = self.inventory().main_hand {
+            if !self.hand_eligible(item, state, profile.attributes, Some(rules)) {
+                return Err(ProgressionDenial::IneligibleHand);
+            }
+            let hand = profile
+                .hand_with(item.equipment.weapon)
+                .map_err(|_| invalid)?;
+            combat.melee.attack = hand.attack;
+            combat.interval_ticks = hand.interval_ticks;
+            combat.range = hand.edge_reach;
+        }
+        self.progression = state;
+        self.profile = profile;
+        self.combat.recompose(combat);
+        self.movement = Movement::described(
+            self.position(),
+            self.move_goal(),
+            profile.attributes.movement_speed(),
+        );
+        self.inventory.advance_revision();
         Ok(())
     }
 
@@ -418,6 +535,17 @@ impl Player {
     }
 }
 
+/// Private character values at the same revision as the owner's inventory.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProgressionView {
+    pub state: ProgressionState,
+    pub attributes: PrimaryAttributes,
+    pub health: u32,
+    pub maximum_health: u32,
+    pub melee: MeleeStats,
+    pub speed: f32,
+}
+
 /// The starting authored attributes and effective combat values assigned at entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerProfile {
@@ -426,6 +554,36 @@ pub struct PlayerProfile {
 }
 
 impl PlayerProfile {
+    pub fn progressed(
+        self,
+        purchases: [u16; 6],
+        (health, hit): (u32, u16),
+    ) -> Result<Self, HandStatError> {
+        let attributes = self
+            .attributes
+            .invested(purchases)
+            .ok_or(HandStatError::Attributes)?;
+        let mut combat = self.combat;
+        combat.health = combat
+            .health
+            .checked_add(health)
+            .ok_or(HandStatError::Vitality)?;
+        let base_attack = combat
+            .melee
+            .attack
+            .checked_sub(u32::from(self.attributes.strength) / 2)
+            .and_then(|base| u16::try_from(base).ok())
+            .ok_or(HandStatError::Attack)?;
+        combat.melee = attributes.melee(base_attack);
+        combat.melee.hit = combat
+            .melee
+            .hit
+            .checked_add(hit)
+            .ok_or(HandStatError::Attributes)?;
+        combat.hand().validated()?;
+        Ok(Self { attributes, combat })
+    }
+
     pub fn hand_with(self, weapon: Weapon) -> Result<HandStats, HandStatError> {
         let primary = match weapon.family {
             WeaponFamily::Waystaff => self.attributes.strength,
@@ -448,12 +606,22 @@ impl PlayerProfile {
 pub struct PlayerFactory {
     spawn: Vec2,
     default: PlayerProfile,
+    starting_class: u16,
 }
 
 impl PlayerFactory {
     /// Players standing at `spawn` (x, z) when they enter.
     pub fn new(spawn: Vec2, default: PlayerProfile) -> Self {
-        Self { spawn, default }
+        Self {
+            spawn,
+            default,
+            starting_class: 0,
+        }
+    }
+
+    pub(crate) fn with_starting_class(mut self, class: u16) -> Self {
+        self.starting_class = class;
+        self
     }
 
     /// The spawn point (x, z).
@@ -477,7 +645,9 @@ impl PlayerFactory {
             movement: Movement::standing(ground, self.spawn, profile.attributes.movement_speed())
                 .ok()?,
             combat: Combat::new(profile.combat),
+            base: profile,
             profile,
+            progression: Progression::new(self.starting_class),
             facing: Facing::default(),
             attack: None,
             pickup: None,

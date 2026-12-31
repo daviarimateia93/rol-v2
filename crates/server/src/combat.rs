@@ -26,6 +26,8 @@ pub enum HandStatError {
     Attack,
     Interval,
     Reach,
+    Attributes,
+    Vitality,
 }
 
 impl HandStats {
@@ -53,7 +55,7 @@ impl HandStats {
     }
 
     pub fn validated(self) -> Result<Self, HandStatError> {
-        if !(13..=21).contains(&self.attack) {
+        if !(13..=24).contains(&self.attack) {
             return Err(HandStatError::Attack);
         }
         if !(16..=29).contains(&self.interval_ticks) {
@@ -88,6 +90,36 @@ pub struct PrimaryAttributes {
 }
 
 impl PrimaryAttributes {
+    pub fn values(self) -> [u16; 6] {
+        [
+            self.strength,
+            self.dexterity,
+            self.intelligence,
+            self.concentration,
+            self.charm,
+            self.sense,
+        ]
+    }
+
+    pub fn invested(self, points: [u16; 6]) -> Option<Self> {
+        let [
+            strength,
+            dexterity,
+            intelligence,
+            concentration,
+            charm,
+            sense,
+        ] = std::array::from_fn(|index| self.values()[index].checked_add(points[index]));
+        Some(Self {
+            strength: strength?,
+            dexterity: dexterity?,
+            intelligence: intelligence?,
+            concentration: concentration?,
+            charm: charm?,
+            sense: sense?,
+        })
+    }
+
     pub fn melee(self, base_attack: u16) -> MeleeStats {
         let strength = u32::from(self.strength) / 2;
         let critical_stat = u32::from(self.sense) + (u32::from(self.concentration) + 20) / 5;
@@ -228,6 +260,20 @@ impl Combat {
         self.profile.melee.attack = hand.attack;
         self.profile.interval_ticks = hand.interval_ticks;
         self.profile.range = hand.edge_reach;
+    }
+
+    pub fn recompose(&mut self, profile: CombatProfile) {
+        if self.alive() {
+            self.health = self
+                .health
+                .saturating_add(profile.health.saturating_sub(self.profile.health))
+                .min(profile.health);
+        }
+        self.profile = profile;
+    }
+
+    pub fn profile(self) -> CombatProfile {
+        self.profile
     }
 
     pub fn defence(self) -> MeleeDefence {

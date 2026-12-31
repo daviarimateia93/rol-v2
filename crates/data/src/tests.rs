@@ -3,7 +3,7 @@ use super::*;
 const TICK: Duration = Duration::from_millis(50);
 const PLAYER: &[u8] = include_bytes!("../../../assets/tables/player.ron");
 const MONSTERS: &[u8] = br#"(
-    version: 2,
+    version: 3,
     data: [(
         id: 7, name: "monster-test-name", visual_id: 1, combat: (
             health: 60, base_period_ms: 1500, attack_speed_index: 100,
@@ -13,7 +13,7 @@ const MONSTERS: &[u8] = br#"(
                 variance_min: -1, variance_max: 2),
         temperament: Aggressive, notice_distance: 8.0,
         walking_speed: 2.0, chasing_speed: 4.5, leash_distance: 30.0,
-        respawn_ms: 15000, drop_table: 11,
+        respawn_ms: 15000, drop_table: 11, experience: 30,
     )],
 )"#;
 const SPAWNS: &[u8] = br#"(
@@ -31,6 +31,7 @@ const BYTES: TableBytes<'_> = TableBytes {
     drops: DROPS,
     skills: include_bytes!("../../../assets/tables/skills.ron"),
     items: include_bytes!("../../../assets/tables/items.ron"),
+    progression: include_bytes!("../../../assets/tables/progression.ron"),
 };
 
 #[test]
@@ -337,5 +338,74 @@ fn changed_schemas_report_version_and_row_errors() {
                 ..
             })
         ));
+    }
+}
+
+#[test]
+fn progression_curve_and_class_links_are_validated_and_hashed() {
+    let initial = Tables::parse(BYTES, TICK).unwrap();
+    let progression = initial.progression();
+    assert_eq!(progression.thresholds, [30, 45, 60, 90]);
+    assert_eq!(progression.classes.len(), 13);
+    assert_eq!(initial.monsters()[0].experience, 30);
+    let source = std::str::from_utf8(BYTES.progression).unwrap();
+    for (from, to, field) in [
+        ("thresholds: [30", "thresholds: [0", "thresholds[1]"),
+        ("id: 13", "id: 12", "classes[12].id"),
+        (
+            "id: 2, name: \"class-soldier\", parent: Some(1)",
+            "id: 2, name: \"class-soldier\", parent: Some(6)",
+            "classes[2].parent",
+        ),
+        (
+            "minimum_level: 4",
+            "minimum_level: 6",
+            "classes[6].minimum_level",
+        ),
+    ] {
+        let changed = source.replacen(from, to, 1);
+        let error = Tables::parse(
+            TableBytes {
+                progression: changed.as_bytes(),
+                ..BYTES
+            },
+            TICK,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, TableError::Invalid { file: PROGRESSION_FILE, key, .. } if key == field)
+        );
+    }
+    let edited = source.replace("thresholds: [30", "thresholds: [31");
+    let tables = Tables::parse(
+        TableBytes {
+            progression: edited.as_bytes(),
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_ne!(tables.hash(), initial.hash());
+}
+
+#[test]
+fn equipment_requirements_refer_to_known_classes_and_reachable_levels() {
+    let source = std::str::from_utf8(BYTES.items).unwrap();
+    let item = "icon_id: 1,";
+    for (requirements, field) in [
+        ("level: Some(6)", "1.requirements.level"),
+        ("class: Some(Line(6))", "1.requirements.class"),
+        ("class: Some(Exact(29))", "1.requirements.class"),
+    ] {
+        let changed = source.replacen(item, &format!("{item} requirements: ({requirements}),"), 1);
+        let error = Tables::parse(
+            TableBytes {
+                items: changed.as_bytes(),
+                ..BYTES
+            },
+            TICK,
+        )
+        .unwrap_err();
+        assert!(matches!(error, TableError::Invalid { file: ITEMS_FILE, key, .. } if key == field));
     }
 }

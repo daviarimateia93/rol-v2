@@ -1,0 +1,403 @@
+use super::*;
+use crate::{
+    Attribute, Class, EquipmentRequirements, ProgressionChange, ProgressionDenial, RequiredClass,
+};
+
+fn advancing_space() -> Space<Heightmap> {
+    let attributes = PrimaryAttributes {
+        strength: 12,
+        dexterity: 9,
+        intelligence: 10,
+        concentration: 9,
+        charm: 10,
+        sense: 10,
+    };
+    let profile = PlayerProfile {
+        attributes,
+        combat: CombatProfile {
+            melee: attributes.melee(10),
+            ..combat(100)
+        },
+    };
+    let rules = ProgressionRules::new(
+        1,
+        vec![30, 45, 60, 90],
+        2,
+        1,
+        3,
+        [
+            Class {
+                id: 1,
+                parent: None,
+                minimum_level: 1,
+                health_bonus: 0,
+                hit_bonus: 0,
+            },
+            Class {
+                id: 2,
+                parent: Some(1),
+                minimum_level: 2,
+                health_bonus: 8,
+                hit_bonus: 0,
+            },
+            Class {
+                id: 4,
+                parent: Some(1),
+                minimum_level: 2,
+                health_bonus: 4,
+                hit_bonus: 1,
+            },
+            Class {
+                id: 6,
+                parent: Some(2),
+                minimum_level: 4,
+                health_bonus: 16,
+                hit_bonus: 0,
+            },
+        ],
+    );
+    Space::new(test_ground(), REGION, 4, PlayerFactory::new(SPAWN, profile))
+        .unwrap()
+        .with_progression(rules)
+}
+
+#[test]
+fn a_lethal_skill_hit_distributes_xp_once_and_reserves_loot_independently() {
+    use crate::space::fight::HitKind;
+    let mut space = advancing_space();
+    let first = entered(&mut space, "one");
+    let second = entered(&mut space, "two");
+    let monster = space
+        .spawn_monster(
+            MonsterFactory {
+                experience: 30,
+                ..test_monster()
+            },
+            SPAWN + Vec2::X,
+        )
+        .unwrap();
+    let tick = Tick::new(4);
+    space.hit_monster(first, monster, 40, HitKind::Melee { critical: false }, tick);
+    space.hit_monster(second, monster, 100, HitKind::Skill(CastId(90)), tick);
+    space.hit_monster(second, monster, 100, HitKind::Skill(CastId(91)), tick);
+    let awards: Vec<_> = space
+        .take_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            DomainEvent::ProgressionChanged {
+                player,
+                state,
+                change,
+                tick: at,
+            } => Some((player, state.state.experience, change, at)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        awards,
+        [
+            (
+                first,
+                20,
+                ProgressionChange::Experience {
+                    amount: 20,
+                    levels: 0
+                },
+                tick
+            ),
+            (
+                second,
+                10,
+                ProgressionChange::Experience {
+                    amount: 10,
+                    levels: 0
+                },
+                tick
+            ),
+        ]
+    );
+    assert!(space.drops.values().all(|drop| drop.owner == first));
+}
+
+#[test]
+fn allocation_changes_the_next_walk_and_promotion_preserves_health_deficit() {
+    let mut space = advancing_space();
+    let player = entered(&mut space, "player");
+    assert_eq!(
+        space.promote(player, 2),
+        Err(ProgressionDenial::LevelRequired)
+    );
+    let actor = space.players.get_mut(&player).unwrap();
+    actor.take_damage(28, Tick::ZERO);
+    space.award_experience(player, 30, Tick::ZERO);
+    assert_eq!(
+        (
+            space.players[&player].health(),
+            space.players[&player].maximum_health()
+        ),
+        (75, 103)
+    );
+    space.promote(player, 2).unwrap();
+    assert_eq!(
+        (
+            space.players[&player].health(),
+            space.players[&player].maximum_health()
+        ),
+        (83, 111)
+    );
+    assert_eq!(
+        space.promote(player, 4),
+        Err(ProgressionDenial::InvalidPromotion)
+    );
+    assert_eq!(
+        space.allocate(player, Attribute::Charm),
+        Err(ProgressionDenial::ReadOnlyAttribute)
+    );
+    space.walk_to(player, SPAWN + Vec2::X * 8.0).unwrap();
+    space.allocate(player, Attribute::Dexterity).unwrap();
+    space.take_events();
+    space.step();
+    let walk = Walk {
+        start: Tick::new(1),
+        from: Vec3::new(SPAWN.x, 2.0, SPAWN.y),
+        move_goal: Some(SPAWN + Vec2::X * 8.0),
+        speed: 5.0,
+    };
+    assert!(
+        space
+            .take_events()
+            .contains(&DomainEvent::WalkChanged { player, walk })
+    );
+    assert_eq!(space.players[&player].position().x, SPAWN.x + 0.25);
+    space.award_experience(player, 105, Tick::new(1));
+    let before = space.progression_view(player).unwrap();
+    assert_eq!(before.state.level, 4);
+    space.promote(player, 6).unwrap();
+    let after = space.progression_view(player).unwrap();
+    assert_eq!(after.maximum_health, before.maximum_health + 8);
+    assert_eq!(after.health, before.health + 8);
+}
+
+#[test]
+fn a_class_restricted_hand_is_checked_before_a_promotion_commits() {
+    let mut space = advancing_space();
+    let player = entered(&mut space, "player");
+    let item = ItemInstance {
+        id: crate::ItemInstanceId::new(90),
+        equipment: crate::Equipment {
+            requirements: EquipmentRequirements {
+                level: Some(2),
+                class: Some(RequiredClass::Exact(2)),
+                primaries: [12, 0, 0, 0, 0, 0],
+            },
+            ..test_weapon(crate::WeaponFamily::Waystaff)
+        },
+    };
+    space
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .collect_item(item)
+        .unwrap();
+    assert_eq!(
+        space.equip(player, item.id),
+        Err(crate::EquipmentDenial::Requirements)
+    );
+    space.award_experience(player, 135, Tick::ZERO);
+    space.promote(player, 2).unwrap();
+    space.equip(player, item.id).unwrap();
+    let inventory = space.players[&player].inventory();
+    let state = space.progression_view(player);
+    space.take_events();
+    assert_eq!(
+        space.promote(player, 6),
+        Err(ProgressionDenial::IneligibleHand)
+    );
+    assert_eq!(space.players[&player].inventory(), inventory);
+    assert_eq!(space.progression_view(player), state);
+    assert!(space.take_events().is_empty());
+}
+
+#[test]
+fn death_preserves_advancement_and_respawns_with_the_effective_maximum() {
+    let mut space = advancing_space();
+    let player = entered(&mut space, "player");
+    space.award_experience(player, 48, Tick::ZERO);
+    space.promote(player, 2).unwrap();
+    space.allocate(player, Attribute::Concentration).unwrap();
+    let state = space.progression_view(player).unwrap().state;
+    space
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .take_damage(u64::MAX, Tick::new(1));
+    assert_eq!(
+        space.allocate(player, Attribute::Sense),
+        Err(ProgressionDenial::Dead)
+    );
+    assert_eq!(space.progression_view(player).unwrap().health, 0);
+    for _ in 0..101 {
+        space.step();
+    }
+    let after = space.progression_view(player).unwrap();
+    assert_eq!(after.state, state);
+    assert_eq!((after.health, after.maximum_health), (111, 111));
+}
+
+#[test]
+fn death_followed_by_respawn_does_not_restore_contribution() {
+    use crate::space::fight::HitKind;
+    let mut space = advancing_space();
+    let wounded = entered(&mut space, "wounded");
+    let survivor = entered(&mut space, "survivor");
+    let monster = space
+        .spawn_monster(
+            MonsterFactory {
+                experience: 30,
+                ..test_monster()
+            },
+            SPAWN + Vec2::X,
+        )
+        .unwrap();
+    space
+        .players
+        .get_mut(&wounded)
+        .unwrap()
+        .take_damage(99, Tick::ZERO);
+    space.hit_monster(
+        wounded,
+        monster,
+        25,
+        HitKind::Melee { critical: false },
+        Tick::ZERO,
+    );
+    space.hit_monster(
+        survivor,
+        monster,
+        5,
+        HitKind::Melee { critical: false },
+        Tick::ZERO,
+    );
+    for _ in 0..120 {
+        space.step();
+    }
+    assert!(space.player(wounded).unwrap().health() > 0);
+    assert!(space.take_events().iter().any(|event| matches!(event,
+        DomainEvent::PlayerRespawned { player, .. } if *player == wounded
+    )));
+    assert_eq!(
+        space.monsters[&monster].contributors().collect::<Vec<_>>(),
+        [(survivor, 5)]
+    );
+    space.hit_monster(
+        survivor,
+        monster,
+        30,
+        HitKind::Melee { critical: false },
+        space.tick(),
+    );
+    assert_eq!(space.progression_view(wounded).unwrap().state.level, 1);
+    assert_eq!(space.progression_view(survivor).unwrap().state.level, 2);
+}
+
+#[test]
+fn leaving_or_resetting_the_fight_clears_contribution_before_the_next_kill() {
+    use crate::space::fight::HitKind;
+    let mut space = advancing_space();
+    let old = entered(&mut space, "old");
+    let new = entered(&mut space, "new");
+    let monster = space
+        .spawn_monster(
+            MonsterFactory {
+                experience: 30,
+                ..test_monster()
+            },
+            SPAWN + Vec2::X,
+        )
+        .unwrap();
+    let hit = || HitKind::Melee { critical: false };
+    space.hit_monster(old, monster, 25, hit(), Tick::ZERO);
+    space.teleport(old, Vec2::splat(59.0)).unwrap();
+    for _ in 0..20 {
+        space.step();
+    }
+    assert_eq!(space.monsters[&monster].health(), 60);
+    assert_eq!(space.monsters[&monster].contributors().count(), 0);
+    space.hit_monster(old, monster, 30, hit(), space.tick());
+    space.leave(old).unwrap();
+    space.hit_monster(new, monster, 30, hit(), space.tick());
+    assert_eq!(space.progression_view(new).unwrap().state.level, 2);
+    assert!(space.drops.values().all(|drop| drop.owner == new));
+}
+
+#[test]
+fn growing_the_hand_preserves_the_strike_deadline_and_supports_the_reachable_extremes() {
+    let mut space = advancing_space();
+    let player = entered(&mut space, "player");
+    let monster = space
+        .spawn_monster(test_monster(), SPAWN + Vec2::X)
+        .unwrap();
+    let defence = space.monsters[&monster].melee_defence();
+    let actor = space.players.get_mut(&player).unwrap();
+    let base = actor.attributes();
+    let staff = test_weapon(crate::WeaponFamily::Waystaff);
+    let id = crate::ItemInstanceId::new(99);
+    actor
+        .collect_item(ItemInstance {
+            id,
+            equipment: staff,
+        })
+        .unwrap();
+    space.equip(player, id).unwrap();
+    assert!(
+        space
+            .players
+            .get_mut(&player)
+            .unwrap()
+            .strike(1, Tick::new(1), monster, 1.0, defence)
+            .is_some()
+    );
+    space.award_experience(player, 225, Tick::new(1));
+    space.promote(player, 2).unwrap();
+    space.promote(player, 6).unwrap();
+    assert_eq!(space.players[&player].maximum_health(), 128);
+    for _ in 0..8 {
+        space.allocate(player, Attribute::Strength).unwrap();
+    }
+    let actor = space.players.get_mut(&player).unwrap();
+    assert_eq!(actor.hand_stats().attack, 24);
+    assert!(
+        actor
+            .strike(1, Tick::new(24), monster, 1.0, defence)
+            .is_none()
+    );
+    assert!(
+        actor
+            .strike(1, Tick::new(25), monster, 1.0, defence)
+            .is_some()
+    );
+    space.unequip(player, id).unwrap();
+    assert_eq!(space.players[&player].hand_stats().attack, 20);
+    let mobility = PrimaryAttributes {
+        strength: 8,
+        dexterity: 11,
+        concentration: 11,
+        ..base
+    };
+    let profile = PlayerProfile {
+        attributes: mobility,
+        combat: CombatProfile {
+            melee: mobility.melee(10),
+            ..combat(100)
+        },
+    };
+    let profile = profile.progressed([0, 8, 0, 0, 0, 0], (12, 0)).unwrap();
+    assert_eq!(profile.attributes.movement_speed(), 6.8);
+    assert_eq!(
+        profile
+            .hand_with(test_weapon(crate::WeaponFamily::LightBlade).weapon)
+            .unwrap()
+            .attack,
+        20
+    );
+}

@@ -36,6 +36,7 @@ pub struct MonsterFactory {
     pub leash: f32,
     pub respawn_ticks: Option<u64>,
     pub coins: [u64; 2],
+    pub experience: u32,
     pub equipment: Option<Equipment>,
     pub center: Vec2,
     pub radius: f32,
@@ -308,6 +309,12 @@ impl Monster {
         self.damage_by.remove(&player);
     }
 
+    pub(crate) fn contributors(&self) -> impl Iterator<Item = (PlayerId, u32)> + Clone + '_ {
+        self.damage_by
+            .iter()
+            .map(|(&player, &damage)| (player, damage))
+    }
+
     pub(crate) fn top_contributor(&self) -> Option<PlayerId> {
         self.damage_by
             .iter()
@@ -499,6 +506,7 @@ fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
         leash: 30.0,
         respawn_ticks: None,
         coins: [1, 5],
+        experience: 0,
         equipment: None,
         center: home,
         radius: 20.0,

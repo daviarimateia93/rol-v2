@@ -196,12 +196,22 @@ mod tests {
                 drops: include_bytes!("../../../../assets/tables/drops.ron"),
                 skills: include_bytes!("../../../../assets/tables/skills.ron"),
                 items: include_bytes!("../../../../assets/tables/items.ron"),
+                progression: include_bytes!("../../../../assets/tables/progression.ron"),
             },
             rol_sim::TICK,
         )
         .unwrap();
         let keys = tables.monsters().iter().map(|kind| kind.name.as_str());
         catalogs.require_keys(keys).unwrap();
+        catalogs
+            .require_keys(
+                tables
+                    .progression()
+                    .classes
+                    .iter()
+                    .map(|class| class.name.as_str()),
+            )
+            .unwrap();
         catalogs
             .require_keys(["loot-coins", "hud-health", "hud-respawning", "hud-coins"])
             .unwrap();

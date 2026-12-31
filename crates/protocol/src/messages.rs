@@ -1,4 +1,4 @@
-//! The messages, version 8. Plain data with primitives and ids only: the server
+//! The messages, version 9. Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
@@ -91,6 +91,18 @@ pub enum Action {
     CancelCast,
     Equip { item: u64 },
     Unequip { item: u64 },
+    Allocate { attribute: Attribute },
+    Promote { class: u16 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Attribute {
+    Strength,
+    Dexterity,
+    Intelligence,
+    Concentration,
+    Charm,
+    Sense,
 }
 
 /// Public phases share one execution id. The connection's request id stays private.
@@ -127,13 +139,33 @@ pub struct HandStats {
     pub edge_reach: f32,
 }
 
-/// A size-bounded owner snapshot. Its revision advances on successful transfers.
+/// A private progression view sharing the inventory revision.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ProgressionState {
+    pub level: u8,
+    pub class: u16,
+    pub experience: u32,
+    pub threshold: Option<u32>,
+    pub attribute_points: u16,
+    pub skill_points: u16,
+    pub attributes: [u16; 6],
+    pub destinations: [Option<u16>; 4],
+    pub maximum_health: u32,
+    pub defence: u32,
+    pub hit: u16,
+    pub dodge: u16,
+    pub critical_chance: u8,
+    pub speed: f32,
+}
+
+/// A size-bounded owner snapshot. Transfers and progression share one revision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct InventoryState {
     pub revision: u64,
     pub bag: [Option<ItemState>; BAG_SLOTS],
     pub main_hand: Option<ItemState>,
     pub hand: HandStats,
+    pub progression: Option<ProgressionState>,
 }
 
 /// What a game master may order from the game (milestone 13, D9); the console has more.
@@ -302,6 +334,17 @@ pub enum ServerMessage {
         visual: Option<u16>,
         tick: u64,
     },
+    ProgressionCue {
+        level: Option<u8>,
+        class: Option<u16>,
+        tick: u64,
+    },
+    VitalityChanged {
+        actor: ActorId,
+        health: u32,
+        maximum_health: u32,
+        tick: u64,
+    },
 }
 
 /// What became of a `WalkTo`.
@@ -346,6 +389,14 @@ pub enum CommandRefusal {
     ItemNotInHand,
     BagFull,
     InvalidEquipmentProfile,
+    EquipmentRequirements,
+    UnknownClass,
+    InvalidPromotion,
+    LevelRequired,
+    ReadOnlyAttribute,
+    NoAttributePoints,
+    IneligibleHand,
+    InvalidProgressionProfile,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

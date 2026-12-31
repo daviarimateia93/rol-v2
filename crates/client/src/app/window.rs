@@ -89,6 +89,13 @@ fn join(
     let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| std::fs::read(root.join(file)))
         .map_err(|error| format!("cannot read the combat tables: {error}"))?;
     texts.require_keys(tables.monsters().iter().map(|kind| kind.name.as_str()))?;
+    texts.require_keys(
+        tables
+            .progression()
+            .classes
+            .iter()
+            .map(|class| class.name.as_str()),
+    )?;
     log::info!(
         "joining {} as {} (data hash {:#x})",
         options.server,
@@ -229,6 +236,7 @@ impl Running {
             KeyCode::Digit1 => self.session.aim_skill(),
             KeyCode::Escape => self.session.cancel_skill(),
             KeyCode::KeyB => self.session.toggle_bag(),
+            KeyCode::KeyP => self.session.toggle_character(),
             KeyCode::KeyF => {
                 self.session.cameras.cycle();
                 log::info!("view: {:?}", self.session.cameras.view);
@@ -280,7 +288,13 @@ impl Running {
             ElementState::Pressed => {
                 if let Some(cursor) = self.session.cursor {
                     let target = self.session.click_target(cursor);
-                    if matches!(target, Some(super::click::ClickTarget::Interface(_))) {
+                    if matches!(
+                        target,
+                        Some(
+                            super::click::ClickTarget::Interface(_)
+                                | super::click::ClickTarget::Character(_)
+                        )
+                    ) {
                         self.click.press_captured(cursor, target);
                     } else {
                         self.click.press(cursor, target);

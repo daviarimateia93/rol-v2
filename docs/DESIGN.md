@@ -54,8 +54,16 @@ world and art are our own.
   11 Dexterity and 11 Concentration) can be assigned by name for local testing. Both use 10
   Intelligence, Charm and Sense. Horizontal move speed is `5 + 0.2 × (Dexterity − 10)` m/s
   within this fixture, yielding 4.8 and 5.2 m/s. A step respects the slope limit along its segment.
-- **Open:** attribute progression; classes and when they are chosen; level cap; experience curve (how long until the
-  level cap); attribute and skill points per level; running, walking and other movement speeds.
+- **Decided for the milestone 21 encounter:** both origins start at level 1 as a Visitor with zero
+  XP and points. The next four levels cost 30, 45, 60 and 90 XP. Excess carries across levels until
+  the level 5 cap. Levels award two attribute points and one skill point. One point raises Strength,
+  Dexterity, Concentration or Sense by one. The player can choose Soldier, Muse, Hawker or Dealer
+  at level 2 and promote along that line at level 4. Retaliating and aggressive monsters reward
+  15 and 30 XP respectively, divided by applied damage among living, present players. Each share
+  rounds down. Death preserves progress. See [milestone 21](milestones/21-progression.md) for class
+  bonuses, equipment requirements and the vitality policy.
+- **Open:** production level cap, experience curve, promotion quests and point economy. Running,
+  walking and other movement speeds.
 
 ## 5. Combat
 

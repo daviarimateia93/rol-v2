@@ -18,6 +18,7 @@ mod item;
 mod monster;
 mod name;
 mod player;
+mod progression;
 mod random;
 mod skill;
 mod space;
@@ -30,12 +31,17 @@ pub use combat::{
 };
 pub use id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId};
 pub use item::{
-    BAG_SLOTS, Equipment, EquipmentDenial, InventoryState, ItemInstance, ItemLocation, Weapon,
-    WeaponFamily,
+    BAG_SLOTS, Equipment, EquipmentDenial, EquipmentRequirements, InventoryState, ItemInstance,
+    ItemLocation, RequiredClass, Weapon, WeaponFamily,
 };
 pub use monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 pub use name::{InvalidName, MAX_NAME_LENGTH, PlayerName};
-pub use player::{HealDenial, Player, PlayerFactory, PlayerProfile, SPAWN_POINT, TeleportDenial};
+pub use player::{
+    HealDenial, Player, PlayerFactory, PlayerProfile, ProgressionView, SPAWN_POINT, TeleportDenial,
+};
+pub use progression::{
+    Attribute, Class, ProgressionChange, ProgressionDenial, ProgressionRules, ProgressionState,
+};
 pub use skill::{Cast, CastDenial, CastPhase, Skill};
 pub use space::{
     AttackDenial, DomainEvent, DropContents, EnterDenial, GroundDrop, LeaveDenial, PickupDenial,

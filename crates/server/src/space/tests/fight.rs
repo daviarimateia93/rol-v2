@@ -680,10 +680,10 @@ fn a_changed_reach_replans_a_stationary_melee_target_in_either_direction() {
     player.attack(monster);
     assert!(player.approach(Tick::new(1), target, 0.25));
     let unarmed_goal = player.move_goal().unwrap();
-    player.equip(staff).unwrap();
+    player.equip(staff, None).unwrap();
     assert!(player.approach(Tick::new(2), target, 0.25));
     let staff_goal = player.move_goal().unwrap();
-    player.equip(blade).unwrap();
+    player.equip(blade, None).unwrap();
     assert!(player.approach(Tick::new(3), target, 0.25));
     let blade_goal = player.move_goal().unwrap();
     assert!(staff_goal.x < unarmed_goal.x);

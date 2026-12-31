@@ -27,7 +27,10 @@ use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId};
 use crate::item::{InventoryState, ItemInstance, ItemLocation};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
-use crate::player::{HealDenial, Player, PlayerFactory, PlayerProfile, TeleportDenial};
+use crate::player::{
+    HealDenial, Player, PlayerFactory, PlayerProfile, ProgressionView, TeleportDenial,
+};
+use crate::progression::{ProgressionChange, ProgressionRules};
 use crate::skill::{Cast, CastPhase, Skill};
 use crate::spatial::SpatialIndex;
 
@@ -35,6 +38,7 @@ mod casting;
 mod drop;
 mod equipment;
 mod fight;
+mod progression;
 
 /// Something that happened in the space (glossary), recorded by its operations and taken by the
 /// infrastructure after each tick, which decides who is told and how.
@@ -135,7 +139,20 @@ pub enum DomainEvent {
         player: PlayerId,
         inventory: Box<InventoryState>,
         hand: HandStats,
+        progression: Option<ProgressionView>,
         appearance_changed: bool,
+        tick: Tick,
+    },
+    ProgressionChanged {
+        player: PlayerId,
+        state: ProgressionView,
+        change: ProgressionChange,
+        tick: Tick,
+    },
+    VitalityChanged {
+        player: PlayerId,
+        health: u32,
+        maximum_health: u32,
         tick: Tick,
     },
     /// A player's walk changed at the walk's `start` tick (D1 (b)): told a goal (none if it was
@@ -246,6 +263,7 @@ pub struct Space<G> {
     capacity: usize,
     factory: PlayerFactory,
     skills: BTreeMap<u16, Skill>,
+    progression: Option<ProgressionRules>,
     /// By id: a `BTreeMap`, so every walk over them has one order (docs/CONVENTIONS.md,
     /// section 6).
     players: BTreeMap<PlayerId, Player>,
@@ -293,6 +311,7 @@ impl<G: Ground> Space<G> {
             capacity,
             factory,
             skills: BTreeMap::new(),
+            progression: None,
             players: BTreeMap::new(),
             monsters: BTreeMap::new(),
             respawns: BTreeMap::new(),

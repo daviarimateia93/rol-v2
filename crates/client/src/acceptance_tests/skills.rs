@@ -563,3 +563,159 @@ fn acceptance_melee_outcomes_match_authoritative_combat() {
         "both landed outcomes use the same contact"
     );
 }
+
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_progression_updates_owner_panel() {
+    use rol_protocol::{Action, Attribute, ClientMessage, HandStats, ProgressionState};
+
+    let mut encounter = Encounter::new();
+    encounter.session.toggle_character();
+    encounter.session.toggle_bag();
+    let mut stage = ProgressionState {
+        level: 1,
+        class: 1,
+        experience: 29,
+        threshold: Some(30),
+        attribute_points: 0,
+        skill_points: 0,
+        attributes: [13, 9, 10, 9, 10, 10],
+        destinations: [Some(2), Some(3), Some(4), Some(5)],
+        maximum_health: 100,
+        defence: 6,
+        hit: 9,
+        dodge: 9,
+        critical_chance: 7,
+        speed: 4.8,
+    };
+    let capture = |encounter: &mut Encounter, revision, stage, attack| {
+        encounter
+            .script
+            .push(ServerMessage::Inventory(Box::new(InventoryState {
+                revision,
+                hand: HandStats {
+                    attack,
+                    interval_ticks: 20,
+                    edge_reach: 2.0,
+                },
+                progression: Some(stage),
+                ..InventoryState::default()
+            })));
+        encounter.session.update(Duration::ZERO);
+        encounter.render()
+    };
+    let before = capture(&mut encounter, 1, stage, 16);
+    encounter.script.push(ServerMessage::ProgressionCue {
+        level: Some(2),
+        class: None,
+        tick: encounter.tick,
+    });
+    stage.level = 2;
+    stage.threshold = Some(45);
+    stage.experience = 0;
+    stage.attribute_points = 2;
+    stage.skill_points = 1;
+    stage.maximum_health = 103;
+    let leveled = capture(&mut encounter, 2, stage, 16);
+    assert!(changed(&before, &leveled, Vec2::new(62.0, 108.0), 25) > 20);
+    assert!(changed(&before, &leveled, Vec2::new(374.0, 67.0), 14) > 15);
+
+    let target = encounter
+        .session
+        .click_target(Vec2::new(42.0, 274.0))
+        .unwrap();
+    encounter.session.click(target);
+    encounter.session.update(Duration::from_millis(50));
+    let request = encounter
+        .script
+        .sent()
+        .into_iter()
+        .find_map(|message| match message {
+            ClientMessage::Action {
+                request,
+                action: Action::Promote { class: 2 },
+                ..
+            } => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    encounter.script.push(ServerMessage::ActionResult {
+        request,
+        outcome: rol_protocol::CommandOutcome::Applied {
+            tick: encounter.tick,
+        },
+    });
+    stage.class = 2;
+    stage.destinations = [Some(6), Some(7), None, None];
+    stage.maximum_health = 111;
+    let promoted = capture(&mut encounter, 3, stage, 16);
+    assert!(changed(&leveled, &promoted, Vec2::new(104.0, 87.0), 25) > 10);
+
+    let target = encounter
+        .session
+        .click_target(Vec2::new(42.0, 191.0))
+        .unwrap();
+    encounter.session.click(target);
+    encounter.session.update(Duration::from_millis(50));
+    assert!(encounter.script.sent().iter().any(|message| matches!(
+        message,
+        ClientMessage::Action {
+            action: Action::Allocate {
+                attribute: Attribute::Strength
+            },
+            ..
+        }
+    )));
+    assert!(!encounter.script.sent().iter().any(|message| matches!(
+        message,
+        ClientMessage::WalkTo { .. }
+            | ClientMessage::Action {
+                action: Action::Attack { .. },
+                ..
+            }
+    )));
+    stage.attributes[0] = 14;
+    stage.attribute_points = 1;
+    let allocated = capture(&mut encounter, 4, stage, 17);
+    assert!(changed(&promoted, &allocated, Vec2::new(69.0, 192.0), 15) > 8);
+    assert!(changed(&promoted, &allocated, Vec2::new(SIZE.x - 204.0, 305.0), 16) > 5);
+    let view = encounter
+        .session
+        .online()
+        .unwrap()
+        .character_view()
+        .unwrap();
+    assert_eq!(view.class, "Soldier");
+    assert_eq!(view.hand, "ATK 17  INT 1.00s  RNG 2.0m");
+    encounter.script.push(ServerMessage::Strike {
+        attacker: encounter.remote,
+        defender: encounter.own,
+        tick: encounter.tick,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 20,
+        },
+        outcome: rol_protocol::MeleeOutcome::Hit {
+            damage: 12,
+            health: 99,
+        },
+    });
+    encounter.session.update(Duration::ZERO);
+    let (world, _, _) = encounter
+        .session
+        .online()
+        .unwrap()
+        .combat_feedback()
+        .next()
+        .unwrap();
+    let camera = encounter.session.cameras.active().viewpoint();
+    let over_stats = Vec2::new(SIZE.x - 140.0, 300.0);
+    let ray = camera.ray_through_pixel(over_stats, SIZE);
+    let depth = (world - camera.eye).dot(camera.forward);
+    encounter.session.cameras.main.target +=
+        world - (camera.eye + ray * (depth / ray.dot(camera.forward)));
+    let covered = encounter.render();
+    encounter.session.update(Duration::from_secs(2));
+    let after = encounter.render();
+    assert_eq!(changed(&covered, &after, over_stats + Vec2::Y * 6.0, 10), 0);
+}

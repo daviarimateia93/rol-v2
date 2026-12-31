@@ -98,6 +98,7 @@ enum FightEvent {
     RestoreHealth {
         actor: u64,
         health: u32,
+        maximum: Option<u32>,
     },
     Respawn {
         player: u64,
@@ -137,11 +138,17 @@ pub struct Online {
     server: Arc<str>,
     pub mirrors: Mirrors,
     actors: BTreeMap<u64, (ActorKind, u32, u32)>,
+    appearance_ticks: BTreeMap<u64, u64>,
     monster_visuals: BTreeMap<u16, MonsterVisual>,
     drops: BTreeMap<u64, Vec3>,
     equipment_drops: BTreeMap<u64, u16>,
     equipment: BTreeMap<u64, u16>,
     inventory: InventoryState,
+    character_labels: Option<crate::ui::CharacterLabels>,
+    class_names: BTreeMap<u16, String>,
+    progression_notices: VecDeque<(String, Duration)>,
+    progression_request: Option<u64>,
+    progression_refusal: Option<(CommandRefusal, Duration)>,
     hand_stats: String,
     item_names: BTreeMap<u16, String>,
     item_icons: BTreeMap<u16, u16>,
@@ -243,6 +250,7 @@ impl Online {
                     )
                 })
                 .collect(),
+            appearance_ticks: BTreeMap::new(),
             monster_visuals: BTreeMap::new(),
             drops: BTreeMap::new(),
             equipment_drops: BTreeMap::new(),
@@ -252,6 +260,11 @@ impl Online {
                 .filter_map(|actor| actor.equipment.map(|visual| (actor.id, visual)))
                 .collect(),
             inventory: InventoryState::default(),
+            character_labels: None,
+            class_names: BTreeMap::new(),
+            progression_notices: VecDeque::new(),
+            progression_request: None,
+            progression_refusal: None,
             hand_stats: String::new(),
             item_names: BTreeMap::new(),
             item_icons: BTreeMap::new(),
@@ -311,6 +324,17 @@ impl Online {
         let labels = crate::ui::SkillLabels::read(catalogs, language)?;
         self.hand_stats = labels.hand_stats(self.inventory.hand);
         self.skill_labels = Some(labels);
+        self.character_labels = Some(crate::ui::CharacterLabels::read(catalogs, language)?);
+        self.class_names = tables
+            .progression()
+            .classes
+            .iter()
+            .map(|class| {
+                catalogs
+                    .text(language, &class.name, &[])
+                    .map(|name| (class.id, name))
+            })
+            .collect::<Result<_, _>>()?;
         for item in tables.items() {
             let name = catalogs.text(language, &item.name, &[])?;
             self.loot_names.insert(item.visual_id, name.clone());
@@ -505,7 +529,7 @@ impl Online {
         self.lost = Some(reason.as_str().into());
         self.state = ConnectionState::Lost(reason);
         self.requested = None;
-        self.intents.clear();
+        self.discard_intents();
     }
 
     fn apply(&mut self, message: ServerMessage) {
@@ -520,6 +544,7 @@ impl Online {
             }
             ServerMessage::ActorAppeared(present) => {
                 log::info!("actor {} came into view: {:?}", present.id, present.what);
+                self.appearance_ticks.insert(present.id, present.walk.tick);
                 self.actors.insert(
                     present.id,
                     (present.what, present.health, present.maximum_health),
@@ -542,6 +567,7 @@ impl Online {
                 }
                 self.mirrors.disappeared(id);
                 self.actors.remove(&id);
+                self.appearance_ticks.remove(&id);
                 self.equipment.remove(&id);
                 if self.selected == Some(id) {
                     self.select(None);
@@ -566,6 +592,13 @@ impl Online {
                 self.heard = true;
             }
             ServerMessage::ActionResult { request, outcome } => {
+                if self.progression_request == Some(request) {
+                    self.progression_request = None;
+                    if let CommandOutcome::Refused(reason) = outcome {
+                        self.progression_refusal = Some((reason, self.local));
+                    }
+                    return;
+                }
                 if self.pending_approach == Some(request) {
                     self.pending_approach = None;
                 }
@@ -616,6 +649,41 @@ impl Online {
                     }
                     self.inventory = *inventory;
                 }
+            }
+            ServerMessage::ProgressionCue { level, class, .. } => {
+                if let Some(labels) = &self.character_labels {
+                    let notice = level
+                        .map(|level| format!("{} {level}", labels.level_gained))
+                        .or_else(|| {
+                            class
+                                .and_then(|class| self.class_names.get(&class))
+                                .map(|class| format!("{} {class}", labels.promoted))
+                        });
+                    if let Some(notice) = notice {
+                        let start = self
+                            .progression_notices
+                            .back()
+                            .map_or(self.local, |(_, start)| {
+                                (*start + Duration::from_secs(2)).max(self.local)
+                            });
+                        self.progression_notices.push_back((notice, start));
+                    }
+                }
+            }
+            ServerMessage::VitalityChanged {
+                actor,
+                health,
+                maximum_health,
+                tick,
+            } => {
+                self.queue_fight(
+                    tick,
+                    FightEvent::RestoreHealth {
+                        actor,
+                        health,
+                        maximum: Some(maximum_health),
+                    },
+                );
             }
             ServerMessage::EquipmentChanged {
                 actor,
@@ -672,7 +740,14 @@ impl Online {
                 health,
                 tick,
             } => {
-                self.queue_fight(tick, FightEvent::RestoreHealth { actor, health });
+                self.queue_fight(
+                    tick,
+                    FightEvent::RestoreHealth {
+                        actor,
+                        health,
+                        maximum: None,
+                    },
+                );
             }
             ServerMessage::PlayerRespawned {
                 player,
@@ -681,7 +756,13 @@ impl Online {
                 tick,
             } => {
                 let position = vec3(position);
-                self.mirrors.teleported(player, position, tick);
+                if self
+                    .appearance_ticks
+                    .get(&player)
+                    .is_none_or(|&start| tick >= start)
+                {
+                    self.mirrors.teleported(player, position, tick);
+                }
                 self.queue_fight(
                     tick,
                     FightEvent::Respawn {
@@ -801,7 +882,12 @@ impl Online {
                         MeleeOutcome::Miss => CombatFeedback::Miss,
                         MeleeOutcome::Hit { damage, health }
                         | MeleeOutcome::Critical { damage, health } => {
-                            if let Some((_, current, _)) = self.actors.get_mut(&defender) {
+                            if self
+                                .appearance_ticks
+                                .get(&defender)
+                                .is_none_or(|&start| tick >= start)
+                                && let Some((_, current, _)) = self.actors.get_mut(&defender)
+                            {
                                 *current = health;
                             }
                             if matches!(outcome, MeleeOutcome::Critical { .. }) {
@@ -825,6 +911,13 @@ impl Online {
                     }
                 }
                 FightEvent::Death { actor, position } => {
+                    if self
+                        .appearance_ticks
+                        .get(&actor)
+                        .is_some_and(|&start| tick < start)
+                    {
+                        continue;
+                    }
                     self.mirrors.teleported(actor, position, tick);
                     if actor == own {
                         self.own.reset(Walk::standing(
@@ -832,13 +925,25 @@ impl Online {
                             position,
                             self.own.prediction().server_speed(),
                         ));
-                        self.intents.clear();
+                        self.discard_intents();
                         self.requested = None;
                     }
                 }
-                FightEvent::RestoreHealth { actor, health } => {
-                    if let Some((_, current, _)) = self.actors.get_mut(&actor) {
+                FightEvent::RestoreHealth {
+                    actor,
+                    health,
+                    maximum,
+                } => {
+                    if self
+                        .appearance_ticks
+                        .get(&actor)
+                        .is_none_or(|&start| tick >= start)
+                        && let Some((_, current, current_maximum)) = self.actors.get_mut(&actor)
+                    {
                         *current = health;
+                        if let Some(maximum) = maximum {
+                            *current_maximum = maximum;
+                        }
                     }
                 }
                 FightEvent::Respawn {
@@ -846,6 +951,13 @@ impl Online {
                     position,
                     health,
                 } => {
+                    if self
+                        .appearance_ticks
+                        .get(&player)
+                        .is_some_and(|&start| tick < start)
+                    {
+                        continue;
+                    }
                     self.motion_events.push(MotionEvent::Reset(player));
                     if let Some((_, current, _)) = self.actors.get_mut(&player) {
                         *current = health;
@@ -863,7 +975,7 @@ impl Online {
                             .filter(|walk| walk.start > spawn.start)
                             .unwrap_or(spawn);
                         self.own.reset(walk);
-                        self.intents.clear();
+                        self.discard_intents();
                         self.requested = None;
                     }
                 }
@@ -877,7 +989,15 @@ impl Online {
                         self.equipment_drops.insert(id, visual);
                     }
                 }
-                FightEvent::Equipment { actor, visual } => self.set_equipment(actor, visual),
+                FightEvent::Equipment { actor, visual } => {
+                    if self
+                        .appearance_ticks
+                        .get(&actor)
+                        .is_none_or(|&start| tick >= start)
+                    {
+                        self.set_equipment(actor, visual);
+                    }
+                }
                 FightEvent::DropDisappeared(id) => {
                     self.drops.remove(&id);
                     self.equipment_drops.remove(&id);
@@ -982,7 +1102,7 @@ impl Online {
                     z: to.y,
                 }));
             self.requested = None;
-            self.intents.clear();
+            self.discard_intents();
         }
     }
 
@@ -998,6 +1118,8 @@ impl Online {
         ground: &(impl Ground + ?Sized),
         loaded: &impl Fn(Vec2) -> bool,
     ) {
+        self.progression_notices
+            .retain(|(_, when)| self.local.saturating_sub(*when) < Duration::from_secs(2));
         if self.state == ConnectionState::Connected {
             if self.clock.update(self.local) {
                 log::debug!("the clock snapped to the server's tick");
@@ -1204,6 +1326,15 @@ impl Online {
         }
     }
 
+    fn discard_intents(&mut self) {
+        if let Some(request) = self.progression_request
+            && self.intents.iter().any(|intent| matches!(intent, Intent::Action { request: queued, .. } if *queued == request))
+        {
+            self.progression_request = None;
+        }
+        self.intents.clear();
+    }
+
     fn queue_action(&mut self, action: Action) -> u64 {
         let request = self.next_request;
         self.next_request += 1;
@@ -1228,6 +1359,48 @@ impl Online {
         if self.pending_cast.is_some() || self.timeline.active(self.own_id()).is_some() {
             self.queue_action(Action::CancelCast);
         }
+    }
+
+    pub fn character_state(&self) -> Option<rol_protocol::ProgressionState> {
+        self.inventory.progression
+    }
+
+    pub fn character_action(&mut self, action: Action) {
+        if self.progression_request.is_none() && self.state == ConnectionState::Connected {
+            self.progression_refusal = None;
+            self.progression_request = Some(self.queue_action(action));
+        }
+    }
+
+    pub fn progression_notice(&self) -> Option<&str> {
+        self.progression_notices
+            .iter()
+            .find(|(_, when)| *when <= self.local && self.local - *when < Duration::from_secs(2))
+            .map(|(notice, _)| notice.as_str())
+    }
+
+    pub fn character_view(&self) -> Option<crate::ui::CharacterView<'_>> {
+        let state = self.character_state()?;
+        let labels = self.character_labels.as_ref()?;
+        let class = self.class_names.get(&state.class)?;
+        let refusal = self
+            .progression_refusal
+            .filter(|&(_, when)| self.local.saturating_sub(when) < Duration::from_secs(2))
+            .and_then(|(reason, _)| {
+                self.skill_labels
+                    .as_ref()
+                    .map(|labels| labels.denial(reason))
+            });
+        Some(crate::ui::CharacterView {
+            labels,
+            state,
+            class,
+            destinations: state.destinations.map(|class| {
+                class.and_then(|class| self.class_names.get(&class).map(String::as_str))
+            }),
+            hand: &self.hand_stats,
+            refusal,
+        })
     }
 
     pub fn equipment_action(&mut self, slot: crate::ui::EquipmentSlot) {
