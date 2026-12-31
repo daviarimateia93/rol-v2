@@ -1,6 +1,6 @@
 # Milestone 24: Ranged combat and projectiles
 
-Status: Draft
+Status: Approved (2026-12-31)
 
 ## Goal
 
@@ -10,8 +10,8 @@ and terrain blocks follow the same server result in both clients.
 
 ## Scope
 
-The owner chose to proceed with the synthesis after reviewing the reference combat rules.
-The launcher coefficient and the complete specification are submitted for approval in this revision.
+The owner approved this scope and the launcher coefficient on 2026-12-31 after reviewing
+the reference combat rules and the revised fixture.
 
 1. **Ranged weapons.** Add three original main-hand weapons with authored attack, edge reach,
    cadence, projectile speed and visual binding. Keep the eight-slot bag, local test origins
@@ -85,9 +85,9 @@ from the inspected reference implementations.
 - `WeaponType` models hand occupancy separately from ammunition. The initial
   rol-v2 values below are original fixture proposals.
 
-## Decisions for approval
+## Decisions recorded from the owner
 
-- **D1. Families, fixture values and acquisition** [open]. The roadmap names all three families.
+- **D1. Families, fixture values and acquisition** (answered 2026-12-31). The roadmap names all three families.
   Start implementation with a playable bow checkpoint and continue to the crossbow and launcher
   in the same milestone. A bow-only milestone would be a roadmap change for the owner to approve.
   The current bag has a single main hand. One gear ID fits each drop table.
@@ -128,7 +128,9 @@ from the inspected reference implementations.
       contribution down before adding the separately rounded passive contribution.
       With Mobility, rank 2 Focused Strike and no attribute purchases, the launcher
       has `16 + floor(19 / 4) + floor(11 / 4) = 22` attack.
-  - **Owner's choice**: pending confirmation of the launcher coefficient with the revised spec.
+  - **Owner's choice**. Approve the synthesis, including the launcher coefficient and the
+    separate Focused Strike contribution. This gives the launcher a distinct attribute profile
+    while keeping one physical damage calculation for the three weapons.
 
 - **D2. When the server applies damage** (answered 2026-12-31). A visual-only shot can reuse immediate damage
   as in the reference, with the client deferring feedback. A scheduled arrival changes the
