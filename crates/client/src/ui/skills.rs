@@ -241,30 +241,35 @@ pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphIn
         }
     }
     let footer = origin + Vec2::new(10.0, HEADER + row_height * STACK_ROWS as f32 + 6.0);
-    line(footer, view.hand_stats.chars(), 38, out);
+    let footer_columns = ((width - 20.0) / 8.0) as usize;
     if let Some(name) = view.discard_name {
         line(
-            footer + Vec2::new(0.0, row_height),
-            view.labels
-                .discard_prompt
-                .chars()
-                .chain([' '])
-                .chain(name.chars()),
-            38,
+            footer,
+            view.labels.discard_prompt.chars(),
+            footer_columns,
             out,
         );
         line(
+            footer + Vec2::new(0.0, row_height),
+            name.chars(),
+            footer_columns,
+            out,
+        );
+        let button_columns = ((width / 2.0 - 10.0) / 8.0) as usize;
+        line(
             footer + Vec2::new(0.0, row_height * 2.0),
             view.labels.confirm.chars(),
-            18,
+            button_columns,
             out,
         );
         line(
             footer + Vec2::new(width / 2.0, row_height * 2.0),
             view.labels.cancel.chars(),
-            18,
+            button_columns,
             out,
         );
+    } else {
+        line(footer, view.hand_stats.chars(), footer_columns, out);
     }
 }
 

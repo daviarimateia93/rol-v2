@@ -1164,9 +1164,13 @@ fn ranged_review_shot(
     let feet = play.peers[active].position(target);
     play.peers[active].click_entity_twice(target, feet);
     let observer = &mut play.peers[1 - active];
+    let observer_bag_open = observer.session.bag_open;
+    if observer_bag_open {
+        observer.session.toggle_bag();
+    }
     let pixel = observer
         .entity_pixel(target, observer.position(target))
-        .unwrap();
+        .expect("the observer can select the ranged target with the bag closed");
     observer.click(pixel, ClickTarget::Entity(target));
     let attacker = play.peers[active].id;
     for viewer in [active, 1 - active] {
@@ -1245,6 +1249,9 @@ fn ranged_review_shot(
             viewer,
             &format!("{label}-impact-{}", play.peers[viewer].name),
         );
+    }
+    if observer_bag_open {
+        play.peers[1 - active].session.toggle_bag();
     }
     writeln!(
         play.notes,

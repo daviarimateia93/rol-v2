@@ -618,36 +618,37 @@ fn acceptance_equipped_weapons_present_authoritative_melee() {
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_inventory_shows_stack_quantities_and_ammunition() {
-    use rol_protocol::{BagEntry, StackState};
+    use crate::ui::EquipmentSlot;
+    use rol_protocol::{Action, BagEntry, BagEntryIdentity, ClientMessage, StackState};
     let mut encounter = Encounter::new();
-    let arrow = |quantity| StackState {
-        definition: 11,
+    let arrow = |definition, quantity| StackState {
+        definition,
         quantity,
         ready: 0,
     };
-    let inventory = |revision, quantity| {
+    let inventory = |revision, definition, quantity| {
         let mut state = InventoryState {
             revision,
             main_hand: Some(ItemState {
                 instance: 3,
                 definition: 3,
             }),
-            loaded: [Some(arrow(quantity)), None],
+            loaded: [Some(arrow(definition, quantity)), None],
             ..InventoryState::default()
         };
-        state.bag[0] = Some(BagEntry::Stack(arrow(quantity)));
+        state.bag[0] = Some(BagEntry::Stack(arrow(definition, quantity)));
         ServerMessage::Inventory(Box::new(state))
     };
     encounter.session.toggle_bag();
-    encounter.script.push(inventory(1, 4));
+    encounter.script.push(inventory(1, 12, 4));
     encounter.session.update(Duration::ZERO);
     let before = encounter.render();
-    encounter.script.push(inventory(2, 27));
+    encounter.script.push(inventory(2, 12, 27));
     encounter.session.update(Duration::ZERO);
     let after = encounter.render();
     for slot in [
-        crate::ui::EquipmentSlot::Bag(0),
-        crate::ui::EquipmentSlot::Loaded(rol_protocol::AmmoCategory::Arrow),
+        EquipmentSlot::Bag(0),
+        EquipmentSlot::Loaded(rol_protocol::AmmoCategory::Arrow),
     ] {
         let at = crate::ui::inventory_quantity_point(slot, SIZE);
         assert!(
@@ -655,15 +656,55 @@ fn acceptance_inventory_shows_stack_quantities_and_ammunition() {
             "{slot:?} shows quantity"
         );
     }
-    // The closed-bag ammo indicator must leave the confirmation footer unobstructed.
-    assert_eq!(
-        changed(&before, &after, SIZE - Vec2::new(145.0, 22.0), 10),
-        0
-    );
+    let click = |encounter: &Encounter, slot| {
+        let point = crate::ui::inventory_slot_center(slot, SIZE);
+        encounter
+            .session
+            .click_target(point)
+            .expect("the bag captures the press")
+    };
+    let ask = click(&encounter, EquipmentSlot::Discard(0));
+    encounter.session.click(ask);
+    let confirmation = encounter.render();
+    for slot in [EquipmentSlot::ConfirmDiscard, EquipmentSlot::CancelDiscard] {
+        let at = crate::ui::inventory_slot_center(slot, SIZE);
+        assert!(
+            changed(&after, &confirmation, at, 12) > 4,
+            "{slot:?} is visible"
+        );
+    }
+    let confirm = click(&encounter, EquipmentSlot::ConfirmDiscard);
+    encounter.script.push(inventory(3, 11, 27));
+    encounter.session.update(Duration::ZERO);
+    encounter.session.click(confirm);
+    encounter.session.update(Duration::from_millis(50));
+    let sent = encounter.script.sent();
+    let gestures: Vec<_> = sent
+        .iter()
+        .filter(|message| {
+            matches!(
+                message,
+                ClientMessage::Action { .. } | ClientMessage::WalkTo { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(
+        gestures.as_slice(),
+        [ClientMessage::Action {
+            action: Action::Discard {
+                slot: 0,
+                entry: BagEntryIdentity::Stack {
+                    definition: 12,
+                    quantity: 27
+                },
+            },
+            ..
+        }]
+    ));
     encounter.session.toggle_bag();
     encounter.session.update(Duration::ZERO);
     let loaded = encounter.render();
-    encounter.script.push(inventory(3, 2));
+    encounter.script.push(inventory(4, 11, 2));
     encounter.session.update(Duration::ZERO);
     let spent = encounter.render();
     assert!(changed(&loaded, &spent, SIZE - Vec2::new(145.0, 22.0), 40) > 4);

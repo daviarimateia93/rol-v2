@@ -331,7 +331,7 @@ implementation. Numbers and content proposed for rol-v2 are original fixture cho
   expiry, acceptance of a new food on that tick, no reset of natural recovery, no overlap
   for the same resource, and validation errors for unsupported behavior, invalid effect
   references, zero intervals or unreachable timing.
-- [check: ammunition_transfers_are_atomic and ranged_release_spends_one_round]
+- [check: ammunition_transfers_are_atomic, ranged_release_spends_one_round and ranged_approach_uses_edge_reach_and_reports_terrain_cover]
   Arrows and shells can be loaded together and remain loaded through swaps. Top-up
   leaves excess in the bag, replacement can use the vacated bag slot and an unload that
   does not fit changes neither slot nor revision. Load and unload preserve a running
@@ -339,7 +339,7 @@ implementation. Numbers and content proposed for rol-v2 are original fixture cho
   misses or cancellations. An obstructed release spends zero. A ready attempt with both
   terrain obstruction and empty ammo reports only the terrain denial. An empty category
   on a clear trajectory produces the chosen stop and denial behavior.
-- [check: ranged_attack_captures_loaded_ammunition_quality]
+- [check: ranged_attack_captures_loaded_ammunition_quality and ammunition_quality_uses_the_attribute_at_release]
   Verify quality zero, both terms of the approved formula and the fixture bounds.
   Changing the loaded ammo definition or the relevant attribute updates the owner's effective attack with
   the inventory revision on the same tick and modifies the next eligible projectile.
@@ -366,7 +366,9 @@ implementation. Numbers and content proposed for rol-v2 are original fixture cho
   never issues a world action. The action uses the entry displayed on press.
 - [accept: acceptance_inventory_shows_stack_quantities_and_ammunition]
   Probe rendered pixels for stack quantities and the loaded slots from the private
-  snapshot, including the current ranged ammo indicator with the bag closed.
+  snapshot, including the current ranged ammo indicator with the bag closed. Verify
+  the compact discard buttons render and a confirmed gesture retains the entry
+  from its original snapshot without issuing a world command.
 - [owner] Review the direct and conditioned two-client captures for pickup readability,
   bag controls, cooldown feedback, ammunition exhaustion and resupply. Inspect the
   release stress report for the existing busy scene with the populated bag open and closed.

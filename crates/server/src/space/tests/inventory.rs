@@ -592,3 +592,72 @@ fn ranged_attack_captures_loaded_ammunition_quality() {
     assert_eq!(resolve(2, true), resolve(2, false));
     assert_ne!(resolve(2, true), resolve(0, false));
 }
+
+#[test]
+fn ammunition_quality_uses_the_attribute_at_release() {
+    let outcomes = |buy_attribute| {
+        let mut space = super::progression::advancing_space();
+        let player = entered(&mut space, "launcher");
+        space.award_experience(player, 30, Tick::ZERO);
+        let weapon = crate::ItemInstance {
+            id: crate::ItemInstanceId::new(80),
+            equipment: test_weapon(WeaponFamily::Launcher),
+        };
+        space
+            .players
+            .get_mut(&player)
+            .unwrap()
+            .collect_item(weapon)
+            .unwrap();
+        space.equip(player, weapon.id).unwrap();
+        let shell = StackDefinition {
+            id: 41,
+            limit: 10,
+            kind: StackKind::Ammunition {
+                category: AmmoCategory::Shell,
+                quality: 1,
+            },
+        };
+        let slot = add(&mut space, player, shell, 3);
+        space.load_ammunition(player, slot, shell.id).unwrap();
+        let target = space
+            .spawn_monster(test_monster(), SPAWN + Vec2::X * 6.0)
+            .unwrap();
+        space.attack(player, ActorId::new(target.number())).unwrap();
+        space.step();
+        assert_eq!(space.projectiles.len(), 1);
+        let before = space.players[&player].inventory();
+        assert_eq!(space.players[&player].hand_stats().attack, 22);
+        if buy_attribute {
+            space
+                .allocate(player, crate::Attribute::Concentration)
+                .unwrap();
+            assert_eq!(
+                space.players[&player].inventory().revision,
+                before.revision + 1
+            );
+            assert_eq!(space.players[&player].hand_stats().attack, 23);
+        }
+        for _ in 0..42 {
+            space.step();
+        }
+        let damage: Vec<_> = space
+            .take_events()
+            .into_iter()
+            .filter_map(|event| {
+                let DomainEvent::ProjectileEnded(shot) = event else {
+                    return None;
+                };
+                match shot.result {
+                    ProjectileResult::Attack(crate::MeleeOutcome::Hit { damage, .. }) => {
+                        Some(damage)
+                    }
+                    other => panic!("expected a landed shot, got {other:?}"),
+                }
+            })
+            .collect();
+        <[u32; 2]>::try_from(damage).expect("exactly two shots resolve")
+    };
+    let before = outcomes(false);
+    assert_eq!(outcomes(true), [before[0], before[1] + 1]);
+}

@@ -152,12 +152,43 @@ fn ranged_approach_uses_edge_reach_and_reports_terrain_cover() {
     }));
     assert_eq!(blocked.player(shooter).unwrap().attack_target(), None);
     assert!(blocked.projectiles.is_empty());
+    let category = crate::AmmoCategory::Arrow;
+    let rounds = blocked.players[&shooter].inventory().loaded[category.index()].unwrap();
+    assert_eq!(rounds.quantity(), 50);
+    blocked
+        .unload_ammunition(shooter, category, rounds.definition.id)
+        .unwrap();
+    let empty = blocked.players[&shooter].inventory();
+    blocked.take_events();
+    blocked
+        .attack(shooter, ActorId::new(target.number()))
+        .unwrap();
+    blocked.step();
+    let events = blocked.take_events();
+    assert!(events.contains(&DomainEvent::RangedAttackBlocked {
+        attacker: shooter,
+        defender: target,
+        tick: Tick::new(2),
+    }));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        DomainEvent::RangedAttackEmpty { .. } | DomainEvent::AmmunitionSpent { .. }
+    )));
+    assert_eq!(blocked.players[&shooter].inventory(), empty);
+    let slot = empty
+        .bag
+        .iter()
+        .position(|entry| entry.and_then(crate::BagEntry::stack) == Some(rounds))
+        .unwrap();
+    blocked
+        .load_ammunition(shooter, slot, rounds.definition.id)
+        .unwrap();
     blocked.teleport(shooter, SPAWN + Vec2::X * 7.0).unwrap();
     blocked
         .attack(shooter, ActorId::new(target.number()))
         .unwrap();
     blocked.step();
-    assert_eq!(launch(blocked.take_events()).release, Tick::new(2));
+    assert_eq!(launch(blocked.take_events()).release, Tick::new(3));
 
     let mut clear = space(1);
     let shooter = entered(&mut clear, "shooter");
