@@ -1053,6 +1053,22 @@ and gets networking in phase 3.
       on direct and conditioned TCP (150 ms RTT, 20 ms jitter and 2% packet loss). Each trace
       included 100 heals, three poison pulses and 204 effect changes. The largest per-client
       average length-prefixed payload was 5,388 B/s in each run, against the 10,000 B/s target.
+      *Local verification.* The full check and all 60 GPU acceptance tests passed. Codex ran
+      two production clients offscreen against the same TCP server, one direct in Brazilian
+      Portuguese and one conditioned in English. Both showed a heal after monster damage,
+      the 5.28 m/s walk after Wind Step and the slow and poison from Binding Thorn. The replay
+      included cancellation and confirmed effect expiry. Codex inspected captures from both
+      clients and from both stress zooms. The offline RustSec check used the local database.
+      *Stress* (`7ffaa5e`, Apple M4, Metal, macOS aarch64). Release at 1920 × 1080 with 4× MSAA,
+      120 warm-up frames and 300 measured frames per view. Each crowd zoom drew 200 actors.
+      The sample requested 50 effects and drew 32 under the 64-emitter budget. With HDR, particles
+      and bloom, near and far CPU medians were 0.99 and 0.93 ms. GPU scene medians were 3.06 and
+      3.04 ms, beside 3.12 and 3.16 ms at milestone 22. Bloom medians were 1.67 and 1.98 ms,
+      beside 1.74 and 2.08 ms. Each scene and bloom series had 300 valid samples. The GPU
+      whole-frame median was 4.89 ms from 13 valid near samples. The far run had none. The
+      scripted combat view with shadows measured 0.63 ms CPU and 1.88 ms GPU from two valid
+      whole-frame GPU samples.
+      *Owner acceptance.* Pending review of the two-client encounter and the stress results.
       *Depends on*: 22.
 - [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
       to the target.
