@@ -15,10 +15,10 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
 [passives](22-passive-skills.md), [timed modifiers](23-active-skills-and-statuses.md),
 [projectiles](24-ranged-combat-and-projectiles.md) and [inventory](25-consumables-stacking-and-inventory-breadth.md).
 
-1. **Item state.** Keep identity, current durability, refinement grade and installed gem on
+1. **Item state.** Keep identity, remaining condition, refinement grade and installed gem on
    each weapon instance through its existing drop, pickup, bag and main-hand lifecycle.
-   Store maximum durability, grade effects and costs, socket availability, gem effects and
-   fixture sources in validated, versioned data. Keep the values and rules in `rol-server::item`
+   Load the equipment, wear, refinement, socket, gem and repair parameters described below in
+   validated, versioned tables. Keep the values and rules in `rol-server::item`
    and existing combat contexts, inventory ownership and eligibility in `Player`, and coordination
    of attacks and drops in `Space`. Register new domain terms in the conventions glossary.
 2. **Combat and stats.** Apply wear at the accepted basic attack boundary defined in D1.
@@ -29,16 +29,16 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
    broken weapons through D2 for attacks, skill prerequisites, movement and presentation.
 3. **Upgrade and repair.** Reuse the bag inventory and existing reserved drops. Validate the
    target instance, source and cost, player state and the proposed result before committing
-   any mutation. Spend the selected material, gem or coins and update the same item atomically.
-   Refusals preserve the item, supplies, wallet, derived stats and inventory revision. Record
+   any mutation. Resolve any authorized refine roll on the server and commit its result and costs
+   together. Refusals preserve the item, supplies, wallet, derived stats and inventory revision. Record
    the player, instance, tick, previous and resulting values, and the exact spent resource on
    accepted refine, socket and repair operations. Translate these events to the existing inventory
    audit log through `rol-infrastructure`.
 4. **Owner updates and UI.** Extend the versioned `rol-protocol` inventory and table handshake.
    Ordinary wear uses a bounded private update. Ranged ammo and durability changes share one
    revision and become visible together. A break or repair presents effective values, passive
-   activation and the updated item together. The private repair result also pairs the committed
-   wallet balance with the repaired item. Reuse the localized `B` panel, request correlation
+   activation and the updated item together. A private result for a coin-funded action also pairs
+   the committed wallet balance with the item. Reuse the localized `B` panel, request correlation
    and existing public attack, equipment and movement cues. `app` dispatches intents and `ui`
    displays server results. The renderer receives extracted draw data through its existing API.
 5. **Verification.** Exercise the upgrade loop through real sockets and the opt-in two-client
@@ -50,8 +50,37 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
 
 - Armor, off-hand equipment, armor wear, a death penalty, advanced gem families and production item balance.
 - Durable storage and persistent economy audits (milestone 30), NPC repair services, shops and trading
-  (milestone 31). Any later craft, gem removal, or grade-risk system requires its own rules.
+  (milestone 31). Socket creation, appraisal, gem removal, downgrade, destruction and protection
+  items need their own rules.
 - New weapons or monsters, upgrade-specific world effects and a general UI toolkit.
+
+## Authored equipment parameters
+
+- **Weapon definitions** select maximum condition, wear chance and loss amount, refining schedule,
+  socket capacity in the supported 0–1 range and repair rate. Fixtures can share profiles. A lower
+  chance is the authored resistance to wear. Remaining condition belongs to the instance and is
+  the only value wear or repair changes.
+- **Drop definitions** can give a weapon full condition or an inclusive starting-condition range
+  within its maximum. A socket-capable weapon can drop with or without the empty socket under
+  that source's authored chance. Seed condition and socket rolls from the drop's identity with
+  separate purposes. Supplies, quantities and sources use the current drop tables. Grade starts
+  at zero in this fixture.
+- **Refining schedules** define the reachable grades as ordered rows with total bonuses, input
+  definitions and quantities, any coin cost, and success chance for each transition. The highest row
+  is the cap for a weapon using that schedule. The first supported failure policy keeps grade and
+  item, charging the authored attempt costs if D3 selects paid attempts. Use integer chances such
+  as basis points, where 10,000 means guaranteed. Keep stat limits and ownership checks in code and
+  validate the composed reachable profiles separately from the authored weapon values.
+- **Gem definitions** carry an authored effect, allowed weapon families and stack cap. An instance
+  can have an absent, empty or filled socket. The filled socket stores the gem definition. Support
+  the stat targets used by the authorized fixture and apply the authored effect on the server.
+- **Repair terms** give an item or shared profile an integer coin rate per unit of missing condition,
+  expressed as a ratio. Round the final cost up. Use the same terms for the owner's quote and the
+  authoritative commit. No change to code is required to give another weapon a different rate.
+- `rol-data` rejects invalid chances, capacities, amounts, references and grade schedules before the
+  server starts. Version all changed tables and include them in the existing compatibility hash.
+  Rules for eligibility, deterministic rolls, atomic spending and coherent updates live in the domain.
+  Allow another validated data set to exercise the same paths with different values.
 
 ## Reference behavior verified during drafting
 
@@ -64,10 +93,24 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
   socket and composes eligible equipment bonuses. `server/.../item/grade/ItemGradeBonuses.java`
   reads grade bonuses from configuration. These are stat and state models, separate from the rule
   for performing a refine attempt.
-- The local `rose-assets/rose-offline` implements weapon wear in `command_system.rs` and
-  `item_life_system.rs`, initial drop life in `drop_table.rs`, additional skill wear in
-  `skill_effect_system.rs`, and NPC repair in `game_server_system.rs` (`RepairItemUsingNpc`).
-  The draft uses a smaller player-operated loop to make the state transitions observable.
+- The local iROSE implementation in `rose-assets/rose-offline` separates `durability` from
+  remaining `life`. `ability_values.rs` gives a more durable weapon a lower wear chance, uses
+  weapon durability and grade in hit, and uses intact armor durability and grades in avoid.
+  `drop_table.rs` can vary initial durability, life and grade per drop and can generate sockets
+  for eligible items. `command_system.rs` blocks basic attacks at zero life. Weapon wear follows
+  an authorized attempt, and `skill_effect_system.rs` can wear the weapon for damaging skills.
+  The NPC repair path in `game_server_system.rs` charges for full repair using a price dependent
+  on the base item price, durability and remaining life. The owner receives the repaired item
+  and the new money balance together.
+- The local naROSE 667 normalized `LIST_GRADE` and `LIST_UPGRADE` declare separate grade bonuses
+  and weapon/armor upgrade chances, with entries through +20 in that extract. `LIST_GEMITEM`
+  declares effects and compatible slots. The files establish the authored data for that version.
+  In the separate historical EVO 137 source, the Renewal path in
+  `GS_USER.cpp::Proc_RENEWAL_CRAFT_UPGRADE_REQ` reads the target grade's chance by weapon or armor,
+  charges inputs and can downgrade or destroy an item on failure, depending on the build and item.
+  `Proc_CRAFT_GEMMING_REQ` consumes a gem for a valid empty socket. Socket creation by drill and
+  extraction have separate rules and effects. That source establishes behavior for its own build.
+  The live naROSE 667 failure and protection policies remain unverified.
 - `PlayerEquipment::socketGem` and `unsocketGemToInventory` check socket and inventory state in
   the Java reference. The first rol-v2 fixture below proposes original values and an insertion-only
   socket operation. It uses the existing `ItemInstance` in `rol-server::item`, whose current fields
@@ -75,23 +118,23 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
 
 ## Decisions needed before starting
 
-- **D1. Wear, initial condition and pacing** [open]. Choose deterministic wear per accepted basic
-  attack or seeded chance as in the reference. Decide whether drops start full or worn and whether
-  death affects condition.
-  - **Drafter's recommendation**. Give the five existing weapons 24 durability points each in the
-    fixture, authored per definition and full on drop. Spend one on each melee attempt that resolves
-    or each ranged attack that releases, including misses. A denied or unreleased attack, a skill,
-    receiving damage and death spend none. Respawn preserves the condition. The attack that spends
-    the last point uses the stats from the start of that attempt. A test data set can shorten the
-    scripted breakage segment while exercising the same rule.
-  - **Expert view**. Keep. iROSE emits wear after checking ammunition and before resolving damage.
+- **D1. Wear, initial condition and pacing** [open]. Choose an original wear chance and dropped
+  condition range for the encounter, or use the same parameters to configure guaranteed wear and
+  full drops. Decide which combat events spend condition in this milestone.
+  - **Drafter's recommendation**. Start with a maximum of 24 points, 50% chance to lose one point
+    on an accepted basic attack and an initial condition sampled from 18–24 on encounter drops.
+    A resolved melee attempt or an authorized ranged release is eligible, including a miss.
+    A denial, a shot blocked before release, a skill, incoming damage and death spend none.
+    Respawn preserves condition. The attack that spends the last point uses its captured stats.
+  - **Expert view**. iROSE emits wear after checking ammunition and before resolving damage.
     It rolls the loss and initial drop life, and some damaging skills also wear the weapon.
-    Deterministic basic-only wear and full drops make the first loop observable. Capture the
-    last attack's presentation on hit and miss, and test a lethal break and the last loaded round.
-  - **Synthesis**. Use full starting condition and one point per accepted basic attack. The player
-    can predict remaining uses from the inventory display, and server replays can isolate breakage
-    without changing the combat random stream. Exercise the shipped 24-point policy in the
-    playthrough and use shorter test data for focused boundary cases.
+    A deterministic playthrough fixture can make breakage visible. Capture the last attack's
+    presentation on hit and miss, and test a lethal break and the last loaded round.
+  - **Synthesis**. Prefer authored wear chances and variable initial condition to match the reference
+    pattern. Use a separate deterministic roll purpose for wear so changing it preserves the combat
+    contact and damage rolls. Use guaranteed loss and short condition in focused test data, and
+    exercise the encounter's actual policy in the playthrough. The amounts and probabilities are
+    proposed tuning. Extend wear to skill or armor events once their scope is chosen.
   - **Owner's choice**. Pending.
 - **D2. Broken main hand and stat composition** [open]. Choose whether the weapon stays visible
   and blocks basic attacks, stays visible while the player fights unarmed, or is unequipped on break.
@@ -117,14 +160,19 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     Check level, class and permanent primary requirements independently of durability and upgrades.
     Preserve milestone 21's rule that a promotion is refused if the equipped item would become
     ineligible, including while it is broken. Repair reactivates only a hand that remains eligible.
-    Positive durability gates usability without scaling stats. Grade adds attack, the selected gem
-    adds hit, and the existing hit formula and dodge inputs stay as authored.
+    Positive condition gates usability without scaling stats. Keep the current contact equation
+    and dodge rules. Grade and socket bonuses can feed effective attack and hit as authored in the
+    selected schedule and gem. Consider separate resistance and quality contributions to accuracy
+    alongside armor and equipment balance.
   - **Owner's choice**. Pending.
-- **D3. Refining costs, grades and risk** [open]. Choose guaranteed grades for this fixture or an
-  attempt with a success chance, cost on failure, downgrade or destruction rules.
-  - **Drafter's recommendation**. Start at +0, cap the fixture at +3 and add 2 attack per grade
-    before passives. Each successful step consumes the destination grade in units of the existing
-    resin, renewable from the Trail Bow encounter's loot. A grade at cap, insufficient resin, a
+- **D3. Refining costs, grades and risk** [open]. Choose guaranteed upgrades or a chance table with
+  increasing risk. Decide whether a failed roll consumes the cost and whether to introduce downgrade
+  or destruction in this milestone.
+  - **Drafter's recommendation**. Start at +0 and cap the encounter schedule at +3. Author total
+    attack bonuses of 0, 2, 4 and 6 and total hit bonuses of 0, 0, 1 and 2 for grades +0 through +3.
+    Propose 100%, 85% and 65% success at destination grades +1, +2 and +3. Each authorized attempt
+    consumes 1, 2 or 3 resin respectively, renewable from the Trail Bow encounter's loot. A failed
+    roll leaves grade, condition, socket and item identity intact. A grade at cap, insufficient resin, a
     broken weapon or an invalid request denies the operation. An owned item can be refined from
     the bag or main hand while alive and out of a cast. Author and validate the grade schedule.
     Keep the base hand validation of 13–24 attack. Lift the effective ceilings by the maximum
@@ -132,38 +180,44 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     a Strength origin with eight Strength purchases and Firm Grip rank 2 has 28 attack with a
     +0 waystaff and 34 with that waystaff at +3. Validate reachable profiles against the composed
     bounds during startup.
-  - **Expert view**. Reframe. Java reads absolute grade bonuses from +0 to +9. The local iROSE
-    protocol names an upgrade request, and its inspected server has no corresponding upgrade
-    implementation. The guaranteed +0 to +3 proposal demonstrates progression with two Trail Bow
-    kills supplying the six resin. The +2 per grade needs explicit adjusted attack bounds and
-    startup validation across reachable classes, primaries, passives, grades and ammunition.
-  - **Synthesis**. Use guaranteed grades, with +2 attack and 1, 2 or 3 resin charges. The player
-    advances by one grade and the server spends the required resin from the bag in slot order.
-    Preserve the base-hand bounds and validate the upgraded ceiling so a legal refine cannot
-    prevent a later legal purchase. The previous 29 with ammunition can reach 35 at grade +3.
+  - **Expert view**. Reframe. Java reads absolute grade bonuses. naROSE 667 authors chances
+    independently of those bonuses, and the historical EVO renewal path applies distinct failure
+    consequences. An original safe failure rule demonstrates risk with limited economy scope.
+    Validate the attack increase across reachable classes, primaries, passives, grades and ammo.
+  - **Synthesis**. Author costs, chances and total bonuses independently by destination grade.
+    A guaranteed first step lets the player learn the action. Later steps can fail, spending the
+    declared cost while preserving the equipment. This makes the encounter closer to ROSE's refine
+    loop while deferring downgrade and loss. Spend resin in bag slot order and key seeded rolls by
+    the server's authorized attempt, so replays preserve ordered outcomes. A denied request spends
+    nothing. Validate the upgraded ceilings so refining preserves subsequent legal progression.
   - **Owner's choice**. Pending.
 - **D4. Socket count, gem effect and source** [open]. Decide whether to start with empty sockets
   declared on weapon definitions or add an operation to create them. Choose what the first gem
   modifies, its source, and whether installation can be reversed.
-  - **Drafter's recommendation**. Declare one socket on each fixture weapon and support definitions
-    with zero. A guaranteed gem drop from the Field Crossbow encounter adds one stackable original
-    gem, capped at 10 per stack. Installing one unit grants +2 hit while the weapon contributes
-    stats. An occupied or absent socket or a broken weapon refuses the action. Installation follows
-    the same ownership and player-state rules as refining. Defer removal and replacement.
-  - **Expert view**. Keep. The Java request resolves a typed gem, checks inventory and the socket,
-    and consumes a gem on success. It also supports removal. The crossbow table currently has one
-    supply and can hold a second within the existing limit. Verify +2 hit with a boundary roll
-    outside the contact clamp and by reading the effective number.
-  - **Synthesis**. Use a single empty socket and a single renewable gem. On installation, consume
+  - **Drafter's recommendation**. Author maximum capacity and the chance for an initial socket
+    on an eligible drop. Propose guaranteed empty sockets on Waystaff and Field Crossbow drops,
+    a 50% socket chance on Trail Bow drops and no sockets on Light Blade and Stone Launcher drops.
+    The Field Crossbow encounter also guarantees one stackable original gem, capped at 10 per stack.
+    Installing one unit grants an authored flat bonus, initially +2 hit. This gem is compatible with
+    the Waystaff, Bow and Crossbow families. An incompatible gem, occupied or absent socket, or a
+    broken weapon refuses the action. Installation uses the same ownership and player-state rules
+    as refining. Defer creating sockets, removal and replacement.
+  - **Expert view**. Keep. The Java and historical EVO requests resolve a typed gem, validate the
+    socket and consume one gem. Extraction is a separate operation. iROSE rolls socket availability
+    on some drops. The crossbow table currently has one supply and can hold a second within the
+    existing limit. Verify the effect both at an unclamped contact boundary and in the readout.
+  - **Synthesis**. Use a single empty socket on eligible weapons and a single renewable gem.
+    Author the compatibility and verify it for the acquired weapons. On installation, consume
     one unit from the displayed gem stack and store its definition on the instance. Keep the
     socket occupied across swaps, break and repair. Show the gem name and the permanent choice in
-    the confirmation. Refining raises attack, and the gem changes the separate contact input.
+    the confirmation. The gem's hit bonus combines with the separately authored grade bonus.
   - **Owner's choice**. Pending.
 - **D5. Repair access and the coin sink** [open]. Choose a player action in the bag for the first
   playable loop, a material-based field repair, or defer player repair to NPC services in milestone 31.
   - **Drafter's recommendation**. Offer a temporary repair action on an owned weapon in the bag or
     main hand while alive and out of a cast. Restore it to full for one coin per six missing points,
-    rounded up. Author the rate and show the server's quote before confirmation. Repair preserves
+    rounded up with the initial shared profile. Author the rate per equipment profile and show the
+    server's quote before confirmation. Repair preserves
     grade and gem, refuses full condition and insufficient coins, and can restore a broken instance.
     Coins come from the encounter's existing pickups. The future NPC can call the same domain rule.
   - **Expert view**. Keep with one coherent result. iROSE validates NPC access and sends the
@@ -179,9 +233,9 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
   - **Drafter's recommendation**. Extend the localized bag detail with current and maximum condition,
     broken status, grade, socket or gem, and the action costs. Show the equipped hand's effective
     stats from the authoritative snapshot. Show a selected bag item's state and authored upgrade
-    bonuses. Reuse selection and confirmation
-    patterns for spending. Send an instance identity and the relevant expected target and input state
-    on confirmation, so a stale gesture cannot spend resources on a different item or at a different
+    bonuses. Show the refine success chance and any cost paid on failure at confirmation. Reuse
+    selection and confirmation patterns for spending. Send an instance identity and the relevant
+    expected target and input state so a stale gesture cannot spend resources on a different item or at a different
     price. Keep the values and refusals private. Observers see the existing authorized attack and held
     visual cues without an extra private-state channel.
   - **Expert view**. Keep. The Java inventory enters through a slot selector and confirmation.
@@ -192,31 +246,43 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     as the expected grade, socket availability, source stack or repair quote. Permit operations
     while alive and out of a cast, including during an active basic attack. An accepted command
     in the command phase affects a later attempt in that tick. It preserves any existing strike
-    deadline. One confirmation issues one request and consumes its panel gesture.
+    deadline. One confirmation issues one request and consumes its panel gesture. A paid refine
+    remains pending until the correlated result arrives. Another attempt requires a fresh
+    confirmation even when a failed roll kept the same grade.
   - **Owner's choice**. Pending.
 
 ## Acceptance criteria
 
 - [check: equipment_instance_state_survives_inventory_moves] The initial values are authored, and
   the same id, condition, grade and socket survive pickup, equip, swap, unequip and legal respawn.
-  A second item of the same definition has its own state. Invalid durability, grade, effect,
-  cost and supply references fail table loading.
+  Two items of the same definition can have different initial condition or socket state and remain
+  independently mutable.
+- [check: equipment_degree_tables_change_behavior_without_code_changes] Load two valid data sets
+  with different condition, wear, drop ranges, refinement rows, gem effects and compatibility,
+  and repair rates. Observe the changed outcomes through the same domain paths. Reject invalid
+  chances, cost or supply references, empty or incoherent grade schedules, unsupported socket
+  capacity, out-of-range drop conditions and a zero repair denominator. Confirm that changing a
+  parameter changes the compatibility hash.
 - [check: accepted_attempts_spend_equipment_wear_once] Compare melee hit and miss, accepted
   ranged release, denial due to empty ammo or terrain, skill use, incoming damage and death.
   The last attack uses pre-break stats and presentation. Its projectile can still finish under the
   existing arrival rules. Test a lethal and missed final strike, and a last round that also
-  breaks the ranged weapon. Later basic attacks obey the selected broken-hand policy.
+  breaks the ranged weapon. Verify guaranteed wear, zero chance and a seeded intermediate chance
+  without perturbing the contact and damage outcomes. Later attacks obey the broken-hand policy.
 - [check: equipment_degree_composes_with_eligibility_and_modifiers] Assert worked examples for an
   eligible hand with refinement and an installed gem, skill requirements and weapon-family passives,
   an active temporary modifier, ammo, a broken hand and repair. Check attack timing, movement effects,
   and the unarmed or unaffected values under the chosen rules. Check the +2 hit at a known
-  contact boundary outside either clamp. Validate both origins at their reachable maximum grades.
+  contact boundary outside either clamp, with the grade's hit bonus checked separately. Validate
+  both origins at their reachable maximum grades.
   A broken equipped weapon still prevents an incompatible promotion, and an eligible repaired
   weapon resumes contributing its existing upgrades and scoped passives.
-- [check: item_upgrades_and_repair_are_atomic] Assert each accepted operation's exact inventory,
-  wallet and audit event. Stale target or quote, bad input, cap, occupied socket, dead or casting
-  player and insufficient resources preserve state and emit no success event. A broken weapon repairs
-  and reactivates its existing upgrades. Another instance of the same definition retains its own state.
+- [check: item_upgrades_and_repair_are_atomic] Assert each authorized operation's exact inventory,
+  wallet and audit event. Test an authored successful refine and a failed roll with the selected
+  attempt cost policy. After failure, the original instance, condition, grade and gem remain.
+  Stale target or quote, bad input, cap, incompatible gem, occupied socket, dead or casting player
+  and insufficient resources preserve state and emit no success event. Repair reactivates the
+  existing upgrades on the same broken instance.
 - [check: equipment_state_round_trips_with_one_owner_revision] Table and protocol versions are
   checked. Round-trip the largest supported inventory, upgrade intent, refusal and per-attack update.
   Keep the largest encoded inventory snapshot within the existing 1,024-byte test budget.
@@ -228,18 +294,22 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
   Portuguese labels, equipped effective stats, selected item details and the displayed costs.
   A captured panel gesture issues one action or cancels, with no world action. A relevant change
   invalidates a confirmation, and an unrelated change between press and release permits it.
+  A paid failure with the same grade needs a fresh confirmation before any further spending.
 - [check: equipment_degree_loop_over_tcp] Acquire the proposed supplies through reserved pickups, then
   refine, socket, wear to zero and repair over real sockets. Assert the owner's views and outcomes,
   the observer's public events and a same-seed replay.
 - [check: equipment_wear_preserves_the_ranged_trace_budget] Reuse the milestone 25 20-second,
   100-client ranged workload and direct and conditioned links (150 ms round trip, 20 ms jitter
-  and 2% loss). Keep weapons usable through the measurement so the shot counts are comparable.
+  and 2% loss). Give trace weapons enough initial condition to complete the interval with
+  guaranteed wear, and leave them at grade zero with empty sockets. This exercises the private
+  update on every accepted release while preserving the milestone 25 workload.
   Match authoritative outcomes, release and terminal counts and final owner inventory across
   the two links. Report those counts and the length-prefixed private update bytes and maxima
   per client beside milestone 25's 1,539 releases, 1,539 terminal results and 9,843 B/s.
   The maximum average stays within 10,000 B/s per client.
 - [owner] Inspect both localized bag states and both clients' offscreen encounter captures.
-  Judge whether the costs, installed gem, broken state, denied attack and restored weapon are readable.
+  Judge whether the costs, chances, failed refine, installed gem, broken state, denied attack and
+  restored weapon are readable under the selected policies.
   Review the current-machine release stress report with an open and a closed bag.
 
 ## Tests
@@ -253,8 +323,10 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
 
 ## New concepts
 
-- **Durability and a broken weapon**. When an instance becomes unusable and how that transition feeds combat.
-- **Refinement grade and gem socket**. Two independently stored upgrades that contribute to effective stats.
+- **Wear resistance and remaining condition**. An authored chance controls how often combat spends the
+  instance's remaining uses, and zero condition feeds the broken-hand rules.
+- **Refinement schedule and gem socket**. Grade rows define cumulative bonuses and attempt terms. A socket
+  stores one compatible gem, with its own authored contribution to effective stats.
 - **Repair and atomic spending**. How the player exchanges supplies or coins for a change to one owned item.
 - **One revision across an attack's inventory changes**. How the private view advances through wear, ammo and
   effective stats without showing part of the result.
