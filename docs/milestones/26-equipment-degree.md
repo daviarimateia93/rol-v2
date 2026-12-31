@@ -1,6 +1,6 @@
 # Milestone 26: Equipment degree: durability, refining and gems
 
-Status: Draft
+Status: Approved (2026-12-31)
 
 ## Goal
 
@@ -10,7 +10,7 @@ and repair the same instance. Compare its effective stats and its behavior befor
 
 ## Scope
 
-D1–D6 propose the rules and fixture for the owner's decision. The scope builds on
+D1–D6 record the approved rules and fixture. The scope builds on
 [equipment](20-equipment-stats-and-weapon-types.md), [eligibility](21-progression.md),
 [passives](22-passive-skills.md), [timed modifiers](23-active-skills-and-statuses.md),
 [projectiles](24-ranged-combat-and-projectiles.md) and [inventory](25-consumables-stacking-and-inventory-breadth.md).
@@ -119,9 +119,9 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
   socket operation. It uses the existing `ItemInstance` in `rol-server::item`, whose current fields
   hold identity and an authored equipment value.
 
-## Decisions needed before starting
+## Decisions recorded from the owner
 
-- **D1. Wear, initial condition and pacing** [open]. Choose an original wear chance and dropped
+- **D1. Wear, initial condition and pacing** (answered 2026-12-31). Choose an original wear chance and dropped
   condition range for the encounter, or use the same parameters to configure guaranteed wear and
   full drops. Decide which combat events spend condition in this milestone.
   - **Drafter's recommendation**. Start with a maximum of 24 points, 50% chance to lose one point
@@ -138,8 +138,8 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     contact and damage rolls. Use guaranteed loss and short condition in focused test data, and
     exercise the encounter's actual policy in the playthrough. The amounts and probabilities are
     proposed tuning. Extend wear to skill or armor events once their scope is chosen.
-  - **Owner's choice**. Pending.
-- **D2. Broken main hand and stat composition** [open]. Choose whether the weapon stays visible
+  - **Owner's choice**. Use the authored 24-point maximum, 18–24 starting condition and a 50% chance to lose one point on each accepted basic attack. Preserve condition on respawn.
+- **D2. Broken main hand and stat composition** (answered 2026-12-31). Choose whether the weapon stays visible
   and blocks basic attacks, stays visible while the player fights unarmed, or is unequipped on break.
   Decide how weapon-specific effects and eligibility see it.
   - **Drafter's recommendation**. Keep the broken instance and visual in the main hand. End the
@@ -167,8 +167,8 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     and dodge rules. Grade and socket bonuses can feed effective attack and hit as authored in the
     selected schedule and gem. Consider separate resistance and quality contributions to accuracy
     alongside armor and equipment balance.
-  - **Owner's choice**. Pending.
-- **D3. Refining costs, grades and downgrade** [open]. The owner chose to allow a failed refine to
+  - **Owner's choice**. A broken weapon stays visible, blocks basic attacks and contributes no weapon bonuses. Preserve existing equipment eligibility and the four weapon-independent active skills.
+- **D3. Refining costs, grades and downgrade** (answered 2026-12-31). The owner chose to allow a failed refine to
   lower the grade. Confirm the encounter's grade schedule, chances, costs and loss per transition.
   - **Drafter's recommendation**. Start at +0 and cap the encounter schedule at +3. Author total
     attack bonuses of 0, 2, 4 and 6 and total hit bonuses of 0, 0, 1 and 2 for grades +0 through +3.
@@ -196,9 +196,10 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     rolls by the server's ordered authorized attempts, including separate attempts on the same item
     in the same tick. Refusals spend nothing and do not advance the attempt order for the roll.
     Validate the upgraded ceilings so refining preserves subsequent legal progression.
-  - **Owner's choice**. On 2026-12-31, approved allowing a failed refine to downgrade the item
-    as part of the ROSE-inspired risk. The proposed chances, costs and loss per grade are pending.
-- **D4. Socket count, gem effect and source** [open]. Decide whether to start with empty sockets
+  - **Owner's choice**. Approve +0 through +3, the proposed costs and bonuses, and 100%, 85%,
+    and 65% success chances. Each paid failure at target +2 or +3 loses one grade while
+    preserving the item and its other state. Author the loss per destination grade.
+- **D4. Socket count, gem effect and source** (answered 2026-12-31). Decide whether to start with empty sockets
   declared on weapon definitions or add an operation to create them. Choose what the first gem
   modifies, its source, and whether installation can be reversed.
   - **Drafter's recommendation**. Author maximum capacity and the chance for an initial socket
@@ -218,8 +219,8 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     one unit from the displayed gem stack and store its definition on the instance. Keep the
     socket occupied across swaps, break and repair. Show the gem name and the permanent choice in
     the confirmation. The gem's hit bonus combines with the separately authored grade bonus.
-  - **Owner's choice**. Pending.
-- **D5. Repair access and the coin sink** [open]. Choose a player action in the bag for the first
+  - **Owner's choice**. Use zero or one socket per instance, with the proposed drop chances. The crossbow encounter supplies a stackable +2 hit gem compatible with waystaff, bow and crossbow. Insertion consumes one gem.
+- **D5. Repair access and the coin sink** (answered 2026-12-31). Choose a player action in the bag for the first
   playable loop, a material-based field repair, or defer player repair to NPC services in milestone 31.
   - **Drafter's recommendation**. Offer a temporary repair action on an owned weapon in the bag or
     main hand while alive and out of a cast. Restore it to full for one coin per six missing points,
@@ -234,8 +235,8 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
   - **Synthesis**. Use the bag to show the loop now. Validate the confirmed price at execution and
     apply the coin debit and full restoration as one operation. The playthrough earns the needed
     coins from legal pickups. A player who runs short can unequip, swap or use skills to earn more.
-  - **Owner's choice**. Pending.
-- **D6. Inventory interaction and visibility** [open]. Choose a detail area in the existing bag
+  - **Owner's choice**. Use the bag repair action with a configurable rate, initially one coin for every six missing points, rounded up. Restore all condition on the same instance.
+- **D6. Inventory interaction and visibility** (answered 2026-12-31). Choose a detail area in the existing bag
   or a separate equipment panel. Decide how much information other players receive.
   - **Drafter's recommendation**. Extend the localized bag detail with current and maximum condition,
     broken status, grade, socket or gem, and the action costs. Show the equipped hand's effective
@@ -256,7 +257,7 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
     deadline. One confirmation issues one request and consumes its panel gesture. A paid refine
     remains pending until the correlated result arrives. Another attempt requires a fresh
     confirmation even when a failed roll kept the same grade.
-  - **Owner's choice**. Pending.
+  - **Owner's choice**. Use the localized bag for private information and confirmation, with an authoritative result before another paid attempt. Keep the existing public cues.
 
 ## Acceptance criteria
 
@@ -330,8 +331,8 @@ D1–D6 propose the rules and fixture for the owner's decision. The scope builds
 - **`cargo xtask check`**. Data schema validation, instance transfer and stat derivation, attacks and
   projectile lifecycle, atomic actions and exact audit events, protocol bounds and decoder coverage,
   localized view and command routing tests, and the real-socket encounter and deterministic replay above.
-- **`cargo xtask accept`**. Run the existing suite for the shared renderer and inventory UI. This draft
-  proposes no new GPU acceptance test. Record two-client offscreen captures and an event transcript for
+- **`cargo xtask accept`**. Run the existing suite for the shared renderer and inventory UI. The milestone
+  reuses the existing GPU acceptance suite. Record two-client offscreen captures and an event transcript for
   the owner check, and the release stress report with hardware and valid samples.
 
 ## New concepts
