@@ -312,7 +312,7 @@ implementation. Numbers and content proposed for rol-v2 are original fixture cho
   steal or duplicate it. Existing coins, equipment identities, reservation and expiry
   and the full-bag weapon replacement still work. Compare the complete pickup event and
   verify that a refused pickup emits no ownership transfer.
-- [check: confirmed_discard_frees_only_the_expected_bag_slot]
+- [check: confirmed_discard_records_the_exact_removal_from_a_full_bag]
   A confirmed valid discard makes space in a full bag. A stale
   identity or quantity leaves the inventory unchanged and emits no removal. Verify the
   exact removal event on success. Discard creates no ground drop.
@@ -323,7 +323,7 @@ implementation. Numbers and content proposed for rol-v2 are original fixture cho
   A tonic below level 2 and any other failed use leave the stack, effects, resources,
   deadline and cast unchanged. The active-skill and consumable cooldowns remain
   independent through the chosen death/respawn policy.
-- [check: authored_food_pulses_until_expiry and consumable_definitions_are_validated]
+- [check: authored_food_pulses_until_expiry, food_channels_coexist_and_pulse_after_a_due_cast, death_clears_food_but_preserves_item_cooldowns and consumable_definitions_are_validated_and_hashed]
   Two food definitions for the same resource from test data use different amounts and
   cadences through the same rule. Health and mana recovery can coexist, respect their
   resource caps and stop at expiry or death. When the timers coincide, due casts run
@@ -347,7 +347,7 @@ implementation. Numbers and content proposed for rol-v2 are original fixture cho
   ammo change or the last round is spent. The other category's loaded stack has no
   effect on the shot. Reject a compatible quality that exceeds the combined fixture
   bound during data validation.
-- [check: inventory_messages_fit_the_wire_limit and stacked_inventory_and_shot_results_over_tcp]
+- [check: inventory_messages_fit_the_wire_limit, stacked_inventory_and_consumable_results_over_tcp and projectile_protocol_round_trips_and_respects_viewers]
   New commands and replies round-trip and the largest encoded inventory snapshot stays
   under the existing 1,024-byte inventory test budget.
   Two clients see the same public outcomes. Inventory, cooldown and denial results go

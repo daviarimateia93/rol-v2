@@ -180,8 +180,8 @@ pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphIn
         );
         let label = match index {
             0 => view.hand_label,
-            index if index == BAG_SLOTS + 1 => &view.labels.arrow_slot,
-            index if index == BAG_SLOTS + 2 => &view.labels.shell_slot,
+            index if index == BAG_SLOTS + 1 && row.quantity.is_none() => &view.labels.arrow_slot,
+            index if index == BAG_SLOTS + 2 && row.quantity.is_none() => &view.labels.shell_slot,
             _ => "",
         };
         let prefix = (!label.is_empty())
@@ -208,7 +208,19 @@ pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphIn
                 out,
             );
         }
-        if let Some(action) = row.action {
+        if row.remaining_ticks > 0 {
+            let remaining = row.remaining_ticks / u64::from(rol_sim::TICKS_PER_SECOND);
+            line(
+                at + Vec2::new(x(ACTION_X), 3.0),
+                (remaining == 0)
+                    .then_some('<')
+                    .into_iter()
+                    .chain(decimal_digits(remaining.max(1)))
+                    .chain(['s']),
+                4,
+                out,
+            );
+        } else if let Some(action) = row.action {
             line(at + Vec2::new(x(ACTION_X), 3.0), action.chars(), 4, out);
         }
         if (1..=BAG_SLOTS).contains(&index) && (row.action.is_some() || row.quantity.is_some()) {
@@ -220,25 +232,12 @@ pub fn draw_inventory(view: InventoryView<'_>, size: Vec2, out: &mut Vec<GlyphIn
             );
         }
         if second_line {
-            let remaining = row.remaining_ticks / u64::from(rol_sim::TICKS_PER_SECOND);
             line(
                 at + Vec2::new(5.0, 12.0),
                 row.details.chars(),
-                (x(192.0) / 8.0) as usize,
+                ((width - 14.0) / 8.0) as usize,
                 out,
             );
-            if row.remaining_ticks > 0 {
-                line(
-                    at + Vec2::new(x(ACTION_X), 12.0),
-                    (remaining == 0)
-                        .then_some('<')
-                        .into_iter()
-                        .chain(decimal_digits(remaining.max(1)))
-                        .chain(['s']),
-                    8,
-                    out,
-                );
-            }
         }
     }
     let footer = origin + Vec2::new(10.0, HEADER + row_height * STACK_ROWS as f32 + 6.0);

@@ -655,6 +655,11 @@ fn acceptance_inventory_shows_stack_quantities_and_ammunition() {
             "{slot:?} shows quantity"
         );
     }
+    // The closed-bag ammo indicator must leave the confirmation footer unobstructed.
+    assert_eq!(
+        changed(&before, &after, SIZE - Vec2::new(145.0, 22.0), 10),
+        0
+    );
     encounter.session.toggle_bag();
     encounter.session.update(Duration::ZERO);
     let loaded = encounter.render();

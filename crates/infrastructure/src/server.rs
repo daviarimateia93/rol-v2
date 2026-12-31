@@ -837,6 +837,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reachable_ammunition_quality_above_the_attack_limit_is_refused() {
+        let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");
+            if file == "supplies.ron" {
+                return std::fs::read_to_string(path.join(file)).map(|source| {
+                    source
+                        .replace("category: Shell, quality: 1", "category: Shell, quality: 2")
+                        .into_bytes()
+                });
+            }
+            std::fs::read(path.join(file))
+        })
+        .unwrap();
+        assert!(
+            matches!(equipment_definitions(&tables), Err(StartError::CombatContent(message))
+            if message.contains("supplies.ron") && message.contains("hand Some(5)") && message.contains("Attack"))
+        );
+    }
+
+    #[test]
     fn unsupported_effective_equipment_reports_the_source_profile_and_item() {
         let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tables");

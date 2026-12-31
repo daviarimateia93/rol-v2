@@ -1,4 +1,5 @@
 use super::*;
+use crate::space::fight::HitKind;
 use crate::{
     AmmoCategory, Consumable, ConsumableEffect, InventoryDenial, ItemCooldown, ItemStack, Resource,
     StackDefinition, StackKind, WeaponFamily,
@@ -36,6 +37,319 @@ fn consumable(id: u16, effect: ConsumableEffect, cooldown: ItemCooldown) -> Stac
             cooldown,
         }),
     }
+}
+
+#[test]
+fn stack_loot_preserves_reservation_and_equipment_identity() {
+    let mut space = space(3);
+    let owner = entered(&mut space, "looter");
+    let observer = entered(&mut space, "observer");
+    let corner = Vec2::splat(0.1);
+    space.teleport(owner, corner).unwrap();
+    let definition = StackDefinition {
+        id: 41,
+        limit: 10,
+        kind: StackKind::Material,
+    };
+    let stack = ItemStack::new(definition, 2).unwrap();
+    let source = space
+        .spawn_monster(
+            MonsterFactory {
+                supplies: [
+                    Some(stack),
+                    ItemStack::new(
+                        StackDefinition {
+                            id: 42,
+                            ..definition
+                        },
+                        3,
+                    ),
+                ],
+                equipment: Some(test_weapon(WeaponFamily::Waystaff)),
+                ..test_monster()
+            },
+            corner,
+        )
+        .unwrap();
+    space.hit_monster(
+        owner,
+        source,
+        60,
+        HitKind::Melee { critical: false },
+        space.tick().next(),
+    );
+    let drops: Vec<_> = space
+        .drops
+        .values()
+        .filter(|drop| drop.source == source)
+        .copied()
+        .collect();
+    assert_eq!(drops.len(), 4);
+    for (index, item) in drops.iter().enumerate() {
+        assert!(
+            drops[..index]
+                .iter()
+                .all(|other| item.position.distance(other.position) > 0.5)
+        );
+    }
+    let drop = drops
+        .iter()
+        .find(|drop| drop.contents == DropContents::Stack(stack))
+        .unwrap()
+        .id;
+    let (equipment_drop, weapon) = drops
+        .iter()
+        .find_map(|drop| match drop.contents {
+            DropContents::Equipment(item) => Some((drop.id, item)),
+            _ => None,
+        })
+        .unwrap();
+    let _ = space.take_events();
+    assert_eq!(space.pick_up(observer, drop), Err(PickupDenial::NotOwner));
+    assert!(space.take_events().is_empty());
+    space.pick_up(owner, drop).unwrap();
+    space.step();
+    assert!(space.take_events().contains(&DomainEvent::StackPickedUp {
+        drop,
+        source,
+        player: owner,
+        stack,
+        tick: space.tick(),
+    }));
+    assert_eq!(space.pick_up(owner, drop), Err(PickupDenial::UnknownDrop));
+    space.pick_up(owner, equipment_drop).unwrap();
+    space.step();
+    assert!(space.take_events().contains(&DomainEvent::ItemMoved {
+        item: weapon,
+        from: ItemLocation::Ground(equipment_drop),
+        to: ItemLocation::Bag(owner),
+        tick: space.tick(),
+    }));
+}
+
+#[test]
+fn confirmed_discard_records_the_exact_removal_from_a_full_bag() {
+    let mut space = space(2);
+    let player = entered(&mut space, "carrier");
+    let material = |id| StackDefinition {
+        id,
+        limit: 10,
+        kind: StackKind::Material,
+    };
+    for id in 40..40 + crate::BAG_SLOTS as u16 {
+        add(&mut space, player, material(id), 2);
+    }
+    let before = space.player(player).unwrap().inventory();
+    let _ = space.take_events();
+    let identity = |quantity| crate::BagEntryIdentity::Stack {
+        definition: 40,
+        quantity,
+    };
+    assert_eq!(
+        space.discard_bag_entry(player, 0, identity(1)),
+        Err(InventoryDenial::StaleEntry)
+    );
+    assert!(space.take_events().is_empty());
+    assert_eq!(space.player(player).unwrap().inventory(), before);
+    space.discard_bag_entry(player, 0, identity(2)).unwrap();
+    assert!(space.take_events().contains(&DomainEvent::StackDiscarded {
+        player,
+        stack: ItemStack::new(material(40), 2).unwrap(),
+        tick: space.tick().next(),
+    }));
+    assert!(space.drops.is_empty());
+    let after = space.player(player).unwrap().inventory();
+    assert_eq!(after.bag[0], None);
+    assert_eq!(after.bag[1..], before.bag[1..]);
+    assert_eq!(after.revision, before.revision + 1);
+}
+
+#[test]
+fn food_channels_coexist_and_pulse_after_a_due_cast() {
+    let wind = super::active_skills::WIND;
+    let mut space = space(2).with_skills([wind]);
+    let player = entered(&mut space, "caster");
+    for (id, resource) in [(41, Resource::Health), (42, Resource::Mana)] {
+        let food = consumable(
+            id,
+            ConsumableEffect::Recover {
+                resource,
+                amount: 2,
+                interval: 20,
+                duration: 22,
+            },
+            ItemCooldown::None,
+        );
+        let slot = add(&mut space, player, food, 1);
+        space.use_consumable(player, slot, id).unwrap();
+    }
+    space
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .take_damage(20, Tick::new(0));
+    for _ in 0..16 {
+        space.step();
+    }
+    space
+        .cast_skill(player, wind.id, crate::CastTarget::SelfTarget)
+        .unwrap();
+    for _ in 0..4 {
+        space.step();
+    }
+    assert_eq!(
+        (
+            space.player(player).unwrap().health(),
+            space.player(player).unwrap().mana()
+        ),
+        (80, 24)
+    );
+    let _ = space.take_events();
+    space.step();
+    assert_eq!(
+        (
+            space.player(player).unwrap().health(),
+            space.player(player).unwrap().mana()
+        ),
+        (82, 23)
+    );
+    let events = space.take_events();
+    let cast = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                DomainEvent::CastChanged {
+                    phase: CastPhase::Completed,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let pulse = events
+        .iter()
+        .position(|event| matches!(event, DomainEvent::HealthRestored { health: 82, .. }))
+        .unwrap();
+    assert!(cast < pulse);
+    while space.tick().number() < 40 {
+        space.step();
+    }
+    assert_eq!(space.player(player).unwrap().mana(), 23);
+    space.step();
+    assert_eq!(space.player(player).unwrap().mana(), 24);
+}
+
+#[test]
+fn casting_allows_reload_and_refuses_consumables_through_the_due_tick() {
+    let wind = super::active_skills::WIND;
+    let mut space = space(2).with_skills([wind]);
+    let player = entered(&mut space, "caster");
+    let tonic = StackDefinition {
+        id: 41,
+        limit: 10,
+        kind: StackKind::Consumable(Consumable {
+            minimum_level: 2,
+            effect: ConsumableEffect::Haste {
+                percent: 10,
+                duration: 60,
+            },
+            cooldown: ItemCooldown::Individual { ticks: 200 },
+        }),
+    };
+    let slot = add(&mut space, player, tonic, 1);
+    assert_eq!(
+        space.use_consumable(player, slot, 41),
+        Err(InventoryDenial::LevelTooLow)
+    );
+    let ammunition = StackDefinition {
+        id: 42,
+        limit: 999,
+        kind: StackKind::Ammunition {
+            category: AmmoCategory::Arrow,
+            quality: 0,
+        },
+    };
+    let ammo_slot = add(&mut space, player, ammunition, 1);
+    let execution = space
+        .cast_skill(player, wind.id, crate::CastTarget::SelfTarget)
+        .unwrap();
+    for _ in 0..4 {
+        space.step();
+    }
+    let before = space.player(player).unwrap().inventory();
+    assert_eq!(
+        space.use_consumable(player, slot, 41),
+        Err(InventoryDenial::Casting)
+    );
+    assert_eq!(space.player(player).unwrap().inventory(), before);
+    space.load_ammunition(player, ammo_slot, 42).unwrap();
+    space
+        .unload_ammunition(player, AmmoCategory::Arrow, 42)
+        .unwrap();
+    space.step();
+    assert!(
+        space
+            .take_events()
+            .iter()
+            .any(|event| matches!(event, DomainEvent::CastChanged {
+        cast, phase: CastPhase::Completed, .. } if cast.execution == execution))
+    );
+}
+
+#[test]
+fn death_clears_food_but_preserves_item_cooldowns() {
+    let mut space = space(2);
+    let player = entered(&mut space, "survivor");
+    let group = ItemCooldown::Group {
+        group: 1,
+        ticks: 200,
+    };
+    let healing = consumable(
+        41,
+        ConsumableEffect::Restore {
+            resource: Resource::Health,
+            amount: 2,
+        },
+        group,
+    );
+    let food = consumable(
+        42,
+        ConsumableEffect::Recover {
+            resource: Resource::Health,
+            amount: 4,
+            interval: 10,
+            duration: 300,
+        },
+        ItemCooldown::None,
+    );
+    let medicine = add(&mut space, player, healing, 2);
+    let old_food = add(&mut space, player, food, 1);
+    space
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .take_damage(10, Tick::new(0));
+    space.use_consumable(player, medicine, 41).unwrap();
+    space.use_consumable(player, old_food, 42).unwrap();
+    space
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .take_damage(100, Tick::new(0));
+    for _ in 0..100 {
+        space.step();
+    }
+    assert_eq!(space.player(player).unwrap().health(), 100);
+    assert_eq!(
+        space.player(player).unwrap().inventory().ready[medicine],
+        201
+    );
+    assert_eq!(
+        space.use_consumable(player, medicine, 41),
+        Err(InventoryDenial::Cooldown)
+    );
+    let new_food = add(&mut space, player, food, 1);
+    space.use_consumable(player, new_food, 42).unwrap();
 }
 
 #[test]

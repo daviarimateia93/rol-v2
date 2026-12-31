@@ -1829,6 +1829,9 @@ fn projectile_protocol_round_trips_and_respects_viewers() {
             .iter()
             .any(|shot| shot.id == id)
     );
+    assert!(shooter.observed().bytes_by_kind["ammunition"] > 0);
+    assert!(!observer.observed().bytes_by_kind.contains_key("ammunition"));
+    assert!(!outside.observed().bytes_by_kind.contains_key("ammunition"));
 }
 
 #[derive(Debug, PartialEq)]
@@ -1836,6 +1839,7 @@ struct RangedTrace {
     launches: Vec<rol_protocol::ProjectileLaunch>,
     ends: Vec<rol_protocol::ProjectileEnd>,
     actions: Vec<Vec<(u64, CommandOutcome)>>,
+    inventory: Vec<InventoryState>,
 }
 
 fn heal_ranged_bots(test: &TestServer, bots: &[Bot]) {
@@ -1897,6 +1901,10 @@ fn run_ranged_trace(
     let mut targets = place_trace_actors(&test, &bots, |_| 1);
     let start = test.server.tick();
     let baseline: Vec<_> = bots.iter().map(|bot| bot.traffic().1).collect();
+    let rounds_before: Vec<_> = bots
+        .iter()
+        .map(|bot| loaded_rounds(bot.observed().inventory.last().unwrap()))
+        .collect();
     for wave in 0..4 {
         if wave != 0 {
             heal_ranged_bots(&test, &bots);
@@ -1918,17 +1926,29 @@ fn run_ranged_trace(
         .unwrap();
     let per_second = peak as f64 / (TRACE_TICKS as f64 * TICK.as_secs_f64());
     assert!(per_second <= 10_000.0, "{name} reached {per_second:.0} B/s");
+    // Stop auto-attacks on the first tick after measurement so draining the link
+    // delivers the final inventory without spending more rounds.
+    let stops: Vec<_> = bots
+        .iter()
+        .enumerate()
+        .map(|(index, bot)| {
+            let Point { x, z } = station(index);
+            test.server
+                .console(rol_infrastructure::console::ConsoleCommand::Teleport {
+                    name: bot.name().to_owned(),
+                    x,
+                    z,
+                })
+        })
+        .collect();
     run_crowd(&test, &bots, 16);
-    assert!(bots.iter().all(|bot| {
-        bot.observed()
-            .inventory
-            .last()
-            .unwrap()
-            .loaded
-            .into_iter()
-            .flatten()
-            .any(|stack| stack.quantity > 0)
-    }));
+    for stop in stops {
+        assert!(
+            stop.recv_timeout(DEADLINE)
+                .unwrap()
+                .starts_with("teleported")
+        );
+    }
     let seen = bots[0].observed().clone();
     let launches: Vec<_> = seen
         .projectile_launches
@@ -1942,8 +1962,30 @@ fn run_ranged_trace(
         .copied()
         .filter(|shot| shot.tick <= start + TRACE_TICKS)
         .collect();
-    assert!(launches.len() >= 600, "only {} launches", launches.len());
-    assert!(ends.len() >= 600, "only {} ends", ends.len());
+    assert_eq!(launches.len(), 1_539);
+    assert_eq!(ends.len(), launches.len());
+    let inventory = bots
+        .iter()
+        .zip(rounds_before)
+        .map(|(bot, before)| {
+            let seen = bot.observed();
+            let releases = seen
+                .projectile_launches
+                .iter()
+                .filter(|shot| shot.attacker == seen.player)
+                .count();
+            let state = *seen.inventory.last().unwrap();
+            let remaining = loaded_rounds(&state);
+            assert!(remaining > 0, "{} ran out of ammunition", bot.name());
+            assert_eq!(
+                usize::from(before),
+                usize::from(remaining) + releases,
+                "{}",
+                bot.name()
+            );
+            state
+        })
+        .collect();
     let actions = bots
         .iter()
         .map(|bot| {
@@ -1965,9 +2007,19 @@ fn run_ranged_trace(
             launches,
             ends,
             actions,
+            inventory,
         },
         report,
     )
+}
+
+fn loaded_rounds(inventory: &InventoryState) -> u16 {
+    inventory
+        .loaded
+        .iter()
+        .flatten()
+        .map(|stack| stack.quantity)
+        .sum()
 }
 
 #[test]

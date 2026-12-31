@@ -1280,6 +1280,7 @@ fn ranged_review_swap_in_flight(play: &mut Playthrough, target: u64) {
     );
     let shot = launch(play).unwrap();
     assert_eq!(shot.visual, 5);
+    play.peers[0].session.toggle_bag();
     play.peers[0].equip(3);
     play.wait(
         "the bow appears while the stone is in flight",
@@ -1293,6 +1294,7 @@ fn ranged_review_swap_in_flight(play: &mut Playthrough, target: u64) {
         },
     );
     play.capture(0, "launcher-flight-after-bow-swap");
+    play.peers[0].session.toggle_bag();
 
     let end = |peer: &Peer| {
         peer.messages
@@ -1397,6 +1399,7 @@ fn live_review_ranged_projectiles() {
             },
         );
         play.capture(active, &format!("{label}-hand"));
+        play.peers[active].session.toggle_bag();
         let z = play.stage(active);
         let target = ranged_review_spawn(&mut play, 1, Vec2::new(16.0, z));
         let ground = play.peers[active]
@@ -1412,6 +1415,7 @@ fn live_review_ranged_projectiles() {
             0.60,
         );
         ranged_review_shot(&mut play, active, target, weapon, label);
+        play.peers[active].session.toggle_bag();
     }
 
     let z = play.stage(0);
@@ -1423,6 +1427,7 @@ fn live_review_ranged_projectiles() {
         12.0,
         0.60,
     );
+    play.peers[0].session.toggle_bag();
     ranged_review_swap_in_flight(&mut play, swap_target);
 
     let (origin, target, corrected) = terrain_cover_fixture(&play.peers[1].session.scene.ground)
@@ -1451,6 +1456,7 @@ fn live_review_ranged_projectiles() {
         1.02,
     );
     let feet = play.peers[1].position(cover);
+    play.peers[1].session.toggle_bag();
     play.peers[1].click_entity_twice(cover, feet);
     play.wait("private terrain cover feedback", RESPONSE_TIMEOUT, |play| {
         play.peers[1]
@@ -1620,6 +1626,7 @@ fn live_review_consumables_inventory() {
         .unwrap();
     look_at_range(&mut play, Vec3::new(12.0, y + 0.7, z - 1.0), 11.0, 0.60);
     let position = play.peers[active].position(target);
+    play.peers[active].session.toggle_bag();
     play.peers[active].click_entity_twice(target, position);
     play.wait(
         "the server denies an empty ammo slot",
@@ -1644,8 +1651,10 @@ fn live_review_consumables_inventory() {
                 ServerMessage::RangedAttackEmpty { .. } | ServerMessage::AmmunitionSpent { .. }
             ))
     );
+    play.peers[active].session.toggle_bag();
     play.capture(active, "empty-arrows-shells-still-loaded");
     play.load(active, 12, AmmoCategory::Arrow);
+    play.peers[active].session.toggle_bag();
     ranged_review_shot(&mut play, active, target, 4, "resumed-fire");
     writeln!(play.notes, "Collected all four distinct drops from one kill using mouse hit tests. Confirmed full-health denial, food pulses, instant recovery, two independent loaded slots, private empty-slot denial and a shot after reloading.").unwrap();
     std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();

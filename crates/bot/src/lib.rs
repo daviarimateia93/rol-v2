@@ -312,6 +312,8 @@ impl Observed {
             ServerMessage::ProjectileLaunched(_) => "projectile launch",
             ServerMessage::ProjectileEnded(_) => "projectile result",
             ServerMessage::Inventory(_) => "inventory",
+            ServerMessage::AmmunitionSpent { .. } => "ammunition",
+            ServerMessage::RangedAttackEmpty { .. } => "ammunition denial",
             ServerMessage::ProgressionCue { .. } => "progression cue",
             ServerMessage::VitalityChanged { .. } => "vitality",
             ServerMessage::EquipmentChanged { .. } => "appearance",

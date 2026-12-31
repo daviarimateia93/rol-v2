@@ -1369,7 +1369,9 @@ impl Session {
             {
                 crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
             }
-            if let Some((label, quantity)) = online.ammunition_view() {
+            if !self.bag_open
+                && let Some((label, quantity)) = online.ammunition_view()
+            {
                 crate::ui::draw_ammunition(
                     label,
                     quantity,
