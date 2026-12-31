@@ -7,5 +7,11 @@
             radius: 20.0,
             groups: [(kind: 1, count: 3), (kind: 2, count: 2)],
         ),
+        (
+            id: 2,
+            center: (19.0, 54.0),
+            radius: 8.0,
+            groups: [(kind: 3, count: 1), (kind: 4, count: 1), (kind: 5, count: 1)],
+        ),
     ],
 )

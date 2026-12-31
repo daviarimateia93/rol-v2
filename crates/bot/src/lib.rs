@@ -187,6 +187,9 @@ pub struct Observed {
     pub skill_hits: Vec<Hit>,
     pub skill_heals: Vec<Heal>,
     pub poison_hits: Vec<Hit>,
+    pub projectile_launches: Vec<rol_protocol::ProjectileLaunch>,
+    pub projectile_ends: Vec<rol_protocol::ProjectileEnd>,
+    pub ranged_blocks: Vec<(u64, u64)>,
     pub skill_state: Option<rol_protocol::SkillState>,
     pub cast_results: Vec<(u64, u64, rol_protocol::CastOutcome, u64)>,
     pub effect_changes: Vec<(u64, rol_protocol::EffectState, bool, u64)>,
@@ -305,6 +308,8 @@ impl Observed {
             ServerMessage::SkillState(_) => "skill state",
             ServerMessage::CastFinished { .. } => "cast result",
             ServerMessage::Strike { .. } => "melee result",
+            ServerMessage::ProjectileLaunched(_) => "projectile launch",
+            ServerMessage::ProjectileEnded(_) => "projectile result",
             ServerMessage::Inventory(_) => "inventory",
             ServerMessage::ProgressionCue { .. } => "progression cue",
             ServerMessage::VitalityChanged { .. } => "vitality",
@@ -389,6 +394,25 @@ impl Observed {
                         });
                     }
                 }
+            }
+            ServerMessage::ProjectileLaunched(shot) => {
+                self.heard(shot.release);
+                self.projectile_launches.push(shot);
+            }
+            ServerMessage::ProjectileEnded(shot) => {
+                self.heard(shot.tick);
+                if let rol_protocol::ProjectileResult::Attack(
+                    rol_protocol::MeleeOutcome::Hit { health, .. }
+                    | rol_protocol::MeleeOutcome::Critical { health, .. },
+                ) = shot.result
+                {
+                    self.update_health_at(shot.defender, health, shot.tick);
+                }
+                self.projectile_ends.push(shot);
+            }
+            ServerMessage::RangedAttackBlocked { defender, tick } => {
+                self.heard(tick);
+                self.ranged_blocks.push((defender, tick));
             }
             ServerMessage::Death {
                 actor,

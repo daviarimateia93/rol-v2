@@ -4,7 +4,7 @@ use crate::item::EquipmentDenial;
 use crate::skill::CastDenial;
 use crate::space::fight::HitKind;
 
-const BURST: Skill = Skill {
+pub(super) const BURST: Skill = Skill {
     id: 1,
     reach: 8.0,
     cast_ticks: 12,

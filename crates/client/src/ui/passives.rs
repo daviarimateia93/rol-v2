@@ -72,6 +72,9 @@ impl SkillBook {
                     let weapon = text(match family {
                         rol_data::WeaponFamily::Waystaff => "weapon-family-waystaff",
                         rol_data::WeaponFamily::LightBlade => "weapon-family-light-blade",
+                        rol_data::WeaponFamily::Bow => "weapon-family-bow",
+                        rol_data::WeaponFamily::Crossbow => "weapon-family-crossbow",
+                        rol_data::WeaponFamily::Launcher => "weapon-family-launcher",
                     })?;
                     format!("{class} / {weapon}")
                 }

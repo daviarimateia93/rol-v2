@@ -2715,7 +2715,7 @@ fn acceptance_stress_scene_reports_its_numbers() {
     // Milestone 16 adds both character zooms to the six existing views.
     assert_eq!(views.len(), 8);
     assert_eq!(views[5].name, "combat with HUD");
-    let report = measure(&views, STRESS_WIDTH, STRESS_HEIGHT, 5, 10, "test")
+    let report = measure(&views, (STRESS_WIDTH, STRESS_HEIGHT), 5, 10, "test", None)
         .expect("the acceptance tests need a GPU");
     let timestamps = crate::render::GpuContext::headless()
         .expect("a GPU")

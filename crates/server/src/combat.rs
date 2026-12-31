@@ -26,6 +26,7 @@ pub enum HandStatError {
     Attack,
     Interval,
     Reach,
+    Delivery,
     Attributes,
     Vitality,
     Speed,
@@ -33,7 +34,7 @@ pub enum HandStatError {
 
 impl HandStats {
     pub(crate) fn compose(
-        primary: u16,
+        primary_attack: u32,
         base_attack: u32,
         flat_bonus: u32,
         period: std::time::Duration,
@@ -41,18 +42,17 @@ impl HandStats {
         edge_reach: f32,
     ) -> Result<Self, HandStatError> {
         let attack = base_attack
-            .checked_add(u32::from(primary) / 2)
+            .checked_add(primary_attack)
             .and_then(|attack| attack.checked_add(flat_bonus))
             .ok_or(HandStatError::Attack)?;
         let period_ms = u64::try_from(period.as_millis()).map_err(|_| HandStatError::Interval)?;
         let interval_ticks =
             melee_interval(period_ms, speed_index).ok_or(HandStatError::Interval)?;
-        Self {
+        Ok(Self {
             attack,
             interval_ticks,
             edge_reach,
-        }
-        .validated()
+        })
     }
 
     pub fn validated(self) -> Result<Self, HandStatError> {
@@ -63,6 +63,19 @@ impl HandStats {
             return Err(HandStatError::Interval);
         }
         if !(1.6..=2.4).contains(&self.edge_reach) {
+            return Err(HandStatError::Reach);
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn validated_ranged(self) -> Result<Self, HandStatError> {
+        if !(13..=24).contains(&self.attack) {
+            return Err(HandStatError::Attack);
+        }
+        if !(18..=32).contains(&self.interval_ticks) {
+            return Err(HandStatError::Interval);
+        }
+        if !(8.0..=12.0).contains(&self.edge_reach) {
             return Err(HandStatError::Reach);
         }
         Ok(self)
@@ -213,6 +226,19 @@ impl MeleeStats {
         }
     }
 
+    pub(crate) fn resolve_seeded(
+        self,
+        target: MeleeDefence,
+        seed: u64,
+        attacker: u64,
+        defender: u64,
+        tick: Tick,
+    ) -> Strike {
+        self.resolve(target, |purpose, max| {
+            inclusive(seed, attacker, tick.number(), purpose ^ defender, 0, max)
+        })
+    }
+
     fn resolve(self, target: MeleeDefence, roll: impl Fn(u64, u64) -> u64) -> Strike {
         if roll(0x4300_0000_0000_0000, 99) >= self.hit_chance(target.dodge) {
             return Strike::Miss;
@@ -306,14 +332,26 @@ impl Combat {
         distance_squared: f32,
         target: MeleeDefence,
     ) -> Option<Strike> {
-        let reach = self.reach(target.radius);
-        if !self.alive() || tick < self.next_strike || distance_squared > reach * reach {
+        let attack = self.begin_strike(tick, distance_squared, target.radius)?;
+        Some(attack.resolve_seeded(target, seed, attacker, defender, tick))
+    }
+
+    pub(crate) fn can_begin_strike(self, tick: Tick, distance_squared: f32, radius: f32) -> bool {
+        let reach = self.reach(radius);
+        self.alive() && tick >= self.next_strike && distance_squared <= reach * reach
+    }
+
+    pub(crate) fn begin_strike(
+        &mut self,
+        tick: Tick,
+        distance_squared: f32,
+        radius: f32,
+    ) -> Option<MeleeStats> {
+        if !self.can_begin_strike(tick, distance_squared, radius) {
             return None;
         }
         self.next_strike = Tick::new(tick.number().checked_add(self.profile.interval_ticks)?);
-        Some(self.profile.melee.resolve(target, |purpose, max| {
-            inclusive(seed, attacker, tick.number(), purpose ^ defender, 0, max)
-        }))
+        Some(self.profile.melee)
     }
 
     pub fn take_damage(&mut self, damage: u64) -> u32 {

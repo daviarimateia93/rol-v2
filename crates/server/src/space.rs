@@ -22,9 +22,10 @@ use rol_world::Ground;
 
 use self::casting::effect_change;
 pub use self::drop::{DropContents, GroundDrop};
+pub use self::projectiles::{ProjectileEnd, ProjectileLaunch, ProjectileResult};
 use crate::area::Area;
 use crate::combat::{HandStats, MeleeOutcome, MeleePresentation};
-use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId};
+use crate::id::{ActorId, CastId, DropId, MonsterId, PlayerId, ProjectileId};
 use crate::item::{InventoryState, ItemInstance, ItemLocation};
 use crate::monster::{Monster, MonsterFactory, SpawnMonsterDenial};
 use crate::name::PlayerName;
@@ -40,6 +41,7 @@ mod drop;
 mod equipment;
 mod fight;
 mod progression;
+mod projectiles;
 
 /// Something that happened in the space (glossary), recorded by its operations and taken by the
 /// infrastructure after each tick, which decides who is told and how.
@@ -77,6 +79,13 @@ pub enum DomainEvent {
         defender: ActorId,
         outcome: MeleeOutcome,
         presentation: MeleePresentation,
+        tick: Tick,
+    },
+    ProjectileLaunched(ProjectileLaunch),
+    ProjectileEnded(ProjectileEnd),
+    RangedAttackBlocked {
+        attacker: PlayerId,
+        defender: MonsterId,
         tick: Tick,
     },
     CastChanged {
@@ -225,7 +234,7 @@ pub enum WalkToDenial {
     GoalTooFar,
 }
 
-/// Why a melee intent was refused.
+/// Why a basic attack intent was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttackDenial {
     UnknownAttacker,
@@ -301,6 +310,8 @@ pub struct Space<G> {
     monsters: BTreeMap<MonsterId, Monster>,
     respawns: BTreeMap<(Tick, MonsterId), MonsterFactory>,
     drops: BTreeMap<DropId, GroundDrop>,
+    projectiles: BTreeMap<(Tick, ProjectileId), projectiles::Projectile>,
+    next_projectile: u64,
     /// The next entity id: only goes up, never reused.
     next_id: u64,
     seed: u64,
@@ -348,6 +359,8 @@ impl<G: Ground> Space<G> {
             monsters: BTreeMap::new(),
             respawns: BTreeMap::new(),
             drops: BTreeMap::new(),
+            projectiles: BTreeMap::new(),
+            next_projectile: 1,
             next_id: 1,
             seed: 0,
             tick: Tick::ZERO,
@@ -569,6 +582,7 @@ impl<G: Ground> Space<G> {
             return Err(TeleportDenial::OutsideRegion);
         }
         let position = target.teleport(&self.ground, to)?;
+        self.cancel_projectiles_from(player, self.tick.next());
         let _ = self.interrupt_cast(player, self.tick.next());
         self.end_approach(player, self.tick.next());
         self.spatial.place(player, horizontal(position));
@@ -592,6 +606,7 @@ impl<G: Ground> Space<G> {
             .players
             .remove(&player)
             .expect("the player was present through cancellation");
+        self.cancel_projectiles_from(player, tick);
         self.discard_inventory(player, leaving.inventory(), tick);
         self.events.extend(
             leaving
@@ -657,11 +672,21 @@ impl<G: Ground> Space<G> {
                 nearby
             });
             let live = |id| self.players.get(&id).filter(|player| player.health() > 0);
+            let previously_vulnerable = monster.is_vulnerable();
             monster.notice(
                 tick,
                 |id| live(id).map(|player| horizontal(player.position())),
                 nearby.into_iter().map(|(id, _)| id),
             );
+            if previously_vulnerable && !monster.is_vulnerable() {
+                projectiles::cancel_to(
+                    &mut self.projectiles,
+                    &mut self.events,
+                    id,
+                    monster.position(),
+                    tick,
+                );
+            }
             let focus = monster
                 .melee_target()
                 .and_then(live)
@@ -688,6 +713,7 @@ impl<G: Ground> Space<G> {
                 .place(id, horizontal(monster.position()));
         }
         self.resolve_fight(tick);
+        self.resolve_projectiles(tick);
         self.resolve_pulses(tick);
         self.resolve_casts(tick);
         for player in self.players.values_mut() {

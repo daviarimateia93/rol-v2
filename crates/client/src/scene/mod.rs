@@ -36,6 +36,7 @@ pub mod far_props;
 pub mod lod;
 pub mod mirror;
 pub mod predicted;
+pub mod projectiles;
 pub mod props;
 pub mod shadows;
 pub mod terrain;
@@ -69,6 +70,11 @@ pub const LEAF_CARD_MATERIAL: usize = CHARACTER_MATERIAL + 1;
 const RETALIATING_MATERIAL: usize = LEAF_CARD_MATERIAL + 1;
 const AGGRESSIVE_MATERIAL: usize = RETALIATING_MATERIAL + 1;
 const COIN_MATERIAL: usize = AGGRESSIVE_MATERIAL + 1;
+const PROJECTILE_MATERIALS: usize = COIN_MATERIAL + 1;
+
+fn projectile_material(visual: projectiles::ProjectileVisual) -> MaterialId {
+    material_id(PROJECTILE_MATERIALS + visual as usize)
+}
 
 /// The mesh table's rows: the 2 m cube every test object is made of, and the character's
 /// capsule.
@@ -339,6 +345,9 @@ impl Default for Scene {
         materials.push(MaterialDescription::flat(Vec3::new(0.36, 0.13, 0.085)));
         materials.push(MaterialDescription::flat(Vec3::new(0.54, 0.055, 0.035)));
         materials.push(MaterialDescription::flat(Vec3::new(0.83, 0.56, 0.11)));
+        materials.push(MaterialDescription::flat(Vec3::new(1.0, 0.74, 0.20)));
+        materials.push(MaterialDescription::flat(Vec3::new(0.26, 0.81, 1.0)));
+        materials.push(MaterialDescription::flat(Vec3::new(1.0, 0.29, 0.10)));
         let mut scene = Self {
             objects: objects.to_vec(),
             leaf_card: MeshInstance {
@@ -597,7 +606,7 @@ mod tests {
             scene.materials[CHARACTER_MATERIAL],
             MaterialDescription::flat(CHARACTER_COLOR)
         );
-        assert_eq!(scene.materials.len(), COIN_MATERIAL + 1);
+        assert_eq!(scene.materials.len(), PROJECTILE_MATERIALS + 3);
     }
 
     /// The leaf card (milestone 11, build step 1): the card mesh with the leaf texture's

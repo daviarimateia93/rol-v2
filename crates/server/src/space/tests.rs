@@ -33,9 +33,12 @@ fn player_profile(health: u32) -> PlayerProfile {
 }
 
 fn test_weapon(family: crate::WeaponFamily) -> crate::Equipment {
-    let (id, base_attack, attack_bonus, period_ms, reach) = match family {
-        crate::WeaponFamily::Waystaff => (1, 13, 1, 1200, 2.4),
-        crate::WeaponFamily::LightBlade => (2, 9, 2, 800, 1.6),
+    let (id, base_attack, attack_bonus, period_ms, reach, projectile_speed) = match family {
+        crate::WeaponFamily::Waystaff => (1, 13, 1, 1200, 2.4, None),
+        crate::WeaponFamily::LightBlade => (2, 9, 2, 800, 1.6, None),
+        crate::WeaponFamily::Bow => (3, 10, 1, 900, 10.0, Some(24.0)),
+        crate::WeaponFamily::Crossbow => (4, 10, 3, 1300, 12.0, Some(32.0)),
+        crate::WeaponFamily::Launcher => (5, 10, 6, 1600, 8.0, Some(16.0)),
     };
     crate::Equipment {
         definition: id,
@@ -48,6 +51,7 @@ fn test_weapon(family: crate::WeaponFamily) -> crate::Equipment {
             base_period: std::time::Duration::from_millis(period_ms),
             speed_index: 100,
             edge_reach: reach,
+            projectile_speed,
         },
     }
 }
@@ -172,7 +176,7 @@ fn an_attacker_closes_to_range_then_strikes() {
     assert!(strikes.windows(2).all(|window| window[1] - window[0] >= 20));
     space.walk_to(attacker, SPAWN).unwrap();
     space.step();
-    assert_eq!(space.player(attacker).unwrap().melee_target(), None);
+    assert_eq!(space.player(attacker).unwrap().attack_target(), None);
 }
 
 #[test]
@@ -781,3 +785,5 @@ fn the_spatial_index_finds_what_a_full_scan_finds() {
     }
     assert!(compared > 2000, "only {compared} players compared");
 }
+
+mod projectiles;

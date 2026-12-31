@@ -31,6 +31,7 @@ use crate::scene::animated_actors::{ActorVisualInput, Look, MotionEvent, VisualT
 use crate::scene::effects::{CastTimeline, CastVisual};
 use crate::scene::lod::Frustum;
 use crate::scene::predicted::PredictedCharacter;
+use crate::scene::projectiles::{ProjectileCounts, ProjectileVisual, Projectiles};
 use crate::scene::{
     COIN_PICK_HEIGHT, COIN_PICK_RADIUS, actor_hit,
     character::{CHARACTER_HEIGHT, CHARACTER_RADIUS},
@@ -39,12 +40,19 @@ use crate::scene::{
 use crate::scene::{Mirrors, MonsterLook};
 use crate::ui::{Catalogs, Language, PlayerStatus, Target};
 use rol_protocol::{
-    Action, ActorKind, CastOutcome, CommandRefusal, EffectKind, EffectState, InventoryState, Point,
-    SkillState,
+    Action, ActorKind, CastOutcome, CommandRefusal, EffectKind, EffectState, InventoryState,
+    MeleeOutcome, Point, ProjectileEnd, ProjectileLaunch, ProjectileResult, SkillState,
 };
 
 fn vec3(position: Position) -> Vec3 {
     Vec3::new(position.x, position.y, position.z)
+}
+
+fn release_presentation(shot: ProjectileLaunch) -> rol_protocol::MeleePresentation {
+    rol_protocol::MeleePresentation {
+        visual: Some(shot.visual),
+        interval_ticks: shot.interval_ticks,
+    }
 }
 
 /// A walk as the protocol tells it, as `rol-sim` follows it.
@@ -87,6 +95,8 @@ enum Intent {
 
 enum FightEvent {
     Approach(bool),
+    ProjectileRelease(ProjectileLaunch),
+    ProjectileEnd(ProjectileEnd),
     Strike {
         attacker: u64,
         defender: u64,
@@ -227,6 +237,9 @@ pub struct Online {
     fight_events: VecDeque<(u64, FightEvent)>,
     feedback: Vec<Feedback>,
     motion_events: Vec<MotionEvent>,
+    projectiles: Projectiles,
+    projectile_visuals: BTreeMap<u16, ProjectileVisual>,
+    projectile_impacts: Vec<ProjectileEnd>,
     own_vitality_tick: f64,
     /// The last click sent: its tag and its goal, marked on the ground until the own player
     /// stops or the server refuses it.
@@ -338,6 +351,9 @@ impl Online {
             fight_events: VecDeque::new(),
             feedback: Vec::new(),
             motion_events: Vec::new(),
+            projectiles: Projectiles::default(),
+            projectile_visuals: BTreeMap::new(),
+            projectile_impacts: Vec::new(),
             own_vitality_tick: welcomed.tick as f64,
             requested: None,
             area_of_interest: welcomed.area_of_interest,
@@ -379,6 +395,23 @@ impl Online {
             self.loot_names.insert(item.visual_id, name.clone());
             self.item_names.insert(item.id, name);
             self.item_icons.insert(item.id, item.visual_id);
+            let projectile = match item.weapon.family {
+                rol_data::WeaponFamily::Bow => Some(ProjectileVisual::Arrow),
+                rol_data::WeaponFamily::Crossbow => Some(ProjectileVisual::Bolt),
+                rol_data::WeaponFamily::Launcher => Some(ProjectileVisual::Stone),
+                rol_data::WeaponFamily::Waystaff | rol_data::WeaponFamily::LightBlade => None,
+            };
+            if let Some(look) = projectile
+                && self
+                    .projectile_visuals
+                    .insert(item.visual_id, look)
+                    .is_some_and(|known| known != look)
+            {
+                return Err(format!(
+                    "items.ron: conflicting projectile looks for visual {}",
+                    item.visual_id
+                ));
+            }
         }
         for skill in tables.skills() {
             self.skills.insert(
@@ -576,6 +609,7 @@ impl Online {
         self.state = ConnectionState::Lost(reason);
         self.requested = None;
         self.discard_intents();
+        self.projectiles = Projectiles::default();
     }
 
     fn apply(&mut self, message: ServerMessage) {
@@ -824,6 +858,25 @@ impl Online {
                     },
                 );
             }
+            ServerMessage::ProjectileLaunched(shot) => {
+                if let Some(&look) = self.projectile_visuals.get(&shot.visual)
+                    && self.projectiles.launch(shot, look)
+                {
+                    self.motion_events.push(MotionEvent::Swing {
+                        attacker: shot.attacker,
+                        defender: shot.defender,
+                        tick: shot.release,
+                        presentation: release_presentation(shot),
+                    });
+                    self.queue_fight(shot.release, FightEvent::ProjectileRelease(shot));
+                }
+            }
+            ServerMessage::ProjectileEnded(shot) => {
+                self.queue_fight(shot.tick, FightEvent::ProjectileEnd(shot));
+            }
+            ServerMessage::RangedAttackBlocked { .. } => {
+                self.refusal = Some((CommandRefusal::RangedTerrainBlocked, self.local));
+            }
             ServerMessage::Death {
                 actor,
                 position,
@@ -926,6 +979,7 @@ impl Online {
 
     fn show_fight_through(&mut self, drawn: f64, predicted: f64) {
         let own = self.own_id();
+        self.projectiles.advance(drawn);
         let mut index = 0;
         let mut waiting_for_vitality = false;
         while let Some((tick, event)) = self.fight_events.get(index) {
@@ -956,6 +1010,34 @@ impl Online {
             let (tick, event) = self.fight_events.remove(index).expect("a due event");
             match event {
                 FightEvent::Approach(active) => self.following = active,
+                FightEvent::ProjectileRelease(shot) => {
+                    self.mirrors.face_through(shot.attacker, tick);
+                    self.motion_events.push(MotionEvent::Release {
+                        attacker: shot.attacker,
+                        tick,
+                        presentation: release_presentation(shot),
+                    });
+                }
+                FightEvent::ProjectileEnd(shot) => {
+                    if !self.projectiles.end(shot) {
+                        continue;
+                    }
+                    if let ProjectileResult::Attack(outcome) = shot.result {
+                        let anchor = self
+                            .damage_anchor(shot.defender)
+                            .or(Some(vec3(shot.position)));
+                        self.show_physical_feedback(shot.defender, outcome, anchor, tick);
+                    }
+                    if matches!(
+                        shot.result,
+                        ProjectileResult::Blocked
+                            | ProjectileResult::Attack(
+                                MeleeOutcome::Hit { .. } | MeleeOutcome::Critical { .. }
+                            )
+                    ) {
+                        self.projectile_impacts.push(shot);
+                    }
+                }
                 FightEvent::Strike {
                     attacker,
                     defender,
@@ -963,8 +1045,6 @@ impl Online {
                     anchor,
                     melee,
                 } => {
-                    use crate::ui::CombatFeedback;
-                    use rol_protocol::MeleeOutcome;
                     if let Some(presentation) = melee {
                         self.mirrors.face_through(attacker, tick);
                         self.motion_events.push(if outcome == MeleeOutcome::Miss {
@@ -982,37 +1062,11 @@ impl Online {
                             }
                         });
                     }
-                    let feedback = match outcome {
-                        MeleeOutcome::Miss => CombatFeedback::Miss,
-                        MeleeOutcome::Hit { damage, health }
-                        | MeleeOutcome::Critical { damage, health } => {
-                            if self
-                                .appearance_ticks
-                                .get(&defender)
-                                .is_none_or(|&start| tick >= start)
-                                && let Some((_, current, _)) = self.actors.get_mut(&defender)
-                            {
-                                *current = health;
-                            }
-                            if matches!(outcome, MeleeOutcome::Critical { .. }) {
-                                CombatFeedback::Critical(damage)
-                            } else {
-                                CombatFeedback::Hit(damage)
-                            }
-                        }
-                    };
-                    if let Some(anchor) = self
+                    let anchor = self
                         .damage_anchor(defender)
                         .or_else(|| self.damage_anchor(attacker))
-                        .or(anchor)
-                    {
-                        self.feedback.push(Feedback {
-                            actor: defender,
-                            outcome: feedback,
-                            shown_at: self.local,
-                            anchor,
-                        });
-                    }
+                        .or(anchor);
+                    self.show_physical_feedback(defender, outcome, anchor, tick);
                 }
                 FightEvent::Heal {
                     target,
@@ -1164,6 +1218,68 @@ impl Online {
         }
         self.feedback
             .retain(|number| self.local - number.shown_at < Duration::from_secs(1));
+    }
+
+    fn show_physical_feedback(
+        &mut self,
+        defender: u64,
+        outcome: MeleeOutcome,
+        anchor: Option<Vec3>,
+        tick: u64,
+    ) {
+        use crate::ui::CombatFeedback;
+        let feedback = match outcome {
+            MeleeOutcome::Miss => CombatFeedback::Miss,
+            MeleeOutcome::Hit { damage, health } | MeleeOutcome::Critical { damage, health } => {
+                if self
+                    .appearance_ticks
+                    .get(&defender)
+                    .is_none_or(|&start| tick >= start)
+                    && let Some((_, current, _)) = self.actors.get_mut(&defender)
+                {
+                    *current = health;
+                }
+                if matches!(outcome, MeleeOutcome::Critical { .. }) {
+                    CombatFeedback::Critical(damage)
+                } else {
+                    CombatFeedback::Hit(damage)
+                }
+            }
+        };
+        if let Some(anchor) = anchor {
+            self.feedback.push(Feedback {
+                actor: defender,
+                outcome: feedback,
+                shown_at: self.local,
+                anchor,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn flight_progress(&self, attacker: u64, defender: u64) -> Option<f64> {
+        self.projectiles.flight_progress(attacker, defender)
+    }
+
+    pub fn place_projectile_origins(&mut self, hand: impl Fn(u64) -> Option<Vec3>) {
+        self.projectiles.place_origins(hand);
+    }
+
+    pub fn projectile_instances(
+        &self,
+        frustum: &Frustum,
+        out: &mut Vec<MeshInstance>,
+    ) -> ProjectileCounts {
+        self.projectiles.extract(
+            frustum,
+            self.effect_audience(),
+            |id| self.mirrors.get(id).map(|mirror| mirror.drawn() + Vec3::Y),
+            out,
+        )
+    }
+
+    pub fn projectile_impacts(&self) -> &[ProjectileEnd] {
+        &self.projectile_impacts
     }
 
     fn damage_anchor(&self, id: u64) -> Option<Vec3> {
@@ -1470,6 +1586,12 @@ impl Online {
 
     pub fn clear_motion_events(&mut self) {
         self.motion_events.clear();
+        self.projectile_impacts.clear();
+    }
+
+    #[cfg(test)]
+    pub fn actor_equipment(&self, actor: u64) -> Option<u16> {
+        self.equipment.get(&actor).copied()
     }
 
     fn set_equipment(&mut self, actor: u64, visual: Option<u16>) {

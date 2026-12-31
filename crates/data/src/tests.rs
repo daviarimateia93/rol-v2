@@ -45,7 +45,7 @@ fn the_initial_combat_tables_load() {
         ..BYTES
     };
     let tables = Tables::parse(bytes, TICK).unwrap();
-    assert_eq!(tables.monsters().len(), 2);
+    assert_eq!(tables.monsters().len(), 5);
     assert_eq!(
         tables.player().strength,
         PrimaryAttributes {
@@ -489,4 +489,44 @@ fn active_skill_definitions_validate_targets_mana_and_effect_deadlines() {
         .unwrap()
         .hash()
     );
+}
+
+#[test]
+fn ranged_rows_bound_timing_speed_and_reach_independently_of_melee() {
+    let tables = Tables::parse(BYTES, TICK).unwrap();
+    assert_eq!(
+        tables.items()[2..]
+            .iter()
+            .map(|item| {
+                (
+                    item.weapon.family,
+                    item.weapon.base_period_ms,
+                    item.weapon.edge_reach,
+                    item.weapon.projectile_speed,
+                )
+            })
+            .collect::<Vec<_>>(),
+        [
+            (WeaponFamily::Bow, 900, 10.0, Some(24.0)),
+            (WeaponFamily::Crossbow, 1300, 12.0, Some(32.0)),
+            (WeaponFamily::Launcher, 1600, 8.0, Some(16.0)),
+        ]
+    );
+    let source = std::str::from_utf8(BYTES.items).unwrap();
+    for (from, to, field) in [
+        ("Some(24.0)", "Some(0.0)", "projectile_speed"),
+        ("Some(24.0)", "None", "projectile_speed"),
+        (
+            "base_period_ms: 900",
+            "base_period_ms: 850",
+            "base_period_ms",
+        ),
+        ("edge_reach: 10.0", "edge_reach: 20.0", "edge_reach"),
+    ] {
+        let changed = source.replace(from, to);
+        assert!(matches!(
+            Tables::parse(TableBytes { items: changed.as_bytes(), ..BYTES }, TICK),
+            Err(TableError::Invalid { file: ITEMS_FILE, key, .. }) if key == format!("3.weapon.{field}")
+        ));
+    }
 }

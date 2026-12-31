@@ -438,7 +438,10 @@ fn monsters_enter_and_leave_the_area_of_interest() {
     );
     let player = test.join("observer");
     let monsters = player.observed().monsters.clone();
-    assert_eq!(monsters.len(), 5);
+    assert_eq!(monsters.len(), 8);
+    for kind in 3..=5 {
+        assert_eq!(monsters.values().filter(|&&seen| seen == kind).count(), 1);
+    }
     assert!(monsters.keys().all(|id| *id != player.id()));
     test.step_until_seen(&player, "a monster's new walk", |seen| {
         monsters

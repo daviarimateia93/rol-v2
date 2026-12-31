@@ -350,7 +350,7 @@ pub struct EffectAudience {
 }
 
 impl EffectAudience {
-    fn priority(self, participants: [Option<u64>; 2]) -> u8 {
+    pub(super) fn priority(self, participants: [Option<u64>; 2]) -> u8 {
         if self.own.is_some() && participants.contains(&self.own) {
             0
         } else if self.target.is_some() && participants.contains(&self.target) {

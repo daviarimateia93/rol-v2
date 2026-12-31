@@ -29,7 +29,9 @@ pub use combat::{
     CombatProfile, HandStatError, HandStats, MeleeOutcome, MeleePresentation, MeleeStats,
     PrimaryAttributes, melee_interval,
 };
-pub use id::{ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId, WeaponFamily};
+pub use id::{
+    ActorId, CastId, DropId, ItemInstanceId, MonsterId, PlayerId, ProjectileId, WeaponFamily,
+};
 pub use item::{
     BAG_SLOTS, Equipment, EquipmentDenial, EquipmentRequirements, InventoryState, ItemInstance,
     ItemLocation, RequiredClass, Weapon,
@@ -50,6 +52,6 @@ pub use skill::{
 };
 pub use space::{
     AttackDenial, DomainEvent, DropContents, EnterDenial, GroundDrop, LeaveDenial, PickupDenial,
-    Space, SpaceError, WalkToDenial,
+    ProjectileEnd, ProjectileLaunch, ProjectileResult, Space, SpaceError, WalkToDenial,
 };
 pub use spatial::{BUCKET, SpatialIndex};

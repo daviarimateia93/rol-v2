@@ -27,7 +27,7 @@ const PASSIVES_FILE: &str = "passives.ron";
 fn schema_version(file: &str) -> u16 {
     match file {
         PLAYER_FILE | MONSTERS_FILE => 4,
-        ITEMS_FILE => 3,
+        ITEMS_FILE => 4,
         SKILLS_FILE => 2,
         _ => 1,
     }
@@ -214,6 +214,9 @@ pub enum EquipmentSlot {
 pub enum WeaponFamily {
     Waystaff,
     LightBlade,
+    Bow,
+    Crossbow,
+    Launcher,
 }
 
 #[derive(Debug, Deserialize)]
@@ -225,6 +228,8 @@ pub struct Weapon {
     pub base_period_ms: u64,
     pub speed_index: u16,
     pub edge_reach: f32,
+    #[serde(default)]
+    pub projectile_speed: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -578,6 +583,10 @@ fn validate_monster(
 
 fn validate_item(item: &Item) -> Result<(), TableError> {
     let row = item.id;
+    let ranged = matches!(
+        item.weapon.family,
+        WeaponFamily::Bow | WeaponFamily::Crossbow | WeaponFamily::Launcher
+    );
     for (field, valid, reason) in [
         ("id", row != 0, "id must be nonzero"),
         ("name", text_key(&item.name), "invalid item name text key"),
@@ -594,11 +603,41 @@ fn validate_item(item: &Item) -> Result<(), TableError> {
         ),
         (
             "weapon.attack_bonus",
-            item.weapon.attack_bonus <= 2,
-            "flat attack bonus must be in 0..=2",
+            item.weapon.attack_bonus <= if ranged { 6 } else { 2 },
+            "flat attack bonus exceeds the limit for this weapon family",
+        ),
+        (
+            "weapon.projectile_speed",
+            match item.weapon.projectile_speed {
+                Some(speed) => ranged && (16.0..=32.0).contains(&speed),
+                None => !ranged,
+            },
+            "ranged weapons require a projectile speed in 16..=32 m/s",
         ),
     ] {
         require(ITEMS_FILE, &format!("{row}.{field}"), valid, reason)?;
+    }
+    if ranged {
+        for (field, valid, reason) in [
+            (
+                "base_period_ms",
+                (900..=1600).contains(&item.weapon.base_period_ms),
+                "ranged period must be in 900..=1600 ms",
+            ),
+            (
+                "speed_index",
+                item.weapon.speed_index == 100,
+                "ranged speed index must be 100",
+            ),
+            (
+                "edge_reach",
+                (8.0..=12.0).contains(&item.weapon.edge_reach),
+                "ranged edge reach must be in 8..=12 m",
+            ),
+        ] {
+            require(ITEMS_FILE, &format!("{row}.weapon.{field}"), valid, reason)?;
+        }
+        return Ok(());
     }
     validate_hand_timing(
         ITEMS_FILE,

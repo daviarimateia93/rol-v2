@@ -285,7 +285,7 @@ pub struct SkillLabels {
     refusals: Vec<(&'static str, String)>,
 }
 
-const REFUSAL_KEYS: [&str; 28] = [
+const REFUSAL_KEYS: [&str; 29] = [
     "denial-dead",
     "denial-busy",
     "denial-cooldown",
@@ -314,6 +314,7 @@ const REFUSAL_KEYS: [&str; 28] = [
     "denial-skill-target",
     "denial-target-dead",
     "denial-target-invulnerable",
+    "denial-ranged-terrain",
 ];
 
 impl SkillLabels {
@@ -381,6 +382,7 @@ impl SkillLabels {
             CommandRefusal::InvalidSkillTarget => "denial-skill-target",
             CommandRefusal::TargetDead => "denial-target-dead",
             CommandRefusal::TargetInvulnerable => "denial-target-invulnerable",
+            CommandRefusal::RangedTerrainBlocked => "denial-ranged-terrain",
             CommandRefusal::InvalidGround
             | CommandRefusal::GoalWithoutGround
             | CommandRefusal::GoalOutsideRegion => "denial-ground",

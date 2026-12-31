@@ -1408,3 +1408,360 @@ fn passive_and_hand_updates_share_every_revision_with_a_conditioned_observer() {
     assert!(observer_view.actions.is_empty());
     assert!(observer_view.progression_cues.is_empty());
 }
+
+fn positioned_monster(test: &TestServer, kind: u16, x: f32, z: f32) -> u64 {
+    let answer = console(test, &format!("spawn {kind} {x} {z}"));
+    assert!(answer.starts_with("spawned monster"), "{answer}");
+    answer.split_whitespace().nth(2).unwrap().parse().unwrap()
+}
+
+fn equip_dropped_ranged_weapons(test: &TestServer, bots: &[Bot]) {
+    let kinds = |index: usize| 3 + (index % 3) as u16;
+    let monsters = place_trace_actors(test, bots, kinds);
+    let tick = test.server.tick() + 9;
+    for (index, bot) in bots.iter().enumerate() {
+        let Point { x, z } = station(index);
+        send_action(
+            test,
+            bot,
+            tick,
+            1,
+            Action::Cast {
+                skill: 1,
+                at: Point { x: x + 2.0, z },
+            },
+        );
+    }
+    run_crowd(test, bots, 18);
+    for (bot, target) in bots.iter().zip(monsters) {
+        send_action(test, bot, tick + 18, 2, Action::Attack { target });
+    }
+    run_crowd(test, bots, 262);
+    let tick = test.server.tick() + 9;
+    for (index, bot) in bots.iter().enumerate() {
+        let Point { x, z } = station(index);
+        let seen = bot.observed();
+        let drop = seen
+            .equipment_drops
+            .iter()
+            .find_map(|(drop, visual)| {
+                let at = seen.drops[drop];
+                (*visual == kinds(index)
+                    && (at.x - (x + 2.8)).abs() < 1.0
+                    && (at.z - z).abs() < 1.0)
+                    .then_some(*drop)
+            })
+            .unwrap_or_else(|| panic!("{} has a reserved ranged weapon drop", bot.name()));
+        send_action(test, bot, tick, 3, Action::PickUp { drop });
+    }
+    run_crowd(test, bots, 36);
+    let tick = test.server.tick() + 9;
+    for (index, bot) in bots.iter().enumerate() {
+        let item = bot
+            .observed()
+            .inventory
+            .last()
+            .unwrap()
+            .bag
+            .iter()
+            .flatten()
+            .find(|item| item.definition == kinds(index))
+            .copied()
+            .unwrap_or_else(|| panic!("{} collected their earned weapon", bot.name()));
+        send_action(
+            test,
+            bot,
+            tick,
+            4,
+            Action::Equip {
+                item: item.instance,
+            },
+        );
+    }
+    run_crowd(test, bots, 44);
+    for (index, bot) in bots.iter().enumerate() {
+        let seen = bot.observed();
+        assert_eq!(
+            seen.inventory.last().unwrap().main_hand.unwrap().definition,
+            kinds(index)
+        );
+    }
+}
+
+#[test]
+fn projectile_protocol_round_trips_and_respects_viewers() {
+    use rol_protocol::{MeleeOutcome, ProjectileResult};
+    let test = TestServer::start_on(
+        "ranged-audience",
+        TestRegion {
+            extent: rol_world::CellRect::new(rol_world::CellCoord::new(0, 0), 7, 7),
+            ..TestRegion::small()
+        },
+        |x, _| if x == 32.0 { 4.0 } else { 0.0 },
+        false,
+        |_| {},
+    );
+    let bots = [
+        test.join("shooter"),
+        test.join("observer"),
+        test.join("outside"),
+    ];
+    let [shooter, observer, outside] = &bots;
+    assert!(console(&test, "teleport outside 214 13").starts_with("teleported"));
+    let source = positioned_monster(&test, 3, 11.0, 13.0);
+    let peers: Vec<_> = bots.iter().collect();
+    assert!(matches!(
+        wait_action(&test, shooter, &peers, 1, Action::Attack { target: source }),
+        CommandOutcome::Applied { .. }
+    ));
+    run_crowd(&test, &bots, 240);
+    let drop = shooter
+        .observed()
+        .equipment_drops
+        .iter()
+        .find_map(|(&id, &visual)| (visual == 3).then_some(id))
+        .unwrap();
+    wait_action(&test, shooter, &peers, 2, Action::PickUp { drop });
+    run_crowd(&test, &bots, 20);
+    let item = shooter.observed().inventory.last().unwrap().bag[0].unwrap();
+    wait_action(
+        &test,
+        shooter,
+        &peers,
+        3,
+        Action::Equip {
+            item: item.instance,
+        },
+    );
+    assert!(console(&test, "teleport shooter 28 13").starts_with("teleported"));
+    let blocked = positioned_monster(&test, 1, 35.0, 13.0);
+    wait_action(
+        &test,
+        shooter,
+        &peers,
+        4,
+        Action::Attack { target: blocked },
+    );
+    run_crowd(&test, &bots, 4);
+    assert_eq!(shooter.observed().ranged_blocks.len(), 1);
+    assert_eq!(shooter.observed().ranged_blocks[0].0, blocked);
+    assert!(observer.observed().ranged_blocks.is_empty());
+    assert!(shooter.observed().projectile_launches.is_empty());
+    assert!(console(&test, "teleport shooter 34 13").starts_with("teleported"));
+    wait_action(
+        &test,
+        shooter,
+        &peers,
+        5,
+        Action::Attack { target: blocked },
+    );
+    run_crowd(&test, &bots, 12);
+    let own = shooter.observed().clone();
+    let witness = observer.observed().clone();
+    assert_eq!(own.projectile_launches, witness.projectile_launches);
+    assert_eq!(own.projectile_ends, witness.projectile_ends);
+    assert_eq!(own.projectile_launches.len(), 1);
+    let shot = own.projectile_launches[0];
+    assert_eq!(
+        (shot.attacker, shot.defender, shot.visual),
+        (own.player, blocked, 3)
+    );
+    assert_eq!(own.projectile_ends[0].id, shot.id);
+    assert_eq!(own.projectile_ends[0].tick, shot.due);
+    assert!(matches!(
+        own.projectile_ends[0].result,
+        ProjectileResult::Attack(
+            MeleeOutcome::Miss | MeleeOutcome::Hit { .. } | MeleeOutcome::Critical { .. }
+        )
+    ));
+    assert!(
+        witness.inventory.is_empty() || witness.inventory.iter().all(|bag| bag.main_hand.is_none())
+    );
+    assert!(outside.observed().projectile_launches.is_empty());
+    assert!(outside.observed().projectile_ends.is_empty());
+
+    assert!(console(&test, "teleport shooter 33 20").starts_with("teleported"));
+    let distant = positioned_monster(&test, 1, 42.0, 20.0);
+    wait_action(
+        &test,
+        shooter,
+        &peers,
+        6,
+        Action::Attack { target: distant },
+    );
+    test.step_until("the release for a target nine meters away", || {
+        test.settle(&peers);
+        shooter
+            .observed()
+            .projectile_launches
+            .iter()
+            .any(|shot| shot.defender == distant)
+    });
+    let id = shooter
+        .observed()
+        .projectile_launches
+        .iter()
+        .find(|shot| shot.defender == distant)
+        .unwrap()
+        .id;
+    assert!(
+        observer
+            .observed()
+            .projectile_launches
+            .iter()
+            .any(|shot| shot.id == id)
+    );
+    let gone = test
+        .server
+        .console(parse("teleport observer 214 13").unwrap().unwrap());
+    let came = test
+        .server
+        .console(parse("teleport outside 37 13").unwrap().unwrap());
+    test.step();
+    assert!(
+        gone.recv_timeout(DEADLINE)
+            .unwrap()
+            .starts_with("teleported")
+    );
+    assert!(
+        came.recv_timeout(DEADLINE)
+            .unwrap()
+            .starts_with("teleported")
+    );
+    run_crowd(&test, &bots, 12);
+    assert!(
+        !observer
+            .observed()
+            .projectile_ends
+            .iter()
+            .any(|shot| shot.id == id)
+    );
+    assert!(
+        !outside
+            .observed()
+            .projectile_launches
+            .iter()
+            .any(|shot| shot.id == id)
+    );
+    assert!(
+        outside
+            .observed()
+            .projectile_ends
+            .iter()
+            .any(|shot| shot.id == id)
+    );
+}
+
+#[derive(Debug, PartialEq)]
+struct RangedTrace {
+    launches: Vec<rol_protocol::ProjectileLaunch>,
+    ends: Vec<rol_protocol::ProjectileEnd>,
+    actions: Vec<Vec<(u64, CommandOutcome)>>,
+}
+
+fn heal_ranged_bots(test: &TestServer, bots: &[Bot]) {
+    let replies: Vec<_> = bots
+        .iter()
+        .map(|bot| {
+            test.server
+                .console(parse(&format!("heal {}", bot.name())).unwrap().unwrap())
+        })
+        .collect();
+    test.step();
+    for reply in replies {
+        let answer = reply.recv_timeout(DEADLINE).unwrap();
+        assert!(answer.starts_with("healed"), "{answer}");
+    }
+}
+
+fn run_ranged_trace(
+    name: &str,
+    conditions: Option<rol_protocol::Conditions>,
+) -> (RangedTrace, String) {
+    let test = TestServer::start_wide(name, |config| {
+        config.limits.messages_per_second = 100_000;
+        config.limits.message_burst = 100_000;
+    });
+    let bots = trace_bots(&test, conditions);
+    equip_dropped_ranged_weapons(&test, &bots);
+    heal_ranged_bots(&test, &bots);
+    let mut targets = place_trace_actors(&test, &bots, |_| 1);
+    let start = test.server.tick();
+    let baseline: Vec<_> = bots.iter().map(|bot| bot.traffic().1).collect();
+    for wave in 0..4 {
+        if wave != 0 {
+            heal_ranged_bots(&test, &bots);
+            targets = place_trace_actors(&test, &bots, |_| 1);
+        }
+        let tagged = test.server.tick() + 9;
+        for (bot, &target) in bots.iter().zip(&targets) {
+            send_action(&test, bot, tagged, 10 + wave, Action::Attack { target });
+        }
+        let remaining = start + (wave + 1) * 100 - test.server.tick();
+        run_crowd(&test, &bots, remaining as u32);
+    }
+    assert_eq!(test.server.tick(), start + TRACE_TICKS);
+    let peak = bots
+        .iter()
+        .zip(baseline)
+        .map(|(bot, bytes)| bot.traffic().1 - bytes)
+        .max()
+        .unwrap();
+    let per_second = peak as f64 / (TRACE_TICKS as f64 * TICK.as_secs_f64());
+    assert!(per_second <= 10_000.0, "{name} reached {per_second:.0} B/s");
+    run_crowd(&test, &bots, 16);
+    let seen = bots[0].observed().clone();
+    let launches: Vec<_> = seen
+        .projectile_launches
+        .iter()
+        .copied()
+        .filter(|shot| shot.release <= start + TRACE_TICKS)
+        .collect();
+    let ends: Vec<_> = seen
+        .projectile_ends
+        .iter()
+        .copied()
+        .filter(|shot| shot.tick <= start + TRACE_TICKS)
+        .collect();
+    assert!(launches.len() >= 600, "only {} launches", launches.len());
+    assert!(ends.len() >= 600, "only {} ends", ends.len());
+    let actions = bots
+        .iter()
+        .map(|bot| {
+            bot.observed()
+                .actions
+                .iter()
+                .copied()
+                .filter(|(request, _)| (10..14).contains(request))
+                .collect()
+        })
+        .collect();
+    let report = format!(
+        "{name}: {} launches, {} terminal results, {per_second:.0} B/s peak average length-prefixed payload over 20 s",
+        launches.len(),
+        ends.len()
+    );
+    (
+        RangedTrace {
+            launches,
+            ends,
+            actions,
+        },
+        report,
+    )
+}
+
+#[test]
+fn ranged_encounter_matches_direct_and_conditioned_authority() {
+    let (direct, report) = run_ranged_trace("ranged-direct", None);
+    let (conditioned, conditioned_report) =
+        run_ranged_trace("ranged-conditioned", Some(fight_conditions()));
+    assert_eq!(conditioned, direct);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/end-to-end");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("ranged-traffic.txt"),
+        format!("{report}\n{conditioned_report}\n"),
+    )
+    .unwrap();
+}

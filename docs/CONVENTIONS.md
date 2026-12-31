@@ -335,6 +335,9 @@ For the same two origins and conditions with passive purchases and equipment act
 For the active skills encounter, run
 `tools/offline-rust.sh cargo test -p rol-client live_review_active_skills -- --ignored --nocapture`.
 Its captures, transcript and server log are under `target/live-review/active-skills-<pid>/`.
+For the ranged encounter, run
+`tools/offline-rust.sh cargo test -p rol-client live_review_ranged_projectiles -- --ignored --nocapture`.
+Its captures, transcript and server log are under `target/live-review/ranged-projectiles-<pid>/`.
 
 Inspect both clients' captures, report any readability or pacing issues and link to the evidence in
 the pull request. Record who performed the review. The playthrough complements `cargo xtask check`,
@@ -465,7 +468,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | actor | `ActorId` | the shared identity space of players and monsters (the reference's `Animate`) |
 | health | `health` | how much damage an actor can take before dying |
 | target | `selected` | the actor or drop locally selected for inspection or an action |
-| auto-attack | `attack` | a server-managed melee action repeated at its strike interval |
+| auto-attack | `attack` | a server-managed basic attack repeated at its strike interval |
 | chase | `Chase` | the approach towards melee range |
 | temperament | `Temperament` | what makes a monster notice a target |
 | leash | `leash` | the distance from home beyond which a monster gives up the chase |
@@ -487,11 +490,15 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | magical resistance | `magical_resistance` | a monster's flat deduction from the direct magical hit |
 | attacker / defender | `attacker` / `defender` | the roles in the damage calculation |
 | primary attributes | `PrimaryAttributes` | the six authored player inputs: Strength, Dexterity, Intelligence, Concentration, Charm and Sense |
-| combat profile | `CombatProfile` | an actor's effective melee values, maximum health, body radius, edge reach and interval |
+| combat profile | `CombatProfile` | an actor's effective physical attack values, maximum health, body radius, edge reach and interval |
 | hit and dodge | `hit`, `dodge` | the attacker's accuracy and defender's avoidance, compared to choose the chance of contact |
 | physical defence | `defence` | the defender's flat reduction from a landed physical strike |
 | melee outcome | `MeleeOutcome` | a miss, normal hit or critical, reporting applied damage and remaining health on contact |
-| melee target | `melee_target` | the target of the basic attack in progress |
+| attack target | `attack_target` | the monster the player is approaching or attacking with the current hand |
+| melee target | `melee_target` | the player a monster is approaching or attacking |
+| projectile | `ProjectileId` | one released ranged basic attack with a server-owned arrival tick and captured offensive inputs |
+| projectile launch | `ProjectileLaunch` | the accepted release with its identities, positions, timing and presentation binding |
+| projectile end | `ProjectileEnd` | the single damage outcome, terrain block or cancellation of a released shot |
 | splash epicenter | `splash_epicenter` | the center of an area effect |
 | move goal | `move_goal` | the point the character is walking to |
 | movement | `Movement` | where a character stands on the ground, its move goal and its speed: the state `rol-sim`'s walking rule advances one tick at a time |
@@ -501,7 +508,7 @@ roadmap of the plan ticked exactly for done specs, and the acceptance tests of d
 | item instance | `ItemInstance` | a concrete item, with a unique id, refining, gems and durability |
 | bag | `bag` | the player's carried inventory slots apart from equipped items |
 | main hand | `main_hand` | the separate equipment slot for the held weapon |
-| weapon family | `WeaponFamily` | the item category that selects the primary attribute used for its base melee attack |
+| weapon family | `WeaponFamily` | the item category that selects which primary attributes contribute to attack power |
 | hand stats | `HandStats` | effective attack, strike interval and edge reach of the current hand, captured with each private inventory revision |
 | experience threshold | `threshold` | the amount of XP needed to advance out of the current level |
 | point balance | `attribute_points`, `skill_points` | unspent points granted on level gain |

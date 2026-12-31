@@ -54,6 +54,7 @@ pub struct Weapon {
     pub base_period: std::time::Duration,
     pub speed_index: u16,
     pub edge_reach: f32,
+    pub projectile_speed: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +102,10 @@ impl Inventory {
 
     pub(crate) fn state(self) -> InventoryState {
         self.0
+    }
+
+    pub(crate) fn main_hand(&self) -> Option<ItemInstance> {
+        self.0.main_hand
     }
 
     pub(crate) fn collect(&mut self, item: ItemInstance) -> Result<(), EquipmentDenial> {

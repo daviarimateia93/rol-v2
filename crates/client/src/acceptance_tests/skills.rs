@@ -965,3 +965,105 @@ fn acceptance_timed_skills_show_authoritative_effects() {
     let expired = encounter.render();
     assert!(changed(&active, &expired, chip, 8) > 24);
 }
+
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_projectile_travel_and_impact_are_separate() {
+    use rol_protocol::{MeleeOutcome, ProjectileEnd, ProjectileLaunch, ProjectileResult};
+
+    let mut encounter = Encounter::new();
+    encounter.session.update(Duration::ZERO);
+    let before = encounter.render();
+    let online = encounter.session.online().unwrap();
+    let feet = online.mirrors.get(encounter.remote).unwrap().drawn();
+    let aim = feet + Vec3::Y;
+    let origin = aim + Vec3::new(-4.0, 0.4, 1.5);
+    let wire = |at: Vec3| Position {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+    };
+    let shot = ProjectileLaunch {
+        id: 19,
+        attacker: 99,
+        defender: encounter.remote,
+        origin: wire(origin),
+        aim: wire(aim),
+        release: encounter.tick + 2,
+        due: encounter.tick + 12,
+        visual: 5,
+        interval_ticks: 32,
+    };
+    encounter
+        .script
+        .push(ServerMessage::ProjectileLaunched(shot));
+    encounter.session.update(Duration::from_millis(400));
+    let travel = encounter.render();
+    assert_eq!(encounter.session.projectile_counts().drawn, 1);
+    let point = encounter.session.projectile_draws()[0]
+        .model
+        .transform_point3(Vec3::ZERO);
+    assert!((point - origin).dot(aim - origin) > 0.0);
+    assert!((aim - point).dot(aim - origin) > 0.0);
+    let pixel = encounter
+        .session
+        .cameras
+        .active()
+        .viewpoint()
+        .project(point, SIZE)
+        .unwrap();
+    assert!(
+        changed(&before, &travel, pixel, 4) > 8,
+        "flight at {pixel:?}"
+    );
+    let online = encounter.session.online().unwrap();
+    assert_eq!(online.selected_target().unwrap().health, 100);
+    assert_eq!(online.damage_numbers().count(), 0);
+
+    let end = ProjectileEnd {
+        id: shot.id,
+        attacker: shot.attacker,
+        defender: shot.defender,
+        position: shot.aim,
+        tick: shot.due,
+        result: ProjectileResult::Attack(MeleeOutcome::Hit {
+            damage: 16,
+            health: 84,
+        }),
+    };
+    encounter.script.push(ServerMessage::ProjectileEnded(end));
+    encounter.session.update(Duration::from_millis(350));
+    let impact = encounter.render();
+    assert_eq!(encounter.session.projectile_counts().drawn, 0);
+    let online = encounter.session.online().unwrap();
+    assert_eq!(online.selected_target().unwrap().health, 84);
+    let (anchor, damage, _) = online.damage_numbers().next().unwrap();
+    assert_eq!(damage, 16);
+    let label = encounter
+        .session
+        .cameras
+        .active()
+        .viewpoint()
+        .project(anchor, SIZE)
+        .unwrap();
+    assert!(
+        changed(&before, &impact, label + Vec2::Y * 6.0, 11) > 8,
+        "impact at {label:?}"
+    );
+
+    encounter
+        .script
+        .push(ServerMessage::ProjectileEnded(ProjectileEnd {
+            id: 20,
+            tick: shot.due + 3,
+            result: ProjectileResult::Attack(MeleeOutcome::Hit {
+                damage: 9,
+                health: 75,
+            }),
+            ..end
+        }));
+    encounter.session.update(Duration::from_millis(170));
+    let online = encounter.session.online().unwrap();
+    assert_eq!(online.selected_target().unwrap().health, 75);
+    assert!(online.damage_numbers().any(|(_, damage, _)| damage == 9));
+}

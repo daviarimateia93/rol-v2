@@ -1783,3 +1783,54 @@ fn active_skill_slots_use_the_selected_target_and_ignore_expired_effects() {
     assert_eq!(view.refusal, Some("Alvo incompatível"));
     assert!(online.selected_effects().iter().all(Option::is_none));
 }
+
+#[test]
+fn ranged_hand_stats_and_cover_feedback_are_localized_and_private() {
+    let root = crate::app::assets::asset_root();
+    let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+        std::fs::read(root.join("tables").join(file))
+    })
+    .unwrap();
+    let catalogs = Catalogs::parse(
+        &std::fs::read_to_string(root.join("text/en.ftl")).unwrap(),
+        &std::fs::read_to_string(root.join("text/pt-BR.ftl")).unwrap(),
+    )
+    .unwrap();
+    for (language, denial, reach) in [
+        (Language::English, "Terrain blocks the shot", "8.0m"),
+        (
+            Language::BrazilianPortuguese,
+            "O terreno bloqueia o disparo",
+            "8,0m",
+        ),
+    ] {
+        let (mut shooter, _) = joined();
+        let (mut viewer, _) = joined();
+        for peer in [&mut shooter, &mut viewer] {
+            peer.set_combat_presentation(&tables, &catalogs, language)
+                .unwrap();
+        }
+        shooter.apply(ServerMessage::Inventory(Box::new(InventoryState {
+            revision: 2,
+            hand: rol_protocol::HandStats {
+                attack: 21,
+                interval_ticks: 32,
+                edge_reach: 8.0,
+            },
+            ..Default::default()
+        })));
+        shooter.apply(ServerMessage::Inventory(Box::new(InventoryState {
+            revision: 1,
+            ..Default::default()
+        })));
+        shooter.apply(ServerMessage::RangedAttackBlocked {
+            defender: 2,
+            tick: 12,
+        });
+        assert!(shooter.hand_stats.contains(reach));
+        assert_eq!(shooter.inventory.revision, 2);
+        assert_eq!(shooter.skill_view(false).unwrap().refusal, Some(denial));
+        assert_eq!(viewer.skill_view(false).unwrap().refusal, None);
+        assert!(viewer.hand_stats.is_empty());
+    }
+}
