@@ -1,6 +1,6 @@
 # Milestone 22: Passive skills
 
-Status: Draft
+Status: Approved (2026-12-31)
 
 ## Goal
 
