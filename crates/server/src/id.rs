@@ -2,6 +2,13 @@
 
 use std::fmt;
 
+/// The weapon category shared by equipment and passive activation rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeaponFamily {
+    Waystaff,
+    LightBlade,
+}
+
 /// The number shared across the space's actor kinds, for operations on a picked target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ActorId(u64);

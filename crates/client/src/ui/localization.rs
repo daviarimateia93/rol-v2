@@ -197,6 +197,7 @@ mod tests {
                 skills: include_bytes!("../../../../assets/tables/skills.ron"),
                 items: include_bytes!("../../../../assets/tables/items.ron"),
                 progression: include_bytes!("../../../../assets/tables/progression.ron"),
+                passives: include_bytes!("../../../../assets/tables/passives.ron"),
             },
             rol_sim::TICK,
         )
@@ -218,6 +219,9 @@ mod tests {
         catalogs
             .require_keys(tables.skills().iter().map(|skill| skill.name.as_str()))
             .unwrap();
+        for language in [Language::English, Language::BrazilianPortuguese] {
+            crate::ui::SkillBook::read(&tables, &catalogs, language).unwrap();
+        }
         catalogs
             .require_keys(tables.items().iter().map(|item| item.name.as_str()))
             .unwrap();

@@ -124,6 +124,7 @@ pub struct Session {
     aiming: bool,
     bag_open: bool,
     character_open: bool,
+    skill_book_open: bool,
     preview_cycle: Option<u64>,
     effect_crowd: Option<[Vec3; CROWD_EFFECT_COUNT]>,
     effect_crowd_cycle: Option<u64>,
@@ -417,6 +418,7 @@ impl Session {
             aiming: false,
             bag_open: false,
             character_open: false,
+            skill_book_open: false,
             preview_cycle: None,
             effect_crowd: None,
             effect_crowd_cycle: None,
@@ -690,8 +692,18 @@ impl Session {
         self.character_open = self.online.is_some() && !self.character_open;
     }
 
+    pub fn toggle_skill_book(&mut self) {
+        self.skill_book_open = self.online.is_some() && !self.skill_book_open;
+    }
+
     /// Resolve a press against the frame that the cursor is over.
     pub fn click_target(&self, cursor: Vec2) -> Option<ClickTarget> {
+        if self.skill_book_open
+            && let Some(state) = self.online.as_ref().and_then(Online::character_state)
+            && let Some(action) = crate::ui::skill_book_hit(cursor, self.image_size, state)
+        {
+            return Some(ClickTarget::SkillBook(action));
+        }
         if self.bag_open
             && let Some(slot) = crate::ui::inventory_hit(cursor, self.image_size)
         {
@@ -742,6 +754,13 @@ impl Session {
                     && let (Some(action), Some(online)) = (action, &mut self.online)
                 {
                     online.character_action(action);
+                }
+            }
+            ClickTarget::SkillBook(action) => {
+                if self.skill_book_open
+                    && let (Some(action), Some(online)) = (action, &mut self.online)
+                {
+                    online.passive_action(action);
                 }
             }
             ClickTarget::Ground(goal) => {
@@ -1299,6 +1318,11 @@ impl Session {
                 && let Some(view) = online.inventory_view(&self.catalog)
             {
                 crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
+            }
+            if self.skill_book_open
+                && let Some(view) = online.skill_book_view()
+            {
+                crate::ui::draw_skill_book(view, self.image_size, &mut self.frame_glyphs);
             }
             if lost_with_panel {
                 self.frame_glyphs.extend_from_slice(self.text.instances());

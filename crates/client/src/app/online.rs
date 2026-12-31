@@ -154,6 +154,9 @@ pub struct Online {
     progression_notices: VecDeque<(String, Duration)>,
     progression_request: Option<u64>,
     progression_refusal: Option<(CommandRefusal, Duration)>,
+    skill_book: Option<crate::ui::SkillBook>,
+    passive_request: Option<u64>,
+    passive_feedback: Option<(CommandOutcome, Duration)>,
     hand_stats: String,
     item_names: BTreeMap<u16, String>,
     item_icons: BTreeMap<u16, u16>,
@@ -270,6 +273,9 @@ impl Online {
             progression_notices: VecDeque::new(),
             progression_request: None,
             progression_refusal: None,
+            skill_book: None,
+            passive_request: None,
+            passive_feedback: None,
             hand_stats: String::new(),
             item_names: BTreeMap::new(),
             item_icons: BTreeMap::new(),
@@ -330,6 +336,7 @@ impl Online {
         self.hand_stats = labels.hand_stats(self.inventory.hand);
         self.skill_labels = Some(labels);
         self.character_labels = Some(crate::ui::CharacterLabels::read(catalogs, language)?);
+        self.skill_book = Some(crate::ui::SkillBook::read(tables, catalogs, language)?);
         let level = catalogs.text(language, "character-level-short", &[])?;
         self.classes = tables
             .progression()
@@ -598,6 +605,11 @@ impl Online {
                 self.heard = true;
             }
             ServerMessage::ActionResult { request, outcome } => {
+                if self.passive_request == Some(request) {
+                    self.passive_request = None;
+                    self.passive_feedback = Some((outcome, self.local));
+                    return;
+                }
                 if self.progression_request == Some(request) {
                     self.progression_request = None;
                     if let CommandOutcome::Refused(reason) = outcome {
@@ -1333,10 +1345,14 @@ impl Online {
     }
 
     fn discard_intents(&mut self) {
-        if let Some(request) = self.progression_request
-            && self.intents.iter().any(|intent| matches!(intent, Intent::Action { request: queued, .. } if *queued == request))
-        {
+        let queued = |request| {
+            self.intents.iter().any(|intent| matches!(intent, Intent::Action { request: queued, .. } if *queued == request))
+        };
+        if self.progression_request.is_some_and(queued) {
             self.progression_request = None;
+        }
+        if self.passive_request.is_some_and(queued) {
+            self.passive_request = None;
         }
         self.intents.clear();
     }
@@ -1376,6 +1392,36 @@ impl Online {
             self.progression_refusal = None;
             self.progression_request = Some(self.queue_action(action));
         }
+    }
+
+    pub fn passive_action(&mut self, action: Action) {
+        if self.passive_request.is_none() && self.state == ConnectionState::Connected {
+            self.passive_feedback = None;
+            self.passive_request = Some(self.queue_action(action));
+        }
+    }
+
+    pub fn skill_book_view(&self) -> Option<crate::ui::SkillBookView<'_>> {
+        let book = self.skill_book.as_ref()?;
+        let feedback = self
+            .passive_feedback
+            .filter(|&(_, when)| self.local.saturating_sub(when) < Duration::from_secs(2))
+            .map(|(outcome, _)| outcome);
+        let denial = if let Some(CommandOutcome::Refused(reason)) = feedback {
+            book.denial(reason).or_else(|| {
+                self.skill_labels
+                    .as_ref()
+                    .map(|labels| labels.denial(reason))
+            })
+        } else {
+            None
+        };
+        Some(crate::ui::SkillBookView {
+            book,
+            state: self.character_state()?,
+            feedback,
+            denial,
+        })
     }
 
     pub fn progression_notice(&self) -> Option<&str> {

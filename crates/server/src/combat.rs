@@ -28,6 +28,7 @@ pub enum HandStatError {
     Reach,
     Attributes,
     Vitality,
+    Speed,
 }
 
 impl HandStats {

@@ -17,6 +17,139 @@ const WIDTH: u32 = 768;
 const HEIGHT: u32 = 480;
 const SIZE: Vec2 = Vec2::new(WIDTH as f32, HEIGHT as f32);
 
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_passive_skill_book_shows_authoritative_ranks() {
+    use rol_protocol::{
+        Action, ClientMessage, CommandOutcome, CommandRefusal, HandStats, PassiveState,
+        ProgressionState,
+    };
+
+    let mut encounter = Encounter::new();
+    encounter.session.toggle_skill_book();
+    encounter.session.toggle_bag();
+    let mut stage = ProgressionState {
+        level: 2,
+        class: 2,
+        experience: 0,
+        threshold: Some(45),
+        attribute_points: 2,
+        skill_points: 1,
+        attributes: [12, 9, 10, 9, 10, 10],
+        destinations: [Some(6), Some(7), None, None],
+        maximum_health: 111,
+        defence: 6,
+        hit: 9,
+        dodge: 9,
+        critical_chance: 7,
+        speed: 4.8,
+        passives: std::array::from_fn(|index| {
+            Some(PassiveState {
+                skill: index as u16 + 2,
+                rank: 0,
+                active: false,
+                can_buy: index < 2,
+            })
+        }),
+    };
+    let capture = |encounter: &mut Encounter, revision, stage, main_hand, attack| {
+        encounter
+            .script
+            .push(ServerMessage::Inventory(Box::new(InventoryState {
+                revision,
+                main_hand,
+                hand: HandStats {
+                    attack,
+                    interval_ticks: if main_hand.is_some() { 24 } else { 20 },
+                    edge_reach: if main_hand.is_some() { 2.4 } else { 2.0 },
+                },
+                progression: Some(stage),
+                ..InventoryState::default()
+            })));
+        encounter.session.update(Duration::ZERO);
+        encounter.render()
+    };
+    let entry = capture(&mut encounter, 1, stage, None, 16);
+    let cursor = Vec2::new(213.0, 165.0);
+    let click = encounter.session.click_target(cursor).unwrap();
+    assert_eq!(
+        crate::ui::skill_book_hit(cursor, SIZE, stage),
+        Some(Some(Action::LearnPassive { skill: 3, rank: 1 }))
+    );
+    encounter.session.click(click);
+    encounter.session.update(Duration::from_millis(50));
+    let request = |encounter: &Encounter| {
+        encounter
+            .script
+            .sent()
+            .into_iter()
+            .rev()
+            .find_map(|message| match message {
+                ClientMessage::Action {
+                    request,
+                    action: Action::LearnPassive { skill: 3, rank: 1 },
+                    ..
+                } => Some(request),
+                ClientMessage::WalkTo { .. }
+                | ClientMessage::Action {
+                    action: Action::Attack { .. },
+                    ..
+                } => panic!("the book consumed the world gesture"),
+                _ => None,
+            })
+            .unwrap()
+    };
+    encounter.script.push(ServerMessage::ActionResult {
+        request: request(&encounter),
+        outcome: CommandOutcome::Refused(CommandRefusal::Casting),
+    });
+    encounter.session.update(Duration::ZERO);
+    let view = encounter
+        .session
+        .online()
+        .unwrap()
+        .skill_book_view()
+        .unwrap();
+    assert_eq!(view.state, stage);
+    assert_eq!(
+        view.feedback,
+        Some(CommandOutcome::Refused(CommandRefusal::Casting))
+    );
+
+    encounter.session.click(click);
+    encounter.session.update(Duration::from_millis(50));
+    encounter.script.push(ServerMessage::ActionResult {
+        request: request(&encounter),
+        outcome: CommandOutcome::Applied {
+            tick: encounter.tick,
+        },
+    });
+    stage.skill_points = 0;
+    stage.passives[0].as_mut().unwrap().can_buy = false;
+    stage.passives[1] = Some(PassiveState {
+        skill: 3,
+        rank: 1,
+        active: false,
+        can_buy: false,
+    });
+    let learned = capture(&mut encounter, 2, stage, None, 16);
+    assert!(changed(&entry, &learned, Vec2::new(200.0, 91.0), 38) > 10);
+    assert!(changed(&entry, &learned, Vec2::new(210.0, 166.0), 25) > 10);
+    stage.passives[1].as_mut().unwrap().active = true;
+    let armed = capture(
+        &mut encounter,
+        3,
+        stage,
+        Some(ItemState {
+            instance: 32,
+            definition: 1,
+        }),
+        22,
+    );
+    assert!(changed(&learned, &armed, Vec2::new(291.0, 159.0), 37) > 5);
+    assert!(changed(&learned, &armed, Vec2::new(SIZE.x - 204.0, 305.0), 16) > 5);
+}
+
 struct Encounter {
     session: Session,
     context: GpuContext,
@@ -587,6 +720,7 @@ fn acceptance_progression_updates_owner_panel() {
         dodge: 9,
         critical_chance: 7,
         speed: 4.8,
+        passives: [None; rol_protocol::PASSIVE_SLOTS],
     };
     let capture = |encounter: &mut Encounter, revision, stage, attack| {
         encounter

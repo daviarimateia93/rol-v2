@@ -32,6 +32,7 @@ const BYTES: TableBytes<'_> = TableBytes {
     skills: include_bytes!("../../../assets/tables/skills.ron"),
     items: include_bytes!("../../../assets/tables/items.ron"),
     progression: include_bytes!("../../../assets/tables/progression.ron"),
+    passives: include_bytes!("../../../assets/tables/passives.ron"),
 };
 
 #[test]
@@ -408,4 +409,41 @@ fn equipment_requirements_refer_to_known_classes_and_reachable_levels() {
         .unwrap_err();
         assert!(matches!(error, TableError::Invalid { file: ITEMS_FILE, key, .. } if key == field));
     }
+}
+
+#[test]
+fn passive_rows_validate_the_catalog_and_are_part_of_the_tables_hash() {
+    let original = Tables::parse(BYTES, TICK).unwrap();
+    assert_eq!(
+        original
+            .passives()
+            .iter()
+            .map(|skill| skill.class_line)
+            .collect::<Vec<_>>(),
+        [None, Some(2), Some(3), Some(4), Some(5)]
+    );
+    let source = std::str::from_utf8(BYTES.passives).unwrap();
+    for (from, to, field) in [
+        ("id: 2", "id: 1", "1.id"),
+        ("class_line: Some(2)", "class_line: Some(6)", "3.class_line"),
+        ("rank: 2", "rank: 1", "2.ranks[2].rank"),
+        ("cost: 1", "cost: 0", "2.ranks[1].cost"),
+        ("SpeedTenths(2)", "SpeedTenths(0)", "2.ranks[1].effect"),
+    ] {
+        let edited = source.replacen(from, to, 1);
+        assert!(
+            matches!(Tables::parse(TableBytes { passives: edited.as_bytes(), ..BYTES }, TICK),
+            Err(TableError::Invalid { file: PASSIVES_FILE, key, .. }) if key == field)
+        );
+    }
+    let edited = source.replacen("SpeedTenths(2)", "SpeedTenths(1)", 1);
+    let changed = Tables::parse(
+        TableBytes {
+            passives: edited.as_bytes(),
+            ..BYTES
+        },
+        TICK,
+    )
+    .unwrap();
+    assert_ne!(changed.hash(), original.hash());
 }

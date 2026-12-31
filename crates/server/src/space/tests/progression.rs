@@ -401,3 +401,361 @@ fn growing_the_hand_preserves_the_strike_deadline_and_supports_the_reachable_ext
         20
     );
 }
+
+#[test]
+fn buying_a_rank_spends_once_and_the_first_walk_uses_the_new_speed() {
+    use crate::{Passive, PassiveEffect, PassiveRank};
+    let mut space = advancing_space();
+    let trail = Passive {
+        id: 2,
+        class_line: None,
+        weapon: None,
+        ranks: [
+            PassiveRank {
+                minimum_level: 2,
+                cost: 1,
+                effect: PassiveEffect::SpeedTenths(2),
+            },
+            PassiveRank {
+                minimum_level: 3,
+                cost: 2,
+                effect: PassiveEffect::SpeedTenths(4),
+            },
+        ],
+    };
+    space.progression = space
+        .progression
+        .take()
+        .map(|rules| rules.with_passives([Some(trail), None, None, None, None]));
+    let player = entered(&mut space, "visitor");
+    assert_eq!(
+        space.learn_passive(player, 2, 1),
+        Err(ProgressionDenial::LevelRequired)
+    );
+    assert_eq!(
+        space.learn_passive(player, 2, 2),
+        Err(ProgressionDenial::InvalidPassiveRank)
+    );
+    space.award_experience(player, 30, Tick::ZERO);
+    let goal = SPAWN + Vec2::X * 8.0;
+    space.walk_to(player, goal).unwrap();
+    space.take_events();
+    space.learn_passive(player, 2, 1).unwrap();
+    let state = space.progression_view(player).unwrap();
+    assert_eq!(state.state.skill_points, 0);
+    assert_eq!(state.speed, 5.0);
+    assert_eq!(state.passives[0].unwrap().rank, 1);
+    assert!(
+        space
+            .take_events()
+            .contains(&DomainEvent::ProgressionChanged {
+                player,
+                state,
+                change: ProgressionChange::LearnedPassive { skill: 2, rank: 1 },
+                tick: Tick::new(1),
+            })
+    );
+    let inventory = space.players[&player].inventory();
+    assert_eq!(
+        space.learn_passive(player, 2, 1),
+        Err(ProgressionDenial::PassiveAlreadyLearned)
+    );
+    assert_eq!(
+        space.learn_passive(player, 2, 2),
+        Err(ProgressionDenial::LevelRequired)
+    );
+    assert_eq!(space.players[&player].inventory(), inventory);
+    assert!(space.take_events().is_empty());
+    space.step();
+    assert!(space.take_events().contains(&DomainEvent::WalkChanged {
+        player,
+        walk: Walk {
+            start: Tick::new(1),
+            from: Vec3::new(SPAWN.x, 2.0, SPAWN.y),
+            move_goal: Some(goal),
+            speed: 5.0,
+        },
+    }));
+    assert_eq!(space.players[&player].position().x, SPAWN.x + 0.25);
+    space.award_experience(player, 45, Tick::new(1));
+    assert_eq!(
+        space.learn_passive(player, 2, 2),
+        Err(ProgressionDenial::NoSkillPoints)
+    );
+    space.award_experience(player, 60, Tick::new(1));
+    space.learn_passive(player, 2, 2).unwrap();
+    assert_eq!(space.progression_view(player).unwrap().speed, 5.2);
+    space.promote(player, 2).unwrap();
+    space.promote(player, 6).unwrap();
+    space
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .take_damage(1000, Tick::new(1));
+    assert_eq!(
+        space.learn_passive(player, 2, 2),
+        Err(ProgressionDenial::Dead)
+    );
+    for _ in 0..100 {
+        space.step();
+    }
+    let after = space.progression_view(player).unwrap();
+    assert_eq!((after.health, after.maximum_health), (125, 125));
+    assert_eq!(after.passives[0].unwrap().rank, 2);
+    assert_eq!(after.state.skill_points, 0);
+}
+
+#[test]
+fn learning_changes_the_next_melee_attempt_and_ground_burst_keeps_its_own_damage() {
+    use crate::{CastDenial, Passive, PassiveEffect, PassiveRank, WeaponFamily};
+    let burst = Skill {
+        id: 1,
+        reach: 8.0,
+        radius: 2.5,
+        cast_ticks: 12,
+        cooldown_ticks: 50,
+        damage: 12,
+        target_cap: 8,
+    };
+    let mut space = advancing_space().with_skills([burst]);
+    let grip = Passive {
+        id: 3,
+        class_line: Some(2),
+        weapon: Some(WeaponFamily::Waystaff),
+        ranks: [
+            PassiveRank {
+                minimum_level: 2,
+                cost: 1,
+                effect: PassiveEffect::FlatAttack(2),
+            },
+            PassiveRank {
+                minimum_level: 3,
+                cost: 2,
+                effect: PassiveEffect::FlatAttack(4),
+            },
+        ],
+    };
+    space.progression = space
+        .progression
+        .take()
+        .map(|rules| rules.with_passives([Some(grip), None, None, None, None]));
+    let actor = entered(&mut space, "player");
+    let epicenter = SPAWN + Vec2::X;
+    let monster = space.spawn_monster(test_monster(), epicenter).unwrap();
+    let equipment = ItemInstance {
+        id: crate::ItemInstanceId::new(99),
+        equipment: test_weapon(WeaponFamily::Waystaff),
+    };
+    space
+        .players
+        .get_mut(&actor)
+        .unwrap()
+        .collect_item(equipment)
+        .unwrap();
+    space.equip(actor, equipment.id).unwrap();
+    space.award_experience(actor, 135, Tick::ZERO);
+    assert_eq!(
+        space.learn_passive(actor, 3, 1),
+        Err(ProgressionDenial::PassiveClassRequired)
+    );
+    space.promote(actor, 2).unwrap();
+    let defence = space.monsters[&monster].melee_defence();
+    let mut control = space.players[&actor].clone();
+    let first = control
+        .strike(1, Tick::new(1), monster, 1.0, defence)
+        .unwrap();
+    assert_eq!(
+        space
+            .players
+            .get_mut(&actor)
+            .unwrap()
+            .strike(1, Tick::new(1), monster, 1.0, defence),
+        Some(first)
+    );
+    space.learn_passive(actor, 3, 1).unwrap();
+    let player = space.players.get_mut(&actor).unwrap();
+    assert_eq!(player.hand_stats().attack, 22);
+    assert!(
+        player
+            .strike(1, Tick::new(24), monster, 1.0, defence)
+            .is_none()
+    );
+    let (baseline, buffed) = (
+        control
+            .strike(1, Tick::new(25), monster, 1.0, defence)
+            .unwrap(),
+        player
+            .strike(1, Tick::new(25), monster, 1.0, defence)
+            .unwrap(),
+    );
+    assert_ne!(baseline, buffed);
+    assert_eq!(
+        space.cast_at(actor, grip.id, epicenter),
+        Err(CastDenial::UnknownSkill)
+    );
+    let execution = space.cast_at(actor, burst.id, epicenter).unwrap();
+    for _ in 0..12 {
+        space.step();
+    }
+    assert_eq!(
+        space.learn_passive(actor, 3, 2),
+        Err(ProgressionDenial::Casting)
+    );
+    space.step();
+    assert!(space.take_events().contains(&DomainEvent::SkillHit {
+        execution,
+        caster: actor,
+        defender: monster,
+        damage: 12,
+        health: 48,
+        tick: Tick::new(13),
+    }));
+    assert_eq!(
+        space.cast_at(actor, burst.id, epicenter),
+        Err(CastDenial::CoolingDown)
+    );
+    space.learn_passive(actor, 3, 2).unwrap();
+    assert_eq!(space.players[&actor].hand_stats().attack, 24);
+}
+
+#[test]
+fn passive_builds_reach_the_worked_primary_breakpoints_and_fixture_maxima() {
+    use crate::{Passive, PassiveEffect, PassiveRank, WeaponFamily};
+    let passive = |id, class_line, weapon, effects: [PassiveEffect; 2]| Passive {
+        id,
+        class_line,
+        weapon,
+        ranks: std::array::from_fn(|index| PassiveRank {
+            minimum_level: 2 + index as u8,
+            cost: 1 + index as u16,
+            effect: effects[index],
+        }),
+    };
+    use PassiveEffect::{FlatAttack, ScaledAttack, SpeedTenths};
+    use WeaponFamily::{LightBlade, Waystaff};
+    let catalog = [
+        Some(passive(2, None, None, [SpeedTenths(2), SpeedTenths(4)])),
+        Some(passive(
+            3,
+            Some(2),
+            Some(Waystaff),
+            [FlatAttack(2), FlatAttack(4)],
+        )),
+        Some(passive(
+            4,
+            Some(3),
+            None,
+            [
+                ScaledAttack(Attribute::Concentration, 15),
+                ScaledAttack(Attribute::Concentration, 25),
+            ],
+        )),
+        Some(passive(
+            5,
+            Some(4),
+            Some(LightBlade),
+            [
+                ScaledAttack(Attribute::Dexterity, 10),
+                ScaledAttack(Attribute::Dexterity, 20),
+            ],
+        )),
+        Some(passive(
+            6,
+            Some(5),
+            Some(LightBlade),
+            [SpeedTenths(3), SpeedTenths(6)],
+        )),
+    ];
+    let build = |line, skill, hand, mobility| {
+        let attributes = PrimaryAttributes {
+            strength: if mobility { 8 } else { 12 },
+            dexterity: if mobility { 11 } else { 9 },
+            concentration: if mobility { 11 } else { 9 },
+            intelligence: 10,
+            charm: 10,
+            sense: 10,
+        };
+        let profile = PlayerProfile {
+            attributes,
+            combat: CombatProfile {
+                melee: attributes.melee(10),
+                ..combat(100)
+            },
+        };
+        let rules = ProgressionRules::new(
+            1,
+            vec![30, 45, 60, 90],
+            2,
+            1,
+            3,
+            [1, 2, 3, 4, 5].map(|id| Class {
+                id,
+                parent: (id != 1).then_some(1),
+                minimum_level: if id == 1 { 1 } else { 2 },
+                health_bonus: 0,
+                hit_bonus: 0,
+            }),
+        )
+        .with_passives(catalog);
+        let mut space = Space::new(test_ground(), REGION, 4, PlayerFactory::new(SPAWN, profile))
+            .unwrap()
+            .with_progression(rules);
+        let actor = entered(&mut space, "player");
+        space.award_experience(actor, 225, Tick::ZERO);
+        space.promote(actor, line).unwrap();
+        space.learn_passive(actor, skill, 1).unwrap();
+        space.learn_passive(actor, skill, 2).unwrap();
+        let item = crate::ItemInstanceId::new(40);
+        space
+            .players
+            .get_mut(&actor)
+            .unwrap()
+            .collect_item(ItemInstance {
+                id: item,
+                equipment: test_weapon(hand),
+            })
+            .unwrap();
+        space.equip(actor, item).unwrap();
+        (space, actor, item)
+    };
+    let (mut soldier, actor, _) = build(2, 3, Waystaff, false);
+    for _ in 0..8 {
+        soldier.allocate(actor, Attribute::Strength).unwrap();
+    }
+    assert_eq!(soldier.players[&actor].hand_stats().attack, 28);
+
+    let (mut muse, actor, _) = build(3, 4, LightBlade, true);
+    assert_eq!(muse.players[&actor].hand_stats().attack, 18);
+    muse.allocate(actor, Attribute::Concentration).unwrap();
+    assert_eq!(muse.players[&actor].hand_stats().attack, 19);
+    for _ in 0..7 {
+        muse.allocate(actor, Attribute::Dexterity).unwrap();
+    }
+    assert_eq!(muse.players[&actor].hand_stats().attack, 23);
+
+    let (mut hawker, actor, _) = build(4, 5, LightBlade, true);
+    let mut attack = Vec::new();
+    for _ in 0..8 {
+        hawker.allocate(actor, Attribute::Dexterity).unwrap();
+        attack.push(hawker.players[&actor].hand_stats().attack);
+    }
+    assert_eq!((attack[2], attack[3], attack[7]), (20, 21, 23));
+
+    let (mut dealer, actor, item) = build(5, 6, LightBlade, true);
+    dealer.learn_passive(actor, 2, 1).unwrap();
+    for _ in 0..8 {
+        dealer.allocate(actor, Attribute::Dexterity).unwrap();
+    }
+    let goal = SPAWN + Vec2::X * 8.0;
+    dealer.walk_to(actor, goal).unwrap();
+    dealer.step();
+    assert_eq!(dealer.players[&actor].speed(), 7.6);
+    let first = dealer.players[&actor].position();
+    assert!((first.x - SPAWN.x - 7.6 / 20.0).abs() < 1.0e-5);
+    dealer.unequip(actor, item).unwrap();
+    assert_eq!(dealer.players[&actor].speed(), 7.0);
+    dealer.step();
+    assert!((dealer.players[&actor].position().x - first.x - 7.0 / 20.0).abs() < 1.0e-5);
+    dealer.equip(actor, item).unwrap();
+    assert_eq!(dealer.players[&actor].speed(), 7.6);
+}

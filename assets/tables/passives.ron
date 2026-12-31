@@ -1,0 +1,25 @@
+(
+    version: 1,
+    data: [
+        (id: 2, name: "skill-trail-rhythm", ranks: [
+            (rank: 1, minimum_level: 2, cost: 1, effect: SpeedTenths(2)),
+            (rank: 2, minimum_level: 3, cost: 2, effect: SpeedTenths(4)),
+        ]),
+        (id: 3, name: "skill-firm-grip", class_line: Some(2), weapon: Some(Waystaff), ranks: [
+            (rank: 1, minimum_level: 2, cost: 1, effect: FlatAttack(2)),
+            (rank: 2, minimum_level: 3, cost: 2, effect: FlatAttack(4)),
+        ]),
+        (id: 4, name: "skill-focused-strike", class_line: Some(3), ranks: [
+            (rank: 1, minimum_level: 2, cost: 1, effect: ScaledAttack(Concentration, 15)),
+            (rank: 2, minimum_level: 3, cost: 2, effect: ScaledAttack(Concentration, 25)),
+        ]),
+        (id: 5, name: "skill-keen-edge", class_line: Some(4), weapon: Some(LightBlade), ranks: [
+            (rank: 1, minimum_level: 2, cost: 1, effect: ScaledAttack(Dexterity, 10)),
+            (rank: 2, minimum_level: 3, cost: 2, effect: ScaledAttack(Dexterity, 20)),
+        ]),
+        (id: 6, name: "skill-quick-step", class_line: Some(5), weapon: Some(LightBlade), ranks: [
+            (rank: 1, minimum_level: 2, cost: 1, effect: SpeedTenths(3)),
+            (rank: 2, minimum_level: 3, cost: 2, effect: SpeedTenths(6)),
+        ]),
+    ],
+)

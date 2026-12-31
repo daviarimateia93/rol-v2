@@ -10,7 +10,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
+mod passive;
 mod progression;
+pub use passive::{Passive, PassiveEffect, PassiveRank, ScalingPrimary};
 pub use progression::{Class, EquipmentRequirements, MinimumPrimaries, Progression, RequiredClass};
 
 const PROGRESSION_FILE: &str = "progression.ron";
@@ -20,6 +22,7 @@ const SPAWNS_FILE: &str = "spawns.ron";
 const DROPS_FILE: &str = "drops.ron";
 const SKILLS_FILE: &str = "skills.ron";
 const ITEMS_FILE: &str = "items.ron";
+const PASSIVES_FILE: &str = "passives.ron";
 
 fn schema_version(file: &str) -> u16 {
     match file {
@@ -38,6 +41,7 @@ pub struct TableBytes<'a> {
     pub skills: &'a [u8],
     pub items: &'a [u8],
     pub progression: &'a [u8],
+    pub passives: &'a [u8],
 }
 
 #[derive(Debug, Deserialize)]
@@ -169,7 +173,7 @@ pub enum EquipmentSlot {
     MainHand,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 pub enum WeaponFamily {
     Waystaff,
     LightBlade,
@@ -238,6 +242,7 @@ pub struct Tables {
     skills: Vec<Skill>,
     items: Vec<Item>,
     progression: Progression,
+    passives: Vec<Passive>,
     hash: u64,
 }
 
@@ -257,6 +262,7 @@ impl Tables {
                 skills: &required(SKILLS_FILE)?,
                 items: &required(ITEMS_FILE)?,
                 progression: &required(PROGRESSION_FILE)?,
+                passives: &required(PASSIVES_FILE)?,
             },
             tick,
         )
@@ -303,6 +309,8 @@ impl Tables {
             validate_item(item)?;
             progression.validate_equipment(item)?;
         }
+        let passives = parse_file::<Vec<Passive>>(PASSIVES_FILE, bytes.passives)?;
+        passive::validate(&passives, &skills, &progression, &items)?;
         let drops: Vec<DropTable> = parse_file(DROPS_FILE, bytes.drops)?;
         let drop_ids = validate_ids(DROPS_FILE, drops.iter().map(|drop| drop.id))?;
         for drop in &drops {
@@ -337,12 +345,17 @@ impl Tables {
             skills,
             items,
             progression,
+            passives,
             hash: tables_hash(bytes),
         })
     }
 
     pub fn progression(&self) -> &Progression {
         &self.progression
+    }
+
+    pub fn passives(&self) -> &[Passive] {
+        &self.passives
     }
 
     pub fn player(&self) -> &Player {
@@ -663,6 +676,7 @@ fn tables_hash(bytes: TableBytes<'_>) -> u64 {
         bytes.skills,
         bytes.items,
         bytes.progression,
+        bytes.passives,
     ] {
         for byte in (file.len() as u64)
             .to_le_bytes()

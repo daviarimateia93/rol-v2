@@ -1,4 +1,4 @@
-//! The messages, version 9. Plain data with primitives and ids only: the server
+//! The messages, version 10. Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
@@ -93,6 +93,7 @@ pub enum Action {
     Unequip { item: u64 },
     Allocate { attribute: Attribute },
     Promote { class: u16 },
+    LearnPassive { skill: u16, rank: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +140,16 @@ pub struct HandStats {
     pub edge_reach: f32,
 }
 
+pub const PASSIVE_SLOTS: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassiveState {
+    pub skill: u16,
+    pub rank: u8,
+    pub active: bool,
+    pub can_buy: bool,
+}
+
 /// A private progression view sharing the inventory revision.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ProgressionState {
@@ -156,6 +167,7 @@ pub struct ProgressionState {
     pub dodge: u16,
     pub critical_chance: u8,
     pub speed: f32,
+    pub passives: [Option<PassiveState>; PASSIVE_SLOTS],
 }
 
 /// A size-bounded owner snapshot. Transfers and progression share one revision.
@@ -397,6 +409,11 @@ pub enum CommandRefusal {
     NoAttributePoints,
     IneligibleHand,
     InvalidProgressionProfile,
+    UnknownPassive,
+    InvalidPassiveRank,
+    PassiveAlreadyLearned,
+    PassiveClassRequired,
+    NoSkillPoints,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+mod passive;
+pub use passive::{PASSIVE_SLOTS, Passive, PassiveEffect, PassiveRank, PassiveView};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attribute {
     Strength,
@@ -30,6 +33,7 @@ pub struct ProgressionRules {
     skill_points_per_level: u16,
     health_per_level: u32,
     classes: BTreeMap<u16, Class>,
+    passives: [Option<Passive>; PASSIVE_SLOTS],
 }
 
 impl ProgressionRules {
@@ -48,6 +52,7 @@ impl ProgressionRules {
             skill_points_per_level,
             health_per_level,
             classes: classes.into_iter().map(|class| (class.id, class)).collect(),
+            passives: [None; PASSIVE_SLOTS],
         }
     }
 
@@ -102,6 +107,11 @@ pub enum ProgressionDenial {
     NoAttributePoints,
     IneligibleHand,
     InvalidCombatProfile,
+    UnknownPassive,
+    InvalidPassiveRank,
+    PassiveAlreadyLearned,
+    PassiveClassRequired,
+    NoSkillPoints,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +119,7 @@ pub enum ProgressionChange {
     Experience { amount: u32, levels: u8 },
     Promoted,
     Allocated,
+    LearnedPassive { skill: u16, rank: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +141,7 @@ pub(crate) struct Progression {
     attribute_points: u16,
     skill_points: u16,
     purchases: [u16; 6],
+    passive_ranks: [u8; PASSIVE_SLOTS],
 }
 
 impl Progression {
@@ -141,6 +153,7 @@ impl Progression {
             attribute_points: 0,
             skill_points: 0,
             purchases: [0; 6],
+            passive_ranks: [0; PASSIVE_SLOTS],
         }
     }
 
