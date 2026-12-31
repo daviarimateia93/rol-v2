@@ -262,7 +262,9 @@ fn acceptance_equipment_updates_inventory_and_socket() {
         ..InventoryState::default()
     };
     inventory.bag[0] = Some(item);
-    encounter.script.push(ServerMessage::Inventory(inventory));
+    encounter
+        .script
+        .push(ServerMessage::Inventory(Box::new(inventory)));
     encounter.script.push(ServerMessage::EquipmentChanged {
         actor: encounter.remote,
         visual: Some(1),
@@ -287,6 +289,177 @@ fn acceptance_equipment_updates_inventory_and_socket() {
 
 #[test]
 #[ignore = "needs a GPU: run with cargo xtask accept"]
+fn acceptance_equipped_weapons_present_authoritative_melee() {
+    use rol_protocol::{HandStats, MeleeOutcome, MeleePresentation};
+
+    let mut encounter = Encounter::new();
+    encounter.session.toggle_bag();
+    let catalog = crate::scene::effects::EffectCatalog::decode(
+        "effects/catalog.ron",
+        include_bytes!("../../../../assets/effects/catalog.ron"),
+    )
+    .unwrap();
+    let view = encounter.session.cameras.active().viewpoint();
+    let hand_pixel = |encounter: &Encounter| {
+        view.project(
+            encounter.session.posed_hand(encounter.remote).unwrap(),
+            SIZE,
+        )
+        .unwrap()
+    };
+    let equip = |encounter: &mut Encounter, revision, visual, hand, expected| {
+        encounter.script.push(ServerMessage::EquipmentChanged {
+            actor: encounter.remote,
+            visual,
+            tick: encounter.tick - 5 + revision,
+        });
+        encounter
+            .script
+            .push(ServerMessage::Inventory(Box::new(InventoryState {
+                revision,
+                main_hand: visual.map(|definition| ItemState {
+                    instance: u64::from(definition) + 100,
+                    definition,
+                }),
+                hand,
+                ..InventoryState::default()
+            })));
+        encounter.session.update(Duration::ZERO);
+        let inventory = encounter
+            .session
+            .online()
+            .unwrap()
+            .inventory_view(&catalog)
+            .unwrap();
+        assert_eq!(inventory.hand_stats, expected);
+        encounter.render()
+    };
+    let unarmed = HandStats {
+        attack: 16,
+        interval_ticks: 20,
+        edge_reach: 2.0,
+    };
+    let empty_image = equip(
+        &mut encounter,
+        0,
+        None,
+        unarmed,
+        "ATK 16  INT 1.00s  RNG 2.0m",
+    );
+    let staff_image = equip(
+        &mut encounter,
+        1,
+        Some(1),
+        HandStats {
+            attack: 20,
+            interval_ticks: 24,
+            edge_reach: 2.4,
+        },
+        "ATK 20  INT 1.20s  RNG 2.4m",
+    );
+    let blade_image = equip(
+        &mut encounter,
+        2,
+        Some(2),
+        HandStats {
+            attack: 15,
+            interval_ticks: 16,
+            edge_reach: 1.6,
+        },
+        "ATK 15  INT 0.80s  RNG 1.6m",
+    );
+    let hand = hand_pixel(&encounter);
+    assert!(changed(&empty_image, &staff_image, hand, 26) > 5);
+    assert!(changed(&empty_image, &blade_image, hand, 26) > 5);
+    assert!(changed(&staff_image, &blade_image, hand, 26) > 5);
+    assert!(
+        changed(
+            &staff_image,
+            &blade_image,
+            Vec2::new(SIZE.x - 132.0, 305.0),
+            14
+        ) > 8
+    );
+
+    encounter.script.push(ServerMessage::Strike {
+        attacker: encounter.remote,
+        defender: encounter.own,
+        tick: encounter.tick - 4,
+        presentation: MeleePresentation {
+            visual: Some(1),
+            interval_ticks: 24,
+        },
+        outcome: MeleeOutcome::Hit {
+            damage: 12,
+            health: 88,
+        },
+    });
+    encounter.session.update(Duration::ZERO);
+    let late = encounter.render();
+    let (world, feedback, _) = encounter
+        .session
+        .online()
+        .unwrap()
+        .combat_feedback()
+        .next()
+        .unwrap();
+    assert_eq!(feedback, crate::ui::CombatFeedback::Hit(12));
+    let feedback_pixel = view.project(world, SIZE).unwrap();
+    assert!(changed(&blade_image, &late, feedback_pixel + Vec2::Y * 6.0, 10) > 8);
+    let late_hand = hand_pixel(&encounter);
+    let removed = equip(
+        &mut encounter,
+        3,
+        None,
+        unarmed,
+        "ATK 16  INT 1.00s  RNG 2.0m",
+    );
+    assert!(changed(&late, &removed, late_hand, 26) > 5);
+    assert_eq!(
+        late_hand,
+        hand_pixel(&encounter),
+        "the delayed strike keeps its pose during unequip"
+    );
+
+    let over_stats = Vec2::new(SIZE.x - 140.0, 300.0);
+    let ray = view.ray_through_pixel(over_stats, SIZE);
+    let depth = (world - view.eye).dot(view.forward);
+    encounter.session.cameras.main.target +=
+        world - (view.eye + ray * (depth / ray.dot(view.forward)));
+    let anchor = encounter
+        .session
+        .cameras
+        .active()
+        .viewpoint()
+        .project(world, SIZE)
+        .unwrap();
+    assert!(anchor.distance(over_stats) < 0.1);
+    let feedback_behind_panel = encounter.render();
+    encounter.session.update(Duration::from_secs(2));
+    assert!(
+        encounter
+            .session
+            .online()
+            .unwrap()
+            .combat_feedback()
+            .next()
+            .is_none()
+    );
+    let after_feedback = encounter.render();
+    assert_eq!(
+        changed(
+            &feedback_behind_panel,
+            &after_feedback,
+            anchor + Vec2::Y * 6.0,
+            10
+        ),
+        0,
+        "floating combat text must stay behind the hand stats"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU: run with cargo xtask accept"]
 fn acceptance_melee_outcomes_match_authoritative_combat() {
     use crate::ui::CombatFeedback;
     use rol_protocol::MeleeOutcome;
@@ -301,6 +474,10 @@ fn acceptance_melee_outcomes_match_authoritative_combat() {
         encounter.script.push(ServerMessage::Strike {
             attacker: encounter.own,
             defender: encounter.remote,
+            presentation: rol_protocol::MeleePresentation {
+                visual: None,
+                interval_ticks: 15,
+            },
             outcome,
             tick: encounter.tick + 2,
         });

@@ -207,19 +207,25 @@ fn equipment_refusal(denial: EquipmentDenial) -> Option<CommandRefusal> {
         EquipmentDenial::ItemNotInBag => CommandRefusal::ItemNotInBag,
         EquipmentDenial::ItemNotInHand => CommandRefusal::ItemNotInHand,
         EquipmentDenial::BagFull => CommandRefusal::BagFull,
+        EquipmentDenial::InvalidCombatProfile => CommandRefusal::InvalidEquipmentProfile,
     })
 }
 
-fn inventory(state: rol_server::InventoryState) -> ServerMessage {
+fn inventory(state: rol_server::InventoryState, hand: rol_server::HandStats) -> ServerMessage {
     let item = |entry: rol_server::ItemInstance| rol_protocol::ItemState {
         instance: entry.id.number(),
         definition: entry.equipment.definition,
     };
-    ServerMessage::Inventory(rol_protocol::InventoryState {
+    ServerMessage::Inventory(Box::new(rol_protocol::InventoryState {
         revision: state.revision,
         bag: state.bag.map(|entry| entry.map(item)),
         main_hand: state.main_hand.map(item),
-    })
+        hand: rol_protocol::HandStats {
+            attack: hand.attack,
+            interval_ticks: hand.interval_ticks,
+            edge_reach: hand.edge_reach,
+        },
+    }))
 }
 
 fn cast_cue(caster: ActorId, cast: rol_server::Cast, phase: CastPhase, tick: u64) -> ServerMessage {
@@ -777,6 +783,7 @@ impl<C: Clock> TickLoop<C> {
                     attacker,
                     defender,
                     outcome,
+                    presentation,
                     tick,
                 } => Some((
                     Audience::Fight(attacker.number(), defender.number()),
@@ -791,6 +798,10 @@ impl<C: Clock> TickLoop<C> {
                             rol_server::MeleeOutcome::Critical { damage, health } => {
                                 rol_protocol::MeleeOutcome::Critical { damage, health }
                             }
+                        },
+                        presentation: rol_protocol::MeleePresentation {
+                            visual: presentation.visual,
+                            interval_ticks: presentation.interval_ticks,
                         },
                         tick: tick.number(),
                     }),
@@ -811,7 +822,7 @@ impl<C: Clock> TickLoop<C> {
                         health: *health, tick: tick.number(),
                     })))
                 }
-                DomainEvent::InventoryChanged { player, inventory: state, appearance_changed, tick } => {
+                DomainEvent::InventoryChanged { player, inventory: state, hand, appearance_changed, tick } => {
                     let actor = player.number();
                     if *appearance_changed {
                         let visual = state.main_hand.map(|item| item.equipment.visual);
@@ -819,7 +830,7 @@ impl<C: Clock> TickLoop<C> {
                             actor, visual, tick: tick.number(),
                         })));
                     }
-                    Some((Audience::Owner(actor), bytes(&inventory(**state))))
+                    Some((Audience::Owner(actor), bytes(&inventory(**state, *hand))))
                 }
                 DomainEvent::ItemMoved { item, from, to, tick } => {
                     info!(item = item.id.number(), definition = item.equipment.definition, tick = tick.number();
@@ -921,7 +932,10 @@ impl<C: Clock> TickLoop<C> {
                 };
                 let mut sent = outbox.send_event(bytes(&welcome));
                 if let Some(player) = self.space.player(PlayerId::new(own)) {
-                    sent = sent.and(outbox.send_event(bytes(&inventory(player.inventory()))));
+                    sent = sent.and(
+                        outbox
+                            .send_event(bytes(&inventory(player.inventory(), player.hand_stats()))),
+                    );
                 }
                 for &actor in &view {
                     sent = sent.and(self.send_active_cast(&outbox, actor));

@@ -9,13 +9,12 @@
         warning: "skill/ground-burst-warning",
         cast: (clip: "Attack", marker: "impact"),
     )],
-    equipment: [(
-        id: 1,
-        icon_id: 1,
-        icon: '/',
-        asset: "waystaff",
-        attack: (clip: "Attack", marker: "impact"),
-    )],
+    equipment: [
+        (id: 1, icon_id: 1, icon: '/', asset: "waystaff",
+         attack: (clip: "Attack", marker: "impact")),
+        (id: 2, icon_id: 2, icon: '|', asset: "light-blade",
+         attack: (clip: "Attack", marker: "impact")),
+    ],
     empty_hand: (clip: "Attack", marker: "impact"),
     effects: [
         (

@@ -1,4 +1,4 @@
-//! The messages, version 6. Plain data with primitives and ids only: the server
+//! The messages, version 8. Plain data with primitives and ids only: the server
 //! translates them into domain commands, and domain events into them, at its boundary
 //! (docs/PLAN.md, section 2); nothing here is a rule.
 //!
@@ -119,12 +119,21 @@ pub struct ItemState {
     pub definition: u16,
 }
 
+/// The comparison values of the equipped hand in one owner revision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct HandStats {
+    pub attack: u32,
+    pub interval_ticks: u64,
+    pub edge_reach: f32,
+}
+
 /// A size-bounded owner snapshot. Its revision advances on successful transfers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct InventoryState {
     pub revision: u64,
     pub bag: [Option<ItemState>; BAG_SLOTS],
     pub main_hand: Option<ItemState>,
+    pub hand: HandStats,
 }
 
 /// What a game master may order from the game (milestone 13, D9); the console has more.
@@ -160,6 +169,13 @@ pub enum MeleeOutcome {
     Miss,
     Hit { damage: u32, health: u32 },
     Critical { damage: u32, health: u32 },
+}
+
+/// The equipment binding and rounded playback duration at the resolved attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeleePresentation {
+    pub visual: Option<u16>,
+    pub interval_ticks: u64,
 }
 
 /// Messages sent by the server.
@@ -224,6 +240,7 @@ pub enum ServerMessage {
         attacker: ActorId,
         defender: ActorId,
         outcome: MeleeOutcome,
+        presentation: MeleePresentation,
         tick: u64,
     },
     Death {
@@ -279,7 +296,7 @@ pub enum ServerMessage {
         health: u32,
         tick: u64,
     },
-    Inventory(InventoryState),
+    Inventory(Box<InventoryState>),
     EquipmentChanged {
         actor: ActorId,
         visual: Option<u16>,
@@ -328,6 +345,7 @@ pub enum CommandRefusal {
     ItemNotInBag,
     ItemNotInHand,
     BagFull,
+    InvalidEquipmentProfile,
 }
 
 /// Why a `Hello` was refused. (A client of another protocol version is told so by the server's

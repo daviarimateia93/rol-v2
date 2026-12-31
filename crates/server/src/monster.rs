@@ -11,7 +11,7 @@ use rol_world::Ground;
 
 use crate::area::Area;
 use crate::combat::Combat;
-use crate::combat::{CombatProfile, MeleeDefence, Strike};
+use crate::combat::{CombatProfile, MeleeDefence, MeleePresentation, Strike};
 use crate::facing::Facing;
 use crate::id::{MonsterId, PlayerId};
 use crate::item::Equipment;
@@ -192,6 +192,13 @@ impl Monster {
 
     pub fn health(&self) -> u32 {
         self.combat.health()
+    }
+
+    pub(crate) fn melee_presentation(&self) -> MeleePresentation {
+        MeleePresentation {
+            visual: None,
+            interval_ticks: self.combat.hand().interval_ticks,
+        }
     }
 
     pub fn radius(&self) -> f32 {
@@ -481,7 +488,7 @@ fn a_monster_can_return_to_a_walkable_home_on_the_grid_boundary() {
         kind: 1,
         combat: CombatProfile {
             health: 60,
-            melee: crate::PrimaryAttributes::default().melee(),
+            melee: crate::PrimaryAttributes::default().melee(10),
             interval_ticks: 30,
             range: 2.0,
             radius: 0.25,

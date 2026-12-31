@@ -1,10 +1,23 @@
 (
-    version: 1,
-    data: [(
-        id: 1,
-        name: "item-waystaff",
-        slot: MainHand,
-        visual_id: 1,
-        icon_id: 1,
-    )],
+    version: 2,
+    data: [
+        (
+            id: 1,
+            name: "item-waystaff",
+            slot: MainHand,
+            visual_id: 1,
+            icon_id: 1,
+            weapon: (family: Waystaff, base_attack: 13, attack_bonus: 1,
+                     base_period_ms: 1200, speed_index: 100, edge_reach: 2.4),
+        ),
+        (
+            id: 2,
+            name: "item-light-blade",
+            slot: MainHand,
+            visual_id: 2,
+            icon_id: 2,
+            weapon: (family: LightBlade, base_attack: 9, attack_bonus: 2,
+                     base_period_ms: 800, speed_index: 100, edge_reach: 1.6),
+        ),
+    ],
 )

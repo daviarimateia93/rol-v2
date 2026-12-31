@@ -655,6 +655,10 @@ fn events_show_at_their_subjects_drawn_time() {
     online.apply(ServerMessage::Strike {
         attacker: 1,
         defender: 2,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: rol_protocol::MeleeOutcome::Hit {
             damage: 100,
             health: 0,
@@ -731,6 +735,10 @@ fn a_respawn_resets_the_prediction() {
     script.push(ServerMessage::Strike {
         attacker: 2,
         defender: 1,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: rol_protocol::MeleeOutcome::Hit {
             damage: 100,
             health: 0,
@@ -963,6 +971,10 @@ fn facing_survives_walking_idle_and_late_entry() {
         attacker: 2,
         defender: 99,
         tick: 17,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: rol_protocol::MeleeOutcome::Hit {
             damage: 5,
             health: 90,
@@ -983,7 +995,8 @@ fn facing_survives_walking_idle_and_late_entry() {
         MotionEvent::Contact {
             attacker: 2,
             defender: 99,
-            tick: 17
+            tick: 17,
+            ..
         }
     )));
     let (anchor, damage, _) = online.damage_numbers().next().unwrap();
@@ -1015,6 +1028,10 @@ fn a_predicted_defenders_hit_applies_the_turn_without_advancing_the_attacker() {
         attacker: 2,
         defender: 1,
         tick: 11,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: rol_protocol::MeleeOutcome::Hit {
             damage: 5,
             health: 95,
@@ -1044,6 +1061,10 @@ fn a_predicted_hit_waits_for_the_defenders_pending_respawn() {
         attacker: 2,
         defender: 1,
         tick: 11,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: rol_protocol::MeleeOutcome::Hit {
             damage: 5,
             health: 95,
@@ -1077,6 +1098,10 @@ fn an_animated_strike_presents_each_authoritative_hit_once() {
             attacker: 1,
             defender: 2,
             tick,
+            presentation: rol_protocol::MeleePresentation {
+                visual: None,
+                interval_ticks: 15,
+            },
             outcome: rol_protocol::MeleeOutcome::Hit { damage: 50, health },
         };
         // One contact arrives before its mirror's tick. Loss delays the lethal strike and
@@ -1215,6 +1240,10 @@ fn a_melee_contact_presents_one_effect_per_hit() {
         attacker,
         defender,
         tick,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: rol_protocol::MeleeOutcome::Hit {
             damage: 10,
             health: 90,
@@ -1292,6 +1321,10 @@ fn misses_release_each_swing_once_and_critical_damage_waits_for_the_drawn_tick()
         script.push(ServerMessage::Strike {
             attacker: 1,
             defender: 2,
+            presentation: rol_protocol::MeleePresentation {
+                visual: None,
+                interval_ticks: 15,
+            },
             outcome,
             tick,
         });
@@ -1311,10 +1344,10 @@ fn misses_release_each_swing_once_and_critical_damage_waits_for_the_drawn_tick()
         assert_eq!(online.combat_feedback().last().unwrap().1, feedback);
         match feedback {
             CombatFeedback::Miss => assert!(matches!(&online.motion_events[..],
-                [MotionEvent::Miss { attacker: 1, tick: released }] if *released == tick
+                [MotionEvent::Miss { attacker: 1, tick: released, .. }] if *released == tick
             )),
             _ => assert!(matches!(&online.motion_events[..],
-                [MotionEvent::Contact { attacker: 1, defender: 2, tick: contact }] if *contact == tick
+                [MotionEvent::Contact { attacker: 1, defender: 2, tick: contact, .. }] if *contact == tick
             )),
         }
         online.show_fight_through(tick as f64, tick as f64);
@@ -1327,6 +1360,10 @@ fn misses_release_each_swing_once_and_critical_damage_waits_for_the_drawn_tick()
         attacker: 2,
         defender: 99,
         tick: 11,
+        presentation: rol_protocol::MeleePresentation {
+            visual: None,
+            interval_ticks: 15,
+        },
         outcome: MeleeOutcome::Miss,
     });
     frame(&mut online, Duration::ZERO);
@@ -1337,7 +1374,8 @@ fn misses_release_each_swing_once_and_critical_damage_waits_for_the_drawn_tick()
         event,
         MotionEvent::Miss {
             attacker: 2,
-            tick: 11
+            tick: 11,
+            ..
         }
     )));
     assert!(
@@ -1369,14 +1407,51 @@ fn the_hud_uses_authoritative_maximums_and_localized_feedback() {
         ..present(2, "other", standing(11, 20.0))
     }));
     online.select(Some(2));
-    for (language, miss, critical) in [
-        (Language::English, "Miss", "Critical"),
-        (Language::BrazilianPortuguese, "Errou", "Crítico"),
+    let catalog = crate::scene::effects::EffectCatalog::decode(
+        "effects/catalog.ron",
+        include_bytes!("../../../../../assets/effects/catalog.ron"),
+    )
+    .unwrap();
+    online.apply(ServerMessage::Inventory(Box::new(InventoryState {
+        revision: 4,
+        main_hand: Some(rol_protocol::ItemState {
+            instance: 5,
+            definition: 2,
+        }),
+        hand: rol_protocol::HandStats {
+            attack: 15,
+            interval_ticks: 16,
+            edge_reach: 1.6,
+        },
+        ..InventoryState::default()
+    })));
+    online.apply(ServerMessage::Inventory(Box::new(InventoryState {
+        revision: 3,
+        ..InventoryState::default()
+    })));
+    for (language, miss, critical, item, comparison) in [
+        (
+            Language::English,
+            "Miss",
+            "Critical",
+            "Light blade",
+            "ATK 15  INT 0.80s  RNG 1.6m",
+        ),
+        (
+            Language::BrazilianPortuguese,
+            "Errou",
+            "Crítico",
+            "Lâmina leve",
+            "ATQ 15  INT 0,80s  ALC 1,6m",
+        ),
     ] {
         online
             .set_combat_presentation(&tables, &catalogs, language)
             .unwrap();
         assert_eq!(online.combat_labels(), (miss, critical));
+        let inventory = online.inventory_view(&catalog).unwrap();
+        assert_eq!(inventory.hand.name, item);
+        assert_eq!(inventory.hand_stats, comparison);
         let target = online.selected_target().unwrap();
         assert_eq!((target.health, target.maximum), (75, 150));
         for (outcome, expected) in [

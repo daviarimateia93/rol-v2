@@ -46,7 +46,7 @@ fn a_miss_spends_the_attempt_without_starting_retaliation_or_contributing_damage
             Some(PlayerProfile {
                 attributes,
                 combat: CombatProfile {
-                    melee: attributes.melee(),
+                    melee: attributes.melee(10),
                     ..combat(100)
                 },
             }),
@@ -82,6 +82,10 @@ fn a_miss_spends_the_attempt_without_starting_retaliation_or_contributing_damage
         attacker,
         defender,
         outcome: MeleeOutcome::Miss,
+        presentation: crate::MeleePresentation {
+            visual: None,
+            interval_ticks: 20
+        },
         tick: Tick::new(1),
     }));
     let passive = space.monster(monster).unwrap();
@@ -104,6 +108,10 @@ fn a_miss_spends_the_attempt_without_starting_retaliation_or_contributing_damage
         outcome: MeleeOutcome::Critical {
             damage: 18,
             health: 42
+        },
+        presentation: crate::MeleePresentation {
+            visual: None,
+            interval_ticks: 20
         },
         tick: Tick::new(21),
     }));
@@ -350,6 +358,10 @@ fn a_dead_actor_does_not_strike() {
                 damage: 1,
                 health: 0
             },
+            presentation: crate::MeleePresentation {
+                visual: None,
+                interval_ticks: 20
+            },
             tick: Tick::new(1),
         }]
     );
@@ -588,15 +600,22 @@ fn switching_targets_and_walking_preserve_the_next_strike_tick() {
                     attacker,
                     defender,
                     tick,
+                    presentation,
                     ..
-                } if attacker.number() == fighter.number() => Some((defender, tick.number())),
+                } if attacker.number() == fighter.number() => {
+                    Some((defender, tick.number(), presentation))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()
     };
     space.attack(fighter, first).unwrap();
     space.step();
-    assert_eq!(strikes(&mut space), [(first, 1)]);
+    let unarmed = crate::MeleePresentation {
+        visual: None,
+        interval_ticks: 20,
+    };
+    assert_eq!(strikes(&mut space), [(first, 1, unarmed)]);
     space.attack(fighter, second).unwrap();
     space.step();
     assert!(strikes(&mut space).is_empty());
@@ -608,6 +627,66 @@ fn switching_targets_and_walking_preserve_the_next_strike_tick() {
         space.step();
     }
     assert!(strikes(&mut space).is_empty());
+    let id = crate::ItemInstanceId::new(501);
+    space
+        .players
+        .get_mut(&fighter)
+        .unwrap()
+        .collect_item(ItemInstance {
+            id,
+            equipment: test_weapon(crate::WeaponFamily::LightBlade),
+        })
+        .unwrap();
+    space.equip(fighter, id).unwrap();
+    assert_eq!(
+        space.player(fighter).unwrap().melee_target(),
+        Some(MonsterId::new(second.number()))
+    );
     space.step();
-    assert_eq!(strikes(&mut space), [(second, 21)]);
+    let blade = crate::MeleePresentation {
+        visual: Some(2),
+        interval_ticks: 16,
+    };
+    assert_eq!(strikes(&mut space), [(second, 21, blade)]);
+    for _ in 22..37 {
+        space.step();
+    }
+    assert!(strikes(&mut space).is_empty());
+    space.step();
+    assert_eq!(strikes(&mut space), [(second, 37, blade)]);
+}
+
+#[test]
+fn a_changed_reach_replans_a_stationary_melee_target_in_either_direction() {
+    use crate::{ItemInstanceId, WeaponFamily};
+    let mut space = space(2);
+    let id = entered(&mut space, "fighter");
+    let player = space.players.get_mut(&id).unwrap();
+    let target = SPAWN + Vec2::X * 5.0;
+    let monster = MonsterId::new(10);
+    let staff = ItemInstanceId::new(11);
+    let blade = ItemInstanceId::new(12);
+    for (id, family) in [
+        (staff, WeaponFamily::Waystaff),
+        (blade, WeaponFamily::LightBlade),
+    ] {
+        player
+            .collect_item(ItemInstance {
+                id,
+                equipment: test_weapon(family),
+            })
+            .unwrap();
+    }
+    player.attack(monster);
+    assert!(player.approach(Tick::new(1), target, 0.25));
+    let unarmed_goal = player.move_goal().unwrap();
+    player.equip(staff).unwrap();
+    assert!(player.approach(Tick::new(2), target, 0.25));
+    let staff_goal = player.move_goal().unwrap();
+    player.equip(blade).unwrap();
+    assert!(player.approach(Tick::new(3), target, 0.25));
+    let blade_goal = player.move_goal().unwrap();
+    assert!(staff_goal.x < unarmed_goal.x);
+    assert!(blade_goal.x > unarmed_goal.x);
+    assert_eq!(player.melee_target(), Some(monster));
 }

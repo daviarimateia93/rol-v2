@@ -65,7 +65,7 @@ GPU sample counts.
    Record actual visibility, requested and drawn effects by kind, the projected sprite area estimate,
    CPU time, draws, new texture and buffer bytes and valid GPU timing samples
    by pass. Compare HDR composition with the recorded milestone 16 baseline and review the 16.6 ms
-   budget on the M1 Pro when available. Record the adapter and results even when it returns few valid
+   budget on the computer currently in use. Record the adapter and results even when it returns few valid
    frame timestamps.
 
 ## Out of scope
@@ -165,7 +165,7 @@ GPU sample counts.
     explain the cost of many overlapping quads. Treat 64 and 4,096 as initial benchmark settings.
     Keep priority and ties deterministic, retain emitter age across quality changes, and expose
     expiry, culling and quality changes separately in the measurements. Adopt an aggregate area cap
-    when the M1 Pro measurement shows a need or the owner chooses it up front.
+    when measurements on the current machine show a need or the owner chooses it up front.
   - **Synthesis**: Start with the drafter's caps of 64 visible emitters and 4,096 live particles, plus
     a per-sprite size clamp. High uses the full authored count, low reduces that count and off submits
     none. Keep age across tier changes and use stable ordering within each priority. Follow the expert
@@ -285,8 +285,8 @@ GPU sample counts.
   The report includes budgets, effects submitted or cut, pass costs, buffer and texture bytes and valid
   GPU sample counts even when measurements are unavailable. [check: rol-client the_effect_stress_scene_records_combined_work]
 - Pass `cargo xtask check`, including the earlier non-GPU regression tests. [check]
-- Run `cargo xtask stress` and attach the report. Compare the available timing and memory series with
-  milestone 16, including the M1 Pro at both zooms when available, and review which pass dominates. [owner]
+- Run `cargo xtask stress` on the computer currently in use and attach the report. Review which pass
+  dominates at both zooms and compare timing and memory with milestone 16 on matching hardware. [owner]
 - Review the impact under the chase camera in the local encounter, including with a conditioned observer.
   Inspect shadows, foliage, highlights and UI with bloom on and off. Move the camera over a sloped
   indicator and judge its readability and the priority of effects in the crowded preview. [owner]

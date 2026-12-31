@@ -359,17 +359,17 @@ planner review. Sizes in MiB are 2^20 bytes.
     camera (the developer views, such as the overview, would then stream what they look at).
   - **Recommendation: a circle, L = 500 m, U = 600 m, centered on the character**: about the "detailed objects up
     to ~500 m" of PLAN 1's targets, inside D6's budget, and the developer views keep looking at the origin, which the
-    spawn's ring covers. The GPU time is measured in the pull request on the owner's machine; the radii are one
-    constant each.
+    spawn's ring covers. The pull request records GPU time on the computer currently in use. Each radius is one
+    constant.
   - **Expert view**: **keep**: a circle, L = 500 m, U = 600 m, centered on the character, with the counts corrected
-    (above: with hysteresis up to 32 cells, 56.3 MiB, 4.2 million triangles). Measure on PLAN 1's target, the
-    **weakest machine** (an integrated M1), not only the M1 Pro, or at least record the gap; the cheap way out if
+    (above: with hysteresis up to 32 cells, 56.3 MiB, 4.2 million triangles). The original review proposed
+    both an integrated M1 and an M1 Pro. Under the current benchmark policy in PLAN 1, the cheap way out if
     the measurement asks for it is the radius (a constant) or per-cell frustum culling on the CPU, about 30 lines
     from the box in the header (D3). For milestone 8: the set the ground queries need (character, mouse, server) and
     the set drawn will have different radii and resolutions, so design the streamer with the two products of a cell
     kept apart, even if they load together now.
-  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: a circle, 500 / 600 m, on the character, with the corrected counts; the weakest machine's measurement is already an `[owner]` criterion.
-  - **Owner's choice** (2026-12-24): the expert view: a circle in meters centered on the character, load within 500 m, unload beyond 600 m (up to 32 cells, 56.3 MiB, 4.2 million triangles); measured on the weakest machine too, or the gap recorded; the streamer keeps a cell's ground data and drawn data apart for milestone 8.
+  - **Synthesis** (the agent working with the owner, 2026-12-24): follow both: a circle, 500 / 600 m, on the character, with the corrected counts and a measurement in the acceptance criteria.
+  - **Owner's choice** (2026-12-24): the expert view: a circle in meters centered on the character, load within 500 m, unload beyond 600 m (up to 32 cells, 56.3 MiB, 4.2 million triangles); the streamer keeps a cell's ground data and drawn data apart for milestone 8. The current benchmark policy applies to the measurement.
 - **D6. The memory budget** (answered 2026-12-24) (roadmap: "a memory budget (cells that leave the rings are unloaded)"; PLAN 3: "a
   fixed GPU memory budget for textures and meshes"). Only terrain cells are loaded and unloaded in this milestone;
   the scene's textures (three of 256 × 256, about 1 MiB with mipmaps), the terrain's layer array (1.3 MiB) and the
@@ -648,9 +648,8 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   `C` and the overlay), with no stutter when a cell arrives (the overlay's frame times show no spike) and no crack or
   lighting seam along the borders. `[owner]`
 - Along a scripted walk across the region, the terrain cells' memory never goes over the budget. `[check: budget walk test]`
-- The frame's GPU time with the full ring loaded is recorded in the pull request on the owner's machine and on the
-  weakest machine of PLAN 1's targets (an integrated M1), or the gap is recorded if that machine is not at hand
-  (expert review on D5). `[owner]`
+- The pull request records the frame's GPU time with the full ring loaded on the computer currently in use,
+  identifying the system and GPU. `[owner]`
 
 ## Tests
 

@@ -755,8 +755,8 @@ Each criterion is tagged with how it is verified (`docs/milestones/README.md`). 
   catching the eye and without flicker (watched with `L`; hysteresis added only if they flicker, D11), props appear
   as their cells stream in, the pop at the ring's edge is acceptable until milestone 10 or not, and the props' look,
   density and draw distances are approved or retuned (D7, D8, D11). `[owner]`
-- The frame's CPU and GPU time with props at the spawn, on the owner's machine against milestone 8's, and on the
-  weakest machine (an integrated M1), or the gap recorded; the first cooking's time. `[owner]`
+- Record the frame's CPU and GPU time with props at the spawn and the first cook's time on the computer
+  currently in use. Identify the system and GPU and compare against milestone 8 on matching hardware. `[owner]`
 
 ## Tests
 

@@ -399,6 +399,7 @@ impl Effects {
                 attacker,
                 defender,
                 tick,
+                ..
             } = event
             else {
                 continue;

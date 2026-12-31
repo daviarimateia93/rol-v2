@@ -250,6 +250,10 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerMessage::Strike {
             attacker: u64::MAX,
             defender: 1,
+            presentation: crate::MeleePresentation {
+                visual: None,
+                interval_ticks: 24,
+            },
             outcome: MeleeOutcome::Hit {
                 damage: u32::MAX,
                 health: 0,
@@ -259,12 +263,20 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerMessage::Strike {
             attacker: 7,
             defender: 8,
+            presentation: crate::MeleePresentation {
+                visual: None,
+                interval_ticks: 24,
+            },
             outcome: MeleeOutcome::Miss,
             tick: 129,
         },
         ServerMessage::Strike {
             attacker: 7,
             defender: 8,
+            presentation: crate::MeleePresentation {
+                visual: None,
+                interval_ticks: 24,
+            },
             outcome: MeleeOutcome::Critical {
                 damage: 17,
                 health: 43,
@@ -353,7 +365,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 7, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 8, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
@@ -674,8 +686,13 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
         revision: u64::MAX,
         bag: [item; crate::BAG_SLOTS],
         main_hand: item,
+        hand: crate::HandStats {
+            attack: 20,
+            interval_ticks: 24,
+            edge_reach: 2.4,
+        },
     };
-    let last = ServerMessage::Inventory(inventory);
+    let last = ServerMessage::Inventory(Box::new(inventory));
     assert!(encode_to_vec(&last).len() < 1024);
     let samples = [
         ServerMessage::CastCue {
@@ -723,25 +740,32 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
 #[test]
 fn melee_outcomes_encode_to_their_recorded_bytes() {
     for (outcome, bytes) in [
-        (MeleeOutcome::Miss, &[6, 0, 0, 0, 10, 7, 8, 0, 129, 1][..]),
+        (
+            MeleeOutcome::Miss,
+            &[9, 0, 0, 0, 10, 7, 8, 0, 1, 2, 24, 129, 1][..],
+        ),
         (
             MeleeOutcome::Hit {
                 damage: 11,
                 health: 49,
             },
-            &[8, 0, 0, 0, 10, 7, 8, 1, 11, 49, 129, 1][..],
+            &[11, 0, 0, 0, 10, 7, 8, 1, 11, 49, 1, 2, 24, 129, 1][..],
         ),
         (
             MeleeOutcome::Critical {
                 damage: 17,
                 health: 43,
             },
-            &[8, 0, 0, 0, 10, 7, 8, 2, 17, 43, 129, 1][..],
+            &[11, 0, 0, 0, 10, 7, 8, 2, 17, 43, 1, 2, 24, 129, 1][..],
         ),
     ] {
         let message = ServerMessage::Strike {
             attacker: 7,
             defender: 8,
+            presentation: crate::MeleePresentation {
+                visual: Some(2),
+                interval_ticks: 24,
+            },
             outcome,
             tick: 129,
         };
@@ -750,4 +774,28 @@ fn melee_outcomes_encode_to_their_recorded_bytes() {
         reader.push(bytes);
         assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
     }
+}
+
+#[test]
+fn an_equipped_owner_snapshot_encodes_to_its_recorded_bytes() {
+    let message = ServerMessage::Inventory(Box::new(crate::InventoryState {
+        revision: 3,
+        main_hand: Some(crate::ItemState {
+            instance: 123,
+            definition: 2,
+        }),
+        hand: crate::HandStats {
+            attack: 15,
+            interval_ticks: 16,
+            edge_reach: 1.6,
+        },
+        ..Default::default()
+    }));
+    let bytes = [
+        19, 0, 0, 0, 21, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 123, 2, 15, 16, 205, 204, 204, 63,
+    ];
+    assert_eq!(encode_to_vec(&message), bytes);
+    let mut reader = MessageReader::new(1024);
+    reader.push(&bytes);
+    assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
 }

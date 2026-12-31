@@ -1,6 +1,6 @@
 use super::*;
 use crate::id::ItemInstanceId;
-use crate::item::{Equipment, EquipmentDenial};
+use crate::item::EquipmentDenial;
 use crate::skill::CastDenial;
 use crate::space::fight::HitKind;
 
@@ -226,10 +226,7 @@ fn due_casts_resolve_in_caster_id_order_and_teleport_cancels() {
 
 fn staff_drop(space: &mut Space<Heightmap>, owner: PlayerId) -> (DropId, ItemInstance) {
     let monster = MonsterFactory {
-        equipment: Some(Equipment {
-            definition: 1,
-            visual: 1,
-        }),
+        equipment: Some(test_weapon(crate::WeaponFamily::Waystaff)),
         ..test_monster()
     };
     let source = space.spawn_monster(monster, SPAWN).unwrap();
@@ -323,4 +320,144 @@ fn item_transfers_preserve_unique_ownership() {
         tick: expired,
     }));
     assert!(space.drop(overflow).is_none());
+}
+
+#[test]
+fn each_hand_revision_captures_its_own_stats_and_wounded_health_is_preserved() {
+    use crate::{HandStats, WeaponFamily};
+    let mut space = space(4);
+    let owner = space.enter("owner").unwrap();
+    let actor = space.players.get_mut(&owner).unwrap();
+    let collect = |actor: &mut Player, id, family| {
+        let id = ItemInstanceId::new(id);
+        let item = ItemInstance {
+            id,
+            equipment: test_weapon(family),
+        };
+        actor.collect_item(item).unwrap();
+        item
+    };
+    let staff = collect(actor, 98, WeaponFamily::Waystaff);
+    let blade = collect(actor, 99, WeaponFamily::LightBlade);
+    actor.take_damage(22, Tick::new(1));
+    space.take_events();
+    space.equip(owner, staff.id).unwrap();
+    space.equip(owner, blade.id).unwrap();
+    let changes: Vec<_> = space
+        .take_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            DomainEvent::InventoryChanged {
+                player,
+                inventory,
+                hand,
+                tick,
+                ..
+            } => Some((player, inventory.revision, inventory.main_hand, hand, tick)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (
+                owner,
+                3,
+                Some(staff),
+                HandStats {
+                    attack: 14,
+                    interval_ticks: 24,
+                    edge_reach: 2.4
+                },
+                Tick::new(1)
+            ),
+            (
+                owner,
+                4,
+                Some(blade),
+                HandStats {
+                    attack: 16,
+                    interval_ticks: 16,
+                    edge_reach: 1.6
+                },
+                Tick::new(1)
+            ),
+        ]
+    );
+    let actor = space.players.get_mut(&owner).unwrap();
+    assert_eq!(actor.health(), 78);
+    assert_eq!(actor.inventory().bag[1], Some(staff));
+
+    let mut invalid = test_weapon(WeaponFamily::Waystaff);
+    invalid.weapon.attack_bonus = 99;
+    let invalid = ItemInstance {
+        id: ItemInstanceId::new(100),
+        equipment: invalid,
+    };
+    actor.collect_item(invalid).unwrap();
+    let before = actor.clone();
+    assert_eq!(
+        space.equip(owner, invalid.id),
+        Err(EquipmentDenial::InvalidCombatProfile)
+    );
+    assert_eq!(space.player(owner), Some(&before));
+    assert!(space.take_events().is_empty());
+
+    space
+        .players
+        .get_mut(&owner)
+        .unwrap()
+        .take_damage(100, Tick::new(1));
+    assert_eq!(space.player(owner).unwrap().health(), 0);
+    step_to(&mut space, 101);
+    let respawned = space.player(owner).unwrap();
+    assert_eq!(respawned.health(), 100);
+    assert_eq!(respawned.inventory(), before.inventory());
+    assert_eq!(respawned.hand_stats(), before.hand_stats());
+}
+
+#[test]
+fn both_starting_profiles_compose_the_fixture_weapon_stats() {
+    use crate::WeaponFamily::{LightBlade, Waystaff};
+    for (strength, dexterity, attack) in [(12, 9, [16, 20, 15]), (8, 11, [14, 18, 16])] {
+        let attributes = PrimaryAttributes {
+            strength,
+            dexterity,
+            ..PrimaryAttributes::default()
+        };
+        let profile = PlayerProfile {
+            attributes,
+            combat: CombatProfile {
+                melee: attributes.melee(10),
+                ..combat(100)
+            },
+        };
+        assert_eq!(profile.combat.melee.defence, u32::from(strength / 2));
+        let staff = test_weapon(Waystaff).weapon;
+        let blade = test_weapon(LightBlade).weapon;
+        for ((hand, attack), (period, reach)) in [
+            profile.combat.hand(),
+            profile.hand_with(staff).unwrap(),
+            profile.hand_with(blade).unwrap(),
+        ]
+        .into_iter()
+        .zip(attack)
+        .zip([(20, 2.0), (24, 2.4), (16, 1.6)])
+        {
+            assert_eq!(
+                (hand.attack, hand.interval_ticks, hand.edge_reach),
+                (attack, period, reach)
+            );
+        }
+        assert_eq!(
+            profile
+                .hand_with(crate::Weapon {
+                    speed_index: 84,
+                    ..staff
+                })
+                .unwrap()
+                .interval_ticks,
+            29
+        );
+    }
 }

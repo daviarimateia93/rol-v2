@@ -437,8 +437,7 @@ The fixture values and the assets for this milestone are rol-v2's own.
 - In two windows, acquire each weapon, compare it with the empty hand, replace it
   during pursuit and fight with both profiles. Judge the feel of timing, reach and the readability
   of the panel. Cast Ground Burst and observe the remote appearance, including the current
-  attachment during a delayed motion after a swap. Run the release scene at both crowd zooms
-  on the M1 Pro and compare valid samples with milestone 19.
+  attachment during a delayed motion after a swap.
   [owner]
 
 ## Tests
@@ -454,9 +453,10 @@ The fixture values and the assets for this milestone are rol-v2's own.
   owner snapshot and appearance round-trip. Record the reason for changed expectations.
 - `cargo xtask accept` probes the hand, the defender and the owner's comparison in
   `acceptance_equipped_weapons_present_authoritative_melee`.
-- `cargo xtask stress` retains the current release workload and records the adapter and valid
-  timestamps. Compare CPU, scene, bloom and whole-frame times at the two crowd zooms and capture
-  any cost of the equipment presentation in the combat view.
+- `cargo xtask stress` retains the current release workload. Run it on the computer currently in
+  use and record the adapter and valid timestamps. Compare CPU, scene, bloom and whole-frame
+  times at the two crowd zooms with milestone 19 on matching hardware. Measure the equipment
+  presentation in the combat view.
 
 ## New concepts
 

@@ -1245,11 +1245,6 @@ impl Session {
             if let Some(view) = online.skill_view(self.aiming) {
                 crate::ui::draw_skill(view, self.image_size, &mut self.frame_glyphs);
             }
-            if self.bag_open
-                && let Some(view) = online.inventory_view(&self.catalog)
-            {
-                crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
-            }
             for (at, feedback, age) in online.combat_feedback() {
                 if let Some(pixel) = viewpoint.project(at, self.image_size) {
                     let (miss, critical) = online.combat_labels();
@@ -1262,6 +1257,11 @@ impl Session {
                         &mut self.frame_glyphs,
                     );
                 }
+            }
+            if self.bag_open
+                && let Some(view) = online.inventory_view(&self.catalog)
+            {
+                crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
             }
             self.frame_glyphs.as_slice()
         } else {

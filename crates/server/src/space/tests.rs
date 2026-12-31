@@ -32,6 +32,25 @@ fn player_profile(health: u32) -> PlayerProfile {
     }
 }
 
+fn test_weapon(family: crate::WeaponFamily) -> crate::Equipment {
+    let (id, base_attack, attack_bonus, period_ms, reach) = match family {
+        crate::WeaponFamily::Waystaff => (1, 13, 1, 1200, 2.4),
+        crate::WeaponFamily::LightBlade => (2, 9, 2, 800, 1.6),
+    };
+    crate::Equipment {
+        definition: id,
+        visual: id,
+        weapon: crate::Weapon {
+            family,
+            base_attack,
+            attack_bonus,
+            base_period: std::time::Duration::from_millis(period_ms),
+            speed_index: 100,
+            edge_reach: reach,
+        },
+    }
+}
+
 fn test_monster() -> MonsterFactory {
     MonsterFactory {
         kind: 2,
