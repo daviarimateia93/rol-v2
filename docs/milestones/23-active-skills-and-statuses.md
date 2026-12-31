@@ -99,6 +99,10 @@ uses the following rules and is separate from the proposed fixture here.
     and a hostile modifier and pulse. Keep skill points available for passives so two
     players can exercise every active path at entry. Design active acquisition and ranks
     when the catalog has content to distinguish them.
+  - **Synthesis**: Follow both views. Keep the proposed values and make all four skills
+    available to both origins on entry. A single two-client encounter can then exercise
+    ground targeting, healing, speed changes and periodic damage while the existing
+    skill-point budget continues to exercise passive purchases.
   - **Owner's choice**: pending.
 - **D2. Mana, cost and recovery** [open]. Choose mana, stamina or free use, whether
   capacity is fixed or derived, when to pay, how regeneration works and what happens
@@ -117,6 +121,10 @@ uses the following rules and is separate from the proposed fixture here.
     rol-v2's existing completion-based individual cooldown and keeps lost targets and
     cancelled casts easy to reason about. Run recovery after due casts, with the first
     recovery interval due 20 ticks after entry or respawn.
+  - **Synthesis**: Keep the recommended capacity, costs and recovery, including the
+    expert's first recovery deadline. Pair mana spending with the cooldowns in D4 so
+    one valid resolution accounts for both. Recovery after due casts gives commands
+    and casts a consistent balance even on a recovery tick.
   - **Owner's choice**: pending.
 - **D3. Target filters and healing** [open]. Choose the first relationship categories,
   whether an actor target follows the actor through the wind-up and whether a heal on
@@ -136,6 +144,10 @@ uses the following rules and is separate from the proposed fixture here.
     The Java direct path checks that the target is alive on application, and its area
     path reapplies the target category filter to victims. The proposed direct-target
     range recheck belongs to rol-v2's approval policy.
+  - **Synthesis**: Follow both views. Keep the same horizontal center-distance check
+    at both phases. An actor cast follows a moving target within range, while Ground
+    Burst stays at the chosen point. A legal heal at full health uses the normal
+    payment and cooldown, with an applied amount of zero.
   - **Owner's choice**: pending.
 - **D4. Global cooldown, cast interruption and failed completion** [open]. Choose no
   global cooldown or a shared delay, its start phase and the effect of taking damage.
@@ -155,6 +167,11 @@ uses the following rules and is separate from the proposed fixture here.
     in the command phase can receive `AlreadyCasting` on the existing cast's due tick.
     A lethal hit should retire the cast once and emit one public cancellation. Keep
     ordinary damage from introducing a new interruption rule.
+  - **Synthesis**: Follow both views. A five-tick shared deadline gives skill chaining
+    an observable rule while the longer individual cooldowns set each skill's pace.
+    Keep the existing interruptions and the cast's ownership of its due tick until
+    resolution. On failed revalidation, send the private reason and one public
+    cancellation and leave the two cooldown deadlines untouched.
   - **Owner's choice**: pending.
 - **D5. Effect identity, stacking, expiry and damage attribution** [open]. Compare
   per-caster stacks with one effect per definition on a target. Decide refresh policy,
@@ -179,6 +196,11 @@ uses the following rules and is separate from the proposed fixture here.
     persists after source death, test the existing separate eligibility rules for XP
     and for loot reservation. Decide explicitly whether a refresh retains the next
     pulse deadline, as raised in D10.
+  - **Synthesis**: Follow both views. Keep one instance per definition on the target,
+    with expiry before movement and due pulses between melee and cast resolution.
+    Changing the source on a refresh transfers future pulses only. Keep the proposed
+    death, departure, evade and teleport policies. Test pulse attribution, XP and loot
+    separately when the source dies, because those paths have distinct eligibility rules.
   - **Owner's choice**: pending.
 - **D6. Profile composition and movement handoffs** [open]. Choose the first timed
   stat targets, whether a percentage reads the unmodified base or the profile with
@@ -196,6 +218,10 @@ uses the following rules and is separate from the proposed fixture here.
     combined timed speed rate once. The proposed 8.36 m/s maximum is a player value.
     For monsters, apply slow to both wandering and chasing. Clearing slow on evade
     must restore the speed for the first step of the return home.
+  - **Synthesis**: Keep the proposed rates and the expert's first-step check on evade.
+    Apply the summed timed rate once to the recomposed profile, after permanent and
+    eligible hand bonuses. Reuse the existing walk message from the first affected
+    step so both clients follow the authoritative speed on the correct tick.
   - **Owner's choice**: pending.
 - **D7. Magical mitigation and harmful effect success** [open]. Choose fixed damage,
   defence reuse or a distinct magical resistance. Decide whether harmful statuses have
@@ -213,6 +239,10 @@ uses the following rules and is separate from the proposed fixture here.
     the direct hit. The Java implementation accepts zero success ratio without a roll.
     A deterministic success path makes renewal, expiry and attribution measurable in
     this fixture.
+  - **Synthesis**: Follow both views. Use the two authored resistance values on the
+    direct hit and keep fixed poison damage. Applying the effects to a surviving,
+    eligible monster without a success roll lets the playthrough compare the two
+    resistance values and reliably exercise expiry and refresh.
   - **Owner's choice**: pending.
 - **D8. Monster casts, hard control and further statuses** [open]. Choose player-only
   casting with monsters as effect recipients, or give a monster a telegraphed cast to
@@ -231,6 +261,9 @@ uses the following rules and is separate from the proposed fixture here.
     paid casts and intent interruption under control states. An original encounter
     introducing these mechanics needs a readable warning, a retreat rule, and a policy
     for suspending or cancelling movement, attacks and casts.
+  - **Synthesis**: Follow both views. Use the existing melee monsters to exercise slow
+    and poison. Keep monster casts and hard control for an encounter that can test the
+    warning, the player's response and the return to normal movement and combat.
   - **Owner's choice**: pending.
 - **D9. Input, feedback and public audience** [open]. Choose how the small active
   catalog is invoked and how to show individual and global readiness, healing, timed
@@ -257,6 +290,10 @@ uses the following rules and is separate from the proposed fixture here.
     with the target and displays failed and rejected results. It handles success through
     updates and cues. Preserve distinct identities for the cast execution, the active
     effect and each periodic pulse.
+  - **Synthesis**: Keep the recommended keys, readouts and audiences, with the expert's
+    rule for an incompatible selection. Keep the private request receipt separate
+    from the outcome. Ensure an observer who sees the target alone can present the
+    outcome and recover any active effects on entry, using their server deadlines.
   - **Owner's choice**: pending.
 - **D10. Poison pulse cadence on refresh** [open] (raised by the expert review).
   Decide whether refreshing a ticking effect preserves the next scheduled pulse or
@@ -269,6 +306,9 @@ uses the following rules and is separate from the proposed fixture here.
     Java starts a new interval after preserving already-due damage. Resolve an
     already-due pulse before the cast that refreshes it, and apply the source
     attribution selected in D5 to subsequent pulses.
+  - **Synthesis**: Follow both views. Keep the current pulse schedule and extend only
+    the expiry. This gives two players alternating Binding Thorn the same pulse
+    cadence as one player and lets each due tick have one well-defined source.
   - **Owner's choice**: pending.
 - **D11. Poison lethality** [open] (raised by the expert review). Choose whether a poison
   pulse can deal the killing blow or stops at 1 HP, and which existing combat paths it uses.
@@ -279,6 +319,10 @@ uses the following rules and is separate from the proposed fixture here.
     credit paths. The Java reference deliberately leaves a poisoned victim at 1 HP
     while burn can kill, with separate regressions. Reserve the lethality of future
     statuses for their own definitions.
+  - **Synthesis**: Follow both views. Let this poison deal the killing blow using the
+    existing applied-damage, death and reward paths. A lethal pulse and a cast due on
+    the same tick must produce only one death and reward resolution. Future effects
+    can choose a different lethality policy in their own specs.
   - **Owner's choice**: pending.
 
 ## Acceptance criteria
