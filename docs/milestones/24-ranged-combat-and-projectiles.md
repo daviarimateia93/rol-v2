@@ -1,0 +1,298 @@
+# Milestone 24: Ranged combat and projectiles
+
+Status: Draft
+
+## Goal
+
+Equip and compare an original bow, crossbow and launcher in the existing encounter. Select a
+monster, attack from range and see a readable launch, flight and arrival. Damage, missed shots,
+terrain blocks and any ammunition rules follow the same server result in both clients.
+
+## Scope
+
+This draft uses the recommendations below as the proposed fixture. Owner decisions may change it.
+
+1. **Ranged weapons.** Add three original main-hand weapons with authored attack, edge reach,
+   cadence, projectile speed and visual binding. Keep the eight-slot bag, local test origins
+   and swap rules. Version and validate the changed gameplay rows in `rol-data` and resolve opaque
+   visual references against the client's catalog. Add repeatable acquisition through the
+   existing drop and pickup flow, keeping both current weapon drops available.
+2. **Approach and shot.** The player aggregate owns its attack target and shared strike deadline.
+   The space checks horizontal reach and terrain and advances the attack in fixed ticks. A release
+   blocked by terrain leaves the strike deadline and any ammunition intact. An accepted release
+   advances the deadline and spends ammunition if enabled. A later terrain block deals no damage
+   and keeps those costs. Preserve the basic attack input and the approved melee and skill rules.
+3. **Flight and resolution.** Give each shot its own space-lifetime projectile identity, distinct
+   from skill cast execution IDs. The space schedules and resolves each arrival once. It reuses
+   physical resolution and the existing damage, contribution, death and drop paths. The first
+   implementation shares world queries through `rol-world::Ground`. Keep item and combat values
+   below the aggregates, cross-actor coordination inside `space` and all wire translation in
+   `rol-infrastructure`.
+4. **Delivery and presentation.** Version the changed `rol-protocol` messages. The client schedules
+   launch and arrival against the existing combat presentation clock, then supplies timed visual
+   data to the scene. The renderer consumes instances and effect data extracted for its frame.
+   Provide localized bag stats and feedback for the owner. Reuse the existing renderer,
+   asset pipeline and effect budget. Use original art and no new dependencies.
+5. **Verification.** Run deterministic rules and protocol tests, a real-socket direct and
+   conditioned trace and the opt-in two-client offscreen playthrough for owner review.
+   Add near and far
+   projectile views to the release stress run and record hardware and valid timing samples.
+
+## Out of scope
+
+- PvP, splash weapons, piercing, ballistic gravity, interception by actors or props, and
+  attacks into another space.
+- General inventory stacks and an ammunition economy (milestone 25). Additional equipment slots
+  and weapon families, including pistols, dual guns and wand projectiles, need their own scope.
+- New renderer infrastructure, input prediction for approach, and server rewind.
+- Content outside the first encounter, ranged monster AI and skill delivery changes under the
+  recommended choices below.
+
+## Reference behavior verified during drafting
+
+The local Java reference at `b807897dc` is used for mechanics only.
+
+- `Animate` resolves and applies ordinary hits on the server. `CombatOrchestrator` queues
+  authorized ordinary damage for the client's attack animation. `WorldEventOrchestrator`
+  starts the projectile and its completion displays the queued result. The advanced case
+  of monster ordinary attacks and the fallback without an effect are documented in
+  `docs/plans/monster-ranged-attacks.md`.
+- `WeaponType::ammoCategory` maps bow and crossbow to one arrow category, guns to bullets and
+  launchers to thrown ammunition. `Player::canHit` checks readiness, and
+  `Player::resolveBasicHit` consumes a round from `PlayerEquipment` once an attempt resolves.
+  `PlayerEquipment::clearAmmoIfIncompatible` tries to return the remainder to inventory and
+  restores the slot if it cannot fit. See `docs/plans/ammo-slot-quantity-unification.md` for
+  the corresponding design. A weapon or ammo swap must account for both locations.
+- `WeaponStatFormula` uses per-family scaling. `WeaponType` models hand occupancy separately
+  from ammunition. The initial rol-v2 values below are original fixture proposals.
+
+## Decisions needed before starting
+
+- **D1. Families, fixture values and acquisition** [open]. The roadmap names all three families.
+  Start implementation with a playable bow checkpoint and continue to the crossbow and launcher
+  in the same milestone. A bow-only milestone would be a roadmap change for the owner to approve.
+  The current bag has a single main hand. One gear ID fits each drop table.
+  - **Drafter's recommendation**. Ship all three main-hand prototypes, available to either
+    origin from entry. For each new drop, reuse the retaliating monster's original model, combat,
+    XP, coin, respawn and leash values. Change its kind ID, localized label and guaranteed item.
+    Proposed table inputs are base attack 10, speed index 100
+    and `floor(Dexterity / 2)` for all three. Bow adds 1 attack, 18 ticks, 10 m edge reach and
+    24 m/s flight. Crossbow adds 3 attack, 26 ticks, 12 m edge reach and 32 m/s. Launcher adds
+    6 attack, 32 ticks, 8 m edge reach and 16 m/s. These differences give a faster cadence,
+    longer reach and stronger single hit respectively. The unchanged Strength and Mobility
+    origins start at 15/16, 17/18 and 20/21 attack for those three weapons. Reuse the current
+    rig with one original held attachment and release binding per prototype.
+  - **Expert view**. Keep all three families through one delivery path. Author encounters for normal acquisition
+    or label the items as game-master fixtures. Ranged rows need delivery-specific limits in
+    both table validation and hand composition. The reference separates weapon family, ammo
+    and hand occupancy.
+  - **Synthesis**. Keep one weapon per family and use an additional authored spawn area on walkable terrain
+    beyond the opening camp. The game master may stage the same monsters for review.
+    Retain the melee validation limits and reuse the existing monster AI and rig.
+  - **Owner's choice**: pending.
+
+- **D2. When the server applies damage** [open]. A visual-only shot can reuse immediate damage
+  as in the reference, with the client deferring feedback. A scheduled arrival changes the
+  authoritative result later. A fully simulated projectile can collide along its path or
+  miss due to target movement, which adds collision queries and broader combat rules.
+  - **Drafter's recommendation**. Schedule targeted arrivals on the server from the release
+    horizontal distance and authored speed, rounded up to ticks with a minimum of one tick. A normal
+    movement step alone does not dodge a locked shot. Resolve in order of due tick and projectile
+    ID after ordinary attack processing and before poison pulses and cast completions.
+    Keep flight state bounded by authored range, speed and cadence. Health, XP and drops start
+    from the authoritative arrival tick. The server need not integrate a moving physics body
+    each tick.
+  - **Expert view**. Keep scheduled arrival. The reference applies health at launch and presents it later.
+    Use horizontal distance and verify bounds for radius, speed, reach and cadence.
+    Order simultaneous arrivals explicitly, since several shots can kill one target.
+  - **Synthesis**. Use the horizontal distance at release divided by speed and rounded up to server ticks.
+    At the proposed ranges and 0.60 m of combined radii, the maximum fixture flight times
+    are 9, 8 and 11 ticks. Validate the inputs that bound flight state. Resolve due shots
+    after ordinary attacks, then pulses and casts, with projectile ID breaking ties.
+  - **Owner's choice**: pending.
+
+- **D3. Reach, terrain and approach** [open]. Choose between horizontal edge reach and
+  three-dimensional reach. Terrain visibility can be checked at release, checked again at
+  arrival, or simulated continuously with collision. An obstructed player could stop or
+  search for a clear position.
+  - **Drafter's recommendation**. Reuse horizontal edge reach plus both body radii, with the
+    boundary included. Approach in a straight walk only while beyond that reach. If already
+    in reach and blocked, stop and show localized cover feedback so the player can move and
+    retry. Test the segment between ground positions raised by a common 1 m gameplay offset.
+    Use the existing heightmap raycast on release and recheck from the fixed release origin
+    to the current target point at arrival. Apply no second distance gate. A hit along the
+    segment, including a crest on a cell edge, blocks the shot. A zero-length segment
+    has no intervening terrain. At arrival report the terrain hit point and terminate with
+    a blocked result, without defender damage. Scenery props remain outside collision.
+  - **Expert view**. Keep horizontal edge reach and two terrain segments. The reference uses horizontal reach
+    and does not establish a terrain sight rule. Use normalized ray direction and world-distance
+    bounds in the region query. Test a crest across real neighboring cells.
+  - **Synthesis**. Test the server ground at release and again from the frozen origin at arrival.
+    A launch denial keeps the deadline. A terminal block ends the flight at the ray hit.
+    Keep the straight approach and let the player choose a new position after a denial.
+  - **Owner's choice**: pending.
+
+- **D4. Ammunition and inventory** [open]. Free prototype shots keep inventory breadth in
+  milestone 25. A dedicated reserve can make resource use visible now. An equipped stack
+  needs inventory transfer rules and a source of repeatable resupply.
+  - **Drafter's recommendation**. Use free shots in this milestone and decide the ammo slot,
+    stacking and loot together in milestone 25. If ammunition is required in 24, use a small,
+    bounded fixture reserve outside the bag for two types, arrows for bow and crossbow and
+    charges for launcher. Show only the relevant count to the owner and consume one on an
+    authorized release even if the result later misses or is blocked. Decide the starting
+    quantity, repeatable supply and swap rules before implementing that option.
+  - **Expert view**. Defer to milestone 25. Reference tests confirm spending a round even when an eligible
+    attack misses and retaining ammunition through compatible swaps. Adding it now requires
+    repeatable supply, a limit, timing, display and death and swap policies.
+  - **Synthesis**. Use free shots for the encounter so the reserve and inventory transfers can be designed
+    together. If the owner prioritizes ammo now, settle the complete reserve path before approval.
+  - **Owner's choice**: pending.
+
+- **D5. Physical resolution, passives and skill boundaries** [open]. A projectile describes
+  delivery. Its damage calculation, weapon family and hand occupancy can vary independently.
+  The current family-specific passives activate from the equipped hand. Binding Thorn uses
+  direct magical damage and range checks at both ends of the cast.
+  - **Drafter's recommendation**. All three weapons reuse the current physical contact,
+    critical and defence rules. Capture the attack inputs and visual binding at release,
+    then check the defender and its current defence at arrival. Seed the roll from stable
+    shot data. Retain passives with their exact weapon restrictions and keep unrestricted
+    passives applicable, preserving the ordinary strike deadline through swaps. Keep
+    Ground Burst, Field Mend, Wind Step and Binding Thorn on their existing delivery paths
+    and current line-of-sight rules. Revisit magical projectiles with an authored skill or
+    weapon that needs them.
+  - **Expert view**. Keep physical resolution and exact family passives. Capture the effective offensive
+    values at release and use the target's dodge and defence at impact. Cover Binding Thorn
+    retaining its direct delivery and existing targeting.
+  - **Synthesis**. Share physical damage rules between close and ranged basic attacks. Delay the contact roll
+    to impact with stable shot inputs and keep the current hand from rewriting an earlier shot.
+    Keep skill, passive and hand gates in the domain.
+  - **Owner's choice**: pending.
+
+- **D6. Monsters and server rewind** [open]. A ranged monster would exercise the reverse
+  direction and change how the player approaches it. Rewinding positions for latency would
+  introduce historical combat queries. The current attack intent already selects an actor ID
+  and the authority evaluates current positions.
+  - **Drafter's recommendation**. Keep the existing monsters' melee behavior and stage any
+    new loot fixture as another melee row. Run the direct and conditioned traces with matching
+    applied inputs. Use the live presentation evidence to decide whether ranged enemies,
+    an approach prediction or rewind merit their own scope.
+  - **Expert view**. Defer ranged enemy AI and rewind. The reference has ordinary monster projectile visuals
+    with damage already applied, so it cannot establish a ranged AI policy for authoritative
+    flight. Match command ticks under network conditioning.
+  - **Synthesis**. Prove the player loop with the existing pursuit AI. Compare ranged and melee pacing in the
+    playthrough, since some reaches exceed the aggressive monster's notice radius. Report
+    conditioned feedback and payload before expanding the scope.
+  - **Owner's choice**: pending.
+
+- **D7. In-flight lifecycle, audience and art** [open]. Swaps and steering after release can
+  coexist with a pending shot. The shooter can die, depart or teleport. The target can die,
+  leave play or evade. The current teleport command targets players, and this encounter
+  targets monsters. Observers may see one endpoint or join during flight. Choose what
+  cancels and what the client shows with partial information.
+  - **Drafter's recommendation**. A weapon swap, normal movement, retarget or subsequent cast
+    does not change a released shot. Each shot terminates once. Cancel if the shooter dies,
+    departs or teleports, or the target dies, disappears or enters evade before resolution.
+    Send launch and terminal events to the owner when present and to the viewers of either
+    endpoint at the respective event. A late launch starts at the correct progress if flight
+    remains. A terminal event can display an authorized outcome without a previous launch.
+    Expire flights that have no terminal message locally at the due tick. Discard any launch
+    past its useful window. A new viewer in the area of interest receives subsequent events.
+    Animate launch at an authored release marker with confirmed hand origin or a source-position
+    fallback. Animate flight toward the visible target on the delayed server timeline and use
+    a world-position fallback for impact. Budget simultaneous projectiles and effects, preserving
+    feedback for the owning player and selected target. Shots remain visually distinct through
+    silhouette and motion.
+  - **Expert view**. Cancel at the invalidation tick for a dead, departed or teleported shooter or an invalid
+    target. A swap or newer action should preserve the flight. Some viewers receive only a
+    launch or terminal. Include the due tick, terminal result and world fallback anchors.
+    Place the terminal cue on the defender's health and death display clock.
+  - **Synthesis**. Keep the flight through voluntary movement and gear changes. End it immediately on a
+    specified lifecycle transition, including one earlier in the same tick as the scheduled
+    arrival. Carry the release tick, due tick, both endpoints at release, the captured visual
+    binding and effective interval on launch, and the terminal tick and position on resolution.
+    Use the defender's presentation clock when available and
+    the existing fight fallback clock otherwise. Display authoritative damage alongside
+    health or death at that tick. A world position covers a missing attachment or launch.
+  - **Owner's choice**: pending.
+
+## Acceptance criteria
+
+- [check: ranged_catalog_validates_family_delivery_and_fixture_extremes] The three new definitions
+  load with distinct supported reach, period, flight speed and visuals. Invalid rows fail with
+  their source identified. Worked cases cover both origins, compatibility and reachable bonuses.
+- [check: ranged_pickup_and_swaps_preserve_inventory_and_strike_deadline] Each weapon can be
+  collected from its encounter and used by both origins. The old eight-slot and hand semantics,
+  melee drops, passive activation and next-strike deadline remain covered.
+- [check: ranged_approach_uses_edge_reach_and_reports_terrain_cover] An out-of-range player closes
+  into legal reach and an exact-boundary shot fires. A hill stops a blocked attempt without
+  spending a strike, including across a cell seam. Repositioning permits a new attempt.
+  Moving behind a ridge before impact produces a terminal block. Existing melee and
+  Binding Thorn behave as before.
+- [check: projectile_resolves_once_at_due_tick_with_stable_authority] A shot cannot change health
+  before arrival. At arrival test normal hit, miss, critical and a competing lethal result, with
+  the same outcome under replay. Swapping hands after release preserves the original inputs.
+  Source death, departure and teleport and target death, removal and evade each cancel a shot
+  once. A transition earlier in the due tick wins over the pending arrival. Damage, retaliation,
+  death, drops and XP originate once. Verify that casting has
+  the approved interaction with the shot.
+- [check: projectile_protocol_round_trips_and_respects_viewers] The versioned launch and terminal
+  data round-trip and have pinned representative wire bytes. The decoder remains fuzzed.
+  Exact events route to the owner and each appropriate endpoint viewer, including entry and
+  exit during flight. A third connection outside the audiences receives neither phase.
+- [check: ranged_encounter_matches_direct_and_conditioned_authority] A fixed real-socket trace
+  compares applied commands, ordered results and length-prefixed payload at 150 ms RTT,
+  20 ms jitter and 2% loss. Run the milestone 23 measurement window of 20 seconds. Sustain
+  ranged attacks with 100 clients in one area of interest and report the highest per-client
+  average against the 10,000 length-prefixed B/s target.
+- [check: projectile_playback_handles_late_and_missing_events] Flight begins at the right
+  progress, an out-of-view source or target uses the agreed fallback, and duplicate or
+  expired presentation cannot recreate a flight or double-show a result. Launch without
+  terminal expires visually without producing damage. Terminal and death follow the same
+  presentation time for that defender.
+- [check: ranged_hand_stats_and_cover_feedback_are_localized_and_private] Range, cadence and
+  attack reflect the current bag revision. The hand view and terrain denial resolve in both
+  existing languages, and observing clients receive no private stats or release denial.
+- [accept: acceptance_projectile_travel_and_impact_are_separate] At authored capture times,
+  pixel probes at projected positions find the projectile during flight and the authorized
+  world and HUD feedback at arrival within tolerance. Damage feedback is absent before arrival.
+  Cover the position fallback in a companion scenario with an already-visible defender.
+- [owner] Review the direct and conditioned two-client capture sequence. Compare all
+  three weapons, the hill denial and a corrected shot. Judge whether release, flight
+  and impact read clearly during a target or gear change.
+- [owner] Review the release stress report from the current machine, including near and far
+  captures, scene and whole-frame timing sample counts, and the number of visible shots
+  under the presentation budget. Compare the same 200-character, 50-effect views with
+  and without 50 additional requested projectiles. Report emitted counts separately.
+
+## Tests
+
+`cargo xtask check` covers fixture validation and item flow, deterministic launch and arrival,
+terrain obstruction, event routing and bounded playback. Keep the current melee, cast,
+progression and passive suites. Exercise existing entries such as click selection and the
+live TCP session instead of introducing a separate functional path for ranged attacks.
+
+`cargo xtask accept` checks the offscreen flight and result with bounded pixel probes.
+The opt-in playthrough runs the production server and two client sessions on loopback and
+records captures and observed events. The release stress run reports the cost of the new
+presentation and identifies hardware, settings and valid samples.
+
+## New concepts
+
+- **Projectile identity and scheduled arrival**. A projectile links a release with exactly one
+  authoritative arrival or cancellation. The space owns it until it terminates. This gives
+  separate times for the server to spend an attack and to apply the damage. Record the
+  projectile, release and terminal terms in the glossary and update the melee-specific
+  vocabulary where it now describes both kinds of basic attack.
+- **Line of sight**. A terrain raycast checks the line between two combat points. The space
+  combines the `rol-world` ground query with the attack's rules and keeps the result independent
+  of camera and drawn level of detail.
+- **Presentation of flight**. Infrastructure translates the shot's times and positions into
+  messages. The client advances a visual along its existing presentation clock and displays
+  the server's outcome. The scene turns that visual into frame data for the renderer.
+
+## Notes for the plan
+
+- Decide ammunition stacks, item sources and slot transfers together with milestone 25 if
+  deferred here. Record any follow-up from the first flight and the measured network trace.
+- Keep magical delivery separate from the physical weapons. Record when the game calls for
+  ranged monster AI, additional weapon types or obstacle-aware positioning.
