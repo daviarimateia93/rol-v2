@@ -420,6 +420,42 @@ fn acceptance_equipped_weapons_present_authoritative_melee() {
         hand_pixel(&encounter),
         "the delayed strike keeps its pose during unequip"
     );
+
+    let over_stats = Vec2::new(SIZE.x - 140.0, 300.0);
+    let ray = view.ray_through_pixel(over_stats, SIZE);
+    let depth = (world - view.eye).dot(view.forward);
+    encounter.session.cameras.main.target +=
+        world - (view.eye + ray * (depth / ray.dot(view.forward)));
+    let anchor = encounter
+        .session
+        .cameras
+        .active()
+        .viewpoint()
+        .project(world, SIZE)
+        .unwrap();
+    assert!(anchor.distance(over_stats) < 0.1);
+    let feedback_behind_panel = encounter.render();
+    encounter.session.update(Duration::from_secs(2));
+    assert!(
+        encounter
+            .session
+            .online()
+            .unwrap()
+            .combat_feedback()
+            .next()
+            .is_none()
+    );
+    let after_feedback = encounter.render();
+    assert_eq!(
+        changed(
+            &feedback_behind_panel,
+            &after_feedback,
+            anchor + Vec2::Y * 6.0,
+            10
+        ),
+        0,
+        "floating combat text must stay behind the hand stats"
+    );
 }
 
 #[test]
