@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 23 implementation and local milestone workflow).
+Last updated: 2026-12-31 (milestone 23 closure and local milestone workflow).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -107,8 +107,8 @@ progression review and inspected captures from both clients.
 **Milestone 22** is done (PR #50). The owner accepted the two-client playthrough with
 offscreen captures and the current machine's stress report.
 
-**Milestone 23** is implemented on the branch for PR #51. The owner review of the two-client
-encounter and the current machine's stress report is pending.
+**Milestone 23** is done (PR #51). The owner accepted the offscreen two-client encounter,
+the near and far effect scenes and the current machine's stress report.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -1031,7 +1031,7 @@ and gets networking in phase 3.
       counts limit comparison of that measurement across milestones.
       *Owner acceptance.* The owner accepted Codex's two-client playthrough for purchase,
       rank-up and weapon activation, and the current machine's stress report, on 2026-12-31.
-- [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
+- [x] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
       debuffs and heals.
       [Spec and owner decisions D1–D11](milestones/23-active-skills-and-statuses.md).
       Both origins start with Ground Burst, Field Mend, Wind Step and Binding Thorn. Skill
@@ -1068,7 +1068,8 @@ and gets networking in phase 3.
       whole-frame median was 4.89 ms from 13 valid near samples. The far run had none. The
       scripted combat view with shadows measured 0.63 ms CPU and 1.88 ms GPU from two valid
       whole-frame GPU samples.
-      *Owner acceptance.* Pending review of the two-client encounter and the stress results.
+      *Owner acceptance.* On 2026-12-31, the owner accepted Codex's two-client playthrough,
+      the near and far captures and the current machine's stress results.
       *Depends on*: 22.
 - [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
       to the target.

@@ -1,6 +1,6 @@
 # Milestone 23: Active skills, buffs, debuffs and statuses
 
-Status: Approved (2026-12-31)
+Status: Done (2026-12-31, PR #51)
 
 ## Goal
 
