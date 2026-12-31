@@ -1,9 +1,13 @@
 //! Layer 3: views and the data they present (docs/CONVENTIONS.md, section 7.1).
 
+mod character;
 mod localization;
 mod skills;
 mod target;
 
+pub use character::{
+    CharacterLabels, CharacterView, character_hit, draw_character, draw_progression_notice,
+};
 pub use localization::{Catalogs, Language, WINDOW_TITLE};
 pub use skills::{
     EquipmentSlot, InventoryRow, InventoryView, SkillLabels, SkillView, draw_inventory, draw_skill,

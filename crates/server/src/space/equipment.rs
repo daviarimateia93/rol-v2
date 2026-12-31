@@ -13,7 +13,7 @@ impl<G: Ground> Space<G> {
             .players
             .get_mut(&player)
             .ok_or(EquipmentDenial::UnknownPlayer)?;
-        let (item, previous) = actor.equip(id)?;
+        let (item, previous) = actor.equip(id, self.progression.as_ref())?;
         let tick = self.tick.next();
         let hand = ItemLocation::MainHand(player);
         let bag = ItemLocation::Bag(player);
@@ -65,6 +65,10 @@ impl<G: Ground> Space<G> {
             player,
             inventory: Box::new(actor.inventory()),
             hand: actor.hand_stats(),
+            progression: self
+                .progression
+                .as_ref()
+                .map(|rules| actor.progression_view(rules)),
             appearance_changed,
             tick,
         });

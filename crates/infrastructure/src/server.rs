@@ -56,6 +56,23 @@ fn player_profile(data: &rol_data::Player, primary: rol_data::PrimaryAttributes)
     }
 }
 
+fn progression_rules(data: &rol_data::Progression) -> rol_server::ProgressionRules {
+    rol_server::ProgressionRules::new(
+        data.starting_class,
+        data.thresholds.clone(),
+        data.attribute_points_per_level,
+        data.skill_points_per_level,
+        data.health_per_level,
+        data.classes.iter().map(|class| rol_server::Class {
+            id: class.id,
+            parent: class.parent,
+            minimum_level: class.minimum_level,
+            health_bonus: class.health_bonus,
+            hit_bonus: class.hit_bonus,
+        }),
+    )
+}
+
 fn equipment_definitions(
     tables: &rol_data::Tables,
 ) -> Result<BTreeMap<u16, rol_server::Equipment>, StartError> {
@@ -68,6 +85,21 @@ fn equipment_definitions(
             let definition = rol_server::Equipment {
                 definition: item.id,
                 visual: item.visual_id,
+                requirements: rol_server::EquipmentRequirements {
+                    level: item.requirements.level,
+                    class: item.requirements.class.map(|class| match class {
+                        rol_data::RequiredClass::Exact(id) => rol_server::RequiredClass::Exact(id),
+                        rol_data::RequiredClass::Line(id) => rol_server::RequiredClass::Line(id),
+                    }),
+                    primaries: [
+                        item.requirements.primaries.strength,
+                        item.requirements.primaries.dexterity,
+                        item.requirements.primaries.intelligence,
+                        item.requirements.primaries.concentration,
+                        item.requirements.primaries.charm,
+                        item.requirements.primaries.sense,
+                    ],
+                },
                 weapon: rol_server::Weapon {
                     family: match weapon.family {
                         rol_data::WeaponFamily::Waystaff => rol_server::WeaponFamily::Waystaff,
@@ -90,12 +122,107 @@ fn equipment_definitions(
             StartError::CombatContent(format!("player.ron: {name}, empty hand: {reason:?}"))
         })?;
         for (id, item) in &items {
+            if !item.requirements.allows(
+                1,
+                tables.progression().starting_class,
+                None,
+                profile.attributes.values(),
+            ) {
+                continue;
+            }
             profile.hand_with(item.weapon).map_err(|reason| {
                 StartError::CombatContent(format!("items.ron: {name}, item {id}: {reason:?}"))
             })?;
         }
     }
+    validate_progressed_hands(tables, &items)?;
     Ok(items)
+}
+
+fn validate_progressed_hands(
+    tables: &rol_data::Tables,
+    items: &BTreeMap<u16, rol_server::Equipment>,
+) -> Result<(), StartError> {
+    let data = tables.progression();
+    let budget = data.attribute_points_per_level * data.thresholds.len() as u16;
+    let level = data.thresholds.len() as u8 + 1;
+    for (origin, primaries) in [
+        ("strength", tables.player().strength),
+        ("mobility", tables.player().mobility),
+    ] {
+        let profile = player_profile(tables.player(), primaries);
+        let fail = |file, detail| StartError::CombatContent(format!("{file}: {origin}, {detail}"));
+        // Each effective value is monotone in its relevant primary. The full budget in
+        // each allocatable primary checks the reachable endpoints for the empty hand.
+        for index in [0, 1, 3, 5] {
+            let mut purchases = [0; 6];
+            purchases[index] = budget;
+            for class in &data.classes {
+                let maximum_bonus =
+                    u32::from(level - 1) * data.health_per_level + class.health_bonus;
+                profile
+                    .progressed(purchases, (maximum_bonus, class.hit_bonus))
+                    .map_err(|reason| {
+                        fail(
+                            "player.ron",
+                            format!("class {}, growth in primary {index}: {reason:?}", class.id),
+                        )
+                    })?;
+            }
+        }
+        for item in items.values() {
+            let index = match item.weapon.family {
+                rol_server::WeaponFamily::Waystaff => 0,
+                rol_server::WeaponFamily::LightBlade => 1,
+            };
+            // Minimum primaries reserve their necessary investment before the remainder
+            // can raise a weapon's attack. A read-only minimum may rule a profile out.
+            let mut minimum = [0; 6];
+            for (index, (base, required)) in profile
+                .attributes
+                .values()
+                .into_iter()
+                .zip(item.requirements.primaries)
+                .enumerate()
+            {
+                minimum[index] = required.saturating_sub(base);
+            }
+            if minimum[2] > 0 || minimum[4] > 0 {
+                continue;
+            }
+            let spent: u32 = minimum.into_iter().map(u32::from).sum();
+            if spent > u32::from(budget) {
+                continue;
+            }
+            let mut maximum = minimum;
+            maximum[index] += budget - spent as u16;
+            // Only attack depends on the growth; cadence and reach are validated in
+            // equipment_definitions before this check.
+            for purchases in [minimum, maximum] {
+                let attributes = profile.attributes.invested(purchases).ok_or_else(|| {
+                    fail(
+                        "items.ron",
+                        format!(
+                            "item {}: permanent primary requirement overflows",
+                            item.definition
+                        ),
+                    )
+                })?;
+                PlayerProfile {
+                    attributes,
+                    ..profile
+                }
+                .hand_with(item.weapon)
+                .map_err(|reason| {
+                    fail(
+                        "items.ron",
+                        format!("item {}, reachable hand: {reason:?}", item.definition),
+                    )
+                })?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn test_profiles(
@@ -205,6 +332,7 @@ impl Server {
             ),
         )
         .map_err(StartError::Space)?
+        .with_progression(progression_rules(tables.progression()))
         .with_skills(tables.skills().iter().map(|skill| rol_server::Skill {
             id: skill.id,
             reach: skill.range,
@@ -246,6 +374,7 @@ impl Server {
                     leash: kind.leash_distance,
                     respawn_ticks: Some(kind.respawn_ms / rol_sim::TICK.as_millis() as u64),
                     coins: [drop.coins_min, drop.coins_max],
+                    experience: kind.experience,
                     equipment,
                     center: glam::Vec2::ZERO,
                     radius: kind.leash_distance,

@@ -17,6 +17,7 @@ file system paths.
 | `tables/drops.ron` | Original coin and equipment rewards for the test encounter | the project's |
 | `tables/skills.ron` | Original Ground Burst fixture and timings from milestone 18 | the project's |
 | `tables/items.ron` | Original waystaff and light blade definitions and combat values | the project's |
+| `tables/progression.ron` | Milestone 21 playtest curve and approved class catalog | the project's |
 | `characters/trail-scout.glb` | Original scout rig exported by `tools/blender/character_rest_study.py` in Blender 4.5.2 | the project's |
 | `characters/trail-scout.character.json` | Original scout clip mapping, walk stride and impact marker | the project's |
 | `characters/mossback.glb` | Original mossback exported by `tools/blender/character_rest_study.py` in Blender 4.5.2 | the project's |

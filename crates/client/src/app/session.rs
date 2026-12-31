@@ -123,6 +123,7 @@ pub struct Session {
     preview_center: Option<Vec2>,
     aiming: bool,
     bag_open: bool,
+    character_open: bool,
     preview_cycle: Option<u64>,
     effect_crowd: Option<[Vec3; CROWD_EFFECT_COUNT]>,
     effect_crowd_cycle: Option<u64>,
@@ -415,6 +416,7 @@ impl Session {
             preview_center: None,
             aiming: false,
             bag_open: false,
+            character_open: false,
             preview_cycle: None,
             effect_crowd: None,
             effect_crowd_cycle: None,
@@ -684,12 +686,22 @@ impl Session {
         self.bag_open = self.online.is_some() && !self.bag_open;
     }
 
+    pub fn toggle_character(&mut self) {
+        self.character_open = self.online.is_some() && !self.character_open;
+    }
+
     /// Resolve a press against the frame that the cursor is over.
     pub fn click_target(&self, cursor: Vec2) -> Option<ClickTarget> {
         if self.bag_open
             && let Some(slot) = crate::ui::inventory_hit(cursor, self.image_size)
         {
             return Some(ClickTarget::Interface(slot));
+        }
+        if self.character_open
+            && let Some(state) = self.online.as_ref().and_then(Online::character_state)
+            && let Some(action) = crate::ui::character_hit(cursor, self.image_size, state)
+        {
+            return Some(ClickTarget::Character(action));
         }
         let on_hud = self.online.as_ref().is_some_and(|online| {
             player_panel_contains(cursor, self.image_size)
@@ -723,6 +735,13 @@ impl Session {
                     && let (Some(slot), Some(online)) = (slot, &mut self.online)
                 {
                     online.equipment_action(slot);
+                }
+            }
+            ClickTarget::Character(action) => {
+                if self.character_open
+                    && let (Some(action), Some(online)) = (action, &mut self.online)
+                {
+                    online.character_action(action);
                 }
             }
             ClickTarget::Ground(goal) => {
@@ -1233,7 +1252,19 @@ impl Session {
         );
         let glyphs = if let Some(online) = &self.online {
             self.frame_glyphs.clear();
-            self.frame_glyphs.extend_from_slice(self.text.instances());
+            let character = self
+                .character_open
+                .then(|| online.character_view())
+                .flatten();
+            let lost_with_panel = character.is_some()
+                && self
+                    .report
+                    .network
+                    .as_ref()
+                    .is_some_and(|network| network.lost.is_some());
+            if character.is_none() {
+                self.frame_glyphs.extend_from_slice(self.text.instances());
+            }
             if let Some(target) = online.selected_target() {
                 draw_target(target, self.image_size, &mut self.frame_glyphs);
             }
@@ -1258,10 +1289,19 @@ impl Session {
                     );
                 }
             }
+            if let Some(view) = character {
+                crate::ui::draw_character(view, self.image_size, &mut self.frame_glyphs);
+            }
+            if let Some(notice) = online.progression_notice() {
+                crate::ui::draw_progression_notice(notice, self.image_size, &mut self.frame_glyphs);
+            }
             if self.bag_open
                 && let Some(view) = online.inventory_view(&self.catalog)
             {
                 crate::ui::draw_inventory(view, self.image_size, &mut self.frame_glyphs);
+            }
+            if lost_with_panel {
+                self.frame_glyphs.extend_from_slice(self.text.instances());
             }
             self.frame_glyphs.as_slice()
         } else {
@@ -1532,3 +1572,6 @@ impl Session {
         self.renderer.submitted();
     }
 }
+
+#[cfg(test)]
+mod live_review;

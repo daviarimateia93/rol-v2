@@ -314,7 +314,7 @@ mod tests {
         let ground = steep_corner();
         let midpoint = Vec2::splat(1.95);
         let direction = Vec2::new(1.0, -1.0).normalize();
-        for speed in [4.8, 5.2] {
+        for speed in [4.8, 5.2, 6.8] {
             for direction in [direction, -direction] {
                 let start = midpoint - direction * (speed / 40.0);
                 let goal = midpoint + direction * (speed / 40.0);

@@ -161,6 +161,8 @@ pub struct Observed {
     pub strikes: Vec<Hit>,
     pub melee_attempts: Vec<MeleeAttempt>,
     pub maximum_health: BTreeMap<u64, u32>,
+    appearance_ticks: BTreeMap<u64, u64>,
+    pub progression_cues: Vec<(Option<u8>, Option<u16>, u64)>,
     /// Arrival relative to each fight event's drawn time, in ticks (negative is early).
     pub fight_lateness: Vec<f64>,
     /// When each confirmed approach would first be drawn by the online client.
@@ -255,6 +257,7 @@ impl Observed {
         } else {
             self.equipment.remove(&present.id);
         }
+        self.appearance_ticks.insert(present.id, present.walk.tick);
         self.health.insert(present.id, present.health);
         self.maximum_health
             .insert(present.id, present.maximum_health);
@@ -273,6 +276,8 @@ impl Observed {
             ServerMessage::SkillHit { .. } => "skill damage",
             ServerMessage::Strike { .. } => "melee result",
             ServerMessage::Inventory(_) => "inventory",
+            ServerMessage::ProgressionCue { .. } => "progression cue",
+            ServerMessage::VitalityChanged { .. } => "vitality",
             ServerMessage::EquipmentChanged { .. } => "appearance",
             ServerMessage::DropAppeared {
                 equipment: Some(_), ..
@@ -292,6 +297,7 @@ impl Observed {
                 self.names.remove(&id);
                 self.monsters.remove(&id);
                 self.health.remove(&id);
+                self.appearance_ticks.remove(&id);
                 self.maximum_health.remove(&id);
                 self.equipment.remove(&id);
                 self.walks.remove(&id);
@@ -336,7 +342,12 @@ impl Observed {
                     rol_protocol::MeleeOutcome::Miss => {}
                     rol_protocol::MeleeOutcome::Hit { damage, health }
                     | rol_protocol::MeleeOutcome::Critical { damage, health } => {
-                        if let Some(known) = self.health.get_mut(&defender) {
+                        if self
+                            .appearance_ticks
+                            .get(&defender)
+                            .is_none_or(|&start| tick >= start)
+                            && let Some(known) = self.health.get_mut(&defender)
+                        {
                             *known = health;
                         }
                         self.strikes.push(Hit {
@@ -438,7 +449,12 @@ impl Observed {
                 ..
             } => {
                 self.heard(tick);
-                if let Some(known) = self.health.get_mut(&defender) {
+                if self
+                    .appearance_ticks
+                    .get(&defender)
+                    .is_none_or(|&start| tick >= start)
+                    && let Some(known) = self.health.get_mut(&defender)
+                {
                     *known = health;
                 }
                 self.skill_hits.push(Hit {
@@ -450,6 +466,27 @@ impl Observed {
                 });
             }
             ServerMessage::Inventory(state) => self.inventory.push(*state),
+            ServerMessage::ProgressionCue { level, class, tick } => {
+                self.heard(tick);
+                self.progression_cues.push((level, class, tick));
+            }
+            ServerMessage::VitalityChanged {
+                actor,
+                health,
+                maximum_health,
+                tick,
+            } => {
+                self.heard(tick);
+                if self
+                    .appearance_ticks
+                    .get(&actor)
+                    .is_none_or(|&start| tick >= start)
+                    && let Some(current) = self.health.get_mut(&actor)
+                {
+                    *current = health;
+                    self.maximum_health.insert(actor, maximum_health);
+                }
+            }
             ServerMessage::EquipmentChanged {
                 actor,
                 visual,

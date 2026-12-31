@@ -137,13 +137,21 @@ fn a_refusal_or_another_version_fails_the_join_naming_it() {
             RejectReason::NameTaken
         )))
     );
-    let (addr, _server) = fake_server(Preamble { version: 9 }, Vec::new(), |_| {});
+    let version = rol_protocol::PROTOCOL_VERSION + 1;
+    let (addr, _server) = fake_server(Preamble { version }, Vec::new(), |_| {});
     let refused = TcpLink::connect(addr, "me", 7, 11, DEADLINE).err();
     assert_eq!(
         refused,
-        Some(ConnectError::Handshake(HandshakeError::OtherVersion(9)))
+        Some(ConnectError::Handshake(HandshakeError::OtherVersion(
+            version
+        )))
     );
-    assert!(refused.expect("refused").to_string().contains("protocol 9"));
+    assert!(
+        refused
+            .expect("refused")
+            .to_string()
+            .contains(&format!("protocol {version}"))
+    );
 }
 
 /// A server that never answers fails the start after the time limit (planner review).

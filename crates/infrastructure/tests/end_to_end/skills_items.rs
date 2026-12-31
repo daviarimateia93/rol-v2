@@ -37,6 +37,23 @@ fn wait_action(
         .1
 }
 
+const STARTING_PROGRESSION: rol_protocol::ProgressionState = rol_protocol::ProgressionState {
+    level: 1,
+    class: 1,
+    experience: 0,
+    threshold: Some(30),
+    attribute_points: 0,
+    skill_points: 0,
+    attributes: [12, 9, 10, 9, 10, 10],
+    destinations: [Some(2), Some(3), Some(4), Some(5)],
+    maximum_health: 100,
+    defence: 6,
+    hit: 9,
+    dodge: 9,
+    critical_chance: 7,
+    speed: 4.8,
+};
+
 const STRENGTH_UNARMED: HandStats = HandStats {
     attack: 16,
     interval_ticks: 20,
@@ -209,6 +226,7 @@ fn skill_and_equipment_follow_authoritative_state() {
         owner.observed().inventory,
         [InventoryState {
             hand: STRENGTH_UNARMED,
+            progression: Some(STARTING_PROGRESSION),
             ..InventoryState::default()
         }]
     );
@@ -330,6 +348,7 @@ fn skill_and_equipment_follow_authoritative_state() {
     assert_eq!(
         observer.observed().inventory,
         [InventoryState {
+            progression: Some(STARTING_PROGRESSION),
             hand: STRENGTH_UNARMED,
             ..InventoryState::default()
         }]
@@ -480,6 +499,10 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
                     .expect("the corresponding monster dropped its weapon");
                 Action::PickUp { drop }
             }
+            300 if index % 2 == 1 => Action::Promote { class: 4 },
+            310 if index % 2 == 1 => Action::Allocate {
+                attribute: rol_protocol::Attribute::Strength,
+            },
             325 => Action::Equip {
                 item: bot.observed().inventory.last().unwrap().bag[0]
                     .unwrap()
@@ -495,7 +518,7 @@ fn issue_trace_actions(test: &TestServer, bots: &[Bot], offset: u64) {
                     .unwrap()
                     .instance,
             },
-            _ => return,
+            _ => continue,
         };
         send_action(test, bot, test.server.tick() + 9, offset + 1, action);
     }
@@ -628,7 +651,7 @@ fn run_cast_trace(
         }
         assert_eq!(
             seen.actions.len(),
-            8 + usize::from(index < 2),
+            8 + usize::from(index < 2) + 2 * usize::from(index % 2 == 1),
             "{} action results",
             bot.name()
         );
@@ -833,4 +856,145 @@ fn melee_crowd_trace_reports_traffic_and_matching_authoritative_outcomes() {
         ),
     )
     .unwrap();
+}
+
+#[test]
+fn progression_and_hand_share_revisions_and_only_vitality_is_public() {
+    use rol_protocol::Attribute;
+
+    let test = TestServer::start_wide("progression", |config| {
+        config.game_masters = vec!["owner".into(), "observer".into()];
+        config.test_profiles = vec!["owner=Mobility".into()];
+    });
+    let owner = test.join("owner");
+    let observer = test.join("observer");
+    let peers = [&owner, &observer];
+    test.settle(&peers);
+    let id = owner.id();
+    let mut request = 1;
+    let act = |request: &mut u64, action| {
+        let result = wait_action(&test, &owner, &peers, *request, action);
+        *request += 1;
+        result
+    };
+    assert_eq!(
+        act(&mut request, Action::Promote { class: 2 }),
+        CommandOutcome::Refused(CommandRefusal::LevelRequired)
+    );
+    assert_eq!(
+        act(
+            &mut request,
+            Action::Allocate {
+                attribute: Attribute::Dexterity
+            }
+        ),
+        CommandOutcome::Refused(CommandRefusal::NoAttributePoints)
+    );
+    assert_eq!(owner.observed().inventory.len(), 1);
+    let kill = |request: &mut u64| {
+        let answer = console(&test, "spawn 2 10 13");
+        let target = answer.split_whitespace().nth(2).unwrap().parse().unwrap();
+        assert!(matches!(
+            act(request, Action::Attack { target }),
+            CommandOutcome::Applied { .. }
+        ));
+        test.step_until_seen(&owner, "a progression monster death", |seen| {
+            seen.deaths.iter().any(|&(actor, _)| actor == target)
+        });
+        test.settle(&peers);
+        assert!(console(&test, "heal owner").starts_with("healed"));
+    };
+    kill(&mut request);
+    let level_two = owner
+        .observed()
+        .inventory
+        .last()
+        .unwrap()
+        .progression
+        .unwrap();
+    assert_eq!(
+        (
+            level_two.level,
+            level_two.attribute_points,
+            level_two.skill_points
+        ),
+        (2, 2, 1)
+    );
+    assert!(matches!(
+        act(&mut request, Action::Promote { class: 2 }),
+        CommandOutcome::Applied { .. }
+    ));
+    assert_eq!(observer.observed().maximum_health[&id], 111);
+    let weapon_drop = *owner.observed().equipment_drops.keys().next().unwrap();
+    assert!(matches!(
+        act(&mut request, Action::PickUp { drop: weapon_drop }),
+        CommandOutcome::Applied { .. }
+    ));
+    let picked_up = *owner.observed().inventory.last().unwrap();
+    let blade = picked_up.bag[0].unwrap();
+    let tick = test.server.tick() + 2;
+    send_action(
+        &test,
+        &owner,
+        tick,
+        request,
+        Action::Equip {
+            item: blade.instance,
+        },
+    );
+    send_action(
+        &test,
+        &owner,
+        tick,
+        request + 1,
+        Action::Allocate {
+            attribute: Attribute::Dexterity,
+        },
+    );
+    let allocated = request + 1;
+    request += 2;
+    test.settle(&peers);
+    test.step_until_seen(&owner, "same-tick allocation reply", |seen| {
+        seen.actions
+            .contains(&(allocated, CommandOutcome::Applied { tick }))
+    });
+    test.settle(&peers);
+    let owner_view = owner.observed();
+    let equipped = owner_view.inventory[owner_view.inventory.len() - 2];
+    let improved = *owner_view.inventory.last().unwrap();
+    assert_eq!(
+        (equipped.revision, improved.revision),
+        (picked_up.revision + 1, picked_up.revision + 2)
+    );
+    assert_eq!(equipped.main_hand, improved.main_hand);
+    assert_eq!((equipped.hand.attack, improved.hand.attack), (16, 17));
+    assert_eq!(improved.progression.unwrap().attributes[1], 12);
+    assert_eq!(owner_view.walk(id).unwrap().speed, 5.4);
+    drop(owner_view);
+    assert_eq!(observer.observed().walk(id).unwrap().speed, 5.4);
+    for _ in 0..4 {
+        kill(&mut request);
+    }
+    assert_eq!(
+        owner
+            .observed()
+            .inventory
+            .last()
+            .unwrap()
+            .progression
+            .unwrap()
+            .level,
+        4
+    );
+    assert!(matches!(
+        act(&mut request, Action::Promote { class: 6 }),
+        CommandOutcome::Applied { .. }
+    ));
+    assert_eq!(observer.observed().maximum_health[&id], 125);
+    assert_eq!(observer.observed().inventory.len(), 1);
+    assert!(observer.observed().progression_cues.is_empty());
+    assert!(observer.observed().actions.is_empty());
+    teleport(&test, &observer, &peers, 205.0, 205.0);
+    teleport(&test, &observer, &peers, SPAWN.x, SPAWN.y);
+    assert_eq!(observer.observed().maximum_health[&id], 125);
 }

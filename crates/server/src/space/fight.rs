@@ -326,11 +326,26 @@ impl<G: Ground> Space<G> {
         let position = defender.position();
         let home = defender.home();
         let owner = defender.top_contributor();
+        let awards = if self.progression.is_some() {
+            super::progression::experience_shares(
+                home.experience,
+                defender.contributors().filter(|(id, _)| {
+                    self.players
+                        .get(id)
+                        .is_some_and(|player| player.health() != 0)
+                }),
+            )
+        } else {
+            Vec::new()
+        };
         self.events.push(DomainEvent::Death {
             actor: ActorId::new(target.number()),
             position,
             tick,
         });
+        for (player, amount) in awards {
+            self.award_experience(player, amount, tick);
+        }
         for (player_id, player) in &mut self.players {
             if player.melee_target() == Some(target)
                 && cancel(

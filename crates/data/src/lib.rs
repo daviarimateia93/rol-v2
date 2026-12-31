@@ -10,6 +10,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
+mod progression;
+pub use progression::{Class, EquipmentRequirements, MinimumPrimaries, Progression, RequiredClass};
+
+const PROGRESSION_FILE: &str = "progression.ron";
 const PLAYER_FILE: &str = "player.ron";
 const MONSTERS_FILE: &str = "monsters.ron";
 const SPAWNS_FILE: &str = "spawns.ron";
@@ -19,8 +23,7 @@ const ITEMS_FILE: &str = "items.ron";
 
 fn schema_version(file: &str) -> u16 {
     match file {
-        PLAYER_FILE => 3,
-        MONSTERS_FILE | ITEMS_FILE => 2,
+        PLAYER_FILE | MONSTERS_FILE | ITEMS_FILE => 3,
         _ => 1,
     }
 }
@@ -34,6 +37,7 @@ pub struct TableBytes<'a> {
     pub drops: &'a [u8],
     pub skills: &'a [u8],
     pub items: &'a [u8],
+    pub progression: &'a [u8],
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,6 +122,7 @@ pub struct MonsterKind {
     pub leash_distance: f32,
     pub respawn_ms: u64,
     pub drop_table: u16,
+    pub experience: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,6 +195,8 @@ pub struct Item {
     pub visual_id: u16,
     pub icon_id: u16,
     pub weapon: Weapon,
+    #[serde(default)]
+    pub requirements: EquipmentRequirements,
 }
 
 #[derive(Debug)]
@@ -230,6 +237,7 @@ pub struct Tables {
     drops: Vec<DropTable>,
     skills: Vec<Skill>,
     items: Vec<Item>,
+    progression: Progression,
     hash: u64,
 }
 
@@ -248,6 +256,7 @@ impl Tables {
                 drops: &required(DROPS_FILE)?,
                 skills: &required(SKILLS_FILE)?,
                 items: &required(ITEMS_FILE)?,
+                progression: &required(PROGRESSION_FILE)?,
             },
             tick,
         )
@@ -286,10 +295,13 @@ impl Tables {
         for skill in &skills {
             validate_skill(skill, tick)?;
         }
+        let progression: Progression = parse_file(PROGRESSION_FILE, bytes.progression)?;
+        progression.validate(&player)?;
         let items: Vec<Item> = parse_file(ITEMS_FILE, bytes.items)?;
         let item_ids = validate_ids(ITEMS_FILE, items.iter().map(|item| item.id))?;
         for item in &items {
             validate_item(item)?;
+            progression.validate_equipment(item)?;
         }
         let drops: Vec<DropTable> = parse_file(DROPS_FILE, bytes.drops)?;
         let drop_ids = validate_ids(DROPS_FILE, drops.iter().map(|drop| drop.id))?;
@@ -324,8 +336,13 @@ impl Tables {
             drops,
             skills,
             items,
+            progression,
             hash: tables_hash(bytes),
         })
+    }
+
+    pub fn progression(&self) -> &Progression {
+        &self.progression
     }
 
     pub fn player(&self) -> &Player {
@@ -432,6 +449,12 @@ fn validate_monster(
 ) -> Result<(), TableError> {
     let key = kind.id.to_string();
     validate_combat(MONSTERS_FILE, &format!("{key}.combat"), &kind.combat)?;
+    require(
+        MONSTERS_FILE,
+        &format!("{key}.experience"),
+        kind.experience > 0,
+        "experience must be positive",
+    )?;
     let melee = &kind.melee;
     require(
         MONSTERS_FILE,
@@ -639,6 +662,7 @@ fn tables_hash(bytes: TableBytes<'_>) -> u64 {
         bytes.drops,
         bytes.skills,
         bytes.items,
+        bytes.progression,
     ] {
         for byte in (file.len() as u64)
             .to_le_bytes()

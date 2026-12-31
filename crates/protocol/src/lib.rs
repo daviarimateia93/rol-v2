@@ -32,10 +32,10 @@ pub use codec::{LENGTH_PREFIX_SIZE, MessageReader, ReadError, encode, encode_to_
 pub use conditioner::{Conditioner, Conditions};
 pub use handshake::{HandshakeError, Welcome, hello, read_answer};
 pub use messages::{
-    Action, ActorId, ActorKind, ActorPresent, BAG_SLOTS, CastPhase, CastState, ClientMessage,
-    CommandOutcome, CommandRefusal, DisconnectReason, DropId, GameMasterOrder, HandStats,
-    InventoryState, ItemState, MeleeOutcome, MeleePresentation, Point, Position, RejectReason,
-    ServerMessage, WalkState,
+    Action, ActorId, ActorKind, ActorPresent, Attribute, BAG_SLOTS, CastPhase, CastState,
+    ClientMessage, CommandOutcome, CommandRefusal, DisconnectReason, DropId, GameMasterOrder,
+    HandStats, InventoryState, ItemState, MeleeOutcome, MeleePresentation, Point, Position,
+    ProgressionState, RejectReason, ServerMessage, WalkState,
 };
 pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 
@@ -44,5 +44,6 @@ pub use preamble::{PREAMBLE_MAGIC, PREAMBLE_SIZE, Preamble, PreambleError};
 /// (walks instead of states, commands tagged with their tick, pings, the rules' version);
 /// 4 checks the combat tables during the handshake; 5 adds character facing; 6 adds skill
 /// executions, explicit actions and equipment; 7 adds explicit melee outcomes and maximum health;
-/// 8 adds resolved strike presentation and revisioned hand stats.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// 8 adds resolved strike presentation and revisioned hand stats; 9 adds owner progression,
+/// allocation and promotion intents, and public vitality changes.
+pub const PROTOCOL_VERSION: u32 = 9;

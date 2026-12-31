@@ -142,7 +142,7 @@ pub struct SkillLabels {
     refusals: Vec<(&'static str, String)>,
 }
 
-const REFUSAL_KEYS: [&str; 12] = [
+const REFUSAL_KEYS: [&str; 18] = [
     "denial-dead",
     "denial-busy",
     "denial-cooldown",
@@ -155,6 +155,12 @@ const REFUSAL_KEYS: [&str; 12] = [
     "denial-unavailable",
     "denial-queue",
     "denial-no-cast",
+    "denial-equipment-requirements",
+    "denial-invalid-promotion",
+    "denial-class-level",
+    "denial-read-only-attribute",
+    "denial-no-attribute-points",
+    "denial-ineligible-hand",
 ];
 
 impl SkillLabels {
@@ -217,6 +223,14 @@ impl SkillLabels {
             CommandRefusal::PickupInterrupted => "denial-interrupted",
             CommandRefusal::ActionQueueFull | CommandRefusal::TickTooFarAhead => "denial-queue",
             CommandRefusal::NoCast => "denial-no-cast",
+            CommandRefusal::EquipmentRequirements => "denial-equipment-requirements",
+            CommandRefusal::UnknownClass | CommandRefusal::InvalidPromotion => {
+                "denial-invalid-promotion"
+            }
+            CommandRefusal::LevelRequired => "denial-class-level",
+            CommandRefusal::ReadOnlyAttribute => "denial-read-only-attribute",
+            CommandRefusal::NoAttributePoints => "denial-no-attribute-points",
+            CommandRefusal::IneligibleHand => "denial-ineligible-hand",
             _ => "denial-unavailable",
         };
         self.refusals

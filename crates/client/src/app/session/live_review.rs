@@ -1,0 +1,742 @@
+//! Opt-in playthroughs with the game server, TCP and two offscreen client sessions.
+
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use glam::{Vec2, Vec3};
+use rol_protocol::{
+    Action, ActorKind, Attribute, CommandOutcome, CommandRefusal, Conditions, InventoryState,
+    ProgressionState, ServerMessage,
+};
+
+use super::Session;
+use crate::app::assets::{asset_root, cooked_root};
+use crate::app::cli::WorldOptions;
+use crate::app::click::ClickTarget;
+use crate::app::cooked::{REGION, read_manifest};
+use crate::app::online::Online;
+use crate::net::{ClientMessage, ConditionedLink, Link, NetEvent, TcpLink, Traffic};
+use crate::render::{GpuContext, OffscreenTarget};
+use crate::scene::camera::{OrbitCamera, ViewMode};
+use crate::ui::{Catalogs, EquipmentSlot, Language};
+
+const WIDTH: u32 = 980;
+const HEIGHT: u32 = 610;
+const SIZE: Vec2 = Vec2::new(WIDTH as f32, HEIGHT as f32);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
+const FIGHT_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct LocalServer(Child);
+
+impl Drop for LocalServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[derive(Default)]
+struct Transcript {
+    received: Vec<ServerMessage>,
+    sent: Vec<ClientMessage>,
+}
+
+type Messages = Rc<RefCell<Transcript>>;
+
+/// Observes the wire on the client side of the conditioner without changing delivery.
+struct RecordedLink {
+    link: Box<dyn Link>,
+    messages: Messages,
+}
+
+impl Link for RecordedLink {
+    fn receive(&mut self, events: &mut Vec<NetEvent>) {
+        let start = events.len();
+        self.link.receive(events);
+        self.messages
+            .borrow_mut()
+            .received
+            .extend(events[start..].iter().map(|event| match event {
+                NetEvent::Message(message) => message.clone(),
+                NetEvent::Lost(reason) => panic!("live client lost the link: {reason}"),
+            }));
+    }
+
+    fn send(&mut self, message: &ClientMessage) {
+        self.messages.borrow_mut().sent.push(message.clone());
+        self.link.send(message);
+    }
+
+    fn traffic(&self) -> Traffic {
+        self.link.traffic()
+    }
+}
+
+struct Peer {
+    name: &'static str,
+    id: u64,
+    session: Session,
+    screen: OffscreenTarget,
+    messages: Messages,
+}
+
+impl Peer {
+    fn online(&self) -> &Online {
+        self.session.online().expect("the review peer is online")
+    }
+
+    fn inventory(&self) -> Option<InventoryState> {
+        self.messages
+            .borrow()
+            .received
+            .iter()
+            .rev()
+            .find_map(|message| {
+                if let ServerMessage::Inventory(state) = message {
+                    Some(**state)
+                } else {
+                    None
+                }
+            })
+    }
+
+    fn progression(&self) -> ProgressionState {
+        self.inventory()
+            .and_then(|inventory| inventory.progression)
+            .expect("the server supplied an owner progression snapshot")
+    }
+
+    fn position(&self, id: u64) -> Vec3 {
+        self.online()
+            .mirrors
+            .get(id)
+            .expect("the target is visible")
+            .drawn()
+    }
+
+    fn entity_pixel(&self, id: u64, position: Vec3) -> Option<Vec2> {
+        let view = self.session.cameras.active().viewpoint();
+        [
+            Vec3::ZERO,
+            Vec3::X * 0.2,
+            Vec3::NEG_X * 0.2,
+            Vec3::Z * 0.2,
+            Vec3::NEG_Z * 0.2,
+        ]
+        .into_iter()
+        .find_map(|offset| {
+            (0..22).find_map(|index| {
+                let at = position + offset + Vec3::Y * (0.06 + index as f32 * 0.06);
+                let pixel = view.project(at, SIZE)?;
+                (self.session.click_target(pixel) == Some(ClickTarget::Entity(id))).then_some(pixel)
+            })
+        })
+    }
+
+    fn click(&mut self, pixel: Vec2, expected: ClickTarget) {
+        assert_eq!(
+            self.session.click_target(pixel),
+            Some(expected),
+            "{} at {pixel}",
+            self.name
+        );
+        self.session.click(expected);
+    }
+
+    fn click_entity_twice(&mut self, id: u64, position: Vec3) {
+        let pixel = self
+            .entity_pixel(id, position)
+            .unwrap_or_else(|| panic!("{} cannot point at {id} at {position}", self.name));
+        self.click(pixel, ClickTarget::Entity(id));
+        self.click(pixel, ClickTarget::Entity(id));
+    }
+
+    fn promote(&mut self, column: usize, row: usize, class: u16) {
+        let pixel = Vec2::new(50.0 + 126.0 * column as f32, 270.0 + 22.0 * row as f32);
+        self.click(
+            pixel,
+            ClickTarget::Character(Some(Action::Promote { class })),
+        );
+    }
+
+    fn buy(&mut self, attribute: Attribute) {
+        let column = match attribute {
+            Attribute::Strength => 0.0,
+            Attribute::Dexterity => 1.0,
+            _ => panic!("the review builds invest in Strength and Dexterity"),
+        };
+        self.click(
+            Vec2::new(50.0 + column * 126.0, 190.0),
+            ClickTarget::Character(Some(Action::Allocate { attribute })),
+        );
+    }
+
+    fn equip(&mut self, item: u16) {
+        let index = self
+            .inventory()
+            .unwrap()
+            .bag
+            .iter()
+            .position(|slot| slot.is_some_and(|entry| entry.definition == item))
+            .expect("the dropped weapon was collected");
+        self.click(
+            Vec2::new(WIDTH as f32 - 220.0, 131.0 + 22.0 * index as f32),
+            ClickTarget::Interface(Some(EquipmentSlot::Bag(index))),
+        );
+    }
+
+    fn capture(&mut self, gpu: &GpuContext, output: &Path, tag: &str) {
+        gpu.queue
+            .submit(Some(self.session.render(gpu, self.screen.view())));
+        let image = self.screen.read(gpu).unwrap();
+        std::fs::write(output.join(format!("{tag}.bmp")), image.to_bmp()).unwrap();
+    }
+}
+
+struct Playthrough {
+    server: LocalServer,
+    peers: [Peer; 2],
+    gpu: GpuContext,
+    output: PathBuf,
+    notes: String,
+    last_frame: Instant,
+}
+
+impl Playthrough {
+    fn start() -> Self {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let output = workspace
+            .join("target")
+            .join("live-review")
+            .join(format!("progression-{}", std::process::id()));
+        std::fs::create_dir_all(&output).unwrap();
+
+        let assets = asset_root();
+        let tables = rol_data::Tables::read_with(rol_sim::TICK, |file| {
+            std::fs::read(assets.join("tables").join(file))
+        })
+        .unwrap();
+        let texts = Catalogs::parse(
+            &std::fs::read_to_string(assets.join("text").join("en.ftl")).unwrap(),
+            &std::fs::read_to_string(assets.join("text").join("pt-BR.ftl")).unwrap(),
+        )
+        .unwrap();
+        let manifest = read_manifest(&cooked_root(), REGION).unwrap();
+
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        drop(socket);
+        let binary = workspace.join("target").join("debug").join(format!(
+            "rol-infrastructure{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        let log = std::fs::File::create(output.join("server.log")).unwrap();
+        let mut server = LocalServer(
+            Command::new(binary)
+                .current_dir(workspace)
+                .args([
+                    "--listen",
+                    &address.to_string(),
+                    "--test-profile",
+                    "Mobility=Mobility",
+                ])
+                .env("RUST_LOG", "rol_infrastructure=info")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .expect("build rol-infrastructure before running the live review"),
+        );
+        let start = Instant::now();
+        while TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err() {
+            assert!(
+                server.0.try_wait().unwrap().is_none() && start.elapsed() < RESPONSE_TIMEOUT,
+                "server did not start, see {}",
+                output.join("server.log").display()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let gpu = GpuContext::headless().unwrap();
+        let connect = |name, language, conditioned| {
+            let (link, welcome) = TcpLink::connect(
+                address,
+                name,
+                manifest.source,
+                tables.hash(),
+                RESPONSE_TIMEOUT,
+            )
+            .unwrap();
+            let link: Box<dyn Link> = if conditioned {
+                let conditions = Conditions::new(
+                    Duration::from_millis(150),
+                    Duration::from_millis(20),
+                    0.02,
+                    2026,
+                );
+                let start = Instant::now();
+                Box::new(ConditionedLink::new(
+                    Box::new(link),
+                    conditions,
+                    Box::new(move || start.elapsed()),
+                ))
+            } else {
+                Box::new(link)
+            };
+            let messages = Messages::default();
+            let mut online = Online::new(
+                Box::new(RecordedLink {
+                    link,
+                    messages: messages.clone(),
+                }),
+                address.to_string(),
+                &welcome,
+            );
+            online
+                .set_combat_presentation(&tables, &texts, language)
+                .unwrap();
+            let spawn = crate::scene::character::SPAWN;
+            let mut session = Session::new_at(
+                &gpu,
+                OffscreenTarget::FORMAT,
+                WIDTH,
+                HEIGHT,
+                1,
+                spawn,
+                &WorldOptions::default(),
+            )
+            .unwrap();
+            session.make_reproducible();
+            session.go_online(online);
+            session.toggle_bag();
+            session.toggle_character();
+            let ground = session.scene.ground.height(11.0, 12.0).unwrap();
+            session.cameras.view = ViewMode::Main;
+            session.cameras.main = OrbitCamera {
+                target: Vec3::new(11.0, ground + 0.6, 12.0),
+                distance: 9.0,
+                yaw: 0.34,
+                pitch: 0.53,
+                ..OrbitCamera::default()
+            };
+            Peer {
+                name,
+                id: welcome.player,
+                session,
+                messages,
+                screen: OffscreenTarget::new(&gpu, WIDTH, HEIGHT),
+            }
+        };
+        let peers = [
+            connect("Strength", Language::BrazilianPortuguese, false),
+            connect("Mobility", Language::English, true),
+        ];
+        let notes = format!(
+            "Two TCP clients rendered at {WIDTH} x {HEIGHT} on {} ({:?})\n\
+             Strength has a direct link. Mobility has 150 ms RTT, 20 ms jitter and 2% loss.\n\
+             The server stages and heals between fights. Combat time excludes staging and loot.\n\n",
+            gpu.adapter.name, gpu.adapter.backend,
+        );
+        let mut play = Self {
+            server,
+            peers,
+            gpu,
+            output,
+            notes,
+            last_frame: Instant::now(),
+        };
+        play.wait("the initial snapshots", RESPONSE_TIMEOUT, |play| {
+            play.peers.iter().all(|peer| {
+                peer.inventory()
+                    .is_some_and(|entry| entry.progression.is_some())
+            })
+        });
+        play
+    }
+
+    fn wait(&mut self, reason: &str, timeout: Duration, predicate: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        loop {
+            let now = Instant::now();
+            let elapsed = now.saturating_duration_since(self.last_frame);
+            self.last_frame = now;
+            for peer in &mut self.peers {
+                peer.session.update(elapsed);
+            }
+            if predicate(self) {
+                return;
+            }
+            assert!(
+                start.elapsed() < timeout,
+                "timed out waiting for {reason}, see {}",
+                self.output.display()
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn console(&mut self, command: &str) {
+        let input = self.server.0.stdin.as_mut().unwrap();
+        writeln!(input, "{command}").unwrap();
+        input.flush().unwrap();
+    }
+
+    fn stage(&mut self, active: usize) -> f32 {
+        // Separate the two routes so the second character can point at its own loot.
+        let z = if active == 0 { 13.0 } else { 20.0 };
+        let observer_z = z - 4.0;
+        self.console(&format!("teleport {} 9 {z}", self.peers[active].name));
+        self.console(&format!(
+            "teleport {} 9 {observer_z}",
+            self.peers[1 - active].name
+        ));
+        self.console(&format!("heal {}", self.peers[active].name));
+        self.wait("both field positions", RESPONSE_TIMEOUT, |play| {
+            let own = |index: usize| play.peers[index].online().own_now();
+            own(active).distance(Vec2::new(9.0, z)) < 0.2
+                && own(1 - active).distance(Vec2::new(9.0, observer_z)) < 0.2
+        });
+        for peer in &mut self.peers {
+            let ground = peer.session.scene.ground.height(11.0, z - 1.0).unwrap();
+            peer.session.cameras.main.target = Vec3::new(11.0, ground + 0.6, z - 1.0);
+        }
+        z
+    }
+
+    fn capture(&mut self, active: usize, tag: &str) {
+        self.peers[active].capture(&self.gpu, &self.output, tag);
+    }
+
+    fn state(&self, active: usize) -> ProgressionState {
+        self.peers[active].progression()
+    }
+
+    fn action_result(&mut self, active: usize, sent_from: usize, action: Action) -> CommandOutcome {
+        let result = |play: &Self| {
+            let messages = play.peers[active].messages.borrow();
+            let request = messages.sent[sent_from..]
+                .iter()
+                .find_map(|message| match message {
+                    ClientMessage::Action {
+                        request,
+                        action: actual,
+                        ..
+                    } if *actual == action => Some(*request),
+                    _ => None,
+                })?;
+            messages.received.iter().find_map(|message| match message {
+                ServerMessage::ActionResult {
+                    request: actual,
+                    outcome,
+                } if *actual == request => Some(*outcome),
+                _ => None,
+            })
+        };
+        self.wait("the correlated action result", RESPONSE_TIMEOUT, |play| {
+            result(play).is_some()
+        });
+        result(self).unwrap()
+    }
+
+    fn fight(&mut self, active: usize, kind: u16, cast: bool, collect: bool) -> u64 {
+        let z = self.stage(active);
+        let seen = self.peers[active].messages.borrow().received.len();
+        self.console(&format!("spawn {kind} 12 {z}"));
+        let spawned = |play: &Self| {
+            play.peers[active].messages.borrow().received[seen..]
+                .iter()
+                .find_map(|message| match message {
+                    ServerMessage::ActorAppeared(actor)
+                        if actor.what == (ActorKind::Monster { kind }) =>
+                    {
+                        Some(actor.id)
+                    }
+                    _ => None,
+                })
+        };
+        self.wait("the test monster", RESPONSE_TIMEOUT, |play| {
+            spawned(play).is_some()
+        });
+        let target = spawned(self).unwrap();
+        let own = self.peers[active].id;
+        let initial_xp = self.state(active);
+        let time = Instant::now();
+        if cast {
+            let peer = &mut self.peers[active];
+            let feet = peer.position(target);
+            let pixel = peer
+                .session
+                .cameras
+                .active()
+                .viewpoint()
+                .project(feet, SIZE)
+                .unwrap();
+            peer.session.aim_skill();
+            let aim = peer.session.click_target(pixel).unwrap();
+            assert!(matches!(aim, ClickTarget::Ground(_)));
+            peer.session.click(aim);
+            self.wait(
+                "Ground Burst contributes applied damage",
+                RESPONSE_TIMEOUT,
+                |play| {
+                    play.peers[1 - active].messages.borrow().received.iter().any(|message| matches!(
+                    message, ServerMessage::SkillHit { caster, defender, damage: 12, .. }
+                        if *caster == own && *defender == target
+                ))
+                },
+            );
+        }
+        let feet = self.peers[active].position(target);
+        self.peers[active].click_entity_twice(target, feet);
+        let death = |play: &Self| {
+            play.peers[active].messages.borrow().received[seen..]
+                .iter()
+                .find_map(|message| match message {
+                    ServerMessage::Death { actor, tick, .. } if *actor == target => Some(*tick),
+                    _ => None,
+                })
+        };
+        self.wait("kill and private XP award", FIGHT_TIMEOUT, |play| {
+            death(play).is_some() && play.state(active) != initial_xp
+        });
+        let fight_end = death(self).unwrap();
+        let after = self.state(active);
+        writeln!(self.notes, "{} kind {kind}, kill tick {fight_end}, {:.2} s from input to award, level {}, {}/{} XP",
+            self.peers[active].name, time.elapsed().as_secs_f64(), after.level, after.experience,
+            after.threshold.unwrap_or_default()).unwrap();
+        if collect {
+            let drop = |play: &Self| {
+                play.peers[active].messages.borrow().received[seen..]
+                    .iter()
+                    .find_map(|message| match message {
+                        ServerMessage::DropAppeared {
+                            id,
+                            position,
+                            equipment: Some(visual),
+                            ..
+                        } if *visual == kind => {
+                            Some((*id, Vec3::new(position.x, position.y, position.z)))
+                        }
+                        _ => None,
+                    })
+            };
+            self.wait("the weapon drop", RESPONSE_TIMEOUT, |play| {
+                drop(play).is_some()
+            });
+            let (id, position) = drop(self).unwrap();
+            self.wait(
+                "the weapon is pickable on screen",
+                RESPONSE_TIMEOUT,
+                |play| play.peers[active].entity_pixel(id, position).is_some(),
+            );
+            self.peers[active].click_entity_twice(id, position);
+            self.wait("the weapon in the bag", RESPONSE_TIMEOUT, |play| {
+                play.peers[active]
+                    .inventory()
+                    .unwrap()
+                    .bag
+                    .iter()
+                    .flatten()
+                    .any(|item| item.definition == kind)
+            });
+        }
+        fight_end
+    }
+
+    fn inspect_remote(&mut self, active: usize, expected_maximum: u32, tag: &str) {
+        let observer = 1 - active;
+        let id = self.peers[active].id;
+        let feet = self.peers[observer].position(id);
+        let pixel = self.peers[observer]
+            .entity_pixel(id, feet)
+            .expect("the observer can select the player");
+        self.peers[observer].click(pixel, ClickTarget::Entity(id));
+        self.wait("remote maximum health drawn", RESPONSE_TIMEOUT, |play| {
+            play.peers[observer]
+                .online()
+                .selected_target()
+                .is_some_and(|target| target.maximum == expected_maximum)
+        });
+        self.capture(observer, tag);
+    }
+
+    fn check_hand(&mut self, active: usize, expected: &str) {
+        let peer = &self.peers[active];
+        let hand = peer.online().character_view().unwrap().hand;
+        assert_eq!(hand, expected);
+        writeln!(self.notes, "{} hand comparison: {hand}", peer.name).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "manual two-client progression review, needs local TCP, the built server and a GPU"]
+fn live_review_progression() {
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default()
+            .default_filter_or("warn,rol_client::app::session::live_review=info"),
+    )
+    .is_test(true)
+    .try_init();
+    let mut play = Playthrough::start();
+    log::info!("live review artifacts: {}", play.output.display());
+
+    for (active, (first_class, second_class, final_health, weapon, attribute, prefix)) in [
+        (2, 6, 125, 1, Attribute::Strength, "strength"),
+        (4, 11, 117, 2, Attribute::Dexterity, "mobility"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let observer_initial = play.peers[1 - active].inventory().unwrap();
+        assert_eq!(play.state(active).level, 1);
+        play.capture(active, &format!("{prefix}-entry"));
+        let sent = play.peers[active].messages.borrow().sent.len();
+        play.peers[active].buy(attribute);
+        assert_eq!(
+            play.action_result(active, sent, Action::Allocate { attribute }),
+            CommandOutcome::Refused(CommandRefusal::NoAttributePoints),
+        );
+        assert_eq!(play.state(active).attribute_points, 0);
+        play.capture(active, &format!("{prefix}-denial"));
+        let sent = play.peers[active].messages.borrow().sent.len();
+        play.peers[active].promote(0, active, first_class);
+        assert_eq!(
+            play.action_result(active, sent, Action::Promote { class: first_class }),
+            CommandOutcome::Refused(CommandRefusal::LevelRequired),
+        );
+
+        if active == 0 {
+            play.fight(active, 1, true, true);
+            assert_eq!(
+                (play.state(active).level, play.state(active).experience),
+                (1, 15)
+            );
+        }
+        play.fight(active, 2, false, active == 1);
+        let level_two = play.state(active);
+        assert_eq!(
+            (
+                level_two.level,
+                level_two.attribute_points,
+                level_two.skill_points
+            ),
+            (2, 2, 1)
+        );
+        play.capture(active, &format!("{prefix}-first-level"));
+
+        play.peers[active].promote(0, active, first_class);
+        play.wait("first class promotion", RESPONSE_TIMEOUT, |play| {
+            play.state(active).class == first_class
+        });
+        assert_eq!(
+            play.state(active).maximum_health,
+            if active == 0 { 111 } else { 107 }
+        );
+        play.peers[active].equip(weapon);
+        play.wait("equipment in the current hand", RESPONSE_TIMEOUT, |play| {
+            play.peers[active]
+                .inventory()
+                .unwrap()
+                .main_hand
+                .is_some_and(|item| item.definition == weapon)
+        });
+        play.check_hand(
+            active,
+            if active == 0 {
+                "ATQ 20  INT 1,20s  ALC 2,4m"
+            } else {
+                "ATK 16  INT 0.80s  RNG 1.6m"
+            },
+        );
+        let attack_before = play.peers[active].inventory().unwrap().hand.attack;
+        let speed_before = play.state(active).speed;
+        for points_left in [1, 0] {
+            let sent = play.peers[active].messages.borrow().sent.len();
+            play.peers[active].buy(attribute);
+            assert!(matches!(
+                play.action_result(active, sent, Action::Allocate { attribute }),
+                CommandOutcome::Applied { .. }
+            ));
+            assert_eq!(play.state(active).attribute_points, points_left);
+        }
+        assert_eq!(
+            play.peers[active].inventory().unwrap().hand.attack,
+            attack_before + 1
+        );
+        play.check_hand(
+            active,
+            if active == 0 {
+                "ATQ 21  INT 1,20s  ALC 2,4m"
+            } else {
+                "ATK 17  INT 0.80s  RNG 1.6m"
+            },
+        );
+        play.capture(active, &format!("{prefix}-first-class-invested"));
+        if active == 1 {
+            let speed = play.state(active).speed;
+            let player = play.peers[active].id;
+            assert!(speed > speed_before);
+            play.wait("observer receives the speed from the allocation", RESPONSE_TIMEOUT, |play| {
+                play.peers[1-active].messages.borrow().received.iter().any(|message| matches!(
+                    message, ServerMessage::ActorWalked { id, walk } if *id == player && walk.speed == speed
+                ))
+            });
+            writeln!(
+                play.notes,
+                "Mobility walk speed {:.1} -> {:.1} m/s on both clients",
+                speed_before, speed
+            )
+            .unwrap();
+        }
+
+        for _ in 0..if active == 0 { 3 } else { 4 } {
+            play.fight(active, 2, false, false);
+        }
+        let level_four = play.state(active);
+        assert_eq!(
+            (
+                level_four.level,
+                level_four.attribute_points,
+                level_four.skill_points
+            ),
+            (4, 4, 3)
+        );
+        assert_eq!(level_four.experience, if active == 0 { 0 } else { 15 });
+        play.peers[active].promote(usize::from(active == 1), 0, second_class);
+        play.wait("second class promotion", RESPONSE_TIMEOUT, |play| {
+            play.state(active).class == second_class
+        });
+        assert_eq!(play.state(active).maximum_health, final_health);
+        play.wait(
+            "accepted class drawn in the character panel",
+            RESPONSE_TIMEOUT,
+            |play| {
+                play.peers[active]
+                    .online()
+                    .character_view()
+                    .is_some_and(|view| {
+                        view.class == (if active == 0 { "Cavaleiro" } else { "Scout" })
+                    })
+            },
+        );
+        play.capture(active, &format!("{prefix}-second-class"));
+        play.inspect_remote(active, final_health, &format!("{prefix}-observer"));
+        assert_eq!(
+            play.peers[1 - active].inventory().unwrap(),
+            observer_initial
+        );
+        writeln!(play.notes, "{} second tier with {final_health} maximum health shown by both clients; observer inventory unchanged",
+            play.peers[active].name).unwrap();
+    }
+    std::fs::write(play.output.join("review.txt"), &play.notes).unwrap();
+    log::info!("{}", play.notes);
+}

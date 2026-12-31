@@ -365,7 +365,7 @@ fn every_message_round_trips() {
 fn messages_encode_to_their_recorded_bytes() {
     assert_eq!(
         Preamble::ours().encode(),
-        [b'R', b'O', b'L', b'N', 8, 0, 0, 0]
+        [b'R', b'O', b'L', b'N', 9, 0, 0, 0]
     );
     let cases: [(Vec<u8>, &[u8]); 9] = [
         (
@@ -686,6 +686,22 @@ fn cast_phases_owner_inventory_and_appearance_round_trip_within_bounds() {
         revision: u64::MAX,
         bag: [item; crate::BAG_SLOTS],
         main_hand: item,
+        progression: Some(crate::ProgressionState {
+            level: 4,
+            class: 8,
+            experience: 76,
+            threshold: Some(90),
+            attribute_points: 6,
+            skill_points: 3,
+            attributes: [12, 9, 10, 9, 10, 10],
+            destinations: [None; 4],
+            maximum_health: 109,
+            defence: 6,
+            hit: 9,
+            dodge: 9,
+            critical_chance: 7,
+            speed: 4.8,
+        }),
         hand: crate::HandStats {
             attack: 20,
             interval_ticks: 24,
@@ -792,8 +808,44 @@ fn an_equipped_owner_snapshot_encodes_to_its_recorded_bytes() {
         ..Default::default()
     }));
     let bytes = [
-        19, 0, 0, 0, 21, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 123, 2, 15, 16, 205, 204, 204, 63,
+        20, 0, 0, 0, 21, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 123, 2, 15, 16, 205, 204, 204, 63, 0,
     ];
+    assert_eq!(encode_to_vec(&message), bytes);
+    let mut reader = MessageReader::new(1024);
+    reader.push(&bytes);
+    assert_eq!(reader.read_message::<ServerMessage>(), Ok(Some(message)));
+}
+
+#[test]
+fn progression_intents_and_vitality_encode_to_recorded_bytes() {
+    let allocate = ClientMessage::Action {
+        tick: 7,
+        request: 8,
+        action: crate::Action::Allocate {
+            attribute: crate::Attribute::Dexterity,
+        },
+    };
+    let promote = ClientMessage::Action {
+        tick: 7,
+        request: 8,
+        action: crate::Action::Promote { class: 6 },
+    };
+    for (message, bytes) in [
+        (allocate, [5, 0, 0, 0, 5, 7, 8, 7, 1]),
+        (promote, [5, 0, 0, 0, 5, 7, 8, 8, 6]),
+    ] {
+        assert_eq!(encode_to_vec(&message), bytes);
+        let mut reader = MessageReader::new(1024);
+        reader.push(&bytes);
+        assert_eq!(reader.read_message::<ClientMessage>(), Ok(Some(message)));
+    }
+    let message = ServerMessage::VitalityChanged {
+        actor: 1,
+        health: 42,
+        maximum_health: 103,
+        tick: 200,
+    };
+    let bytes = [6, 0, 0, 0, 24, 1, 42, 103, 200, 1];
     assert_eq!(encode_to_vec(&message), bytes);
     let mut reader = MessageReader::new(1024);
     reader.push(&bytes);

@@ -208,10 +208,31 @@ fn equipment_refusal(denial: EquipmentDenial) -> Option<CommandRefusal> {
         EquipmentDenial::ItemNotInHand => CommandRefusal::ItemNotInHand,
         EquipmentDenial::BagFull => CommandRefusal::BagFull,
         EquipmentDenial::InvalidCombatProfile => CommandRefusal::InvalidEquipmentProfile,
+        EquipmentDenial::Requirements => CommandRefusal::EquipmentRequirements,
     })
 }
 
-fn inventory(state: rol_server::InventoryState, hand: rol_server::HandStats) -> ServerMessage {
+fn progression_refusal(denial: rol_server::ProgressionDenial) -> Option<CommandRefusal> {
+    use rol_server::ProgressionDenial;
+    Some(match denial {
+        ProgressionDenial::UnknownPlayer => return None,
+        ProgressionDenial::Dead => CommandRefusal::Dead,
+        ProgressionDenial::Casting => CommandRefusal::Casting,
+        ProgressionDenial::UnknownClass => CommandRefusal::UnknownClass,
+        ProgressionDenial::InvalidPromotion => CommandRefusal::InvalidPromotion,
+        ProgressionDenial::LevelRequired => CommandRefusal::LevelRequired,
+        ProgressionDenial::ReadOnlyAttribute => CommandRefusal::ReadOnlyAttribute,
+        ProgressionDenial::NoAttributePoints => CommandRefusal::NoAttributePoints,
+        ProgressionDenial::IneligibleHand => CommandRefusal::IneligibleHand,
+        ProgressionDenial::InvalidCombatProfile => CommandRefusal::InvalidProgressionProfile,
+    })
+}
+
+fn inventory(
+    state: rol_server::InventoryState,
+    hand: rol_server::HandStats,
+    progression: Option<rol_server::ProgressionView>,
+) -> ServerMessage {
     let item = |entry: rol_server::ItemInstance| rol_protocol::ItemState {
         instance: entry.id.number(),
         definition: entry.equipment.definition,
@@ -220,6 +241,22 @@ fn inventory(state: rol_server::InventoryState, hand: rol_server::HandStats) -> 
         revision: state.revision,
         bag: state.bag.map(|entry| entry.map(item)),
         main_hand: state.main_hand.map(item),
+        progression: progression.map(|view| rol_protocol::ProgressionState {
+            level: view.state.level,
+            class: view.state.class,
+            experience: view.state.experience,
+            threshold: view.state.threshold,
+            attribute_points: view.state.attribute_points,
+            skill_points: view.state.skill_points,
+            attributes: view.attributes.values(),
+            destinations: view.state.destinations,
+            maximum_health: view.maximum_health,
+            defence: view.melee.defence,
+            hit: view.melee.hit,
+            dodge: view.melee.dodge,
+            critical_chance: view.melee.critical_chance,
+            speed: view.speed,
+        }),
         hand: rol_protocol::HandStats {
             attack: hand.attack,
             interval_ticks: hand.interval_ticks,
@@ -670,6 +707,23 @@ impl<C: Clock> TickLoop<C> {
                 .space
                 .unequip(player, ItemInstanceId::new(item))
                 .map_err(equipment_refusal),
+            Action::Allocate { attribute } => {
+                let attribute = match attribute {
+                    rol_protocol::Attribute::Strength => rol_server::Attribute::Strength,
+                    rol_protocol::Attribute::Dexterity => rol_server::Attribute::Dexterity,
+                    rol_protocol::Attribute::Intelligence => rol_server::Attribute::Intelligence,
+                    rol_protocol::Attribute::Concentration => rol_server::Attribute::Concentration,
+                    rol_protocol::Attribute::Charm => rol_server::Attribute::Charm,
+                    rol_protocol::Attribute::Sense => rol_server::Attribute::Sense,
+                };
+                self.space
+                    .allocate(player, attribute)
+                    .map_err(progression_refusal)
+            }
+            Action::Promote { class } => self
+                .space
+                .promote(player, class)
+                .map_err(progression_refusal),
             Action::PickUp { .. } => unreachable!("pickup results follow the approach"),
         }
     }
@@ -822,7 +876,7 @@ impl<C: Clock> TickLoop<C> {
                         health: *health, tick: tick.number(),
                     })))
                 }
-                DomainEvent::InventoryChanged { player, inventory: state, hand, appearance_changed, tick } => {
+                DomainEvent::InventoryChanged { player, inventory: state, hand, progression, appearance_changed, tick } => {
                     let actor = player.number();
                     if *appearance_changed {
                         let visual = state.main_hand.map(|item| item.equipment.visual);
@@ -830,8 +884,22 @@ impl<C: Clock> TickLoop<C> {
                             actor, visual, tick: tick.number(),
                         })));
                     }
-                    Some((Audience::Owner(actor), bytes(&inventory(**state, *hand))))
+                    Some((Audience::Owner(actor), bytes(&inventory(**state, *hand, *progression))))
                 }
+                DomainEvent::ProgressionChanged { player, state, change, tick } => {
+                    use rol_server::ProgressionChange;
+                    let (level, class) = match change {
+                        ProgressionChange::Experience { levels, .. } if *levels != 0 => (Some(state.state.level), None),
+                        ProgressionChange::Promoted => (None, Some(state.state.class)),
+                        _ => return None,
+                    };
+                    Some((Audience::Owner(player.number()), bytes(&ServerMessage::ProgressionCue { level, class, tick: tick.number() })))
+                }
+                DomainEvent::VitalityChanged { player, health, maximum_health, tick } => Some((
+                    Audience::Actor(player.number()), bytes(&ServerMessage::VitalityChanged {
+                        actor: player.number(), health: *health, maximum_health: *maximum_health, tick: tick.number(),
+                    }),
+                )),
                 DomainEvent::ItemMoved { item, from, to, tick } => {
                     info!(item = item.id.number(), definition = item.equipment.definition, tick = tick.number();
                         "item moved {from:?} -> {to:?}");
@@ -932,10 +1000,11 @@ impl<C: Clock> TickLoop<C> {
                 };
                 let mut sent = outbox.send_event(bytes(&welcome));
                 if let Some(player) = self.space.player(PlayerId::new(own)) {
-                    sent = sent.and(
-                        outbox
-                            .send_event(bytes(&inventory(player.inventory(), player.hand_stats()))),
-                    );
+                    sent = sent.and(outbox.send_event(bytes(&inventory(
+                        player.inventory(),
+                        player.hand_stats(),
+                        self.space.progression_view(player.id()),
+                    ))));
                 }
                 for &actor in &view {
                     sent = sent.and(self.send_active_cast(&outbox, actor));

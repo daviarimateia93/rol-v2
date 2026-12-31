@@ -1,6 +1,6 @@
 # Milestone 21: Progression
 
-Status: Approved (2026-12-30)
+Status: Done (2026-12-30, PR #48)
 
 ## Goal
 
@@ -436,6 +436,19 @@ comparing the progression behavior of the two games.
   who invested and equipped differently.
   [owner]
 
+Codex performed the owner's requested two-client review on 2026-12-30. Both offscreen
+sessions used the production TCP link and renderer. The Mobility session was conditioned
+at 150 ms round trip, 20 ms jitter and 2% loss. Strength took one retaliating kill and
+one aggressive kill to reach level 2, then three more aggressive kills for level 4.
+Mobility used one aggressive kill for level 2 and four more for level 4. The server
+staged and healed between fights, so combat timings exclude travel and respawn waits.
+The waystaff comparison rose from 20 to 21 attack after Strength purchases. The light
+blade rose from 16 to 17 and Mobility's walk speed rose from 5.2 to 5.6 m/s after
+Dexterity purchases. The observers drew the promoted characters' public vitality updates,
+with maximum health of 125 for Knight and 117 for Scout, while each inventory remained
+private. The review led to showing the required level on each promotion button and
+keeping the character panel and progression notice clear of debug text.
+
 ## Tests
 
 - `cargo xtask check` covers approved worked examples of thresholds, rewards and
@@ -450,6 +463,9 @@ comparing the progression behavior of the two games.
   any pinned bytes or fixture expectations change by design.
 - `cargo xtask accept` checks `acceptance_progression_updates_owner_panel` and retains
   milestone 20's equipment, combat cue and HUD layering coverage.
+- The opt-in `live_review_progression` playthrough drives both client sessions through
+  the encounter and writes the captures, server log and review transcript. See
+  [Live two-client review](../CONVENTIONS.md#live-two-client-review).
 - `cargo xtask stress` records the current machine's adapter and valid timestamps in
   the release fixture at both crowd zooms. Report CPU and GPU frame cost, including
   the progression panel in the combat view. Compare runs on matching hardware.

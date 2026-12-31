@@ -463,10 +463,13 @@ fn action_at(tick: u64, action: rol_protocol::Action) -> ClientMessage {
 
 #[test]
 fn a_bot_kills_a_monster_and_picks_up_its_drop() {
-    let test = TestServer::start_on("bot-attack", TestRegion::wide(), |_, _| 0.0, true, |_| {});
+    let test = TestServer::start_wide("bot-attack", |_| {});
     let player = test.join("looter");
     let observer = test.join("observer");
-    let target = player.observed().monsters.keys().next().copied().unwrap();
+    // Keep the pursuit and loot reservation under test without letting unrelated
+    // aggressive spawns join the fight while the test clock advances.
+    let spawned = console(&test, "spawn 1 14 13");
+    let target = spawned.split_whitespace().nth(2).unwrap().parse().unwrap();
     let tagged = test.server.tick() + 3;
     test.send(
         &player,
@@ -489,7 +492,26 @@ fn a_bot_kills_a_monster_and_picks_up_its_drop() {
         .unwrap();
     assert!(observer.observed().strikes.contains(&hit));
     assert!(hit.tick > tagged);
-    assert!((8..=12).contains(&hit.damage));
+    let attempt = player
+        .observed()
+        .melee_attempts
+        .iter()
+        .find(|attempt| {
+            attempt.attacker == player_id && attempt.defender == target && attempt.tick == hit.tick
+        })
+        .copied()
+        .unwrap();
+    match attempt.outcome {
+        rol_protocol::MeleeOutcome::Hit { damage, health } => {
+            assert_eq!((damage, health), (hit.damage, hit.health));
+            assert!((8..=12).contains(&damage));
+        }
+        rol_protocol::MeleeOutcome::Critical { damage, health } => {
+            assert_eq!((damage, health), (hit.damage, hit.health));
+            assert!([12, 14, 15, 17, 18].contains(&damage));
+        }
+        rol_protocol::MeleeOutcome::Miss => panic!("the observed strike made contact"),
+    }
     test.step_until_seen(&player, "the monster dies and drops coins", |seen| {
         seen.deaths.iter().any(|&(id, _)| id == target) && !seen.drops.is_empty()
     });

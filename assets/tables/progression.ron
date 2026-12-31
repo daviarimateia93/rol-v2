@@ -1,0 +1,25 @@
+(
+    version: 1,
+    data: (
+        starting_class: 1,
+        thresholds: [30, 45, 60, 90],
+        attribute_points_per_level: 2,
+        skill_points_per_level: 1,
+        health_per_level: 3,
+        classes: [
+            (id: 1, name: "class-visitor", minimum_level: 1),
+            (id: 2, name: "class-soldier", parent: Some(1), minimum_level: 2, health_bonus: 8),
+            (id: 3, name: "class-muse", parent: Some(1), minimum_level: 2),
+            (id: 4, name: "class-hawker", parent: Some(1), minimum_level: 2, health_bonus: 4, hit_bonus: 1),
+            (id: 5, name: "class-dealer", parent: Some(1), minimum_level: 2),
+            (id: 6, name: "class-knight", parent: Some(2), minimum_level: 4, health_bonus: 16),
+            (id: 7, name: "class-champion", parent: Some(2), minimum_level: 4, health_bonus: 16),
+            (id: 8, name: "class-cleric", parent: Some(3), minimum_level: 4),
+            (id: 9, name: "class-mage", parent: Some(3), minimum_level: 4),
+            (id: 10, name: "class-raider", parent: Some(4), minimum_level: 4, health_bonus: 8, hit_bonus: 2),
+            (id: 11, name: "class-scout", parent: Some(4), minimum_level: 4, health_bonus: 8, hit_bonus: 2),
+            (id: 12, name: "class-bourgeois", parent: Some(5), minimum_level: 4),
+            (id: 13, name: "class-artisan", parent: Some(5), minimum_level: 4),
+        ],
+    ),
+)

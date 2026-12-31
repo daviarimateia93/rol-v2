@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-30 (milestone 20 closure and the current-machine benchmark policy).
+Last updated: 2026-12-30 (milestone 21 progression closure).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -100,6 +100,9 @@ and review of the current machine's stress report are owner checks before closin
 
 **Milestone 20** is done (PR #45). The owner accepted the two-client playthrough with offscreen
 captures on the current machine.
+
+**Milestone 21** is done (PR #48). Codex performed the owner's requested two-client
+progression review and inspected captures from both clients.
 
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
@@ -941,24 +944,46 @@ and gets networking in phase 3.
       and equipped a different weapon during pursuit. The conditioned observer saw Ground
       Burst and the new attachment during the prior weapon's motion. The final render test
       verifies that the bag covers floating combat feedback where they overlap.
-- [ ] 21. **Progression**: levels, the class and job tiers, the experience curve, attribute points and skill points.
-      *Starting point*. A player has no level, experience or class; a kill gives coins and a drop only (milestone 15,
-      D5: the highest damage contributor earns the drop), and death costs nothing (DESIGN 11).
-      *Reference*. DESIGN 4: the starting "Visitor" class, a first class chosen at level 10 among Soldier, Muse,
-      Hawker and Dealer, a second class later. The roseonline-like plan (`docs/plans/job-system.md`) names the
-      second jobs Knight and Champion, Cleric and Mage, Raider and Scout, Bourgeois and Artisan, unlocked at level
-      70, leaves a third tier out, and uses the job as a requirement on skills and on equipment. Each job has a
-      health and mana profile, and the second job adds a flat bonus (+300 health, +30 attack, +25 defence and +20
-      resistance in the reference).
-      *Open for the spec* (DESIGN 4 leaves them all open): the classes of this game (the names and numbers are
-      ours); the level cap and the experience curve; points per level for attributes and for skills; when a class
-      is chosen; each class's health and mana profile and any flat bonus; experience from a kill and who earns it;
-      whether death loses experience (DESIGN 11).
-      *Depends on*: 19. *Feeds*: 22 and 26. Level and experience persist with milestone 30.
-      *Note from milestone 19*: choose class and level contributions to health, mana and accuracy.
-      Decide when to recalculate the effective profile and how current health follows a maximum change.
-      *Note from milestone 20*: choose level, job and primary requirements and check how
-      attribute allocation and recalculation interact with the equipped profile and strike deadline.
+- [x] 21. **Progression** ([spec](milestones/21-progression.md)).
+      *Data and progression (D1–D5, D8)*. Level 1 Visitor starts with zero XP and both point balances
+      empty. The two local test origins are independent of class. Levels 2 through 5 consume 30,
+      45, 60 and 90 XP in sequence. Each grants two attribute points and one skill point. The cap
+      discards leftover and future XP. A point buys one Strength, Dexterity, Concentration or Sense.
+      A retaliating monster awards 15 XP and an aggressive monster 30 XP. Distribute the reward in
+      proportion to eligible applied damage and round each share down. Eligibility is living and present at the lethal
+      event. Melee and Ground Burst use the same contribution ledger, including its resets. Loot
+      keeps its existing reservation. Death retains progression. The starting class can choose
+      Soldier, Muse, Hawker or Dealer at level 2 and follow the chosen line at level 4.
+      *Profile (D6–D7)*. Each level gained adds three maximum health. Only the current class
+      contributes its bonus. The Soldier line adds eight or sixteen maximum health and the Hawker line
+      adds four or eight maximum health plus one or two hit. A living player keeps the same health
+      deficit when the maximum increases. Recomposition keeps the scheduled strike and issues a new
+      walk when the speed changes. Equipment can require level, class or class line, and permanent
+      primaries. The starter weapons stay usable at entry. An ineligible hand blocks a promotion
+      atomically. The new table and updated monster and item rows feed the gameplay hash. No
+      dependencies added.
+      *Presentation (D9)*. Protocol 9 carries a private progression view alongside the bag and
+      hand in one revision. `P` opens the localized character panel. The owner sees level and promotion
+      cues. Observers receive health and walk changes through the existing area of interest.
+      *Network measurement*. The 20-second cast and equipment trace with 100 clients and 100 opening
+      monsters includes XP, promotions and purchases. Maximum average length-prefixed traffic per
+      client was 4,005 B/s in each run (direct and 150 ms round trip with 20 ms jitter and 2% loss).
+      The previous cast and equipment trace measured 3,940 B/s. The melee-only trace measured
+      1,714 B/s direct and 1,715 B/s conditioned.
+      *Render measurement*. Apple M4 Metal, release at 1920 x 1080 with 120 warm-up and 300 measured
+      frames. Both crowd zooms retained 200 visible characters and 50 requested effects. Near and
+      far CPU medians were 0.97 ms with HDR, particles and bloom, compared with 1.27 and
+      1.03 ms at milestone 20. Scene medians were 3.06 and 3.08 ms, compared with 3.03 and 3.02 ms.
+      Bloom medians were 1.67 and 2.00 ms, compared with 1.66 and 1.98 ms. Scene and bloom each
+      had 300 valid samples. Whole-frame GPU medians were 6.25 and 6.01 ms from three and eight valid
+      samples. The combat view with the progression panel had a 0.47 ms CPU median and a 1.92 ms
+      whole-frame GPU median from two valid samples.
+      *Requested playthrough*. Two production TCP sessions ran offscreen, with Mobility on the
+      conditioned link. Each origin reached its second tier after five kills. Strength used the
+      waystaff and became a Knight with 125 maximum health. Mobility used the light blade and became
+      a Scout with 117. Both cameras confirmed the changes in hand and public vitality. This review
+      used staged fights and healing between fights. The reusable procedure lives in
+      [Live two-client review](CONVENTIONS.md#live-two-client-review).
 - [ ] 22. **Passive skills**: flat and attribute-scaled passives, ranks and learning by skill points.
       *Starting point*. Milestone 18 has active skills only: `skills.ron` with range, radius, cast and cooldown
       times, damage and a target cap, one skill, no learning and no ranks.
@@ -976,8 +1001,11 @@ and gets networking in phase 3.
       *Note from milestone 19*: decide how passive ranks recalculate the effective profile, including critical chance.
       *Note from milestone 20*: choose the order of passive bonuses and their weapon-family scope.
       *Note from milestone 18*: decide skill learning and its requirements here.
+      *Note from milestone 21*: use the earned skill point balance and class eligibility. Decide
+      stacking and the order of recomposition with learned changes.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
       debuffs and heals.
+      *Note from milestone 21*. Define mana capacity, spending and recovery, magical mitigation and recomposition under timed effects.
       *Starting point*. Milestone 18's cast: a fixed ground point, 12 ticks of wind-up, a 50-tick cooldown that
       survives respawn, a bounded queue of actions and execution ids that join the public phases; the client's
       catalog binds effects and an authored cast clip to a skill id (`cast_clips`). A walk carries its speed
@@ -1042,6 +1070,8 @@ and gets networking in phase 3.
       *Depends on*: 23 for buffs from consumables.
 - [ ] 26. **Equipment degree: durability, refining and gems**: the persistent state of an equipped item promised by
       DESIGN 7.
+      *Note from milestone 21*. Compose refining, gems and wear with equipment eligibility. Decide how
+      to represent a held item that loses effectiveness.
       *Starting point*. An item instance is its id and its definition (milestone 18); DESIGN 7 decides equipment as
       unique instances with refining, gems and durability, every transaction atomic and audited.
       *Reference*. Refining from +0 to +9 with a bonus per grade and gems in sockets. Two separate numbers: a static
@@ -1105,6 +1135,7 @@ and gets networking in phase 3.
       same as the client's offline `SPAWN`)
 - [ ] 29. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
       service and player transfer between spaces.
+      *Note from milestone 21*. Decide how in-memory progression moves between spaces before persistence.
       *Note from milestone 18*: agree how item identity stays stable through a space transfer
       before carrying equipment and inventory across spaces.
       *Note from milestone 7*: the startup path "ask for the ring and wait" (`Streamer::load_ring_now`) becomes
@@ -1114,6 +1145,8 @@ and gets networking in phase 3.
       around players through `rol_world::Ground`)
 - [ ] 30. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
       transactions and the audit log
+      *Note from milestone 21*. Persist level, XP remainder, class, both balances and purchased primaries.
+      Keep loopback fixture setup independent of account entry and restoration.
       *Note from milestone 19*: load persistent attributes from the chosen character. Keep the
       milestone 19 name-to-profile mapping confined to the loopback fixture.
       *Note from milestone 18*: replace space-lifetime instance IDs with a durable identity policy
@@ -1132,6 +1165,8 @@ and gets networking in phase 3.
       ask for one (`renet` with `renet_netcode`'s connect tokens fit a login service); TCP stays until then
 - [ ] 31. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
       elements, clan; the social service across spaces (classes moved to milestone 21, refining and gems to 26)
+      *Note from milestone 21*. Connect promotion to NPCs or quests and decide party credit and remote
+      progression visibility.
       *Note from milestone 15*: decide party drop sharing, PvP, regeneration and what health each observer sees
       (the attribute-based formulas moved to milestone 19).
       *Note from milestone 18*: its target filters, weapon requirements, stats, resources, skill learning and wider
