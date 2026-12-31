@@ -1,6 +1,6 @@
 # Milestone 20: Equipment stats and weapon types
 
-Status: Draft
+Status: Approved (2026-12-30)
 
 ## Goal
 
