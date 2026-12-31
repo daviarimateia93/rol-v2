@@ -31,7 +31,8 @@ toolkit or required network access to the owner.
    `(answered <date>)`, and update the scope, criteria and tests to match. Present the revised text
    and ask for explicit approval. Keep `Draft` while waiting. Once the owner approves the text, set
    `Approved (<date>)`, run `cargo xtask check` and commit on the milestone branch. An existing approved
-   spec with the same scope can be used directly. Draft and approval commits can remain local.
+   spec with the same scope can be used directly. Keep the commits local through final acceptance and
+   review by default. Reuse the milestone pull request if one already exists.
 5. **Implement.** Use the same chat and worktree. Work through the approved scope in checked steps and
    explain each new concept in Portuguese as it appears. Submit a new design choice or material scope
    change to the owner before implementing it. When the scope is ready, use `finish-milestone` to verify,

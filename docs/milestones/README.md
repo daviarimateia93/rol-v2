@@ -12,7 +12,9 @@ Lifecycle, written in the spec's `Status` line:
    the milestone chat. Implementation now starts in that worktree.
 3. **Done** (`Done (<date>)` or `Done (<date>, PR #<number>)`). After acceptance, update the spec and
    `docs/PLAN.md` in the same commit. Include the pull request number when already available. The spec and
-   its implementation reach `main` together when the owner merges the milestone pull request.
+   its implementation reach `main` together when the owner merges the milestone pull request. Keep the
+   work local through acceptance and review by default, then publish in one push. Reuse the milestone's
+   pull request if one already exists.
 
 File name: `NN-short-slug.md` (for example `03-groundwork-tools.md`). The task branch uses the same number:
 `m03-<slug>`.

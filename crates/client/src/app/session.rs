@@ -724,9 +724,16 @@ impl Session {
         }
         let on_hud = self.online.as_ref().is_some_and(|online| {
             player_panel_contains(cursor, self.image_size)
-                || crate::ui::skill_panel_contains(cursor, self.image_size)
+                || online.skill_view(self.aiming).is_some_and(|view| {
+                    crate::ui::skill_panel_contains(&view, cursor, self.image_size)
+                })
                 || (online.selected_target().is_some()
-                    && target_panel_contains(cursor, self.image_size))
+                    && (target_panel_contains(cursor, self.image_size)
+                        || crate::ui::target_effects_contain(
+                            online.selected_effects(),
+                            cursor,
+                            self.image_size,
+                        )))
         });
         pick_target(on_hud, || {
             let view = self.cameras.active().viewpoint();

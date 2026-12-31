@@ -43,9 +43,10 @@ Talk to the owner in **Portuguese**, including every explanation of a new concep
   main copy's checkout. Run each parallel agent as its own Claude Code session started inside its worktree.
   A subagent's shell returns to the project root after every command, so a subagent given a worktree prefixes
   every command with `cd <worktree> &&`. Details in `docs/CONVENTIONS.md`, section 13.
-- **One chat per milestone.** Use it from the first draft through handoff. Publish the spec and implementation
-  together, reusing an existing milestone spec pull request when present. Start the next milestone in a
-  new chat in the main copy when ready.
+- **One chat per milestone.** Use it from the first draft through handoff. Keep commits local through
+  acceptance and review by default, then publish the spec and implementation in one push. Reuse the
+  milestone pull request if one already exists. For manual publication, give the owner the absolute
+  `git -C` command and pull request details. Start the next milestone in a new chat in the main copy when ready.
 - **Worktrees of merged pull requests are pruned** by `cargo xtask worktree --prune`, which `start-milestone`
   and `draft-spec` run first: it removes a worktree and its local branch only when clean and at exactly the
   merged commit, and keeps anything else. Files ignored by git go with the worktree, and a session still open in

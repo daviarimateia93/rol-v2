@@ -478,15 +478,15 @@ impl Player {
         applied
     }
 
-    pub(crate) fn receive_healing(&mut self, amount: u32) -> u32 {
-        self.combat.heal(amount)
-    }
-
-    pub(crate) fn heal(&mut self) -> Result<u32, HealDenial> {
+    pub(crate) fn receive_healing(&mut self, amount: u32) -> Result<u32, HealDenial> {
         if self.health() == 0 {
             return Err(HealDenial::Dead);
         }
-        self.combat.restore();
+        Ok(self.combat.heal(amount))
+    }
+
+    pub(crate) fn heal(&mut self) -> Result<u32, HealDenial> {
+        self.receive_healing(self.maximum_health())?;
         Ok(self.health())
     }
 

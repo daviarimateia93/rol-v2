@@ -9,7 +9,7 @@ const MEND: Skill = Skill {
     mana_cost: 6,
     effect: SkillEffect::Heal { health: 16 },
 };
-const WIND: Skill = Skill {
+pub(super) const WIND: Skill = Skill {
     id: 8,
     reach: 0.0,
     cast_ticks: 4,
@@ -98,6 +98,34 @@ fn healing_pays_at_resolution_and_the_shared_deadline_has_an_inclusive_ready_tic
             .cast_skill(healer, WIND.id, CastTarget::SelfTarget)
             .is_ok()
     );
+}
+
+#[test]
+fn insufficient_mana_refuses_a_ready_skill_without_mutating_the_caster() {
+    let mend = Skill {
+        mana_cost: 24,
+        ..MEND
+    };
+    let mut space = space(1).with_skills([mend, WIND]);
+    let caster = space.enter("caster").unwrap();
+    space
+        .cast_skill(caster, mend.id, CastTarget::SelfTarget)
+        .unwrap();
+    through(&mut space, 13);
+    space.take_events();
+
+    let player = space.player(caster).unwrap();
+    assert_eq!(player.mana(), 0);
+    assert_eq!(player.global_cooldown(), Tick::new(14));
+    assert_eq!(
+        space.cast_skill(caster, WIND.id, CastTarget::SelfTarget),
+        Err(CastDenial::InsufficientMana),
+    );
+    let player = space.player(caster).unwrap();
+    assert_eq!(player.mana(), 0);
+    assert_eq!(player.global_cooldown(), Tick::new(14));
+    assert_eq!(player.cooldown_until(WIND.id), None);
+    assert!(space.take_events().is_empty());
 }
 
 #[test]
@@ -403,6 +431,14 @@ fn a_dead_poison_source_keeps_pulse_and_loot_credit_without_receiving_experience
         .unwrap();
     through(&mut space, 28);
     assert_eq!(space.player(poisoner).unwrap().health(), 0);
+    assert_eq!(
+        space
+            .players
+            .get_mut(&poisoner)
+            .unwrap()
+            .receive_healing(16),
+        Err(crate::HealDenial::Dead),
+    );
     space.hit_monster(
         ally,
         target,
@@ -435,6 +471,40 @@ fn a_dead_poison_source_keeps_pulse_and_loot_credit_without_receiving_experience
     );
     assert_eq!(space.progression_view(ally).unwrap().state.experience, 15);
     assert!(events.iter().any(|event| matches!(event, DomainEvent::DropCreated { drop } if drop.source == target && drop.owner == poisoner)));
+}
+
+#[test]
+fn slow_changes_the_first_idle_wander_step_after_application() {
+    use crate::{EffectKind, TimedEffect};
+
+    let mut space = space(4);
+    space.populate_monsters([(test_monster(), 1)], 11).unwrap();
+    let source = space.enter("source").unwrap();
+    let monster = MonsterId::new(1);
+    let before = (0..300)
+        .find_map(|_| {
+            space.step();
+            let actor = space.monster(monster).unwrap();
+            let at = horizontal(actor.position());
+            let goal = actor.walk(space.tick()).move_goal?;
+            (goal.distance(at) > 0.2).then_some(at)
+        })
+        .expect("the idle monster starts wandering");
+
+    let now = space.tick();
+    space
+        .monsters
+        .get_mut(&monster)
+        .unwrap()
+        .apply_effect(TimedEffect::speed(EffectKind::Slow, source, now, 60, -20));
+    space.take_events();
+    space.step();
+    let after = horizontal(space.monster(monster).unwrap().position());
+    assert!((after.distance(before) - 1.6 / 20.0).abs() < 1.0e-5);
+    assert!(space.take_events().iter().any(|event| matches!(
+        event, DomainEvent::MonsterWalkChanged { monster: actor, walk }
+        if *actor == monster && walk.start == now.next() && (walk.speed - 1.6).abs() < 1.0e-5
+    )));
 }
 
 #[test]

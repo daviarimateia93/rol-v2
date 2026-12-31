@@ -425,12 +425,14 @@ Send new scope to the owner for approval or record it as a follow-up. See `docs/
 2. **Approve.** Mark unsettled game design, dependencies and trade-offs `[open]`, with the drafter's
    recommendation, expert view and a synthesis. The owner chooses, then approves the resulting scope,
    criteria and tests. Record the choices and commit `Approved` in the milestone worktree. This approval
-   gate happens in the milestone chat. The branch can remain local through drafting and approval.
+   gate happens in the milestone chat. Keep the draft and approval commits local by default.
 3. **Build and verify.** Implement on the same branch and in the same chat. `finish-milestone` verifies the
    spec, updates `docs/PLAN.md`, records `Done` when the acceptance criteria are satisfied, and uses the
-   `reviewer` agent on the local branch before publishing. Publish the reviewed milestone in one push when
-   possible. If an earlier pull request already exists, update it. The owner merges the single pull request
-   with the spec, implementation and plan update together.
+   `reviewer` agent on the local branch before publishing. Keep implementation, checks, owner acceptance
+   and review local by default, then publish in one push. An earlier publication requires the owner's request.
+   Reuse an existing milestone pull request. For manual publication, give the owner the absolute `git -C`
+   push command and the pull request details after review. The owner merges the spec, implementation and
+   plan update together.
 
 The shape of every spec is checked by `cargo xtask check` (`crates/xtask/src/specs.rs`, rules in
 `docs/milestones/README.md`): sections, status, tagged criteria, no open decision or pending view in an approved spec, the

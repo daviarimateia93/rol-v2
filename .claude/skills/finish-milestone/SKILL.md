@@ -17,9 +17,9 @@ Cargo commands. Report unavailable checks.
    keep any pending criteria visible in the pull request template.
 2. **Record completion.** Once acceptance is satisfied, update the roadmap status, decisions,
    dependencies and follow-up notes in `docs/PLAN.md` and set the spec to `Done (<date>)` together.
-   Include `PR #<number>` when a pull request already exists. When a pending owner check requires early
-   publication, keep the spec `Approved` and use the same chat, branch and pull request through acceptance
-   and the checked `Done` update.
+   Include `PR #<number>` when a pull request already exists. Keep the work local through acceptance and
+   review by default. If the owner requests early publication while an owner check is pending, keep the
+   spec `Approved` and use the same chat, branch and pull request through the checked `Done` update.
 3. **Review the local branch.** Prepare the title and body from `.github/pull_request_template.md`,
    with the new concepts in Portuguese. After the full check, commit locally and ask the `reviewer`
    agent to review the complete branch, passing the absolute worktree path, spec path and prepared

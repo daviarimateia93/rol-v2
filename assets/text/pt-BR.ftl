@@ -114,6 +114,6 @@ effect-slow = Lentidão
 effect-poison = Veneno
 denial-global-cooldown = Habilidades em recarga
 denial-mana = Mana insuficiente
-denial-skill-target = Alvo inválido para a habilidade
+denial-skill-target = Alvo incompatível
 denial-target-dead = O alvo está morto
 denial-target-invulnerable = O alvo está invulnerável

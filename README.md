@@ -55,7 +55,8 @@ statistics in the top-left corner.
 | `.github/` | The pull request template and an on-demand CI workflow (`cargo xtask check` natively on Linux, macOS and Windows). |
 
 Each milestone uses one chat, one branch, one worktree and one pull request from spec through implementation.
-The owner reviews and merges. See `docs/CONVENTIONS.md`, sections 13 and 13a.
+Commits stay local through acceptance and review by default, with one push at the end. The owner reviews
+and merges. See `docs/CONVENTIONS.md`, sections 13 and 13a.
 
 Planned: `rol-world` (map, cells, heights), `rol-sim` (shared rules), `rol-assets` (cooker), `rol-server`
 (the game domain, DDD) and `rol-infrastructure` (the server executable).

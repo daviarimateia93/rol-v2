@@ -1,6 +1,6 @@
 # rol-v2: plan and decisions
 
-Last updated: 2026-12-31 (milestone 22 closure and milestone workflow).
+Last updated: 2026-12-31 (milestone 23 implementation and local milestone workflow).
 Current status: **milestone 16 done** (original Blender player, monster variants and held item,
 versioned character cooking from GLB and annotations, vertex skinning in the image and shadows,
 protocol 5 facing and authoritative impact presentation, and a 200-character stress scene), on top of
@@ -107,6 +107,9 @@ progression review and inspected captures from both clients.
 **Milestone 22** is done (PR #50). The owner accepted the two-client playthrough with
 offscreen captures and the current machine's stress report.
 
+**Milestone 23** is implemented on the branch for PR #51. The owner review of the two-client
+encounter and the current machine's stress report is pending.
+
 Project documents:
 - this one (`docs/PLAN.md`): what was decided, why, the architecture and the status;
 - `docs/CONVENTIONS.md`: the rules for how to build (architecture, DDD, determinism, tests, glossary);
@@ -179,7 +182,7 @@ a loading screen, connected to the world through portals.
 | **One chat per milestone**, from draft through final review. `start-milestone` creates or resumes the worktree, and `finish-milestone` hands off the finished milestone. Start the next milestone in a new chat. `cargo xtask worktree --prune` keeps worktrees with unpublished or uncommitted work and prunes clean worktrees whose branch head is the head of a merged pull request | the milestone decisions stay in context, and a closed chat releases its worktree for pruning |
 | **Public repository** with `main` protected on GitHub by the ruleset "protect main" (no deletion, no force push, pull requests only, squash merge only, **no bypass**); commits use the GitHub noreply e-mail (set in this repository's git config) | branch protection is not available for private repositories on the free plan; agents push with the owner's credentials, so only a server-side rule without exceptions stops an agent mistake. An agent-side shell-parsing guard was tried first and dropped: reading commands as text could never be complete. The owner's personal e-mail remains visible in the commits made before the change |
 | **Every acceptance criterion is a test or an owner check** (`[check]`, `[accept]`, `[owner]` in each spec); `cargo xtask accept` runs the GPU acceptance tests | a feature is delivered when a machine says so; a feature with no test is invisible (a missing Cargo feature failed nothing until it was asked for) |
-| **One milestone branch and pull request for spec and implementation** (owner decision, 2026-12-31, starting with milestone 23): `draft-spec` and its reviewers work on the milestone branch. `start-milestone` records the owner's decisions and commits the owner-approved spec there before implementation. `finish-milestone` reviews the local branch and normally publishes the completed milestone together. Reuse an existing spec pull request for a milestone already in progress. `cargo xtask check` validates the spec in the current working copy | keeps the owner approval gate and independent reviews with fewer branches and pushes. The spec, implementation and plan reach `main` in the same squash merge |
+| **One milestone branch and pull request for spec and implementation** (owner decision, 2026-12-31, starting with milestone 23): `draft-spec` and its reviewers work on the milestone branch. `start-milestone` records the owner's decisions and commits the owner-approved spec there before implementation. `finish-milestone` keeps the branch local through acceptance and review by default, then hands off or publishes the completed milestone in one push. Reuse an existing spec pull request for a milestone already in progress. `cargo xtask check` validates the spec in the current working copy | keeps the owner approval gate and independent reviews with fewer branches and pushes. The spec, implementation and plan reach `main` in the same squash merge |
 | **An independent expert view on every open decision of a spec** (`game-architect` agent, decided 2026-12-16 after its first use on milestone 4): a senior game engine engineer reading the plan's long-term goals gives a verdict (keep, change, reframe, defer) next to the drafter's recommendation, verifying facts; when the decisions are presented, the agent working with the owner adds a **synthesis** weighing both with the conversation's context; the owner chooses any of the three or answers otherwise, then approves the spec as rewritten for the answers | a draft is written for its milestone; the expert reads it against where the game must end up. On milestone 4 it reframed two decisions, corrected a fact and raised GPU-compressed textures, which shape the memory budget of milestone 7. A separate agent from the `planner`, which checks process, not technique; it reads the plan every time instead of holding a copy that would go stale. The synthesis was asked for by the owner: only the agent in the conversation knows their preferences and what else is in progress |
 | `cargo xtask check` as the single gate (formatting, clippy without warnings, tests, architecture rules), workspace lints and a Claude Code hook that runs the check when an agent finishes | a written rule alone holds nothing; a rule checked by a machine does. No new dependency (`xtask` only uses the standard library) |
 
@@ -334,7 +337,7 @@ a loading screen, connected to the world through portals.
 
 | Crate | Role | Status |
 |---|---|---|
-| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 22 (version 10) |
+| `rol-protocol` | client/server messages, the preamble, their encoding (`postcard`) and the reading of a byte stream into messages, the network conditioner's model; no sockets, no clock, no rendering, no rules | milestone 23 (version 11) |
 | `rol-client` | window, renderer, scene, input, camera, UI, the network adapter (`net`), the mirrors and the predicted character; modules in layers `render`, `net` < `debug` < `scene` < `app` (CONVENTIONS 7.1) | milestone 14 (prediction) |
 | `xtask` | automation: `cargo xtask check` (formatting, clippy, tests, `cargo-deny` offline, architecture rules), `cargo xtask accept` (GPU acceptance tests), `cargo xtask deny`, `cook`, `run`, `server` and `stress` | in use |
 | `rol-world` | map and cell format, heights, the `height(x, z)`, `normal(x, z)` and `gradient(x, z)` queries and the ground raycast over the loaded cells of a region, the grid of cells and the streaming rings, the horizon map and min/max pyramids (no GPU, no file IO, no threads) | milestone 11 (manifest version 4: impostor distances) |
@@ -1030,38 +1033,32 @@ and gets networking in phase 3.
       rank-up and weapon activation, and the current machine's stress report, on 2026-12-31.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
       debuffs and heals.
-      *Note from milestone 22*. Decide whether active ranks share the learning lifecycle and
-      how timed and destination-relative modifiers compose with permanent passives.
-      *Note from milestone 21*. Define mana capacity, spending and recovery, magical mitigation and recomposition under timed effects.
-      *Starting point*. Milestone 18's cast: a fixed ground point, 12 ticks of wind-up, a 50-tick cooldown that
-      survives respawn, a bounded queue of actions and execution ids that join the public phases; the client's
-      catalog binds effects and an authored cast clip to a skill id (`cast_clips`). A walk carries its speed
-      (milestone 14), so a speed buff or a slow is a new walk. Game durations count ticks (milestone 13's note for
-      accounts).
-      *Reference* (`docs/plans/skill-system.md`). Skill types: immediate, area target, self damage, self and
-      target, fire bullet (a projectile), enforce weapon and enforce bullet, buffs and debuffs (for a duration or
-      permanent), summon, resurrection, emote and passive. A skill's target filter is checked for each entity, at
-      cast and again when the effect applies; the group and guild filters need the party and the clan of milestone
-      31. Combat states: stun, sleep, fainting and freeze (they block moving, casting and attacking), silence
-      (blocks casting), poison and burn (damage over time, a pulse every second), modifiers of damage and of
-      critical damage, damage reduction, a shield, taunt, invincibility, reflection, blind, health and mana
-      regeneration and camouflage. Slow is a timed modifier of move speed, not a state. A skill that harms rolls a
-      success ratio against resistance and avoid. A 250 ms global cooldown (DESIGN 5); costs and heals.
-      *Open for the spec* (DESIGN 5 and 6): the resource and its cost (mana, stamina or none); the status effects of
-      this game (DESIGN 5 names poison, slow and stun); stacking and replacement of buffs and debuffs; target
-      filters (self, ally, enemy, area; PvP); the global cooldown; interruption by damage; heals; which of the
-      reference's skill types and states this game has, summons and resurrection included; the success roll
-      against resistance; whether monsters use the same skill system (DESIGN 8: monster skills with cooldowns).
+      [Spec and owner decisions D1–D11](milestones/23-active-skills-and-statuses.md).
+      Both origins start with Ground Burst, Field Mend, Wind Step and Binding Thorn. Skill
+      points still buy passive ranks. The server validates the ground, self or actor target
+      at start and resolution. Valid completion pays mana and starts the individual and shared
+      cooldowns. The shared cooldown lasts five ticks (250 ms). Individual cooldowns survive
+      respawn. Both origins have 24 mana and recover up to 2 per second after any casts due on
+      the same tick. Walking, explicit cancellation, death, teleport and departure interrupt
+      casts. Rejected requests preserve the existing cast.
+      Field Mend restores up to 16 health. Wind Step grants 10% movement speed for three seconds.
+      Binding Thorn applies a resisted magical hit, 20% slow for three seconds and lethal poison
+      for 3.5 seconds. One instance of each effect is tracked per actor. Reapplication refreshes
+      expiry and source and preserves the next poison pulse. The server composes timed speed
+      after permanent and eligible hand bonuses. Effective speed publishes from the first
+      affected step. Healing, pulses and effects travel on protocol 11, including effects already
+      active when an actor enters the area of interest. Mana and the correlated cast result stay
+      private. Keys `1`–`4` select the four skills and `Esc` cancels. No new dependencies.
+      *Network verification.* The fixed 20-second, 100-client trace matched authoritative results
+      on direct and conditioned TCP (150 ms RTT, 20 ms jitter and 2% packet loss). Each trace
+      included 100 heals, three poison pulses and 204 effect changes. The largest per-client
+      average length-prefixed payload was 5,388 B/s in each run, against the 10,000 B/s target.
       *Depends on*: 22.
-      *Note from milestone 19*: decide timed profile recalculation, magical mitigation and mana spending.
-      Exercise the shared terrain segment check at any new buffed speed.
-      *Note from milestone 20*: choose timed bonus order and weapon-family scope, and check
-      expiration and recalculation alongside active deadlines.
-      *Note from milestone 6*: speed buffs (for example 0.5 m per tick at 10 m/s) call for testing the slope along
-      the tick's segment (the raycast's DDA, stopping exactly at the border), not only at its end point.
-      *Note from milestone 18*: decide target filters and resources here.
 - [ ] 24. **Ranged combat and projectiles**: bows, crossbows and launchers, and a projectile that carries the strike
       to the target.
+      *Note from milestone 23*. Decide ranged delivery and line of sight with the existing
+      active target validation and magical damage path. Give any projectile its own identity,
+      separate from the cast execution.
       *Note from milestone 22*. Decide how passive activation applies to ranged families and
       which public values their attacks need.
       *Starting point*. Every basic strike is physical melee at the current hand's edge reach,
@@ -1087,6 +1084,10 @@ and gets networking in phase 3.
       when those rules exist.
 - [ ] 25. **Consumables, stacking and inventory breadth**: consumable and material types, stacks and the inventory
       limit.
+      *Note from milestone 23*. Reuse the resource and timed effect rules for item outcomes.
+      Decide consumable targeting, recovery, cooldown lengths and shared groups, and use during
+      casts. Keep the item-use cooldown independent of active skills, its effect expiry and
+      any pulse cadence.
       *Starting point*. The bag has eight non-stacking slots beside the main hand, item instances live as long as the
       space, and the HUD has the bag panel (`B`). The two encounter monsters drop coins and
       a guaranteed weapon, and the owner's panel shows the current hand's stats (milestone 20).
@@ -1099,6 +1100,8 @@ and gets networking in phase 3.
       *Depends on*: 23 for buffs from consumables.
 - [ ] 26. **Equipment degree: durability, refining and gems**: the persistent state of an equipped item promised by
       DESIGN 7.
+      *Note from milestone 23*. Apply the temporary modifiers after composing the permanent
+      and eligible hand values from refining, gems and wear.
       *Note from milestone 21*. Compose refining, gems and wear with equipment eligibility. Decide how
       to represent a held item that loses effectiveness.
       *Starting point*. An item instance is its id and its definition (milestone 18); DESIGN 7 decides equipment as
@@ -1120,6 +1123,8 @@ and gets networking in phase 3.
       *Depends on*: 20, 21 and 25. Durable, audited transactions arrive with milestone 30: until then the state
       lives in memory like the instances of milestone 18.
 - [ ] 27. **Audio**: music, sound effects, positional sound, footsteps and impacts triggered by animation events.
+      *Note from milestone 23*. Use cast phases and authoritative hit, heal and poison pulse
+      timing for the corresponding cues.
       *Note from milestone 18*: consume cast phases and authored markers with the same execution
       identity when scheduling sound.
       *Note from milestone 17*: connect sound dispatch to the presentation timeline alongside the authored markers.
@@ -1164,6 +1169,8 @@ and gets networking in phase 3.
       same as the client's offline `SPAWN`)
 - [ ] 29. **Standalone maps**: a dungeon with a portal and a loading screen, an instance per party; the directory
       service and player transfer between spaces.
+      *Note from milestone 23*. Decide which resource values, cooldowns and effects to carry
+      over and how their deadlines map to the destination space.
       *Note from milestone 22*. Carry learned passive ranks and unspent points through the
       transfer policy and rebuild the effective profile in the destination.
       *Note from milestone 21*. Decide how in-memory progression moves between spaces before persistence.
@@ -1176,6 +1183,8 @@ and gets networking in phase 3.
       around players through `rol_world::Ground`)
 - [ ] 30. **Accounts and persistence**: login and character selection, database, checkpoints, atomic economic
       transactions and the audit log
+      *Note from milestone 23*. Decide which resource values, cooldowns and effects to restore
+      across a restart and how to represent their remaining time.
       *Note from milestone 22*. Restore learned ranks by stable skill id and rebuild effects
       from the class, permanent attributes and current hand. Decide the catalog migration
       and refund policy with persistent characters.
@@ -1199,6 +1208,8 @@ and gets networking in phase 3.
       ask for one (`renet` with `renet_netcode`'s connect tokens fit a login service); TCP stays until then
 - [ ] 31. **ROSE systems**, each as its own milestone when its turn comes: NPC and shop, party, chat, quests, trade,
       elements, clan; the social service across spaces (classes moved to milestone 21, refining and gems to 26)
+      *Note from milestone 23*. Review active skill acquisition and ranks with trainers and
+      quests. Define group targeting and any PvP relationships before adding those target filters.
       *Dedicated passive catalog milestone (owner decision, 2026-12-31).* Once the relevant
       combat and acquisition rules are known, author the complete original passive catalog.
       Its spec enumerates shared skills and those for all first and second classes, with their
@@ -1299,6 +1310,8 @@ and gets networking in phase 3.
 | Server database | milestone 30 | SQLite to begin with (atomic transactions already cover the economy); Postgres if the services move to separate machines |
 | Repository license | now (the repository is public) | without a license the code is visible but all rights reserved; choose one (permissive such as MIT/Apache-2.0, or keep all rights reserved) |
 | Authorized local asset samples and conversion | separate tools and asset policy task | agree on local use and provenance before evaluating the candidate naROSE 667 catalog. Keep distribution rights separate. Use a repeatable offline tool under `tools/` with stable source IDs, accepted and unresolved entries and links between meshes, materials, clips and sockets. Cook GLBs and annotations under the game's own logical keys |
+| First encounter with telegraphed monster casts and hard control (milestone 23) | owner chooses the roadmap slot | specify warnings, interruption and recovery before authoring the encounter |
+| Summons, resurrection, stealth and other deferred active types (milestone 23) | a future active catalog spec | choose the rules for each type with the content that needs it |
 | Player running and walking modes | when the gameplay calls for separate movement intents | milestone 19 uses one derived speed per profile |
 | Personal shops | when their economy scope is decided | DESIGN section 7 lists them as a reference mechanic |
 | Plan B trigger | always | if phase 2 stalls for weeks, swap the render crate for Bevy |

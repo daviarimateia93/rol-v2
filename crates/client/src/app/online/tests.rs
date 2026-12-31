@@ -1780,6 +1780,6 @@ fn active_skill_slots_use_the_selected_target_and_ignore_expired_effects() {
     let view = online.skill_view(false).unwrap();
     assert_eq!(view.status, "Recarga compartilhada");
     assert_eq!(view.mana, Some(("Mana", 16, 24)));
-    assert_eq!(view.refusal, Some("Alvo inválido para a habilidade"));
+    assert_eq!(view.refusal, Some("Alvo incompatível"));
     assert!(online.selected_effects().iter().all(Option::is_none));
 }

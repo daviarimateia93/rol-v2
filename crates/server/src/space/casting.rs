@@ -213,7 +213,9 @@ impl<G: Ground> Space<G> {
                     .players
                     .get_mut(&target)
                     .expect("resolved heal recipient");
-                let applied = player.receive_healing(health);
+                let applied = player
+                    .receive_healing(health)
+                    .expect("resolved heal recipient is alive");
                 self.events.push(DomainEvent::SkillHeal {
                     execution: cast.execution,
                     caster,
