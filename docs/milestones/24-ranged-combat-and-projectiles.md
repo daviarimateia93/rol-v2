@@ -5,12 +5,13 @@ Status: Draft
 ## Goal
 
 Equip and compare an original bow, crossbow and launcher in the existing encounter. Select a
-monster, attack from range and see a readable launch, flight and arrival. Damage, missed shots,
-terrain blocks and any ammunition rules follow the same server result in both clients.
+monster, attack from range and see a readable launch, flight and arrival. Damage, missed shots
+and terrain blocks follow the same server result in both clients.
 
 ## Scope
 
-This draft uses the recommendations below as the proposed fixture. Owner decisions may change it.
+The owner chose to proceed with the synthesis after reviewing the reference combat rules.
+The launcher coefficient and the complete specification are submitted for approval in this revision.
 
 1. **Ranged weapons.** Add three original main-hand weapons with authored attack, edge reach,
    cadence, projectile speed and visual binding. Keep the eight-slot bag, local test origins
@@ -19,9 +20,9 @@ This draft uses the recommendations below as the proposed fixture. Owner decisio
    existing drop and pickup flow, keeping both current weapon drops available.
 2. **Approach and shot.** The player aggregate owns its attack target and shared strike deadline.
    The space checks horizontal reach and terrain and advances the attack in fixed ticks. A release
-   blocked by terrain leaves the strike deadline and any ammunition intact. An accepted release
-   advances the deadline and spends ammunition if enabled. A later terrain block deals no damage
-   and keeps those costs. Preserve the basic attack input and the approved melee and skill rules.
+   blocked by terrain leaves the strike deadline intact. An accepted release advances the
+   deadline. A later terrain block ends that shot without applying damage. Preserve the basic
+   attack input and the approved melee and skill rules.
 3. **Flight and resolution.** Give each shot its own space-lifetime projectile identity, distinct
    from skill cast execution IDs. The space schedules and resolves each arrival once. It reuses
    physical resolution and the existing damage, contribution, death and drop paths. The first
@@ -35,18 +36,17 @@ This draft uses the recommendations below as the proposed fixture. Owner decisio
    asset pipeline and effect budget. Use original art and no new dependencies.
 5. **Verification.** Run deterministic rules and protocol tests, a real-socket direct and
    conditioned trace and the opt-in two-client offscreen playthrough for owner review.
-   Add near and far
-   projectile views to the release stress run and record hardware and valid timing samples.
+   Add near and far projectile views to the release stress run and record hardware and valid
+   timing samples.
 
 ## Out of scope
 
 - PvP, splash weapons, piercing, ballistic gravity, interception by actors or props, and
   attacks into another space.
-- General inventory stacks and an ammunition economy (milestone 25). Additional equipment slots
-  and weapon families, including pistols, dual guns and wand projectiles, need their own scope.
+- Ammunition, inventory stacks and resupply (milestone 25). Additional equipment slots and
+  weapon families, including pistols, dual guns and wand projectiles, need their own scope.
 - New renderer infrastructure, input prediction for approach, and server rewind.
-- Content outside the first encounter, ranged monster AI and skill delivery changes under the
-  recommended choices below.
+- Content outside the first encounter, ranged monster AI and skill delivery changes.
 
 ## Reference behavior verified during drafting
 
@@ -85,7 +85,7 @@ from the inspected reference implementations.
 - `WeaponType` models hand occupancy separately from ammunition. The initial
   rol-v2 values below are original fixture proposals.
 
-## Decisions needed before starting
+## Decisions for approval
 
 - **D1. Families, fixture values and acquisition** [open]. The roadmap names all three families.
   Start implementation with a playable bow checkpoint and continue to the crossbow and launcher
@@ -93,8 +93,8 @@ from the inspected reference implementations.
   The current bag has a single main hand. One gear ID fits each drop table.
   Compare a shared Dexterity coefficient for the first encounter with separate attack
   inputs inspired by ROSE, where bow and crossbow favor Dexterity and the launcher
-  favors Strength and Concentration. The latter option needs original coefficients
-  and worked cases if selected.
+  favors Strength and Concentration. The revised proposal uses the latter option with
+  original coefficients.
   - **Drafter's recommendation**. Ship all three main-hand prototypes, available to either
     origin from entry. For each new drop, reuse the retaliating monster's original model, combat,
     XP, coin, respawn and leash values. Change its kind ID, localized label and guaranteed item.
@@ -109,12 +109,28 @@ from the inspected reference implementations.
     or label the items as game-master fixtures. Ranged rows need delivery-specific limits in
     both table validation and hand composition. The reference separates weapon family, ammo
     and hand occupancy.
-  - **Synthesis**. Keep one weapon per family and use an additional authored spawn area on walkable terrain
-    beyond the opening camp. The game master may stage the same monsters for review.
-    Retain the melee validation limits and reuse the existing monster AI and rig.
-  - **Owner's choice**: pending.
+  - **Synthesis**. Put one monster for each new weapon in an additional authored spawn area on
+    walkable terrain beyond the opening camp. The game master may stage the same monsters for
+    review. Reuse the retaliating prototype's original model and combat and reward values.
+    Retain the melee validation limits. The following opening rows use base attack 10 and
+    speed index 100.
+    - **Bow**. Add 1 attack and `floor(Dexterity / 2)`. Use an 18-tick period (900 ms),
+      10 m edge reach and 24 m/s flight speed.
+    - **Crossbow**. Add 3 attack and `floor(Dexterity / 2)`. Use a 26-tick period (1,300 ms),
+      12 m edge reach and 32 m/s flight speed.
+    - **Launcher**. Add 6 attack and `floor((Strength + Concentration) / 4)`. This keeps
+      both attributes relevant and the contribution close to a single primary halved.
+      Use a 32-tick period (1,600 ms), 8 m edge reach and 16 m/s flight speed.
+    - **Worked entry values**. The Strength origin has 15, 17 and 21 attack in this order.
+      Mobility has 16, 18 and 20. At the level cap, optimizing each weapon separately over
+      the eight available attribute points and rank 2 Focused Strike gives maxima of
+      21, 23 and 27 for Strength and 23, 25 and 26 for Mobility. Round the weapon
+      contribution down before adding the separately rounded passive contribution.
+      With Mobility, rank 2 Focused Strike and no attribute purchases, the launcher
+      has `16 + floor(19 / 4) + floor(11 / 4) = 22` attack.
+  - **Owner's choice**: pending confirmation of the launcher coefficient with the revised spec.
 
-- **D2. When the server applies damage** [open]. A visual-only shot can reuse immediate damage
+- **D2. When the server applies damage** (answered 2026-12-31). A visual-only shot can reuse immediate damage
   as in the reference, with the client deferring feedback. A scheduled arrival changes the
   authoritative result later. A fully simulated projectile can collide along its path or
   miss due to target movement, which adds collision queries and broader combat rules.
@@ -132,9 +148,10 @@ from the inspected reference implementations.
     At the proposed ranges and 0.60 m of combined radii, the maximum fixture flight times
     are 9, 8 and 11 ticks. Validate the inputs that bound flight state. Resolve due shots
     after ordinary attacks, then pulses and casts, with projectile ID breaking ties.
-  - **Owner's choice**: pending.
+  - **Owner's choice**. Follow the synthesis and apply damage on server arrival. This makes
+    flight time observable in health, retaliation and rewards.
 
-- **D3. Reach, terrain and approach** [open]. Choose between horizontal edge reach and
+- **D3. Reach, terrain and approach** (answered 2026-12-31). Choose between horizontal edge reach and
   three-dimensional reach. Terrain visibility can be checked at release, checked again at
   arrival, or simulated continuously with collision. An obstructed player could stop or
   search for a clear position.
@@ -153,9 +170,10 @@ from the inspected reference implementations.
   - **Synthesis**. Test the server ground at release and again from the frozen origin at arrival.
     A launch denial keeps the deadline. A terminal block ends the flight at the ray hit.
     Keep the straight approach and let the player choose a new position after a denial.
-  - **Owner's choice**: pending.
+  - **Owner's choice**. Follow the synthesis. Use horizontal edge reach, a straight approach,
+    and terrain checks at release and arrival so the terrain can provide cover.
 
-- **D4. Ammunition and inventory** [open]. Free prototype shots keep inventory breadth in
+- **D4. Ammunition and inventory** (answered 2026-12-31). Free prototype shots keep inventory breadth in
   milestone 25. A dedicated reserve can make resource use visible now. An equipped stack
   needs inventory transfer rules and a source of repeatable resupply.
   - **Drafter's recommendation**. Use free shots in this milestone and decide the ammo slot,
@@ -168,10 +186,11 @@ from the inspected reference implementations.
     attack misses and retaining ammunition through compatible swaps. Adding it now requires
     repeatable supply, a limit, timing, display and death and swap policies.
   - **Synthesis**. Use free shots for the encounter so the reserve and inventory transfers can be designed
-    together. If the owner prioritizes ammo now, settle the complete reserve path before approval.
-  - **Owner's choice**: pending.
+    together.
+  - **Owner's choice**. Follow the synthesis and allow free shots in this encounter. Decide
+    ammunition supply, stacks and transfers together in milestone 25.
 
-- **D5. Physical resolution, passives and skill boundaries** [open]. A projectile describes
+- **D5. Physical resolution, passives and skill boundaries** (answered 2026-12-31). A projectile describes
   delivery. The family supplies the effective attack inputs in D1. The damage type
   selects mitigation, and D2 decides at which tick damage applies. In the inspected
   references the physical basic-attack path is shared. Its equations differ from rol-v2's
@@ -195,9 +214,13 @@ from the inspected reference implementations.
     profile. Keep family scaling in attack composition and let D2 govern when to resolve
     the result. With scheduled arrival, freeze the offensive inputs at release and resolve
     against the defender on the arrival tick. Keep skill, passive and hand gates in the domain.
-  - **Owner's choice**: pending.
+  - **Owner's choice**. Follow the synthesis after verifying ROSE's shared physical damage path.
+    Use rol-v2's physical resolution and the new family attack inputs. In this revision the
+    unrestricted Focused Strike attack bonus applies to ranged basic attacks while its class
+    gate and rounding stay as in milestone 22. Preserve the existing active skill routes
+    and the exact weapon restrictions on passives.
 
-- **D6. Monsters and server rewind** [open]. A ranged monster would exercise the reverse
+- **D6. Monsters and server rewind** (answered 2026-12-31). A ranged monster would exercise the reverse
   direction and change how the player approaches it. Rewinding positions for latency would
   introduce historical combat queries. The current attack intent already selects an actor ID
   and the authority evaluates current positions.
@@ -211,9 +234,10 @@ from the inspected reference implementations.
   - **Synthesis**. Prove the player loop with the existing pursuit AI. Compare ranged and melee pacing in the
     playthrough, since some reaches exceed the aggressive monster's notice radius. Report
     conditioned feedback and payload before expanding the scope.
-  - **Owner's choice**: pending.
+  - **Owner's choice**. Follow the synthesis with existing melee monsters and current-tick
+    authority. Compare the early encounter and network evidence before adding ranged AI or rewind.
 
-- **D7. In-flight lifecycle, audience and art** [open]. Swaps and steering after release can
+- **D7. In-flight lifecycle, audience and art** (answered 2026-12-31). Swaps and steering after release can
   coexist with a pending shot. The shooter can die, depart or teleport. The target can die,
   leave play or evade. The current teleport command targets players, and this encounter
   targets monsters. Observers may see one endpoint or join during flight. Choose what
@@ -242,13 +266,17 @@ from the inspected reference implementations.
     Use the defender's presentation clock when available and
     the existing fight fallback clock otherwise. Display authoritative damage alongside
     health or death at that tick. A world position covers a missing attachment or launch.
-  - **Owner's choice**: pending.
+  - **Owner's choice**. Follow the synthesis. An accepted shot survives a weapon swap, move,
+    retarget or later cast. End the shot on any specified shooter or target lifecycle
+    transition, and use authoritative terminal events for the outcome displayed by each client.
 
 ## Acceptance criteria
 
 - [check: ranged_catalog_validates_family_delivery_and_fixture_extremes] The three new definitions
   load with distinct supported reach, period, flight speed and visuals. Invalid rows fail with
-  their source identified. Worked cases cover both origins, compatibility and reachable bonuses.
+  their source identified. Check the three entry values and the per-weapon reachable maxima
+  for each origin, including the Focused Strike contribution rounded separately from the
+  weapon. Ensure weapon-specific passives stay inactive with an incompatible ranged hand.
 - [check: ranged_pickup_and_swaps_preserve_inventory_and_strike_deadline] Each weapon can be
   collected from its encounter and used by both origins. The old eight-slot and hand semantics,
   melee drops, passive activation and next-strike deadline remain covered.
@@ -262,8 +290,7 @@ from the inspected reference implementations.
   the same outcome under replay. Swapping hands after release preserves the original inputs.
   Source death, departure and teleport and target death, removal and evade each cancel a shot
   once. A transition earlier in the due tick wins over the pending arrival. Damage, retaliation,
-  death, drops and XP originate once. Verify that casting has
-  the approved interaction with the shot.
+  death, drops and XP originate once. Starting a valid cast after release preserves the shot.
 - [check: projectile_protocol_round_trips_and_respects_viewers] The versioned launch and terminal
   data round-trip and have pinned representative wire bytes. The decoder remains fuzzed.
   Exact events route to the owner and each appropriate endpoint viewer, including entry and
@@ -321,7 +348,7 @@ presentation and identifies hardware, settings and valid samples.
 
 ## Notes for the plan
 
-- Decide ammunition stacks, item sources and slot transfers together with milestone 25 if
-  deferred here. Record any follow-up from the first flight and the measured network trace.
+- Decide ammunition stacks, item sources and slot transfers together with milestone 25.
+  Record any follow-up from the first flight and the measured network trace.
 - Keep magical delivery separate from the physical weapons. Record when the game calls for
   ranged monster AI, additional weapon types or obstacle-aware positioning.
