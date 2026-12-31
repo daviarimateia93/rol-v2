@@ -1010,6 +1010,22 @@ and gets networking in phase 3.
       B/s per client in both runs. The conditioned run used 150 ms round trip, 20 ms jitter
       and 2% loss. Both runs produced matching authoritative results and three equipped
       attempts. The milestone 21 trace peaked at 4,005 B/s.
+      *Two-client playthrough.* Codex ran the production TCP sessions offscreen on Apple M4
+      Metal, with Mobility on the conditioned link. In both origins, a player bought rank 1
+      empty-handed at level 2, activated it by equipping the earned weapon and bought rank 2
+      at level 4. Rank 2 raised the Strength waystaff from 23 to 25 attack and the Mobility
+      light blade from 18 to 19. Captures showed rank and activation alongside the effective
+      attack in the character panel and bag. Game master commands staged and healed the fights.
+      *Render measurement.* Apple M4 Metal, release at 1920 x 1080 with 120 warm-up and
+      300 measured frames. Both crowd zooms drew 200 characters with the book open and
+      requested 50 effects. With HDR, particles and bloom, near and far CPU medians were
+      1.63 and 1.45 ms, beside 0.97 ms at both zooms in the prior replay. The book adds UI
+      work to this comparison. Scene medians were 3.12 and 3.16 ms, beside 3.06 and 3.08 ms.
+      Bloom medians were 1.74 and 2.08 ms, beside 1.67 and 2.00 ms. Each scene and bloom
+      series had 300 valid samples. Whole-frame GPU medians were 4.87 and 4.96 ms from four
+      and one valid samples. The combat view with the book had a 0.58 ms CPU median and
+      2.28 ms GPU median from two valid whole-frame samples. The small whole-frame sample
+      counts limit comparison of that measurement across milestones.
       *Owner checks.* Review both investment paths and weapon activation in the two-client
       playthrough, and the stress report from the current machine.
 - [ ] 23. **Active skills, buffs, debuffs and statuses**: the timed state system, the skill target filters, buffs,
